@@ -37,7 +37,7 @@ from urllib.parse import quote, unquote, urlparse
 ARCHIVE_FINGERPRINT = "F6ECB3762474EDA9D21B7022871920D1991BC93C"
 ARCHIVE_KEY_URL = "https://archive.ubuntu.com/ubuntu/project/ubuntu-archive-keyring.gpg"
 ROOTS = ["freeradius", "freeradius-rest", "freeradius-utils", "ca-certificates",
-         "openssl", "xz-utils", "iproute2"]
+         "openssl", "xz-utils", "iproute2", "python3"]
 SUITES = [("noble", "https://archive.ubuntu.com/ubuntu"),
           ("noble-updates", "https://archive.ubuntu.com/ubuntu"),
           ("noble-security", "https://security.ubuntu.com/ubuntu")]

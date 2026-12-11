@@ -5,7 +5,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 
-REQUIRED_PACKAGES = {"freeradius", "freeradius-rest", "freeradius-utils", "ca-certificates", "openssl", "xz-utils", "iproute2"}
+REQUIRED_PACKAGES = {"freeradius", "freeradius-rest", "freeradius-utils", "ca-certificates", "openssl", "xz-utils", "iproute2", "python3"}
 
 
 def digest(path):
