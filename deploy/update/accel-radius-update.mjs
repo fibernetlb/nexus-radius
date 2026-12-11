@@ -239,7 +239,7 @@ async function apply(config, info) {
       migrate: () => {
         command(NODE, [`--env-file=${ENVIRONMENT}`, join(TARGET, 'scripts/render-radius.mjs'), '/etc/accel-radius/freeradius'], { quiet: true });
         command('/usr/bin/chown', ['-R', 'root:freerad', '/etc/accel-radius/freeradius'], { quiet: true });
-        command('/usr/sbin/freeradius', ['-C', '-d', '/etc/accel-radius/freeradius'], { quiet: true });
+        command('/usr/sbin/freeradius', ['-C', '-l', 'stdout', '-d', '/etc/accel-radius/freeradius'], { quiet: true });
       },
       expose: restart,
       publicHealth: () => { phase('health'); return health(env); },
