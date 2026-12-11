@@ -7,6 +7,7 @@ import { fetchJsonWithTimeout } from './api-request.js';
 const $ = (selector, base = document) => base.querySelector(selector);
 const app = $('#app');
 const state = { actor: null, settings: { timezone: 'UTC', demo: false, version: '1.0.0', billing_currency: 'USD', quota_bytes_per_mb: 1000000 }, page: 'overview', data: {}, query: '', filter: 'all', busy: false, planTab: 'basic', planEditors: new Set(), planTableEditing: false, planTableDrafts: new Map(), planPageTabs: null, matrixDrafts: new Map() };
+let updatesView = null, updateIntent = null;
 const paths = {
   grid: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   users: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M16 3a4 4 0 0 1 0 8M22 21v-2a4 4 0 0 0-3-3.87M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
@@ -175,6 +176,7 @@ const pages = {
   resellers: { title: 'Resellers', nav: 'Resellers', icon: 'briefcase', admin: true, description: 'Create independent reseller logins with access to their own subscribers and billing.' },
   invoices: { title: 'Prepaid billing', nav: 'Billing', icon: 'receipt', description: 'Issue renewal invoices and activate service when a payment is recorded.' },
   settings: { title: 'Settings', nav: 'Settings', icon: 'sliders', admin: true, description: 'Set the billing currency, quota unit and daily reset timezone used across your services.' },
+  updates: { title: 'Updates', nav: 'Updates', icon: 'download', admin: true, description: 'Check for a new release and choose when to install it. Daily checks never install an update.' },
   bypasses: { title: 'Quota bypass', nav: 'Quota bypass', icon: 'shield', description: 'Exclude traffic to selected remote subnets from daily FUP allowances.' },
   sessions: { title: 'Subscriber sessions', nav: 'Sessions', icon: 'activity', description: 'RADIUS accounting sessions and the most recent access information.' },
   nas: { title: 'Network', nav: 'Network', icon: 'network', admin: true, description: 'Register accel-ppp access servers, CoA endpoints and trusted flow exporters.' },
@@ -195,6 +197,7 @@ function pageHelp() {
 }
 function brand() { return e('div', { class: 'brand' }, e('span', { class: 'brand-mark', 'aria-hidden': 'true' }, 'N'), e('div', {}, e('div', { class: 'heading-6' }, 'Nexus'), e('p', {}, 'RADIUS'))); }
 function renderLogin(errorMessage = '') {
+  stopUpdatesView(); updateIntent = null;
   clearMatrixColumnFit();
   resetServicesWorkspace();
   state.matrixView = null;
@@ -217,7 +220,7 @@ function shell() {
   const p = pages[state.page] || pages.overview;
   const nav = e('nav', { class: 'nav', 'aria-label': 'Main navigation' });
   const navLink = (id, sub = false) => { const page = pages[id], current = id === state.page || id === 'services' && state.page === 'service-edit'; return e('a', { href: `#${id}`, class: sub ? 'nav-sub-link' : '', ...(current ? { 'aria-current': 'page' } : {}), onclick: () => $('.shell')?.classList.remove('menu-open') }, sub ? null : icon(page.icon), id === 'plans' ? 'Edit all services' : page.nav); };
-  for (const id of ['overview', 'subscribers', 'services', 'resellers', 'invoices', 'bypasses', 'sessions', 'nas', 'settings']) {
+  for (const id of ['overview', 'subscribers', 'services', 'resellers', 'invoices', 'bypasses', 'sessions', 'nas', 'settings', 'updates']) {
     if (pages[id].admin && !isAdmin()) continue;
     if (id !== 'services') { nav.append(navLink(id)); continue; }
     const expanded = state.servicesOpen ?? (Boolean(pages[state.page]?.service) || state.page === 'plans');
@@ -241,6 +244,7 @@ function loading() { return e('div', { class: 'loading-page', 'aria-label': 'Loa
 async function startWorkspace() { try { state.settings = { ...state.settings, ...await api('/settings') }; } catch {} await loadPage(); }
 async function loadPage() {
   if (!state.actor) return;
+  stopUpdatesView();
   clearMatrixColumnFit();
   closeHelp();
   const [pageName, search = ''] = location.hash.slice(1).split('?');
@@ -251,6 +255,19 @@ async function loadPage() {
   if (!pages[state.page]) { const main = shell(); main.append(e('div', { class: 'empty' }, e('h1', { class: 'heading-4' }, 'This view could not be found'), e('p', {}, 'Choose a workspace view to continue.'), e('a', { class: 'btn primary', href: '#overview' }, 'Open overview'))); return; }
   if (pages[state.page].admin && !isAdmin()) { location.hash = 'overview'; return; }
   const page = state.page; const main = shell(); main.append(loading());
+  if (page === 'updates') {
+    state.updatesLoadError = '';
+    try {
+      const value = await api('/updates');
+      if (page !== state.page || !state.actor || !main.isConnected || $('#main') !== main) return;
+      state.data.updates = value;
+    } catch (failure) {
+      if (page !== state.page || !state.actor || !main.isConnected || $('#main') !== main) return;
+      state.updatesLoadError = failure.message;
+    }
+    if (page === state.page && state.actor && main.isConnected && $('#main') === main) renderPage(main);
+    return;
+  }
   try {
     const runtimeSettings = await api('/settings');
     if (page !== state.page || !state.actor) return;
@@ -288,6 +305,7 @@ function renderPage(main = $('#main')) {
   state.planEditors.clear();
   main.classList.toggle('service-plans-page', state.page === 'plans');
   main.replaceChildren();
+  if (state.page === 'updates') return renderUpdates(main);
   const actionMap = { subscribers: ['Add subscriber', () => editSubscriber()], plans: ['Create plan', () => editPlan()], resellers: ['Create reseller', () => editReseller()], invoices: ['Create invoice', () => editInvoice()], bypasses: ['Add bypass subnet', () => editBypass()], nas: ['Add access server', () => editNas()] };
   const a = actionMap[state.page]; const editable = !['plans', 'bypasses', 'resellers', 'nas'].includes(state.page) || isAdmin();
   const pageActions = a && editable ? [button(a[0], a[1], 'primary', 'plus')] : [];
@@ -302,6 +320,137 @@ function renderPage(main = $('#main')) {
     const selected = state.data.invoices?.find(row => row.id === state.invoiceFocus);
     if (selected?.status === 'pending') editPayment(selected);
   }
+}
+function stopUpdatesView() {
+  updatesView?.dispose();
+  updatesView = null;
+}
+function updateJobBusy(job) { return Boolean(job && ['queued', 'running'].includes(job.status)); }
+function setUpdatesText(node, value) { const text = String(value ?? ''); if (node.textContent !== text) node.textContent = text; }
+function renderUpdates(main) {
+  if (!main?.isConnected || state.page !== 'updates' || !isAdmin()) return;
+  stopUpdatesView();
+  const actor = state.actor?.id;
+  let disposed = false, timer, polling = false, sequence = 0, confirmationVersion = null;
+  let snapshot = state.data.updates || null, errorText = state.updatesLoadError || '', reconnecting = false;
+  const active = () => !disposed && state.page === 'updates' && state.actor?.id === actor && isAdmin() && main.isConnected;
+  const current = e('dd', { class: 'title-4' }), latest = e('dd', { class: 'title-4' }), checked = e('dd', { class: 'title-4' });
+  const status = e('span', { class: 'badge', id: 'updates-status' });
+  const stage = e('p', { class: 'title-4', id: 'updates-stage' });
+  const message = e('p', { class: 'caption-2 muted' });
+  const progress = e('progress', { class: 'updates-progress', 'aria-label': 'Update operation in progress', hidden: true });
+  const error = e('div', { class: 'form-error updates-error', role: 'alert', hidden: true });
+  const check = button('Check for updates', () => submit('check'), '', 'refresh');
+  const apply = button('Update', () => {
+    if (!snapshot?.can_apply || updateIntent || updateJobBusy(snapshot.job)) return;
+    confirmationVersion = snapshot.latest_version; paint(); confirm.focus();
+  }, 'primary', 'download');
+  const retry = button('Retry request', () => { if (updateIntent?.uncertain) submit(updateIntent.action, updateIntent); }, 'small');
+  const refresh = button('Check status', () => refreshStatus(), 'small', 'refresh');
+  const cancel = button('Cancel', () => { confirmationVersion = null; paint(); apply.focus(); });
+  const confirm = button('Update now', () => {
+    if (!confirmationVersion || !snapshot?.can_apply || confirmationVersion !== snapshot.latest_version || updateIntent) return;
+    const version = confirmationVersion; confirmationVersion = null; submit('apply', null, version);
+  }, 'primary', 'download');
+  const confirmTitle = e('h2', { class: 'title-4', id: 'updates-confirmation-title' });
+  const confirmation = e('div', { class: 'updates-confirmation', role: 'group', 'aria-labelledby': confirmTitle.id, hidden: true }, confirmTitle,
+    e('p', { class: 'caption-2' }, 'The dashboard and RADIUS services will restart briefly. Keep this page open to follow the update.'),
+    e('div', { class: 'form-actions' }, cancel, confirm));
+  main.append(e('div', { class: 'page-heading' }, helpHeading('h1', 'heading-4', 'Updates', pages.updates.description), e('div', { class: 'page-actions' }, check, apply)),
+    e('section', { class: 'panel updates-panel', 'aria-label': 'Software updates' },
+      e('dl', { class: 'settings-list updates-details' },
+        e('div', {}, e('dt', {}, 'Current version'), current), e('div', {}, e('dt', {}, 'Latest version'), latest), e('div', {}, e('dt', {}, 'Last checked'), checked)),
+      e('div', { class: 'updates-body' }, e('div', { class: 'updates-state', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, status, stage, message), progress,
+        e('p', { class: 'caption-2 muted updates-policy' }, 'Checks run daily. Updates install only after you click Update and confirm.'), error,
+        e('div', { class: 'updates-recovery' }, refresh, retry), confirmation)));
+  const view = { dispose() { disposed = true; clearTimeout(timer); }, refresh: refreshStatus };
+  updatesView = view;
+  function schedule() {
+    clearTimeout(timer);
+    if (active()) timer = setTimeout(refreshStatus, updateJobBusy(snapshot?.job) || updateIntent || reconnecting || !snapshot ? 2500 : 30000);
+  }
+  function adopt(value) {
+    snapshot = value; state.data.updates = value;
+    if (value?.current_version) state.settings.version = value.current_version;
+    if (updateIntent && value?.job?.id === updateIntent.id) updateIntent = null;
+    errorText = ''; reconnecting = false;
+  }
+  function paint() {
+    if (!active()) return;
+    const job = snapshot?.job, busy = updateJobBusy(job), pending = Boolean(updateIntent?.submitting), uncertain = Boolean(updateIntent?.uncertain);
+    const supported = snapshot?.supported === true;
+    const operation = updateIntent?.action || (busy ? job.action : null);
+    setUpdatesText(current, snapshot?.current_version || state.settings.version || '—');
+    setUpdatesText(latest, snapshot?.latest_version || 'Not checked');
+    setUpdatesText(checked, snapshot?.last_checked ? date(snapshot.last_checked, true) : 'Not checked');
+    let label = 'Checking status', detail = '', variant = '';
+    if (reconnecting) { label = 'Reconnecting'; detail = busy && job.action === 'apply' ? 'The update is running. Saved progress will return when the dashboard reconnects.' : 'The dashboard could not be reached. Checking its saved status again shortly.'; variant = 'warning'; }
+    else if (pending || busy) { label = operation === 'apply' ? 'Updating' : 'Checking for updates'; detail = job?.message || (operation === 'apply' ? 'Starting the update…' : 'Checking the latest release…'); }
+    else if (uncertain) { label = 'Request unconfirmed'; detail = 'Check the saved status or retry the same request. An update request is never sent again automatically.'; variant = 'warning'; }
+    else if (!snapshot) { label = 'Status unavailable'; detail = 'Check status to reconnect.'; variant = 'warning'; }
+    else if (!supported) { label = 'Unavailable'; detail = snapshot.message || 'Updates are available on an installed server.'; }
+    else if (job?.status === 'failed') { label = job.action === 'apply' ? 'Update failed' : 'Check failed'; detail = job.message || 'The operation did not complete. Check for updates before trying again.'; variant = 'danger'; }
+    else if (snapshot.available) { label = 'Update available'; detail = 'Review the latest version, then choose Update when you are ready.'; variant = 'warning'; }
+    else if (snapshot.last_checked) { label = 'Up to date'; detail = job?.action === 'apply' && job.status === 'succeeded' ? 'The update finished and the dashboard reconnected.' : 'The installed version is current.'; variant = 'success'; }
+    else { label = 'Ready to check'; detail = 'Check for the latest release.'; }
+    status.className = `badge ${variant}`; setUpdatesText(status, label);
+    const stages = { queued: 'Queued', checking: 'Checking release', downloading: 'Downloading update', verifying: 'Verifying update', backing_up: 'Preparing backup', installing: 'Installing update', probing: 'Checking the new version', restarting: 'Restarting services', reconnecting: 'Reconnecting', complete: 'Complete' };
+    setUpdatesText(stage, busy && job.stage ? stages[job.stage] || String(job.stage).replaceAll('_', ' ') : '');
+    stage.hidden = !stage.textContent; setUpdatesText(message, detail);
+    progress.hidden = !(pending || busy || reconnecting);
+    setUpdatesText(error, errorText || (job?.status === 'failed' ? job.error || '' : '')); error.hidden = !error.textContent || reconnecting;
+    check.disabled = !supported || pending || busy || uncertain || reconnecting;
+    apply.disabled = !supported || snapshot?.can_apply !== true || pending || busy || uncertain || reconnecting;
+    setUpdatesText(check.querySelector('span'), (pending || busy) && operation === 'check' ? 'Checking…' : 'Check for updates');
+    setUpdatesText(apply.querySelector('span'), (pending || busy) && operation === 'apply' ? 'Updating…' : 'Update');
+    refresh.hidden = !(errorText || reconnecting || uncertain || !snapshot); refresh.disabled = polling || pending;
+    retry.hidden = !uncertain; retry.disabled = polling || pending || reconnecting;
+    setUpdatesText(retry.querySelector('span'), updateIntent?.action === 'apply' ? 'Retry update request' : 'Retry check request');
+    if (confirmationVersion && (snapshot?.can_apply !== true || snapshot.latest_version !== confirmationVersion || busy || updateIntent)) confirmationVersion = null;
+    confirmation.hidden = !confirmationVersion;
+    setUpdatesText(confirmTitle, confirmationVersion ? `Install ${confirmationVersion}?` : '');
+    confirm.disabled = pending || busy || uncertain; cancel.disabled = pending;
+  }
+  async function refreshStatus() {
+    if (!active() || polling) return;
+    if (updateIntent?.submitting) { schedule(); return; }
+    polling = true; const request = ++sequence; paint();
+    try {
+      const value = await api('/updates');
+      if (!active() || request !== sequence) return;
+      adopt(value);
+    } catch (failure) {
+      if (!active() || request !== sequence) return;
+      reconnecting = !failure.status || failure.status >= 500;
+      errorText = reconnecting ? '' : failure.message;
+    } finally { polling = false; if (active()) { paint(); schedule(); } }
+  }
+  async function submit(action, retryIntent = null, version = null) {
+    if (!active() || updateIntent?.submitting || (!retryIntent && (updateIntent || updateJobBusy(snapshot?.job)))) return;
+    if (!retryIntent && (snapshot?.supported !== true || action === 'apply' && snapshot.can_apply !== true)) return;
+    const intent = retryIntent || { id: crypto.randomUUID(), action, version, actor };
+    updateIntent = intent; intent.submitting = true; intent.uncertain = false;
+    clearTimeout(timer); ++sequence; errorText = ''; reconnecting = false; confirmationVersion = null; paint();
+    try {
+      const value = await api(`/updates/${action}`, { method: 'POST', body: { request_id: intent.id, ...(action === 'apply' ? { version: intent.version } : {}) } });
+      if (state.actor?.id !== actor) return;
+      if (updateIntent === intent) updateIntent = null;
+      state.data.updates = value;
+      if (active()) adopt(value);
+    } catch (failure) {
+      if (state.actor?.id !== actor) return;
+      if (updateIntent === intent) {
+        intent.uncertain = !failure.status || failure.status >= 500;
+        if (!intent.uncertain) updateIntent = null;
+      }
+      if (active()) errorText = intent.uncertain ? 'The request result could not be confirmed. Checking saved update status…' : failure.message;
+    } finally {
+      intent.submitting = false;
+      if (active()) { paint(); schedule(); }
+      else if (state.actor?.id === actor) updatesView?.refresh();
+    }
+  }
+  paint(); schedule();
 }
 function renderBillingSettings(main) {
   const saved = state.data.billingSettings, actor = state.actor?.id;
