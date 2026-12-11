@@ -1,0 +1,1162 @@
+{
+  "source_host": "192.0.2.20",
+  "source_radius": "198.51.100.10",
+  "captured_at": "2000-01-01T00:00:00Z",
+  "revision": 1,
+  "excluded_pending_drafts": 2,
+  "price_field": "default-price",
+  "currency": "USD",
+  "billing_mode": "full-calendar-month",
+  "quota_bytes_per_mb": 1000000,
+  "quota_timezone": "UTC",
+  "settings": {
+    "timezone": "UTC",
+    "qos_groups": {
+      "revision": 1
+    },
+    "pools": [
+      {
+        "name": "Example pool 1",
+        "ranges": [
+          "203.0.113.100-203.0.113.110"
+        ]
+      }
+    ]
+  },
+  "services": [
+    {
+      "id": 8001,
+      "name": "Example service 1",
+      "records": [
+        {
+          "target": {
+            "service": 8001,
+            "kind": "service",
+            "id": 8001
+          },
+          "info": {
+            "service-name": "Example service 1",
+            "service-pool": "Example pool 1",
+            "service-upload": "0k",
+            "service-download": "2750k",
+            "expiry-unit": 0,
+            "expiry-value": 1,
+            "default-price": 12.75,
+            "service-price": 72.5,
+            "service-resetfup": 0.45,
+            "monthly-account": 1,
+            "monthly-start": 9,
+            "charge-entire-month": 0,
+            "dns-primary": "192.0.2.53",
+            "dns-secondary": "198.51.100.53",
+            "address-list": "Example access 1"
+          },
+          "custom": []
+        },
+        {
+          "target": {
+            "service": 8001,
+            "kind": "attributes",
+            "id": 8001
+          },
+          "info": {},
+          "custom": [
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS;Unlimited=0k;Real=2750k;WhatsApp=12000k;FBCache=12000k;GGCache=12000k;Akamai=12000k;Media=12000k;Cache=12000k;Online=12000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-FLOW;Real=1650k;WhatsApp=4800k;FBCache=4800k;GGCache=4800k;Akamai=4800k;Media=4800k;Cache=4800k;Online=4800k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN;total=12000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1;GGCache=1;Akamai=1;Media=1;Cache=1;Online=1"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL;total=2750k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL-MEMBERS;Real=1"
+            }
+          ]
+        },
+        {
+          "target": {
+            "service": 8001,
+            "kind": "time",
+            "id": 8001
+          },
+          "info": {
+            "id": 8001,
+            "dynamic": 0,
+            "tquota": "00:00"
+          },
+          "custom": []
+        },
+        {
+          "target": {
+            "service": 8001,
+            "kind": "daily",
+            "id": 9001
+          },
+          "level": 1,
+          "info": {
+            "abovemb": 2500,
+            "basic": "0k/1800k",
+            "poolname": "Example pool 1",
+            "primarydns": "192.0.2.53",
+            "secondarydns": "198.51.100.53",
+            "addresslist": "Example restricted 1"
+          },
+          "custom": [
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS;Unlimited=0k;Real=1800k;WhatsApp=7500k;FBCache=7500k;GGCache=7500k;Akamai=7500k;Media=7500k;Cache=7500k;Online=7500k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-FLOW;Real=1080k;WhatsApp=3000k;FBCache=3000k;GGCache=3000k;Akamai=3000k;Media=3000k;Cache=3000k;Online=3000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN;total=7500k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1;GGCache=1;Akamai=1;Media=1;Cache=1;Online=1"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL;total=1800k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL-MEMBERS;Real=1"
+            }
+          ]
+        },
+        {
+          "target": {
+            "service": 8001,
+            "kind": "daily",
+            "id": 9002
+          },
+          "level": 2,
+          "info": {
+            "abovemb": 7500,
+            "basic": "0k/900k",
+            "poolname": "Example pool 1",
+            "primarydns": "",
+            "secondarydns": "",
+            "addresslist": ""
+          },
+          "custom": [
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS;Unlimited=0k;Real=900k;WhatsApp=4500k;FBCache=4500k;GGCache=4500k;Akamai=4500k;Media=4500k;Cache=4500k;Online=4500k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-FLOW;Real=540k;WhatsApp=1800k;FBCache=1800k;GGCache=1800k;Akamai=1800k;Media=1800k;Cache=1800k;Online=1800k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN;total=4500k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1;GGCache=1;Akamai=1;Media=1;Cache=1;Online=1"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL;total=900k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL-MEMBERS;Real=1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 8002,
+      "name": "Example service 2",
+      "records": [
+        {
+          "target": {
+            "service": 8002,
+            "kind": "service",
+            "id": 8002
+          },
+          "info": {
+            "service-name": "Example service 2",
+            "service-pool": "Example pool 2",
+            "service-upload": "0k",
+            "service-download": "4000k",
+            "expiry-unit": 0,
+            "expiry-value": 1,
+            "default-price": 17.25,
+            "service-price": 112.5,
+            "service-resetfup": 0.5,
+            "monthly-account": 1,
+            "monthly-start": 9,
+            "charge-entire-month": 0,
+            "dns-primary": "192.0.2.53",
+            "dns-secondary": "198.51.100.53",
+            "address-list": "Example access 2"
+          },
+          "custom": []
+        },
+        {
+          "target": {
+            "service": 8002,
+            "kind": "attributes",
+            "id": 8002
+          },
+          "info": {},
+          "custom": [
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS;Unlimited=0k;Real=4000k;WhatsApp=14000k;FBCache=14000k;GGCache=14000k;Akamai=14000k;Media=14000k;Cache=14000k;Online=14000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-FLOW;Real=2400k;WhatsApp=5600k;FBCache=5600k;GGCache=5600k;Akamai=5600k;Media=5600k;Cache=5600k;Online=5600k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN;total=14000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1;GGCache=1;Akamai=1;Media=1;Cache=1;Online=1"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL;total=4000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL-MEMBERS;Real=1"
+            }
+          ]
+        },
+        {
+          "target": {
+            "service": 8002,
+            "kind": "time",
+            "id": 8002
+          },
+          "info": {
+            "id": 8002,
+            "dynamic": 0,
+            "tquota": "00:00"
+          },
+          "custom": []
+        },
+        {
+          "target": {
+            "service": 8002,
+            "kind": "daily",
+            "id": 9011
+          },
+          "level": 1,
+          "info": {
+            "abovemb": 3500,
+            "basic": "0k/2550k",
+            "poolname": "Example pool 2",
+            "primarydns": "192.0.2.53",
+            "secondarydns": "198.51.100.53",
+            "addresslist": "Example restricted 2"
+          },
+          "custom": [
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS;Unlimited=0k;Real=2550k;WhatsApp=9250k;FBCache=9250k;GGCache=9250k;Akamai=9250k;Media=9250k;Cache=9250k;Online=9250k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-FLOW;Real=1530k;WhatsApp=3700k;FBCache=3700k;GGCache=3700k;Akamai=3700k;Media=3700k;Cache=3700k;Online=3700k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN;total=9250k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1;GGCache=1;Akamai=1;Media=1;Cache=1;Online=1"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL;total=2550k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL-MEMBERS;Real=1"
+            }
+          ]
+        },
+        {
+          "target": {
+            "service": 8002,
+            "kind": "daily",
+            "id": 9012
+          },
+          "level": 2,
+          "info": {
+            "abovemb": 9000,
+            "basic": "0k/1400k",
+            "poolname": "Example pool 2",
+            "primarydns": "",
+            "secondarydns": "",
+            "addresslist": ""
+          },
+          "custom": [
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS;Unlimited=0k;Real=1400k;WhatsApp=5500k;FBCache=5500k;GGCache=5500k;Akamai=5500k;Media=5500k;Cache=5500k;Online=5500k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-FLOW;Real=840k;WhatsApp=2200k;FBCache=2200k;GGCache=2200k;Akamai=2200k;Media=2200k;Cache=2200k;Online=2200k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL;total=1400k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL-MEMBERS;Real=1"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN;total=5500k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1;GGCache=1;Akamai=1;Media=1;Cache=1;Online=1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 8003,
+      "name": "Example service 3",
+      "records": [
+        {
+          "target": {
+            "service": 8003,
+            "kind": "service",
+            "id": 8003
+          },
+          "info": {
+            "service-name": "Example service 3",
+            "service-pool": "Example pool 3",
+            "service-upload": "0k",
+            "service-download": "5250k",
+            "expiry-unit": 0,
+            "expiry-value": 1,
+            "default-price": 21.75,
+            "service-price": 152.5,
+            "service-resetfup": 0.55,
+            "monthly-account": 1,
+            "monthly-start": 9,
+            "charge-entire-month": 0,
+            "dns-primary": "192.0.2.53",
+            "dns-secondary": "198.51.100.53",
+            "address-list": "Example access 3"
+          },
+          "custom": []
+        },
+        {
+          "target": {
+            "service": 8003,
+            "kind": "attributes",
+            "id": 8003
+          },
+          "info": {},
+          "custom": [
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS;Unlimited=0k;Real=5250k;WhatsApp=16000k;FBCache=16000k;GGCache=16000k;Akamai=16000k;Media=16000k;Cache=16000k;Online=16000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-FLOW;Real=3150k;WhatsApp=6400k;FBCache=6400k;GGCache=6400k;Akamai=6400k;Media=6400k;Cache=6400k;Online=6400k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN;total=16000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1;GGCache=1;Akamai=1;Media=1;Cache=1;Online=1"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL;total=5250k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL-MEMBERS;Real=1"
+            }
+          ]
+        },
+        {
+          "target": {
+            "service": 8003,
+            "kind": "time",
+            "id": 8003
+          },
+          "info": {
+            "id": 8003,
+            "dynamic": 0,
+            "tquota": "00:00"
+          },
+          "custom": []
+        },
+        {
+          "target": {
+            "service": 8003,
+            "kind": "daily",
+            "id": 9021
+          },
+          "level": 1,
+          "info": {
+            "abovemb": 4500,
+            "basic": "0k/3300k",
+            "poolname": "Example pool 3",
+            "primarydns": "192.0.2.53",
+            "secondarydns": "198.51.100.53",
+            "addresslist": "Example restricted 3"
+          },
+          "custom": [
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS;Unlimited=0k;Real=3300k;WhatsApp=11000k;FBCache=11000k;GGCache=11000k;Akamai=11000k;Media=11000k;Cache=11000k;Online=11000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-FLOW;Real=1980k;WhatsApp=4400k;FBCache=4400k;GGCache=4400k;Akamai=4400k;Media=4400k;Cache=4400k;Online=4400k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN;total=11000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1;GGCache=1;Akamai=1;Media=1;Cache=1;Online=1"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL;total=3300k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL-MEMBERS;Real=1"
+            }
+          ]
+        },
+        {
+          "target": {
+            "service": 8003,
+            "kind": "daily",
+            "id": 9022
+          },
+          "level": 2,
+          "info": {
+            "abovemb": 10500,
+            "basic": "0k/1900k",
+            "poolname": "Example pool 3",
+            "primarydns": "",
+            "secondarydns": "",
+            "addresslist": ""
+          },
+          "custom": [
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS;Unlimited=0k;Real=1900k;WhatsApp=6500k;FBCache=6500k;GGCache=6500k;Akamai=6500k;Media=6500k;Cache=6500k;Online=6500k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-FLOW;Real=1140k;WhatsApp=2600k;FBCache=2600k;GGCache=2600k;Akamai=2600k;Media=2600k;Cache=2600k;Online=2600k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN;total=6500k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1;GGCache=1;Akamai=1;Media=1;Cache=1;Online=1"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL;total=1900k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL-MEMBERS;Real=1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 8004,
+      "name": "Example service 4",
+      "records": [
+        {
+          "target": {
+            "service": 8004,
+            "kind": "service",
+            "id": 8004
+          },
+          "info": {
+            "service-name": "Example service 4",
+            "service-pool": "Example pool 4",
+            "service-upload": "0k",
+            "service-download": "6500k",
+            "expiry-unit": 0,
+            "expiry-value": 1,
+            "default-price": 26.25,
+            "service-price": 192.5,
+            "service-resetfup": 0.6000000000000001,
+            "monthly-account": 1,
+            "monthly-start": 9,
+            "charge-entire-month": 0,
+            "dns-primary": "192.0.2.53",
+            "dns-secondary": "198.51.100.53",
+            "address-list": "Example access 4"
+          },
+          "custom": []
+        },
+        {
+          "target": {
+            "service": 8004,
+            "kind": "attributes",
+            "id": 8004
+          },
+          "info": {},
+          "custom": [
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS;Unlimited=0k;Real=6500k;WhatsApp=18000k;FBCache=18000k;GGCache=18000k;Akamai=18000k;Media=18000k;Cache=18000k;Online=18000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-FLOW;Real=3900k;WhatsApp=7200k;FBCache=7200k;GGCache=7200k;Akamai=7200k;Media=7200k;Cache=7200k;Online=7200k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN;total=18000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1;GGCache=1;Akamai=1;Media=1;Cache=1;Online=1"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL;total=6500k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL-MEMBERS;Real=1"
+            }
+          ]
+        },
+        {
+          "target": {
+            "service": 8004,
+            "kind": "time",
+            "id": 8004
+          },
+          "info": {
+            "id": 8004,
+            "dynamic": 0,
+            "tquota": "00:00"
+          },
+          "custom": []
+        },
+        {
+          "target": {
+            "service": 8004,
+            "kind": "daily",
+            "id": 9031
+          },
+          "level": 1,
+          "info": {
+            "abovemb": 5500,
+            "basic": "0k/4050k",
+            "poolname": "Example pool 4",
+            "primarydns": "192.0.2.53",
+            "secondarydns": "198.51.100.53",
+            "addresslist": "Example restricted 4"
+          },
+          "custom": [
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS;Unlimited=0k;Real=4050k;WhatsApp=12750k;FBCache=12750k;GGCache=12750k;Akamai=12750k;Media=12750k;Cache=12750k;Online=12750k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-FLOW;Real=2430k;WhatsApp=5100k;FBCache=5100k;GGCache=5100k;Akamai=5100k;Media=5100k;Cache=5100k;Online=5100k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN;total=12750k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1;GGCache=1;Akamai=1;Media=1;Cache=1;Online=1"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL;total=4050k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL-MEMBERS;Real=1"
+            }
+          ]
+        },
+        {
+          "target": {
+            "service": 8004,
+            "kind": "daily",
+            "id": 9032
+          },
+          "level": 2,
+          "info": {
+            "abovemb": 12000,
+            "basic": "0k/2400k",
+            "poolname": "Example pool 4",
+            "primarydns": "",
+            "secondarydns": "",
+            "addresslist": ""
+          },
+          "custom": [
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS;Unlimited=0k;Real=2400k;WhatsApp=7500k;FBCache=7500k;GGCache=7500k;Akamai=7500k;Media=7500k;Cache=7500k;Online=7500k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-FLOW;Real=1440k;WhatsApp=3000k;FBCache=3000k;GGCache=3000k;Akamai=3000k;Media=3000k;Cache=3000k;Online=3000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL;total=2400k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL-MEMBERS;Real=1"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN;total=7500k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1;GGCache=1;Akamai=1;Media=1;Cache=1;Online=1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 8005,
+      "name": "Example service 5",
+      "records": [
+        {
+          "target": {
+            "service": 8005,
+            "kind": "service",
+            "id": 8005
+          },
+          "info": {
+            "service-name": "Example service 5",
+            "service-pool": "Example pool 5",
+            "service-upload": "0k",
+            "service-download": "7750k",
+            "expiry-unit": 0,
+            "expiry-value": 1,
+            "default-price": 30.75,
+            "service-price": 232.5,
+            "service-resetfup": 0.65,
+            "monthly-account": 1,
+            "monthly-start": 9,
+            "charge-entire-month": 0,
+            "dns-primary": "192.0.2.53",
+            "dns-secondary": "198.51.100.53",
+            "address-list": "Example access 5"
+          },
+          "custom": []
+        },
+        {
+          "target": {
+            "service": 8005,
+            "kind": "attributes",
+            "id": 8005
+          },
+          "info": {},
+          "custom": [
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS;Unlimited=0k;Real=7750k;WhatsApp=20000k;FBCache=20000k;GGCache=20000k;Akamai=20000k;Media=20000k;Cache=20000k;Online=20000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-FLOW;Real=4650k;WhatsApp=8000k;FBCache=8000k;GGCache=8000k;Akamai=8000k;Media=8000k;Cache=8000k;Online=8000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN;total=20000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1;GGCache=1;Akamai=1;Media=1;Cache=1;Online=1"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL;total=7750k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL-MEMBERS;Real=1"
+            }
+          ]
+        },
+        {
+          "target": {
+            "service": 8005,
+            "kind": "time",
+            "id": 8005
+          },
+          "info": {
+            "id": 8005,
+            "dynamic": 0,
+            "tquota": "00:00"
+          },
+          "custom": []
+        },
+        {
+          "target": {
+            "service": 8005,
+            "kind": "daily",
+            "id": 9041
+          },
+          "level": 1,
+          "info": {
+            "abovemb": 6500,
+            "basic": "0k/4800k",
+            "poolname": "Example pool 5",
+            "primarydns": "192.0.2.53",
+            "secondarydns": "198.51.100.53",
+            "addresslist": "Example restricted 5"
+          },
+          "custom": [
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS;Unlimited=0k;Real=4800k;WhatsApp=14500k;FBCache=14500k;GGCache=14500k;Akamai=14500k;Media=14500k;Cache=14500k;Online=14500k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-FLOW;Real=2880k;WhatsApp=5800k;FBCache=5800k;GGCache=5800k;Akamai=5800k;Media=5800k;Cache=5800k;Online=5800k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN;total=14500k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1;GGCache=1;Akamai=1;Media=1;Cache=1;Online=1"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL;total=4800k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL-MEMBERS;Real=1"
+            }
+          ]
+        },
+        {
+          "target": {
+            "service": 8005,
+            "kind": "daily",
+            "id": 9042
+          },
+          "level": 2,
+          "info": {
+            "abovemb": 13500,
+            "basic": "0k/2900k",
+            "poolname": "Example pool 5",
+            "primarydns": "",
+            "secondarydns": "",
+            "addresslist": ""
+          },
+          "custom": [
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS;Unlimited=0k;Real=2900k;WhatsApp=8500k;FBCache=8500k;GGCache=8500k;Akamai=8500k;Media=8500k;Cache=8500k;Online=8500k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-FLOW;Real=1740k;WhatsApp=3400k;FBCache=3400k;GGCache=3400k;Akamai=3400k;Media=3400k;Cache=3400k;Online=3400k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN;total=8500k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1;GGCache=1;Akamai=1;Media=1;Cache=1;Online=1"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL;total=2900k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL-MEMBERS;Real=1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 8006,
+      "name": "Example service 6",
+      "records": [
+        {
+          "target": {
+            "service": 8006,
+            "kind": "service",
+            "id": 8006
+          },
+          "info": {
+            "service-name": "Example service 6",
+            "service-pool": "Example pool 6",
+            "service-upload": "0k",
+            "service-download": "9000k",
+            "expiry-unit": 0,
+            "expiry-value": 1,
+            "default-price": 35.25,
+            "service-price": 272.5,
+            "service-resetfup": 0.7,
+            "monthly-account": 1,
+            "monthly-start": 9,
+            "charge-entire-month": 0,
+            "dns-primary": "192.0.2.53",
+            "dns-secondary": "198.51.100.53",
+            "address-list": "Example access 6"
+          },
+          "custom": []
+        },
+        {
+          "target": {
+            "service": 8006,
+            "kind": "attributes",
+            "id": 8006
+          },
+          "info": {},
+          "custom": [
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS;Unlimited=0k;Real=9000k;WhatsApp=22000k;FBCache=22000k;GGCache=22000k;Akamai=22000k;Media=22000k;Cache=22000k;Online=22000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-FLOW;Real=5400k;WhatsApp=8800k;FBCache=8800k;GGCache=8800k;Akamai=8800k;Media=8800k;Cache=8800k;Online=8800k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN;total=22000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1;GGCache=1;Akamai=1;Media=1;Cache=1;Online=1"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL;total=9000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL-MEMBERS;Real=1"
+            }
+          ]
+        },
+        {
+          "target": {
+            "service": 8006,
+            "kind": "time",
+            "id": 8006
+          },
+          "info": {
+            "id": 8006,
+            "dynamic": 0,
+            "tquota": "00:00"
+          },
+          "custom": []
+        },
+        {
+          "target": {
+            "service": 8006,
+            "kind": "daily",
+            "id": 9051
+          },
+          "level": 1,
+          "info": {
+            "abovemb": 7500,
+            "basic": "0k/5550k",
+            "poolname": "Example pool 6",
+            "primarydns": "192.0.2.53",
+            "secondarydns": "198.51.100.53",
+            "addresslist": "Example restricted 6"
+          },
+          "custom": [
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS;Unlimited=0k;Real=5550k;WhatsApp=16250k;FBCache=16250k;GGCache=16250k;Akamai=16250k;Media=16250k;Cache=16250k;Online=16250k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-FLOW;Real=3330k;WhatsApp=6500k;FBCache=6500k;GGCache=6500k;Akamai=6500k;Media=6500k;Cache=6500k;Online=6500k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN;total=16250k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1;GGCache=1;Akamai=1;Media=1;Cache=1;Online=1"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL;total=5550k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL-MEMBERS;Real=1"
+            }
+          ]
+        },
+        {
+          "target": {
+            "service": 8006,
+            "kind": "daily",
+            "id": 9052
+          },
+          "level": 2,
+          "info": {
+            "abovemb": 15000,
+            "basic": "0k/3400k",
+            "poolname": "Example pool 6",
+            "primarydns": "",
+            "secondarydns": "",
+            "addresslist": ""
+          },
+          "custom": [
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS;Unlimited=0k;Real=3400k;WhatsApp=9500k;FBCache=9500k;GGCache=9500k;Akamai=9500k;Media=9500k;Cache=9500k;Online=9500k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-FLOW;Real=2040k;WhatsApp=3800k;FBCache=3800k;GGCache=3800k;Akamai=3800k;Media=3800k;Cache=3800k;Online=3800k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL;total=3400k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL-MEMBERS;Real=1"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN;total=9500k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1;GGCache=1;Akamai=1;Media=1;Cache=1;Online=1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 8007,
+      "name": "Example service 7",
+      "records": [
+        {
+          "target": {
+            "service": 8007,
+            "kind": "service",
+            "id": 8007
+          },
+          "info": {
+            "service-name": "Example service 7",
+            "service-pool": "Example pool 7",
+            "service-upload": "0k",
+            "service-download": "10250k",
+            "expiry-unit": 0,
+            "expiry-value": 1,
+            "default-price": 39.75,
+            "service-price": 312.5,
+            "service-resetfup": 0.75,
+            "monthly-account": 1,
+            "monthly-start": 9,
+            "charge-entire-month": 0,
+            "dns-primary": "192.0.2.53",
+            "dns-secondary": "198.51.100.53",
+            "address-list": "Example access 7"
+          },
+          "custom": []
+        },
+        {
+          "target": {
+            "service": 8007,
+            "kind": "attributes",
+            "id": 8007
+          },
+          "info": {},
+          "custom": [
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS;Unlimited=0k;Real=10250k;WhatsApp=24000k;FBCache=24000k;GGCache=24000k;Akamai=24000k;Media=24000k;Cache=24000k;Online=24000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-FLOW;Real=6150k;WhatsApp=9600k;FBCache=9600k;GGCache=9600k;Akamai=9600k;Media=9600k;Cache=9600k;Online=9600k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN;total=24000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1;GGCache=1;Akamai=1;Media=1;Cache=1;Online=1"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL;total=10250k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL-MEMBERS;Real=1"
+            }
+          ]
+        },
+        {
+          "target": {
+            "service": 8007,
+            "kind": "time",
+            "id": 8007
+          },
+          "info": {
+            "id": 8007,
+            "dynamic": 0,
+            "tquota": "00:00"
+          },
+          "custom": []
+        },
+        {
+          "target": {
+            "service": 8007,
+            "kind": "daily",
+            "id": 9061
+          },
+          "level": 1,
+          "info": {
+            "abovemb": 8500,
+            "basic": "0k/6300k",
+            "poolname": "Example pool 7",
+            "primarydns": "192.0.2.53",
+            "secondarydns": "198.51.100.53",
+            "addresslist": "Example restricted 7"
+          },
+          "custom": [
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS;Unlimited=0k;Real=6300k;WhatsApp=18000k;FBCache=18000k;GGCache=18000k;Akamai=18000k;Media=18000k;Cache=18000k;Online=18000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-FLOW;Real=3780k;WhatsApp=7200k;FBCache=7200k;GGCache=7200k;Akamai=7200k;Media=7200k;Cache=7200k;Online=7200k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN;total=18000k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1;GGCache=1;Akamai=1;Media=1;Cache=1;Online=1"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL;total=6300k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL-MEMBERS;Real=1"
+            }
+          ]
+        },
+        {
+          "target": {
+            "service": 8007,
+            "kind": "daily",
+            "id": 9062
+          },
+          "level": 2,
+          "info": {
+            "abovemb": 16500,
+            "basic": "0k/3900k",
+            "poolname": "Example pool 7",
+            "primarydns": "",
+            "secondarydns": "",
+            "addresslist": ""
+          },
+          "custom": [
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS;Unlimited=0k;Real=3900k;WhatsApp=10500k;FBCache=10500k;GGCache=10500k;Akamai=10500k;Media=10500k;Cache=10500k;Online=10500k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-FLOW;Real=2340k;WhatsApp=4200k;FBCache=4200k;GGCache=4200k;Akamai=4200k;Media=4200k;Cache=4200k;Online=4200k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN;total=10500k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1;GGCache=1;Akamai=1;Media=1;Cache=1;Online=1"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL;total=3900k"
+            },
+            {
+              "name": "Cisco-AVPair",
+              "value": "QOS-INTERNATIONAL-MEMBERS;Real=1"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
