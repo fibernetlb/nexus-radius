@@ -1,0 +1,19 @@
+[Unit]
+Description=Check for a stable Nexus RADIUS GitHub release
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/accel-radius/update.json
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/local/sbin/accel-radius-update scheduled
+TimeoutStartSec=10min
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt /etc/accel-radius /var/lib/accel-radius /var/lib/accel-radius-updates /var/backups/accel-radius /run
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

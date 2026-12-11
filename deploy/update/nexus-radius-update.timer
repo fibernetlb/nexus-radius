@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Nexus RADIUS update check
+
+[Timer]
+OnCalendar=*-*-* 04:30:00
+RandomizedDelaySec=45min
+Persistent=true
+Unit=nexus-radius-update.service
+
+[Install]
+WantedBy=timers.target

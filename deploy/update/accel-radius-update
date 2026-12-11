@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+exec /usr/local/bin/accel-radius-node /usr/local/lib/accel-radius-updater/accel-radius-update.mjs "$@"
