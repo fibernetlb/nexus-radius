@@ -1,0 +1,21 @@
+[Unit]
+Description=Prepare Nexus appliance credentials and local TLS
+Wants=network-online.target
+After=network-online.target
+Before=nexus-radius.service nexus-freeradius.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+EnvironmentFile=-/etc/accel-radius/appliance.conf
+ExecStart=/usr/local/bin/accel-radius-node /usr/local/lib/accel-radius/appliance-setup.mjs
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=15
+TimeoutStartSec=120
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
