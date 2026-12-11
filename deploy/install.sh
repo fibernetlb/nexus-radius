@@ -16,7 +16,7 @@ if systemctl is-active --quiet freeradius || systemctl is-active --quiet radiusd
 fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq freeradius freeradius-rest freeradius-utils ca-certificates curl openssl xz-utils
+apt-get install -y -qq freeradius freeradius-rest freeradius-utils ca-certificates curl openssl xz-utils python3
 systemctl stop freeradius || true
 systemctl disable freeradius || true
 if [[ ! -x "$NODE" ]]; then
@@ -79,6 +79,7 @@ freeradius -C -l stdout -d "$CONFIG/freeradius"
 install -m 0644 "$TARGET/deploy/nexus-radius.service" /etc/systemd/system/nexus-radius.service
 install -m 0644 "$TARGET/deploy/nexus-freeradius.service" /etc/systemd/system/nexus-freeradius.service
 install -m 0755 "$TARGET/deploy/accel-radius-sync" /usr/local/sbin/accel-radius-sync
+bash "$TARGET/deploy/update/install-update.sh"
 systemctl daemon-reload
 systemctl enable --now nexus-radius nexus-freeradius
 echo 'Installed Nexus RADIUS. Get the initial login with: sudo cat /etc/accel-radius/initial-login'
