@@ -9,6 +9,7 @@ import { createService } from './service.mjs';
 import { NetflowDecoder } from './netflow.mjs';
 import { normalizeIp } from './ip.mjs';
 import { sendCoA } from './coa.mjs';
+import { requestUpdates, validateUpdateRequest, disabledUpdateStatus, UpdateClientError } from './update-client.mjs';
 
 const {version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
 if(typeof version!=='string'||!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)||version.split('.').some(part=>!Number.isSafeInteger(Number(part))))throw new Error('package.json must contain a valid stable application version.');
@@ -52,7 +53,7 @@ function sessionToken(req){const match=(req.headers.cookie||'').match(/(?:^|;\s*
 async function body(req,maxBytes=262144){
   if(!String(req.headers['content-type']||'').startsWith('application/json'))throw fail(415,'Use application/json.');
   let length=0;const chunks=[];
-  for await(const chunk of req){length+=chunk.length;if(length>maxBytes)throw fail(413,maxBytes===2097152?'Bulk request body exceeds 2 MiB.':'Request body exceeds 256 KiB.');chunks.push(chunk);}
+  for await(const chunk of req){length+=chunk.length;if(length>maxBytes)throw fail(413,maxBytes===2097152?'Bulk request body exceeds 2 MiB.':maxBytes===2048?'Update request body exceeds 2 KiB.':'Request body exceeds 256 KiB.');chunks.push(chunk);}
   try{const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!data || typeof data!=='object' || Array.isArray(data))throw 0;return data;}catch{throw fail(400,'A JSON object is required.');}
 }
 function protectMutation(req){
@@ -92,6 +93,18 @@ const webHandler=async(req,res)=>{
       const admin=()=>{if(actor.role!=='admin')throw fail(403,'Administrator access is required.');};
       if(path==='/api/auth/me' && req.method==='GET')return json(res,200,{data:actor});
       if(path==='/api/auth/logout' && req.method==='POST'){service.logout(token);res.setHeader('Set-Cookie',cookie('',true));return json(res,200,{data:{ok:true}});}
+      if(['/api/updates','/api/updates/check','/api/updates/apply'].includes(path)){
+        admin();
+        const action=path==='/api/updates'?'status':path.endsWith('/check')?'check':'apply';
+        if(req.method!==(action==='status'?'GET':'POST'))throw fail(405,action==='status'?'Use GET for update status.':'Use POST for this update action.');
+        try{
+          const payload=action==='status'?undefined:validateUpdateRequest(action,await body(req,2048));
+          if(demo){if(action!=='status')throw fail(409,'Updates are available on an installed Linux server.');return json(res,200,{data:disabledUpdateStatus(version)});}
+          const update=await requestUpdates(action,payload,{...(env.NEXUS_UPDATE_SOCKET?{socketPath:env.NEXUS_UPDATE_SOCKET}:{})});
+          if(action!=='status')console.info('Update request accepted:',JSON.stringify({operator_id:actor.id,action,request_id:payload.request_id,version:payload.version??null,job_id:update.job?.id??null}));
+          return json(res,action==='status'?200:202,{data:update});
+        }catch(error){if(error instanceof UpdateClientError)return json(res,error.status,{error:error.message,code:error.code});throw error;}
+      }
       if(path==='/api/settings' && req.method==='GET')return json(res,200,{data:{timezone:env.TIMEZONE||'Asia/Beirut',demo,version,billing_currency:service.getBillingSettings(actor).currency,quota_bytes_per_mb:service.getBillingSettings(actor).quota_bytes_per_mb,daily_reset_timezone:service.getBillingSettings(actor).daily_reset_timezone,collector:{...collector},radius_client_sync:'sudo accel-radius-sync'}});
       if(path==='/api/billing-settings' && req.method==='GET')return json(res,200,{data:service.getBillingSettings(actor)});
       if(path==='/api/billing-settings' && req.method==='PATCH')return json(res,200,{data:service.updateBillingSettings(actor,await body(req))});
