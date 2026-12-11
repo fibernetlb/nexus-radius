@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gzipSync, gunzipSync } from 'node:zlib';
-import { mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync, existsSync, statSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ARCHIVE_NAME, createArchive, inspectArchive, extractArchive, githubDownloadUrl, githubHeaders, repositoryName, releaseVersion, compareVersions, parseChecksum, releaseAssets, safeProjectPath, sha256, sourceSwitcher, sandboxArguments, probeRadiusConfig, updateTransaction } from './core.mjs';
@@ -57,6 +57,41 @@ test('deterministic USTAR round trip preserves exact source bytes without execut
   const root = mkdtempSync(join(tmpdir(), 'nexus-update-test-'));
   try { extractArchive(entries, root); assert.equal(readFileSync(join(root, 'src/server.mjs'), 'utf8'), fixture()[1].data.toString()); assert.throws(() => extractArchive(entries, root)); }
   finally { rmSync(root, { recursive: true, force: true }); }
+});
+test('extraction under umask 077 makes every new nested source directory/file readable without changing the caller umask', () => {
+  const parent = mkdtempSync(join(tmpdir(), 'nexus-update-umask-')), root = join(parent, 'source');
+  mkdirSync(root, { mode: 0o700 });
+  const files = [
+    { path: 'public/ui/deep/widget.js', data: Buffer.from('export const widget = "example";\n') },
+    { path: 'deploy/update/nested/probe.mjs', data: Buffer.from('export const probe = 1;\n') },
+    { path: 'public/ui/app.js', data: Buffer.from('export const app = 2;\n') },
+    { path: 'package.json', data: Buffer.from('{"name":"nexus-radius"}\n') }
+  ];
+  const entries = [...inspectArchive(createArchive(files)),
+    { path: 'deploy/update/', directory: true, data: Buffer.alloc(0) },
+    { path: 'public', directory: true, data: Buffer.alloc(0) }];
+  const previous = process.umask(0o077);
+  const effectiveMask = process.umask();
+  try {
+    extractArchive(entries, root);
+    assert.equal(process.umask(), effectiveMask);
+    for (const file of files) assert.deepEqual(readFileSync(join(root, file.path)), file.data);
+    if (process.platform !== 'win32') {
+      assert.equal(effectiveMask, 0o077);
+      for (const path of ['', 'public', 'public/ui', 'public/ui/deep', 'deploy', 'deploy/update', 'deploy/update/nested']) assert.equal(statSync(join(root, path)).mode & 0o777, 0o755, path || 'destination');
+      for (const file of files) assert.equal(statSync(join(root, file.path)).mode & 0o777, 0o644, file.path);
+      assert.equal(statSync(parent).mode & 0o777, 0o700, 'An ancestor outside the new destination is untouched');
+    }
+  } finally { process.umask(previous); rmSync(parent, { recursive: true, force: true }); }
+});
+test('extraction refuses a nonempty destination before changing its permissions or existing bytes', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nexus-update-existing-'));
+  chmodSync(root, 0o700); writeFileSync(join(root, 'operator-file'), 'keep');
+  try {
+    assert.throws(() => extractArchive(inspectArchive(createArchive(fixture())), root), /new, empty/);
+    assert.equal(readFileSync(join(root, 'operator-file'), 'utf8'), 'keep');
+    if (process.platform !== 'win32') assert.equal(statSync(root).mode & 0o777, 0o700);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 test('archive inspection rejects links, devices, corrupt headers, unsafe member names and injected tail data', () => {
   for (const type of [49, 50, 51, 52, 54, 120, 76]) assert.throws(() => inspectArchive(malformedArchive(bytes => { bytes[156] = type; })));

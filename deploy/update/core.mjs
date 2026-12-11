@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { mkdirSync, writeFileSync, existsSync, renameSync, rmSync } from 'node:fs';
-import { dirname, join, posix } from 'node:path';
+import { mkdirSync, writeFileSync, existsSync, renameSync, rmSync, chmodSync, lstatSync, readdirSync } from 'node:fs';
+import { join, posix, resolve } from 'node:path';
 
 export const ARCHIVE_NAME = 'nexus-radius-update.tar.gz';
 export const MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;
@@ -104,11 +104,31 @@ export function inspectArchive(compressed) {
   return entries;
 }
 export function extractArchive(entries, destination) {
-  // Destination is a newly created, updater-owned directory. Validation is complete before writes begin.
-  for (const entry of entries.filter(item => item.directory)) mkdirSync(join(destination, entry.path), { recursive: true, mode: 0o755 });
-  for (const entry of entries.filter(item => !item.directory)) {
-    const path = join(destination, entry.path); mkdirSync(dirname(path), { recursive: true, mode: 0o755 });
+  // Only normalize the caller's new, empty source directory and descendants
+  // created here. Explicit chmod avoids inheriting a secure caller umask (077)
+  // that would otherwise prevent the separate DynamicUser from reading source.
+  const root = resolve(destination), info = lstatSync(root);
+  if (!info.isDirectory() || info.isSymbolicLink() || readdirSync(root).length) throw new Error('Extract into a new, empty, regular source directory.');
+  const checked = entries.map(entry => ({ ...entry, path: safeProjectPath(entry.path, entry.directory) }));
+  chmodSync(root, 0o755);
+  const createdDirectories = new Set([root]);
+  const directory = parts => {
+    let current = root;
+    for (const part of parts) {
+      current = join(current, part);
+      if (createdDirectories.has(current)) continue;
+      mkdirSync(current, { mode: 0o755 });
+      chmodSync(current, 0o755);
+      createdDirectories.add(current);
+    }
+    return current;
+  };
+  for (const entry of checked) {
+    const parts = entry.path.split('/');
+    if (entry.directory) { directory(parts); continue; }
+    const name = parts.pop(), path = join(directory(parts), name);
     writeFileSync(path, entry.data, { flag: 'wx', mode: 0o644 });
+    chmodSync(path, 0o644);
   }
 }
 export function createArchive(files) {
