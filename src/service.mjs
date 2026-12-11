@@ -1,0 +1,699 @@
+import { openDatabase, transaction } from './db.mjs';
+import { hashPassword, verifyPassword, secretBox, randomId, tokenHash, normalizeOperatorLogin } from './security.mjs';
+import { normalizeIp, canonicalCidr, matchesCidr } from './ip.mjs';
+import { validateRateProfile, buildRatePolicy, policyFields as basePolicyFields, rateAttributes } from './rate-profile.mjs';
+import { normalizeCatalogue, editImportedService } from './imported-service.mjs';
+import { snapshotBillingTerms, extendServiceTerm } from './billing-term.mjs';
+import { createServiceCommerce } from './service-commerce.mjs';
+import { createServicePolicies, decodeServicePolicy as policyFields, networkServicePolicyChanged } from './service-policies.mjs';
+
+const iso = (value = Date.now()) => new Date(value).toISOString();
+const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
+const billingCurrencies = new Set(Intl.supportedValuesOf('currency'));
+function billingCurrencyCode(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z]{3}$/.test(value) || !billingCurrencies.has(value.toUpperCase()) || new Intl.NumberFormat('en', { style:'currency', currency:value.toUpperCase() }).resolvedOptions().maximumFractionDigits > 2) fail(400, 'Choose a supported billing currency with at most two decimal places');
+  return value.toUpperCase();
+}
+function dailyResetZone(value) {
+  if (typeof value !== 'string' || !value || value.length > 80 || !/^[A-Za-z][A-Za-z0-9_+\/-]*$/.test(value)) fail(400, 'Choose a valid IANA daily reset timezone');
+  try { return new Intl.DateTimeFormat('en', { timeZone:value }).resolvedOptions().timeZone; }
+  catch { fail(400, 'Choose a valid IANA daily reset timezone'); }
+}
+function text(value, label, min = 1, max = 160) {
+  if (typeof value !== 'string' || value.trim().length < min || value.length > max || /[\u0000-\u001f\u007f]/.test(value)) fail(400, `${label} must contain ${min}–${max} printable characters`);
+  return value.trim();
+}
+function integer(value, label, min = 0, max = Number.MAX_SAFE_INTEGER) {
+  if (!Number.isSafeInteger(value) || value < min || value > max) fail(400, `${label} must be an integer between ${min} and ${max}`);
+  return value;
+}
+function email(value) {
+  const result = text(value, 'Email', 3, 254).toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(result)) fail(400, 'Enter a valid email address');
+  return result;
+}
+function password(value, label = 'Password', min = 12) { text(value, label, min, 256); return value; }
+function ip(value, label = 'IP address') { try { return normalizeIp(value); } catch { fail(400, `${label} must be a numeric IPv4 or IPv6 address`); } }
+function radiusValue(attrs, key, fallback = undefined) {
+  const val = attrs?.[key];
+  if (val === undefined || val === null) return fallback;
+  if (typeof val === 'object' && !Array.isArray(val) && 'value' in val) return Array.isArray(val.value) ? val.value[0] : val.value;
+  return Array.isArray(val) ? val[0] : val;
+}
+function timestamp(value, fallback = Date.now()) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const n = typeof value === 'number' || /^\d+$/.test(String(value)) ? Number(value) * 1000 : Date.parse(value);
+  if (!Number.isFinite(n)) fail(400, 'Accounting timestamp is invalid');
+  return n;
+}
+function addressAssignment(data, before = {}) {
+  const sourceIp = data.framed_ip === undefined ? before.static_ip : data.framed_ip;
+  const sourcePool = data.framed_pool === undefined ? before.framed_pool : data.framed_pool;
+  const staticIp = sourceIp ? ip(sourceIp, 'Static subscriber IP') : null;
+  const pool = sourcePool ? text(sourcePool, 'Address pool', 1, 64) : null;
+  if (staticIp?.includes(':')) fail(400, 'Static PPP address assignment currently requires IPv4');
+  if (staticIp && pool) fail(400, 'Choose a static subscriber IP or an address pool, not both');
+  return { staticIp, pool };
+}
+const plain = row => row ? { ...row } : row;
+function planRow(row) {
+  if(!row)return row;
+  const result={...row,service_settings:row.service_settings_json?JSON.parse(row.service_settings_json):null,local_override:Boolean(row.local_override)};
+  delete result.service_settings_json;return result;
+}
+const serviceNetworkSnapshot=settings=>[...new Set([settings.base,...settings.daily_fup].map(stage=>JSON.stringify({framed_pool:stage.framed_pool,dns_primary:stage.dns_primary,dns_secondary:stage.dns_secondary,address_list:stage.address_list})))].sort();
+function serviceEditSummary(before,after) {
+  const changed=[];
+  for(const key of ['name','price_cents','currency'])if(before[key]!==after[key])changed.push(key);
+  const a=before.service_settings,b=after.service_settings;
+  for(const key of ['billing','quota'])if(JSON.stringify(a[key])!==JSON.stringify(b[key]))changed.push(key);
+  for(const key of ['upload_kbps','download_kbps','custom','framed_pool','dns_primary','dns_secondary','address_list','editor_profile_settings'])if(JSON.stringify(a.base[key])!==JSON.stringify(b.base[key]))changed.push('base.'+key);
+  if(JSON.stringify(a.daily_fup)!==JSON.stringify(b.daily_fup))changed.push('daily_fup');
+  return changed.join(', ').slice(0,380)||'Service settings';
+}
+
+export function createService({ dbPath = ':memory:', encryptionKey, timezone = 'Asia/Beirut', adminEmail, adminPassword, demo = false }) {
+  const dayFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
+  const dayOf = time => dayFormatter.format(new Date(time));
+  const inCurrentMonth = (value, now) => {
+    const time = Date.parse(value);
+    return Number.isFinite(time) && time <= now && dayOf(time).slice(0, 7) === dayOf(now).slice(0, 7);
+  };
+  const policyDayFormats=new Map();
+  const planDay=(p,time)=>{
+    const zone=dailyResetTimezone();
+    if(zone===timezone)return dayOf(time);
+    if(!policyDayFormats.has(zone))policyDayFormats.set(zone,new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}));
+    return policyDayFormats.get(zone).format(new Date(time));
+  };
+  const db = openDatabase(dbPath, { timezone }), box = secretBox(encryptionKey);
+  const sentActions = new Map();
+  let commerce, policies;
+  const get = (sql, ...args) => plain(db.prepare(sql).get(...args));
+  const all = (sql, ...args) => db.prepare(sql).all(...args).map(plain);
+  const run = (sql, ...args) => db.prepare(sql).run(...args);
+  const billingSettings = () => { const { currency, quota_bytes_per_mb, daily_reset_timezone, revision, updated_at } = get('SELECT * FROM billing_settings WHERE id=1'); return { currency, quota_bytes_per_mb, daily_reset_timezone, revision, updated_at }; };
+  const billingCurrency = () => billingSettings().currency;
+  const quotaBytesPerMb = () => billingSettings().quota_bytes_per_mb;
+  const dailyResetTimezone = () => billingSettings().daily_reset_timezone;
+  const tx = fn => {
+    try { return transaction(db, fn); }
+    catch (error) {
+      if (/UNIQUE constraint/.test(error.message)) fail(409, 'A record with this username, address, email, reference or network already exists');
+      throw error;
+    }
+  };
+  const actorFields = op => ({ id: op.id, role: op.role, reseller_id: op.reseller_id, email: op.email, name: op.name });
+  function check(actor, admin = false) {
+    if (!actor || !['admin', 'reseller'].includes(actor.role)) fail(401, 'Sign in to continue');
+    if (admin && actor.role !== 'admin') fail(403, 'Administrator access is required');
+    return actor;
+  }
+  const scoped = actor => actor.role === 'admin' ? ['', []] : [' AND s.reseller_id=?', [actor.reseller_id]];
+  function audit(actor, action, detail, resellerId = null) {
+    run('INSERT INTO audit VALUES(?,?,?,?,?,?)', randomId(), actor?.id ?? null, resellerId ?? actor?.reseller_id ?? null, action, detail, iso());
+  }
+  function subscriber(actor, id) {
+    check(actor); const [where, args] = scoped(actor);
+    const row = get(`SELECT s.* FROM subscribers s WHERE s.id=?${where}`, id, ...args);
+    if (!row) fail(404, 'Subscriber not found'); return row;
+  }
+  function plan(id) { const row = get('SELECT * FROM plans WHERE id=?', id); if (!row) fail(404, 'Plan not found'); return planRow(row); }
+  function usage(subscriberId, day = planDay(null, Date.now())) { return get('SELECT * FROM daily_usage WHERE subscriber_id=? AND day=?', subscriberId, day) ?? { chargeable_bytes: 0, bypass_bytes: 0 }; }
+  function policyFor(sub, rateProfile = 'filter-id', now = Date.now()) {
+    const resellerActive = !sub.reseller_id || get('SELECT status FROM resellers WHERE id=?', sub.reseller_id)?.status === 'active';
+    if (sub.status !== 'active' || !resellerActive || !sub.valid_until || Date.parse(sub.valid_until) <= now) return 'disconnect';
+    const p = plan(sub.plan_id), u = usage(sub.id, planDay(p,now));
+    const policy = buildRatePolicy(p, u.chargeable_bytes, rateProfile);
+    return policies.effectivePolicy({ sub, plan: p, used_bytes: u.chargeable_bytes, policy, rate_profile: rateProfile, now });
+  }
+  const sessionPolicy = (sub, session) => {
+    if (session.force_disconnect || commerce.sessionMustReconnect(sub, session) || (sub.static_ip && session.framed_ip && sub.static_ip !== session.framed_ip)) return 'disconnect';
+    // A successful Disconnect closes this session; wait for Stop instead of
+    // pretending a subsequent rate CoA can reactivate it before accounting ends.
+    if (session.applied_policy === 'disconnect') return 'disconnect';
+    const desired = policyFor(sub, get('SELECT rate_profile FROM nas WHERE id=?', session.nas_id).rate_profile);
+    if (session.applied_policy && desired !== 'disconnect' && networkServicePolicyChanged(session.applied_policy, desired)) {
+      run('UPDATE sessions SET force_disconnect=1 WHERE id=?', session.id);
+      return 'disconnect';
+    }
+    return desired;
+  };
+  function invoiceRow(row, now = Date.now()) {
+    if(!row)return row;
+    const result={...row,number:`INV-${String(row.seq).padStart(6,'0')}`,billing_terms:row.billing_terms_json?JSON.parse(row.billing_terms_json):null};
+    result.resource_snapshot = row.resource_snapshot_json ? JSON.parse(row.resource_snapshot_json) : null;
+    const payment = Object.prototype.hasOwnProperty.call(row, 'payment_recorded_at') ? null : row.status === 'paid' ? get('SELECT created_at,amount_cents FROM payments WHERE invoice_id=?', row.id) : null;
+    result.payment_recorded_at = row.payment_recorded_at ?? payment?.created_at ?? null;
+    result.payment_amount_cents = row.payment_amount_cents ?? payment?.amount_cents ?? null;
+    result.paid_this_month = row.status === 'paid' && inCurrentMonth(result.payment_recorded_at, now);
+    delete result.billing_terms_json;delete result.resource_snapshot_json;return result;
+  }
+  function createInvoiceRaw(actor, sub) {
+    const effective = commerce.assertSale(sub.reseller_id, sub.plan_id);
+    const existing = get('SELECT * FROM invoices WHERE subscriber_id=? AND status=\'pending\' AND kind=\'service\'', sub.id);
+    if (existing) return invoiceRow(existing);
+    const p = plan(sub.plan_id), id = randomId();
+    run('INSERT INTO invoices(id,subscriber_id,plan_id,plan_name,amount_cents,currency,cycle_days,created_at,billing_terms_json) VALUES(?,?,?,?,?,?,?,?,?)', id, sub.id, p.id, p.name, effective.price_cents, effective.currency, p.cycle_days, iso(), JSON.stringify(snapshotBillingTerms(p,timezone)));
+    audit(actor, 'Invoice created', `Renewal invoice for ${sub.username}`, sub.reseller_id);
+    return invoiceRow(get('SELECT * FROM invoices WHERE id=?', id));
+  }
+  function invoiceFromQuote(actor, sub, quote) {
+    if (!['static_ip','refill'].includes(quote.kind)) fail(400, 'Unsupported invoice kind');
+    const pending = get('SELECT * FROM invoices WHERE subscriber_id=? AND kind=? AND resource_id=? AND status=\'pending\'', sub.id, quote.kind, quote.resource_id);
+    if (pending) return invoiceRow(pending);
+    const id = randomId();
+    run('INSERT INTO invoices(id,subscriber_id,plan_id,plan_name,amount_cents,currency,cycle_days,created_at,billing_terms_json,kind,resource_id,resource_snapshot_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', id, sub.id, quote.plan_id ?? sub.plan_id, quote.plan_name, integer(quote.amount_cents, 'Invoice amount in cents', 0, 1000000000), billingCurrency(), quote.cycle_days ?? 0, iso(), quote.billing_terms ? JSON.stringify(quote.billing_terms) : null, quote.kind, quote.resource_id, JSON.stringify(quote.resource_snapshot));
+    audit(actor, 'Invoice created', `${quote.kind} invoice for ${sub.username}`, sub.reseller_id);
+    return invoiceRow(get('SELECT * FROM invoices WHERE id=?', id));
+  }
+  // Preparation is read-only. Both one-service saves and bulk saves use these
+  // exact validators and write instructions; the caller owns the transaction.
+  function preparePlanUpdate(actor, id, data, requireRevision = false) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) fail(400, 'A service update must be an object');
+    const before = plan(id), merged = { ...before, ...data, currency: billingCurrency() };
+    if (data.edit_revision !== undefined && data.expected_revision !== undefined && data.edit_revision !== data.expected_revision) fail(400, 'The service edit revision values disagree.');
+    const expected = data.edit_revision ?? data.expected_revision;
+    if (expected !== undefined) integer(expected, 'Service edit revision', 0);
+    if (expected === undefined && (requireRevision || before.service_settings && data.service_settings !== undefined)) fail(428, 'Reload the service before saving; an edit revision is required.');
+    const verifyRevision = () => {
+      const current = get('SELECT edit_revision FROM plans WHERE id=?', id);
+      if (!current || current.edit_revision !== before.edit_revision || expected !== undefined && current.edit_revision !== expected) throw Object.assign(new Error('Reload the service before saving; another edit changed it.'), { status: 409, field: 'edit_revision' });
+    };
+    verifyRevision();
+    if (before.service_settings) {
+      const allowed = new Set(['name','price_cents','currency','service_settings','edit_revision','expected_revision']);
+      for (const [key, value] of Object.entries(data)) if (!allowed.has(key) && JSON.stringify(value) !== JSON.stringify(before[key])) fail(400, 'Use service_settings to edit service rates, quotas and billing periods.');
+      const input = { ...data, currency: billingCurrency() }; delete input.edit_revision; delete input.expected_revision;
+      if (input.service_settings === undefined || input.service_settings && typeof input.service_settings === 'object' && !Array.isArray(input.service_settings)) {
+        const patch = input.service_settings ?? {};
+        if (patch.quota === undefined || patch.quota && typeof patch.quota === 'object' && !Array.isArray(patch.quota)) input.service_settings = { ...patch, quota: { ...(patch.quota ?? {}), bytes_per_mb: quotaBytesPerMb(), timezone:dailyResetTimezone() } };
+      }
+      const edited = editImportedService(before, input), settings = edited.service_settings;
+      if (settings.quota.timezone !== before.service_settings.quota.timezone && !settings.billing.timezone) settings.billing.timezone = before.service_settings.billing.timezone || before.service_settings.quota.timezone || timezone;
+      snapshotBillingTerms(edited, timezone);
+      policies.validatePlanPolicies({ ...before, ...edited, id });
+      settings.local_edits = { edited_at: iso(), revision: before.edit_revision + 1 };
+      const fields = ['name','price_cents','currency','cycle_days','daily_quota_bytes','down_kbps','up_kbps','fup_down_kbps','fup_up_kbps','international_kbps','fup_international_kbps'];
+      const networkChanged = JSON.stringify(serviceNetworkSnapshot(before.service_settings)) !== JSON.stringify(serviceNetworkSnapshot(settings));
+      return { id, apply() {
+        verifyRevision();
+        run(`UPDATE plans SET ${fields.map(key => key + '=?').join(',')},service_settings_json=?,edit_revision=edit_revision+1,local_override=1 WHERE id=?`, ...fields.map(key => edited[key]), JSON.stringify(settings), id);
+        if (networkChanged) run('UPDATE sessions SET force_disconnect=1 WHERE ended_at IS NULL AND subscriber_id IN (SELECT id FROM subscribers WHERE plan_id=?)', id);
+        audit(actor, 'Service settings updated', `${edited.name}: ${serviceEditSummary(before, edited)}`.slice(0, 550));
+      } };
+    }
+    const values = validatePlan(merged);
+    policies.validatePlanPolicies({ ...merged, service_settings: null });
+    return { id, apply() {
+      verifyRevision();
+      run('UPDATE plans SET name=?,price_cents=?,currency=?,cycle_days=?,daily_quota_bytes=?,down_kbps=?,up_kbps=?,fup_down_kbps=?,fup_up_kbps=?,international_kbps=?,fup_international_kbps=?,edit_revision=edit_revision+1 WHERE id=?', ...values, id);
+      audit(actor, 'Plan updated', merged.name);
+    } };
+  }
+  function bulkPlanError(error, id, data) {
+    if (!error || typeof error !== 'object') return error;
+    error.plan_id = id;
+    if (!error.field) error.field = /revision/i.test(error.message) ? 'edit_revision' : error.status === 404 ? 'id' : data?.service_settings !== undefined ? 'service_settings' : undefined;
+    return error;
+  }
+  const service = {
+    db, close() { db.close(); },
+    getBillingSettings(actor) { check(actor); return billingSettings(); },
+    updateBillingSettings(actor, data) {
+      check(actor, true);
+      if (!data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).some(key => !['currency','quota_bytes_per_mb','daily_reset_timezone','revision'].includes(key))) fail(400, 'Supply billing currency, quota unit, daily reset timezone and revision only');
+      if (data.revision === undefined) fail(428, 'Load billing settings before saving; a revision is required');
+      integer(data.revision, 'Billing settings revision', 0);
+      const currency = billingCurrencyCode(data.currency);
+      if (![1000000,1048576].includes(data.quota_bytes_per_mb)) fail(400, 'Choose decimal MB or binary MiB for the quota unit');
+      const quota = data.quota_bytes_per_mb, selectedZone = data.daily_reset_timezone === undefined ? undefined : dailyResetZone(data.daily_reset_timezone); let quotaChanged = false, timezoneChanged = false;
+      const result = tx(() => {
+        const before = billingSettings();
+        if (before.revision !== data.revision) fail(409, 'Reload billing settings before saving; another edit changed them');
+        const changed = before.currency !== currency, now = iso(), resetZone = selectedZone ?? before.daily_reset_timezone; quotaChanged = before.quota_bytes_per_mb !== quota; timezoneChanged = before.daily_reset_timezone !== resetZone; let normalized = 0;
+        for (const row of all('SELECT * FROM plans')) {
+          let settings = row.service_settings_json ? JSON.parse(row.service_settings_json) : null, dailyQuota = row.daily_quota_bytes;
+          if (!changed && !timezoneChanged && row.currency === currency && (!settings || (settings.billing.invoice_currency ?? settings.billing.currency ?? row.currency) === currency && settings.quota.bytes_per_mb === quota && settings.quota.timezone === resetZone)) continue;
+          if (settings) {
+            const calendarZone = settings.billing.timezone || settings.quota.timezone || timezone;
+            const edited = editImportedService(planRow(row), { currency, service_settings: { quota: { bytes_per_mb: quota, timezone:resetZone } } });
+            settings = edited.service_settings; dailyQuota = edited.daily_quota_bytes;
+            if (settings.quota.timezone !== JSON.parse(row.service_settings_json).quota.timezone && !settings.billing.timezone) settings.billing.timezone = calendarZone;
+            policies.validatePlanPolicies({ ...planRow(row), ...edited });
+            settings.local_edits = { edited_at: now, revision: row.edit_revision + 1 };
+          }
+          run('UPDATE plans SET currency=?,daily_quota_bytes=?,service_settings_json=?,edit_revision=edit_revision+1,local_override=CASE WHEN service_settings_json IS NULL THEN local_override ELSE 1 END WHERE id=?', currency, dailyQuota, settings ? JSON.stringify(settings) : null, row.id); normalized++;
+        }
+        normalized += run('UPDATE reseller_services SET currency=CASE WHEN price_cents IS NULL THEN NULL ELSE ? END,updated_at=? WHERE (price_cents IS NOT NULL AND (currency IS NULL OR currency<>?)) OR (price_cents IS NULL AND currency IS NOT NULL)', currency, now, currency).changes;
+        normalized += run('UPDATE static_prices SET currency=?,updated_at=? WHERE currency<>?', currency, now, currency).changes;
+        for (const row of all('SELECT * FROM plan_policies')) {
+          const settings = JSON.parse(row.settings_json);
+          for (const refill of settings.refills || []) if (!Number.isSafeInteger(refill.quota_mb * quota)) fail(400, 'A refill quota cannot be represented exactly with this quota unit');
+          const p = plan(row.plan_id), counterFactor = p.service_settings ? quota : 1000000;
+          for (const counter of settings.daily_counters || []) if (!Number.isSafeInteger(counter.threshold_mb * counterFactor)) fail(400, 'A counter threshold cannot be represented exactly with this quota unit');
+          if (!quotaChanged && !(settings.refills || []).some(refill => refill.currency !== currency)) continue;
+          for (const refill of settings.refills) refill.currency = currency;
+          run('UPDATE plan_policies SET settings_json=?,revision=revision+1,updated_at=? WHERE plan_id=?', JSON.stringify(settings), now, row.plan_id); normalized++;
+        }
+        if (!changed && !quotaChanged && !timezoneChanged && !normalized) return before;
+        run('UPDATE billing_settings SET currency=?,quota_bytes_per_mb=?,daily_reset_timezone=?,revision=revision+1,updated_at=? WHERE id=1', currency, quota, resetZone, now);
+        audit(actor, 'Billing settings updated', `${before.currency} to ${currency}; quota MB ${before.quota_bytes_per_mb} to ${quota}; daily reset ${before.daily_reset_timezone} to ${resetZone}; numeric prices retained; issued invoices, payments and usage unchanged`);
+        return billingSettings();
+      });
+      if (quotaChanged || timezoneChanged) {
+        try { service.reconcile(); }
+        catch { throw Object.assign(new Error('Settings were saved, but quota policy delivery could not be confirmed. Reload settings before retrying.'), { status:500, committed:true }); }
+      }
+      return result;
+    },
+    login(mail, pass) {
+      const op = get('SELECT * FROM operators WHERE email=? COLLATE NOCASE', typeof mail === 'string' ? mail.trim().toLowerCase() : '');
+      const digest = op?.password_hash ?? hashPassword('unusable-fixed-password');
+      const matches = verifyPassword(pass, digest);
+      if (!op || !matches || op.status !== 'active' || (op.reseller_id && get('SELECT status FROM resellers WHERE id=?', op.reseller_id)?.status !== 'active')) fail(401, 'Email or password is incorrect');
+      const token = randomId() + randomId();
+      run('DELETE FROM login_sessions WHERE expires_at<=?', iso());
+      run('INSERT INTO login_sessions VALUES(?,?,?)', tokenHash(token), op.id, iso(Date.now() + 12 * 3600000));
+      return { token, actor: actorFields(op) };
+    },
+    authenticate(token) {
+      if (typeof token !== 'string' || token.length !== 64) return null;
+      const op = get('SELECT o.* FROM operators o JOIN login_sessions l ON l.operator_id=o.id WHERE l.token_hash=? AND l.expires_at>? AND o.status=\'active\'', tokenHash(token), iso());
+      if (!op || (op.reseller_id && get('SELECT status FROM resellers WHERE id=?', op.reseller_id)?.status !== 'active')) return null;
+      return actorFields(op);
+    },
+    logout(token) { if (typeof token === 'string') run('DELETE FROM login_sessions WHERE token_hash=?', tokenHash(token)); },
+    listPlans(actor) { check(actor); return all('SELECT * FROM plans ORDER BY price_cents,name').map(planRow).map(p => commerce.decoratePlan(actor, p)); },
+    getImportedSettings(actor) {
+      check(actor,true);
+      return all('SELECT * FROM catalogue_imports ORDER BY source_host').map(row=>({source_host:row.source_host,source_hash:row.source_hash,revision:row.revision,imported_at:row.imported_at,excluded_pending_drafts:row.excluded_pending_drafts,settings:JSON.parse(row.settings_json)}));
+    },
+    importCatalogue(actor,bundle) {
+      check(actor,true);
+      // Normalization validates the entire bundle before any database mutation.
+      const normalized=normalizeCatalogue(bundle), source=normalized.source;
+      for (const imported of normalized.plans) {
+        if (imported.currency !== billingCurrency() || imported.service_settings.quota.bytes_per_mb !== quotaBytesPerMb() || imported.service_settings.quota.timezone !== dailyResetTimezone()) Object.assign(imported, editImportedService(imported, { currency: billingCurrency(), service_settings: { quota: { bytes_per_mb: quotaBytesPerMb(), timezone:dailyResetTimezone() } } }));
+        imported.service_settings.billing.timezone = timezone;
+      }
+      for(const imported of normalized.plans){snapshotBillingTerms(imported,timezone);const existing=get('SELECT id FROM plans WHERE source_host=? AND source_id=?',imported.source_host,imported.source_id);policies.validatePlanPolicies({...imported,id:existing?.id});}
+      const checkLocalConflict=()=>{
+        for(const imported of normalized.plans){
+          const existing=get('SELECT name,source_hash,local_override FROM plans WHERE source_host=? AND source_id=?',imported.source_host,imported.source_id);
+          if(existing?.local_override&&existing.source_hash!==imported.source_hash)fail(409,`Source service ${imported.source_id} conflicts with local edits to ${existing.name}. Review and merge those changes before reimporting.`);
+        }
+      };
+      checkLocalConflict();
+      const result={created:0,updated:0,unchanged:0,source_host:source.host,source_hash:source.hash};
+      const fields=['name','price_cents','currency','cycle_days','daily_quota_bytes','down_kbps','up_kbps','fup_down_kbps','fup_up_kbps','international_kbps','fup_international_kbps'];
+      tx(()=>{
+        checkLocalConflict();
+        for(const imported of normalized.plans){
+          const existing=get('SELECT id,source_hash,service_settings_json FROM plans WHERE source_host=? AND source_id=?',imported.source_host,imported.source_id);
+          if(existing?.source_hash===imported.source_hash){result.unchanged++;continue;}
+          const values=fields.map(key=>imported[key]);
+          if(existing){
+            const oldSettings=JSON.parse(existing.service_settings_json);
+            const networkChanged=JSON.stringify(serviceNetworkSnapshot(oldSettings))!==JSON.stringify(serviceNetworkSnapshot(imported.service_settings));
+            run(`UPDATE plans SET ${fields.map(key=>key+'=?').join(',')},service_settings_json=?,source_hash=?,edit_revision=edit_revision+1 WHERE id=?`,...values,JSON.stringify(imported.service_settings),imported.source_hash,existing.id);
+            if(networkChanged)run('UPDATE sessions SET force_disconnect=1 WHERE ended_at IS NULL AND subscriber_id IN (SELECT id FROM subscribers WHERE plan_id=?)',existing.id);
+            result.updated++;
+          }else{
+            run(`INSERT INTO plans(id,${fields.join(',')},created_at,service_settings_json,source_host,source_id,source_hash) VALUES(${Array(fields.length+6).fill('?').join(',')})`,randomId(),...values,iso(),JSON.stringify(imported.service_settings),imported.source_host,imported.source_id,imported.source_hash);result.created++;
+          }
+        }
+        run('INSERT INTO catalogue_imports VALUES(?,?,?,?,?,?) ON CONFLICT(source_host) DO UPDATE SET source_hash=excluded.source_hash,revision=excluded.revision,settings_json=excluded.settings_json,imported_at=excluded.imported_at,excluded_pending_drafts=excluded.excluded_pending_drafts',source.host,source.hash,source.revision==null?null:String(source.revision),JSON.stringify(normalized.settings),iso(),source.excluded_pending_drafts??0);
+        audit(actor,'Service catalogue imported',`${source.host}: ${result.created} created, ${result.updated} updated, ${result.unchanged} unchanged`);
+      });
+      service.reconcile();
+      return {...result,plans:all('SELECT * FROM plans WHERE source_host=? ORDER BY source_id',source.host).map(planRow)};
+    },
+    createPlan(actor, data) {
+      check(actor, true); const values = validatePlan({ ...data, currency: billingCurrency() }), id = randomId();
+      policies.validatePlanPolicies({ ...data, id, service_settings: null });
+      tx(() => { run('INSERT INTO plans(id,name,price_cents,currency,cycle_days,daily_quota_bytes,down_kbps,up_kbps,fup_down_kbps,fup_up_kbps,international_kbps,fup_international_kbps,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', id, ...values, iso()); audit(actor, 'Plan created', values[0]); });
+      return plan(id);
+    },
+    updatePlan(actor, id, data) {
+      check(actor, true); const prepared = preparePlanUpdate(actor, id, data);
+      tx(() => prepared.apply());
+      service.reconcile(); return plan(id);
+    },
+    bulkUpdatePlans(actor, data) {
+      check(actor, true);
+      if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.updates) || data.updates.length < 1 || data.updates.length > 100) throw Object.assign(new Error('Supply 1 to 100 service updates'), { status: 400, field: 'updates' });
+      const seen = new Set(), updates = data.updates.map(entry => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw Object.assign(new Error('Every service update must be an object'), { status: 400, field: 'updates' });
+        const id = text(entry.id, 'Service ID', 1, 128);
+        if (seen.has(id)) throw Object.assign(new Error('A service may appear only once in a bulk save'), { status: 400, plan_id: id, field: 'id' });
+        seen.add(id); const payload = { ...entry }; delete payload.id;
+        return { id, payload };
+      });
+      const saved = tx(() => {
+        const prepared = updates.map(({ id, payload }) => {
+          try { return preparePlanUpdate(actor, id, payload, true); }
+          catch (error) { throw bulkPlanError(error, id, payload); }
+        });
+        for (let index = 0; index < prepared.length; index++) {
+          try { prepared[index].apply(); }
+          catch (error) { throw bulkPlanError(error, prepared[index].id, updates[index].payload); }
+        }
+        return prepared.map(update => plan(update.id));
+      });
+      try { service.reconcile(); }
+      catch {
+        // The SQLite transaction has already committed. Never report a 4xx
+        // validation failure that could make the client claim nothing saved.
+        throw Object.assign(new Error('The services were saved, but policy reconciliation could not be confirmed. Check saved revisions before retrying.'), { status: 500, committed: true });
+      }
+      return saved;
+    },
+    listSubscribers(actor, now = Date.now()) {
+      check(actor); const [where, args] = scoped(actor), today = planDay(null,now);
+      return all(`SELECT s.id,s.name,s.username,s.email,s.plan_id,s.reseller_id,s.status,s.valid_until,s.created_at,s.static_ip configured_framed_ip,s.framed_pool,p.name plan_name,p.daily_quota_bytes quota_bytes,p.down_kbps,p.up_kbps,p.fup_down_kbps,p.fup_up_kbps,p.international_kbps,p.fup_international_kbps,p.currency,r.name reseller_name,r.status reseller_status,COALESCE(u.chargeable_bytes,0) used_bytes,COALESCE(u.bypass_bytes,0) bypass_bytes FROM subscribers s JOIN plans p ON p.id=s.plan_id LEFT JOIN resellers r ON r.id=s.reseller_id LEFT JOIN daily_usage u ON u.subscriber_id=s.id AND u.day=? WHERE 1=1${where} ORDER BY s.created_at DESC,s.name`, today, ...args).map(s => {
+        const onlineSession = get('SELECT framed_ip FROM sessions WHERE subscriber_id=? AND ended_at IS NULL AND last_seen>? ORDER BY last_seen DESC LIMIT 1', s.id, iso(now - 180000));
+        const p=plan(s.plan_id);
+        const current=usage(s.id,planDay(p,now));s.used_bytes=current.chargeable_bytes;s.bypass_bytes=current.bypass_bytes;
+        const credit = policies.getRefillCredits(s.id, planDay(p, now), p.id), effectiveUsed = Math.max(0, s.used_bytes - credit);
+        const effectivePolicy = policies.effectivePolicy({ sub: s, plan: p, used_bytes: s.used_bytes, rate_profile: p.service_settings ? 'dashboard-split' : 'filter-id', now });
+        const stage = p.service_settings && effectivePolicy !== 'disconnect' ? policyFields(effectivePolicy) : null;
+        const monthlyFup = policies.monthlyFupActive({ sub: s, plan: p, now });
+        const expiry = Date.parse(s.valid_until);
+        const active = s.status === 'active' && expiry > now && (!s.reseller_id || s.reseller_status === 'active');
+        const leasedIp = commerce.activeLeaseAddress(s.id, now);
+        return { ...s, active, inactive: !active, expired: !s.valid_until || expiry <= now, stopped: s.status === 'suspended', expiring_soon: active && expiry <= now + 7 * 86400000, new_this_month: inCurrentMonth(s.created_at, now), refill_credit_bytes: credit, effective_used_bytes: effectiveUsed, leased_framed_ip: leasedIp, monthly_fup: monthlyFup, fup: monthlyFup || (stage?stage.stage_level>0:s.quota_bytes > 0 && effectiveUsed >= s.quota_bytes), fup_level: monthlyFup ? 0 : stage?.stage_level??(s.quota_bytes > 0 && effectiveUsed >= s.quota_bytes?1:0), online: !!onlineSession, framed_ip: leasedIp ?? s.configured_framed_ip ?? onlineSession?.framed_ip ?? null };
+      });
+    },
+    createSubscriber(actor, data) {
+      check(actor); const name = text(data.name, 'Name'), username = text(data.username, 'PPP username', 1, 64);
+      if (!/^[A-Za-z0-9._@:-]+$/.test(username)) fail(400, 'PPP username may contain letters, numbers, dot, underscore, @, colon and dash');
+      const secret = box.encrypt(password(data.password, 'PPP password', 8)); plan(data.plan_id);
+      const resellerId = actor.role === 'reseller' ? actor.reseller_id : data.reseller_id || null;
+      if (resellerId && get('SELECT status FROM resellers WHERE id=?', resellerId)?.status !== 'active') fail(400, 'Choose an active reseller');
+      const mail = data.email ? email(data.email) : null, id = randomId(), address = addressAssignment(data);
+      tx(() => {
+        commerce.assertSale(resellerId, data.plan_id, { creating: true });
+        commerce.assertStaticAddressAvailable(address.staticIp);
+        run('INSERT INTO subscribers(id,name,username,secret,plan_id,reseller_id,email,status,valid_until,created_at,static_ip,framed_pool) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', id, name, username, secret, data.plan_id, resellerId, mail, 'active', null, iso(), address.staticIp, address.pool);
+        const sub = get('SELECT * FROM subscribers WHERE id=?', id);
+        createInvoiceRaw(actor, sub); audit(actor, 'Subscriber created', username, resellerId);
+      });
+      return service.listSubscribers(actor).find(s => s.id === id);
+    },
+    updateSubscriber(actor, id, data) {
+      const before = subscriber(actor, id), name = data.name === undefined ? before.name : text(data.name, 'Name');
+      const planId = data.plan_id ?? before.plan_id, selectedPlan = plan(planId);
+      if (planId !== before.plan_id && before.valid_until && Date.parse(before.valid_until) > Date.now()) fail(409, 'Change plan after the current service expires');
+      const status = data.status ?? before.status; if (!['active', 'suspended'].includes(status)) fail(400, 'Status must be active or suspended');
+      const secret = data.password === undefined ? before.secret : box.encrypt(password(data.password, 'PPP password', 8));
+      const address = addressAssignment(data, before);
+      tx(() => {
+        if (planId !== before.plan_id) commerce.assertSale(before.reseller_id, planId, { creating: true, exclude_id: id });
+        if (address.staticIp !== before.static_ip) commerce.assertStaticAddressAvailable(address.staticIp, id);
+        run('UPDATE subscribers SET name=?,plan_id=?,status=?,secret=?,static_ip=?,framed_pool=? WHERE id=?', name, planId, status, secret, address.staticIp, address.pool, id);
+        if (planId !== before.plan_id) {
+          const pending = get('SELECT id FROM invoices WHERE subscriber_id=? AND status=\'pending\' AND kind=\'service\'', id);
+          if (pending) {
+            const effective = commerce.assertSale(before.reseller_id, planId);
+            run('UPDATE invoices SET plan_id=?,plan_name=?,amount_cents=?,currency=?,cycle_days=?,billing_terms_json=? WHERE id=? AND status=\'pending\' AND kind=\'service\'', selectedPlan.id, selectedPlan.name, effective.price_cents, effective.currency, selectedPlan.cycle_days, JSON.stringify(snapshotBillingTerms(selectedPlan,timezone)), pending.id);
+            audit(actor, 'Pending invoice repriced', `Renewal invoice for ${before.username}: ${selectedPlan.name}`, before.reseller_id);
+          }
+        }
+        if (address.staticIp !== before.static_ip || address.pool !== before.framed_pool) run('UPDATE sessions SET force_disconnect=1 WHERE subscriber_id=? AND ended_at IS NULL', id);
+        audit(actor, 'Subscriber updated', before.username, before.reseller_id);
+      });
+      service.reconcile(); return service.listSubscribers(actor).find(s => s.id === id);
+    },
+    listResellers(actor) {
+      check(actor, true);
+      return all(`SELECT r.*,o.email,(SELECT COUNT(*) FROM subscribers s WHERE s.reseller_id=r.id) subscriber_count FROM resellers r LEFT JOIN operators o ON o.reseller_id=r.id ORDER BY r.created_at DESC`).map(r => {
+        const amounts = all('SELECT i.currency,SUM(i.amount_cents) amount FROM invoices i JOIN subscribers s ON s.id=i.subscriber_id WHERE s.reseller_id=? AND i.status=\'pending\' GROUP BY i.currency', r.id);
+        return { ...r, outstanding_cents: amounts.length > 1 ? null : amounts[0]?.amount ?? 0, currency: amounts[0]?.currency ?? 'USD', outstanding_by_currency: amounts };
+      });
+    },
+    createReseller(actor, data) {
+      check(actor, true); const name = text(data.name, 'Name'), mail = email(data.email), hash = hashPassword(password(data.password)), id = randomId();
+      tx(() => { run('INSERT INTO resellers VALUES(?,?,?,?)', id, name, 'active', iso()); run('INSERT INTO operators VALUES(?,?,?,?,?,?,?,?)', randomId(), 'reseller', id, mail, name, hash, 'active', iso()); audit(actor, 'Reseller created', name, id); });
+      return service.listResellers(actor).find(r => r.id === id);
+    },
+    listInvoices(actor, now = Date.now()) {
+      check(actor); const [where, args] = scoped(actor);
+      return all(`SELECT i.*,s.name subscriber_name,s.username,s.reseller_id,p.reference payment_reference,p.created_at payment_recorded_at,p.amount_cents payment_amount_cents FROM invoices i JOIN subscribers s ON s.id=i.subscriber_id LEFT JOIN payments p ON p.invoice_id=i.id WHERE 1=1${where} ORDER BY i.seq DESC`, ...args).map(row => invoiceRow(row, now));
+    },
+    createInvoice(actor, data) { const sub = subscriber(actor, data.subscriber_id); return tx(() => createInvoiceRaw(actor, sub)); },
+    createRefillInvoice(actor, data) { const sub = subscriber(actor, data.subscriber_id), quote = policies.refillQuote(actor, sub.id, data); return tx(() => invoiceFromQuote(actor, sub, quote)); },
+    recordPayment(actor, id, data) {
+      check(actor); const invoice = get('SELECT * FROM invoices WHERE id=?', id); if (!invoice) fail(404, 'Invoice not found');
+      const sub = subscriber(actor, invoice.subscriber_id), amount = integer(data.amount_cents, 'Amount in cents', 0, 1000000000), reference = text(data.reference, 'Payment reference', 3, 160);
+      const result = tx(() => {
+        const fresh = get('SELECT * FROM invoices WHERE id=?', id);
+        if (fresh.status === 'paid') {
+          const previous = get('SELECT * FROM payments WHERE invoice_id=?', id);
+          if (previous?.reference === reference && previous.amount_cents === amount) return invoiceRow(fresh);
+          fail(409, 'This invoice is already paid');
+        }
+        if (fresh.status !== 'pending') fail(409, 'This invoice has been cancelled and cannot be paid');
+        if (amount !== fresh.amount_cents) fail(400, 'Payment amount must match the invoice exactly');
+        let validUntil;
+        if (fresh.kind === 'service') {
+          commerce.assertSale(sub.reseller_id, fresh.plan_id);
+          const current = get('SELECT valid_until FROM subscribers WHERE id=?', sub.id), base = Math.max(Date.now(), Date.parse(current.valid_until) || 0);
+          const terms=fresh.billing_terms_json?JSON.parse(fresh.billing_terms_json):{unit:'day',count:fresh.cycle_days,timezone};
+          validUntil=extendServiceTerm(base,terms);
+        }
+        run('INSERT INTO payments VALUES(?,?,?,?,?,?)', randomId(), id, amount, reference, actor.id, iso());
+        run('UPDATE invoices SET status=\'paid\',paid_at=? WHERE id=?', iso(), id);
+        if (fresh.kind === 'service') run('UPDATE subscribers SET valid_until=? WHERE id=?', validUntil, sub.id);
+        else if (fresh.kind === 'static_ip') commerce.completePayment(fresh, sub);
+        else if (fresh.kind === 'refill') policies.completeRefill(fresh, sub);
+        else fail(400, 'Unsupported invoice kind');
+        audit(actor, 'Payment recorded', `${invoiceRow(fresh).number}: ${amount} ${fresh.currency} cents`, sub.reseller_id);
+        return invoiceRow(get('SELECT * FROM invoices WHERE id=?', id));
+      }); service.reconcile(); return result;
+    },
+    listBypasses(actor) { check(actor); return all('SELECT * FROM bypasses ORDER BY name'); },
+    createBypass(actor, data) {
+      check(actor, true); const name = text(data.name, 'Name'); let cidr;
+      try { cidr = canonicalCidr(data.cidr); } catch { fail(400, 'Enter a valid IPv4 or IPv6 CIDR subnet'); }
+      const id = randomId(); tx(() => { run('INSERT INTO bypasses VALUES(?,?,?,?)', id, name, cidr, iso()); audit(actor, 'Quota bypass added', `${name}: ${cidr}`); });
+      return get('SELECT * FROM bypasses WHERE id=?', id);
+    },
+    deleteBypass(actor, id) {
+      check(actor, true); const row = get('SELECT * FROM bypasses WHERE id=?', id); if (!row) fail(404, 'Bypass rule not found');
+      tx(() => { run('DELETE FROM bypasses WHERE id=?', id); audit(actor, 'Quota bypass removed', row.cidr); }); return { id };
+    },
+    listNas(actor) { check(actor, true); return all('SELECT id,name,ip,coa_port,exporter_ip,rate_profile,created_at FROM nas ORDER BY name'); },
+    radiusClients() { return all('SELECT name,ip,exporter_ip,rate_profile,secret FROM nas ORDER BY name').map(n => ({ ...n, secret: box.decrypt(n.secret) })); },
+    knownExporterIps() { return all('SELECT exporter_ip FROM nas').map(n => n.exporter_ip); },
+    isExporterAllowed(address) { try { return !!get('SELECT id FROM nas WHERE exporter_ip=?', normalizeIp(address)); } catch { return false; } },
+    createNas(actor, data) {
+      check(actor, true); const id = randomId(), name = text(data.name, 'Name'), nasIp = ip(data.ip), exporterIp = ip(data.exporter_ip, 'Flow exporter IP'), port = integer(data.coa_port ?? 3799, 'CoA port', 1, 65535), encrypted = box.encrypt(password(data.secret, 'RADIUS secret', 8));
+      const rateProfile = validateRateProfile(data.rate_profile);
+      if (rateProfile === 'dashboard-split') for (const p of all('SELECT * FROM plans').map(planRow)) {
+        buildRatePolicy({ ...p, daily_quota_bytes: 1 }, 0, rateProfile); buildRatePolicy({ ...p, daily_quota_bytes: 1 }, 1, rateProfile);
+      }
+      tx(() => { run('INSERT INTO nas(id,name,ip,coa_port,secret,exporter_ip,created_at,rate_profile) VALUES(?,?,?,?,?,?,?,?)', id, name, nasIp, port, encrypted, exporterIp, iso(), rateProfile); audit(actor, 'NAS registered', `${name} (${nasIp})`); });
+      return service.listNas(actor).find(n => n.id === id);
+    },
+    listSessions(actor) {
+      check(actor); const [where, args] = scoped(actor);
+      return all(`SELECT t.id,t.acct_session_id session_id,t.nas_id,t.framed_ip,t.started_at,t.ended_at,t.last_seen,t.input_bytes,t.output_bytes,t.applied_policy,t.session_time,s.username,s.name subscriber_name,s.reseller_id,n.name nas_name,n.ip nas_ip,a.attempts coa_attempts,a.last_error coa_error FROM sessions t JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id LEFT JOIN coa_actions a ON a.session_id=t.id WHERE 1=1${where} ORDER BY t.started_at DESC LIMIT 1000`, ...args).map(s => ({ ...s, online: !s.ended_at && Date.parse(s.last_seen) > Date.now() - 180000 }));
+    },
+    overview(actor) {
+      check(actor); const now = Date.now(), generatedAt = iso(now), today = dayOf(now), trafficToday = planDay(null,now), month = today.slice(0, 7), monthStart = `${month}-01`;
+      const rows = service.listSubscribers(actor, now), [where, args] = scoped(actor), invoices = service.listInvoices(actor, now).filter(i => i.status === 'pending');
+      const currencies = [...new Set(invoices.map(i => i.currency))];
+      // The SQL bound narrows the scan to this month plus one day. Exact month
+      // membership follows the application timezone, including offset/DST changes.
+      const incomeGroups = new Map();
+      for (const payment of all(`SELECT p.amount_cents,p.created_at,i.currency FROM payments p JOIN invoices i ON i.id=p.invoice_id JOIN subscribers s ON s.id=i.subscriber_id WHERE p.created_at>=? AND p.created_at<=?${where}`, iso(Date.parse(`${monthStart}T00:00:00Z`) - 86400000), generatedAt, ...args)) {
+        if (inCurrentMonth(payment.created_at, now)) incomeGroups.set(payment.currency, (incomeGroups.get(payment.currency) ?? 0) + payment.amount_cents);
+      }
+      const incomeByCurrency = [...incomeGroups].sort(([a], [b]) => a.localeCompare(b)).map(([currency, amount_cents]) => ({ currency, amount_cents }));
+      const online = rows.filter(s => s.online).length;
+      const traffic = [];
+      for (let d = 6; d >= 0; d--) {
+        const day = new Date(Date.parse(`${trafficToday}T12:00:00Z`) - d * 86400000).toISOString().slice(0, 10), stats = get(`SELECT COALESCE(SUM(u.chargeable_bytes),0) chargeable_bytes,COALESCE(SUM(u.bypass_bytes),0) bypass_bytes FROM daily_usage u JOIN subscribers s ON s.id=u.subscriber_id WHERE u.day=?${where}`, day, ...args);
+        traffic.push({ day, ...stats });
+      }
+      const events = actor.role === 'admin' ? all('SELECT * FROM audit ORDER BY created_at DESC LIMIT 12') : all('SELECT * FROM audit WHERE reseller_id=? ORDER BY created_at DESC LIMIT 12', actor.reseller_id);
+      return { generated_at: generatedAt, definitions: { timezone, daily_reset_timezone:dailyResetTimezone(), month_start: monthStart, period_label: new Intl.DateTimeFormat('en', { timeZone: timezone, month: 'long', year: 'numeric' }).format(new Date(now)), expiring_days: 7, online_freshness_seconds: 180, active: 'Account enabled, prepaid service unexpired, and reseller enabled when assigned.', stopped: 'Subscriber account explicitly suspended.', expiring_soon: 'Active service expires within the next seven 24-hour days.', income: 'Manual payments recorded during the current calendar month in the application timezone.', outstanding: 'Unpaid invoice amounts; currencies are kept separate.' }, metrics: { subscribers: rows.length, online, offline: rows.length - online, active: rows.filter(s => s.active).length, inactive: rows.filter(s => s.inactive).length, stopped: rows.filter(s => s.stopped).length, expiring_soon: rows.filter(s => s.expiring_soon).length, new_this_month: rows.filter(s => s.new_this_month).length, unpaid_invoices: invoices.length, resellers: actor.role === 'admin' ? get('SELECT COUNT(*) total FROM resellers').total : null, income_by_currency: incomeByCurrency, income_cents: incomeByCurrency.length > 1 ? null : incomeByCurrency[0]?.amount_cents ?? 0, income_currency: incomeByCurrency.length > 1 ? 'MULTI' : incomeByCurrency[0]?.currency ?? currencies[0] ?? 'USD', fup: rows.filter(s => s.fup).length, chargeable_bytes: rows.reduce((a, s) => a + s.used_bytes, 0), bypass_bytes: rows.reduce((a, s) => a + s.bypass_bytes, 0), outstanding_cents: currencies.length > 1 ? null : invoices.reduce((a, i) => a + i.amount_cents, 0), currency: currencies.length > 1 ? 'MULTI' : currencies[0] ?? 'USD', outstanding_by_currency: currencies.map(currency => ({ currency, amount_cents: invoices.filter(i => i.currency === currency).reduce((a, i) => a + i.amount_cents, 0) })) }, traffic, events, collector: actor.role === 'admin' ? get('SELECT * FROM collector_stats WHERE id=1') : { last_seen: null, accepted_batches: null, rejected_batches: null } };
+    },
+    authorize(attributes) {
+      const name = radiusValue(attributes, 'User-Name'), nasIp = ip(radiusValue(attributes, 'NAS-IP-Address'));
+      const nas = get('SELECT id,rate_profile FROM nas WHERE ip=?', nasIp); if (!nas) fail(403, 'NAS is not registered');
+      const stored = get('SELECT * FROM subscribers WHERE username=?', typeof name === 'string' ? name : ''); if (!stored) fail(404, 'Subscriber not found');
+      const sub = commerce.authorizedSubscriber(stored), p = plan(sub.plan_id);
+      const leaseSeconds = commerce.authorizationLeaseSeconds(sub.id);
+      if (leaseSeconds !== null && leaseSeconds < 1) fail(403, 'The static IP rental is expiring; reconnect after its expiry or renewal');
+      const policy = policyFor(sub, nas.rate_profile); if (policy === 'disconnect') fail(403, 'Service is inactive or unpaid');
+      const limits = policies.authorizeLimits({ sub, plan: p, now: Date.now() }); if (!limits.allowed) fail(403, 'The daily online time allowance is exhausted');
+      const attr = value => ({ value: [value], op: ':=', do_xlat: false });
+      const fields=policyFields(policy),rates={};
+      if(fields.reply_attributes){
+        for(const item of fields.reply_attributes){
+          if((sub.static_ip||sub.framed_pool)&&item.name==='Framed-Pool')continue;
+          if(sub.framed_pool&&item.name==='Framed-IP-Address')continue;
+          const key='reply:'+item.name;
+          if(!rates[key])rates[key]={value:[],op:item.name==='Cisco-AVPair'?'+=':':=',do_xlat:false};
+          rates[key].value.push(item.value);
+          if(rates[key].value.length>1)rates[key].op='+=';
+        }
+      }else{
+        Object.assign(rates,Object.fromEntries(Object.entries(rateAttributes(fields)).map(([name,value])=>['reply:'+name,attr(value)])));
+      }
+      return { 'control:Cleartext-Password': attr(box.decrypt(sub.secret)), ...rates, 'reply:Acct-Interim-Interval': attr(60), 'reply:Session-Timeout': attr(Math.max(1, Math.min(86400, leaseSeconds ?? 86400, limits.session_timeout ?? 86400, Math.floor((Date.parse(sub.valid_until) - Date.now()) / 1000)))), ...(sub.static_ip ? { 'reply:Framed-IP-Address': attr(sub.static_ip) } : {}), ...(sub.framed_pool ? { 'reply:Framed-Pool': attr(sub.framed_pool) } : {}) };
+    },
+    accounting(attributes) {
+      const nasIp = ip(radiusValue(attributes, 'NAS-IP-Address')), nas = get('SELECT * FROM nas WHERE ip=?', nasIp); if (!nas) fail(403, 'NAS is not registered');
+      const rawStatus = radiusValue(attributes, 'Acct-Status-Type'), status = ({ 1: 'Start', 2: 'Stop', 3: 'Interim-Update', 7: 'Accounting-On', 8: 'Accounting-Off' })[rawStatus] ?? rawStatus;
+      const event = timestamp(radiusValue(attributes, 'Event-Timestamp'));
+      if (event > Date.now() + 300000 || event < Date.now() - 48 * 3600000) fail(400, 'Accounting timestamp is outside the accepted window');
+      if (['Accounting-On', 'Accounting-Off'].includes(status)) {
+        run('UPDATE sessions SET ended_at=?,last_event=? WHERE nas_id=? AND ended_at IS NULL AND last_event<=?', iso(event), iso(event), nas.id, iso(event)); return;
+      }
+      if (!['Start', 'Stop', 'Interim-Update'].includes(status)) fail(400, 'Unsupported accounting status');
+      const username = radiusValue(attributes, 'User-Name'), sub = get('SELECT * FROM subscribers WHERE username=?', username ?? ''); if (!sub) fail(404, 'Subscriber not found');
+      const sessionId = text(radiusValue(attributes, 'Acct-Session-Id'), 'Accounting session ID', 1, 128), uptime = integer(Number(radiusValue(attributes, 'Acct-Session-Time', 0)), 'Session time', 0, 315360000);
+      const framed = radiusValue(attributes, 'Framed-IP-Address'), framedIp = framed ? ip(framed) : null;
+      function octets(base, giga) { const n = integer(Number(radiusValue(attributes, base, 0)), base, 0, 0xffffffff), g = integer(Number(radiusValue(attributes, giga, 0)), giga, 0, 0x1fffff); return integer(g * 4294967296 + n, base); }
+      const input = octets('Acct-Input-Octets', 'Acct-Input-Gigawords'), output = octets('Acct-Output-Octets', 'Acct-Output-Gigawords'), startedAt = iso(event - uptime * 1000);
+      tx(() => {
+        const previous = get('SELECT * FROM sessions WHERE nas_id=? AND acct_session_id=?', nas.id, sessionId);
+        if (previous) {
+          if (previous.subscriber_id !== sub.id) fail(409, 'Accounting session ID was reused for another subscriber');
+          if (event < Date.parse(previous.last_event) || uptime < previous.session_time || (previous.ended_at && status !== 'Stop')) return;
+          if (previous.framed_ip && framedIp && previous.framed_ip !== framedIp) fail(409, 'An accounting session cannot change its framed address');
+          run('UPDATE sessions SET framed_ip=COALESCE(framed_ip,?),ended_at=?,last_seen=?,last_event=?,session_time=?,input_bytes=?,output_bytes=?,started_at=? WHERE id=?', framedIp, status === 'Stop' ? iso(event) : previous.ended_at, iso(), iso(event), uptime, Math.max(input, previous.input_bytes), Math.max(output, previous.output_bytes), previous.started_at < startedAt ? previous.started_at : startedAt, previous.id);
+        } else {
+          run('INSERT INTO sessions(id,nas_id,acct_session_id,subscriber_id,framed_ip,started_at,ended_at,last_seen,last_event,session_time,input_bytes,output_bytes,applied_policy) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', randomId(), nas.id, sessionId, sub.id, framedIp, startedAt, status === 'Stop' ? iso(event) : null, iso(), iso(event), uptime, input, output, null);
+        }
+        policies.onAccounting({ subscriber_id: sub.id, session_id: `${nas.id}:${sessionId}`, status, event_at: event, session_time: uptime });
+      });
+      service.reconcile();
+    },
+    ingestFlow({ exporter_ip, batch_id, records }) {
+      const exporterIp = ip(exporter_ip, 'Exporter IP'), nas = get('SELECT * FROM nas WHERE exporter_ip=?', exporterIp);
+      if (!nas) { run('UPDATE collector_stats SET rejected_batches=rejected_batches+1 WHERE id=1'); fail(403, 'Flow exporter is not registered'); }
+      text(batch_id, 'Flow batch ID', 8, 256); if (!Array.isArray(records) || records.length > 10000) fail(400, 'Flow batch must contain at most 10000 records');
+      const previous = get('SELECT batch_id FROM flow_batches WHERE exporter_ip=? AND batch_id=?', exporterIp, batch_id); if (previous) return { duplicate: true, accepted: 0, rejected: 0, unmapped: 0, ambiguous: 0 };
+      const bypasses = all('SELECT cidr FROM bypasses'), stats = { duplicate: false, accepted: 0, rejected: 0, unmapped: 0, ambiguous: 0 };
+      tx(() => {
+        run('INSERT INTO flow_batches VALUES(?,?,?)', exporterIp, batch_id, iso());
+        for (const record of records) {
+          let src, dst, bytes, start, end;
+          try {
+            src = ip(record.src); dst = ip(record.dst); bytes = integer(record.bytes, 'Flow bytes', 0, 1000000000000000);
+            start = Date.parse(record.started_at); end = Date.parse(record.ended_at);
+            if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || end > Date.now() + 300000 || start < Date.now() - 48 * 3600000) throw new Error('Invalid flow time');
+          } catch { stats.rejected++; continue; }
+          const resolve = address => all('SELECT DISTINCT subscriber_id FROM sessions WHERE nas_id=? AND framed_ip=? AND started_at<=? AND (ended_at>=? OR (ended_at IS NULL AND last_seen>=?))', nas.id, address, iso(start), iso(end), iso(end - 180000));
+          const from = resolve(src), to = resolve(dst);
+          if (from.length > 1 || to.length > 1) { stats.ambiguous++; continue; }
+          const charges = new Map();
+          if (from.length) charges.set(from[0].subscriber_id, { remote: dst, direction: 'upload' });
+          if (to.length && !charges.has(to[0].subscriber_id)) charges.set(to[0].subscriber_id, { remote: src, direction: 'download' });
+          if (!charges.size) { stats.unmapped++; continue; }
+          for (const [subscriberId, { remote, direction }] of charges) {
+            const owner=get('SELECT * FROM subscribers WHERE id=?',subscriberId), p = plan(owner.plan_id);
+            const bypass = bypasses.some(rule => matchesCidr(remote, rule.cidr)), day = planDay(p,end), existing = usage(subscriberId, day);
+            const classified = policies.onFlow({ sub: owner, plan: p, subscriber_id: subscriberId, remote_ip: remote, direction, bytes, base_bypass: bypass, started_at: iso(start), ended_at: iso(end), time: end, day });
+            const charged = classified.chargeable_bytes, excluded = classified.bypass_bytes;
+            if (!Number.isSafeInteger(existing.chargeable_bytes + charged) || !Number.isSafeInteger(existing.bypass_bytes + excluded)) fail(400, 'Daily usage exceeds safe integer capacity');
+            run('INSERT INTO daily_usage VALUES(?,?,?,?) ON CONFLICT(subscriber_id,day) DO UPDATE SET chargeable_bytes=chargeable_bytes+excluded.chargeable_bytes,bypass_bytes=bypass_bytes+excluded.bypass_bytes', subscriberId, day, charged, excluded);
+          }
+          stats.accepted++;
+        }
+        run('UPDATE collector_stats SET last_seen=?,accepted_batches=accepted_batches+1,rejected_records=rejected_records+?,unmapped_records=unmapped_records+?,ambiguous_records=ambiguous_records+? WHERE id=1', iso(), stats.rejected, stats.unmapped, stats.ambiguous);
+      });
+      service.reconcile(); return stats;
+    },
+    reconcile() {
+      commerce.reconcile();
+      const active = all('SELECT * FROM sessions WHERE ended_at IS NULL AND last_seen>?', iso(Date.now() - 180000));
+      tx(() => {
+        for (const session of active) {
+          const sub = get('SELECT * FROM subscribers WHERE id=?', session.subscriber_id), desired = sessionPolicy(sub, session), action = get('SELECT * FROM coa_actions WHERE session_id=?', session.id);
+          if (desired === session.applied_policy) { if (action) run('DELETE FROM coa_actions WHERE id=?', action.id); continue; }
+          if (action?.policy === desired) continue;
+          if (action) run('DELETE FROM coa_actions WHERE id=?', action.id);
+          run('INSERT INTO coa_actions VALUES(?,?,?,?,?,?,?)', randomId(), session.id, desired, 0, iso(), null, iso());
+        }
+        run('DELETE FROM coa_actions WHERE session_id IN (SELECT id FROM sessions WHERE ended_at IS NOT NULL)');
+        run('DELETE FROM flow_batches WHERE received_at<?', iso(Date.now() - 72 * 3600000));
+        run('DELETE FROM login_sessions WHERE expires_at<=?', iso());
+      });
+    },
+    pendingActions() {
+      service.reconcile();
+      for (const [id, sent] of sentActions) if (sent.sent_at < Date.now() - 600000) sentActions.delete(id);
+      return all('SELECT a.*,t.acct_session_id,t.framed_ip,s.username,n.ip,n.coa_port,n.secret,n.rate_profile FROM coa_actions a JOIN sessions t ON t.id=a.session_id JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id WHERE a.next_attempt<=? AND t.ended_at IS NULL AND t.last_seen>? ORDER BY a.created_at LIMIT 50', iso(), iso(Date.now() - 180000)).map(a => {
+        sentActions.set(a.id, { session_id: a.session_id, policy: a.policy, sent_at: Date.now() });
+        while (sentActions.size > 1000) sentActions.delete(sentActions.keys().next().value);
+        return { id: a.id, host: a.ip, nas_ip: a.ip, framed_ip: a.framed_ip, port: a.coa_port, secret: box.decrypt(a.secret), username: a.username, session_id: a.acct_session_id, ...(a.policy === 'disconnect' ? { rate: null, rate_profile: a.rate_profile, international_kbps: null } : policyFields(a.policy)), disconnect: a.policy === 'disconnect' };
+      });
+    },
+    completeAction(id, ok, detail) {
+      const action = get('SELECT * FROM coa_actions WHERE id=?', id), sent = sentActions.get(id) ?? action;
+      sentActions.delete(id); if (!sent) return;
+      tx(() => {
+        if (ok) { run('UPDATE sessions SET applied_policy=? WHERE id=?', sent.policy, sent.session_id); run('DELETE FROM coa_actions WHERE id=?', id); }
+        else if (action) { const attempts = action.attempts + 1; run('UPDATE coa_actions SET attempts=?,next_attempt=?,last_error=? WHERE id=?', attempts, iso(Date.now() + Math.min(300, 2 ** Math.min(attempts, 8)) * 1000), String(detail ?? 'CoA request failed').slice(0, 500), id); }
+      });
+      service.reconcile();
+    }
+  };
+  policies = createServicePolicies({ db, get, all, run, tx, check, audit, subscriber, plan, timezone, billingCurrency, quotaBytesPerMb, dailyResetTimezone, now: () => Date.now() });
+  commerce = createServiceCommerce({ db, check, audit, subscriber, plan, invoiceRow, invoiceFromQuote, timezone, tx, billingCurrency, quotaBytesPerMb, dailyResetTimezone, validatePlanPolicies: p => policies.validatePlanPolicies(p), reconcile: () => service.reconcile(), listSubscribers: actor => service.listSubscribers(actor) });
+  for (const name of ['listResellerServices','createResellerService','updateResellerService','deleteResellerService','adjustResellerPrices','listStaticPrices','createStaticPrice','updateStaticPrice','deleteStaticPrice','listStaticIps','createStaticIp','createStaticSubnet','deleteStaticSubnet','updateStaticIp','deleteStaticIp','assignStaticIp','renewStaticIp','releaseStaticIp','serviceDistribution','createManagedService']) service[name] = commerce[name];
+  for (const name of ['listCounters','createCounter','updateCounter','deleteCounter','listTrafficQueues','createTrafficQueue','updateTrafficQueue','deleteTrafficQueue','listBandwidthRules','createBandwidthRule','updateBandwidthRule','deleteBandwidthRule','getPlanExtras','updatePlanExtras','listCounterUsage','listTrafficQueueUsage']) service[name] = (...args) => { const result = policies[name](...args); if (/^(create|update|delete)/.test(name)) service.reconcile(); return result; };
+  function validatePlan(data) {
+    const name = text(data.name, 'Plan name'), currency = text(data.currency ?? 'USD', 'Currency', 3, 3).toUpperCase();
+    if (!/^[A-Z]{3}$/.test(currency)) fail(400, 'Currency must be a three letter ISO code');
+    const result = [name, integer(data.price_cents, 'Price in cents', 0, 1000000000), currency, integer(data.cycle_days, 'Cycle days', 1, 366), integer(data.daily_quota_bytes, 'Daily quota', 0, 1000000000000000), integer(data.down_kbps, 'Download speed', 1, 100000000), integer(data.up_kbps, 'Upload speed', 1, 100000000), integer(data.fup_down_kbps, 'FUP download speed', 1, 100000000), integer(data.fup_up_kbps, 'FUP upload speed', 1, 100000000)];
+    if (data.fup_down_kbps > data.down_kbps || data.fup_up_kbps > data.up_kbps) fail(400, 'FUP speeds cannot exceed normal speeds');
+    const international = data.international_kbps == null ? null : integer(data.international_kbps, 'International speed', 64, 1000000), fupInternational = data.fup_international_kbps == null ? null : integer(data.fup_international_kbps, 'FUP international speed', 64, 1000000);
+    if ((fupInternational ?? data.fup_down_kbps) > (international ?? data.down_kbps)) fail(400, 'FUP international speed cannot exceed normal international speed');
+    result.push(international, fupInternational);
+    if (get('SELECT id FROM nas WHERE rate_profile=\'dashboard-split\' LIMIT 1')) {
+      buildRatePolicy({ ...data, international_kbps: international, fup_international_kbps: fupInternational, daily_quota_bytes: 1 }, 0, 'dashboard-split');
+      buildRatePolicy({ ...data, international_kbps: international, fup_international_kbps: fupInternational, daily_quota_bytes: 1 }, 1, 'dashboard-split');
+    }
+    return result;
+  }
+  if (!get('SELECT id FROM operators WHERE role=\'admin\' LIMIT 1')) {
+    const mail = normalizeOperatorLogin(adminEmail), hash = hashPassword(password(adminPassword, 'Administrator password', 8));
+    run('INSERT INTO operators VALUES(?,?,?,?,?,?,?,?)', randomId(), 'admin', null, mail, 'Administrator', hash, 'active', iso());
+  }
+  if (demo && !get('SELECT id FROM plans LIMIT 1')) seedDemo();
+  function seedDemo() {
+    const actor = actorFields(get('SELECT * FROM operators WHERE role=\'admin\' LIMIT 1'));
+    const p1 = service.createPlan(actor, { name: 'Home 30', price_cents: 2495, currency: 'USD', cycle_days: 30, daily_quota_bytes: 15 * 1073741824, down_kbps: 30000, up_kbps: 10000, fup_down_kbps: 4000, fup_up_kbps: 2000 });
+    const p2 = service.createPlan(actor, { name: 'Plus 60', price_cents: 3995, currency: 'USD', cycle_days: 30, daily_quota_bytes: 30 * 1073741824, down_kbps: 60000, up_kbps: 20000, fup_down_kbps: 8000, fup_up_kbps: 4000 });
+    service.createPlan(actor, { name: 'Business 100', price_cents: 7495, currency: 'USD', cycle_days: 30, daily_quota_bytes: 0, down_kbps: 100000, up_kbps: 50000, fup_down_kbps: 100000, fup_up_kbps: 50000 });
+    const reseller = service.createReseller(actor, { name: 'Northline Networks', email: 'northline@example.test', password: 'DemoReseller!2026' });
+    service.createReseller(actor, { name: 'Cedar Broadband', email: 'cedar@example.test', password: 'DemoReseller!2026' });
+    const nas = service.createNas(actor, { name: 'Edge concentrator', ip: '192.0.2.10', coa_port: 3799, secret: 'DemonstrationOnlySecret2026', exporter_ip: '192.0.2.10' });
+    service.createBypass(actor, { name: 'Local content cache', cidr: '198.18.0.0/16' });
+    service.createBypass(actor, { name: 'Community services', cidr: '203.0.113.0/24' });
+    const names = [['Maya Haddad','maya.haddad'],['Karim Daher','karim.daher'],['Lina Mansour','lina.mansour'],['Omar Khalil','omar.khalil'],['Rana Nassar','rana.nassar'],['Nabil Saad','nabil.saad']];
+    names.forEach(([name, username], index) => {
+      const sub = service.createSubscriber(actor, { name, username, password: 'DemoPPP!2026', plan_id: index % 2 ? p2.id : p1.id, reseller_id: index < 4 ? reseller.id : null });
+      const invoice = service.listInvoices(actor).find(i => i.subscriber_id === sub.id);
+      if (index < 5) service.recordPayment(actor, invoice.id, { amount_cents: invoice.amount_cents, reference: `DEMO-PAY-${index + 1}` });
+      if (index < 4) {
+        const time = iso(Date.now() - (index + 1) * 3600000);
+        run('INSERT INTO sessions(id,nas_id,acct_session_id,subscriber_id,framed_ip,started_at,ended_at,last_seen,last_event,session_time,input_bytes,output_bytes,applied_policy) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', randomId(), nas.id, `demo-session-${index}`, sub.id, `100.64.0.${index + 2}`, time, null, iso(), iso(), (index + 1) * 3600, 23364215 * (index + 1), 232896423 * (index + 1), `rate:${index % 2 ? '60000/20000' : '30000/10000'}`);
+      }
+      for (let d = 6; d >= 0; d--) {
+        const charged = Math.round((index === 2 && d === 0 ? 16.37 : 1.3 + index * 0.73 + (6 - d) * 0.37) * 1073741824), excluded = Math.round((0.71 + index * 0.29 + d * 0.17) * 1073741824);
+        run('INSERT INTO daily_usage VALUES(?,?,?,?)', sub.id, planDay(null, Date.now() - d * 86400000), charged, excluded);
+      }
+    });
+    run('UPDATE collector_stats SET last_seen=?,accepted_batches=1864 WHERE id=1', iso());
+    audit(actor, 'Demonstration workspace initialized', 'All accounts, usage and financial records in this workspace are simulated');
+    service.reconcile();
+  }
+  return service;
+}

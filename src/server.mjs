@@ -1,0 +1,221 @@
+import http from 'node:http';
+import https from 'node:https';
+import dgram from 'node:dgram';
+import { readFileSync, existsSync, statSync } from 'node:fs';
+import { resolve, dirname, extname, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { timingSafeEqual } from 'node:crypto';
+import { createService } from './service.mjs';
+import { NetflowDecoder } from './netflow.mjs';
+import { normalizeIp } from './ip.mjs';
+import { sendCoA } from './coa.mjs';
+
+const {version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
+if(typeof version!=='string'||!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)||version.split('.').some(part=>!Number.isSafeInteger(Number(part))))throw new Error('package.json must contain a valid stable application version.');
+const env = process.env;
+const demo = env.DEMO === '1';
+const bind = env.BIND_ADDRESS || '127.0.0.1';
+const tls = Boolean(env.TLS_CERT_PATH && env.TLS_KEY_PATH);
+const port = Number(env.PORT || (tls ? 443 : 8080));
+const internalBind = env.INTERNAL_BIND_ADDRESS || '127.0.0.1';
+const internalPort = Number(env.INTERNAL_PORT || 8081);
+const flowPort = Number(env.NETFLOW_PORT || 2055);
+const key = env.ENCRYPTION_KEY || '';
+const radiusToken = env.RADIUS_API_TOKEN || '';
+if(!/^[a-f0-9]{64}$/i.test(key) || radiusToken.length < 32) throw new Error('Set independent ENCRYPTION_KEY (64 hex) and RADIUS_API_TOKEN (32+ characters).');
+const adminLogin = env.ADMIN_USERNAME || env.ADMIN_EMAIL;
+if(!adminLogin || !env.ADMIN_PASSWORD || env.ADMIN_PASSWORD.length < 8) throw new Error('Set ADMIN_USERNAME (or ADMIN_EMAIL) and ADMIN_PASSWORD (8+ characters).');
+if(demo && !['127.0.0.1','::1'].includes(bind)) throw new Error('Demo must bind to loopback.');
+if(!['127.0.0.1','::1'].includes(internalBind)) throw new Error('Internal RADIUS HTTP must bind to loopback. Use a local FreeRADIUS instance.');
+if(!tls && !['127.0.0.1','::1'].includes(bind)) throw new Error('External HTTP requires TLS_CERT_PATH and TLS_KEY_PATH.');
+const service = createService({dbPath:env.DATABASE_PATH || resolve('data/nexus.sqlite'), encryptionKey:key,
+  timezone:env.TIMEZONE || 'Asia/Beirut', adminEmail:adminLogin, adminPassword:env.ADMIN_PASSWORD, demo});
+const root = resolve(dirname(fileURLToPath(import.meta.url)),'../public');
+const attempts = new Map();
+const collector = {packets:0,decode_errors:0,ingest_errors:0,last_packet:null,last_error:null};
+const decoder = new NetflowDecoder();
+let lastFlowLog=0;
+let closing=false;
+function constantEqual(a,b){const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length && timingSafeEqual(x,y);}
+function fail(status,message){return Object.assign(new Error(message),{status});}
+function headers(res){
+  res.setHeader('X-Content-Type-Options','nosniff');
+  res.setHeader('X-Frame-Options','DENY');
+  res.setHeader('Referrer-Policy','no-referrer');
+  res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+  res.setHeader('Permissions-Policy','camera=(),microphone=(),geolocation=()');
+  res.setHeader('Cache-Control','no-store');
+  if(tls)res.setHeader('Strict-Transport-Security','max-age=31536000');
+}
+function json(res,status,data){headers(res);res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(data));}
+function sessionToken(req){const match=(req.headers.cookie||'').match(/(?:^|;\s*)ar_session=([A-Za-z0-9_-]+)/);return match?.[1]||'';}
+async function body(req,maxBytes=262144){
+  if(!String(req.headers['content-type']||'').startsWith('application/json'))throw fail(415,'Use application/json.');
+  let length=0;const chunks=[];
+  for await(const chunk of req){length+=chunk.length;if(length>maxBytes)throw fail(413,maxBytes===2097152?'Bulk request body exceeds 2 MiB.':'Request body exceeds 256 KiB.');chunks.push(chunk);}
+  try{const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!data || typeof data!=='object' || Array.isArray(data))throw 0;return data;}catch{throw fail(400,'A JSON object is required.');}
+}
+function protectMutation(req){
+  if(req.headers['x-requested-with']!=='accel-radius')throw fail(403,'The request is missing its CSRF header.');
+  const origin=req.headers.origin;
+  const expected=env.PUBLIC_ORIGIN || `${tls?'https':'http'}://${req.headers.host}`;
+  if(origin && origin!==expected)throw fail(403,'This origin is not allowed.');
+  if(req.headers['sec-fetch-site']==='cross-site')throw fail(403,'Cross-site requests are not allowed.');
+}
+function checkLoginRate(req){
+  const ip=req.socket.remoteAddress||'unknown',now=Date.now();
+  if(attempts.size>5000)for(const [k,v] of attempts)if(v.until<now)attempts.delete(k);
+  const item=attempts.get(ip);
+  if(item && item.until>now && item.count>=12)throw fail(429,'Too many login attempts. Try again in 15 minutes.');
+  attempts.set(ip,item && item.until>now?{...item,count:item.count+1}:{count:1,until:now+900000});
+}
+const cookie=(token,clear=false)=>`ar_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${clear?0:43200}${tls || env.PUBLIC_ORIGIN?.startsWith('https:')?'; Secure':''}`;
+const webHandler=async(req,res)=>{
+  try{
+    const url=new URL(req.url,'http://localhost');
+    const path=url.pathname;
+    if(path==='/healthz' && req.method==='GET')return json(res,200,{status:'ok',version});
+    if(path.startsWith('/internal/'))throw fail(404,'Page not found.');
+    if(path.startsWith('/api/')){
+      if(!['GET','HEAD'].includes(req.method))protectMutation(req);
+      if(path==='/api/auth/login' && req.method==='POST'){
+        checkLoginRate(req);const data=await body(req);
+        const login = data.username ?? data.email;
+        if(typeof login!=='string'||typeof data.password!=='string'||login.length>254||data.password.length>1024)throw fail(400,'Enter your username or email and password.');
+        const result=service.login(login,data.password);
+        res.setHeader('Set-Cookie',cookie(result.token));
+        attempts.delete(req.socket.remoteAddress||'unknown');
+        return json(res,200,{data:result.actor});
+      }
+      const token=sessionToken(req),actor=service.authenticate(token);
+      if(!actor)throw fail(401,'Sign in to continue.');
+      const admin=()=>{if(actor.role!=='admin')throw fail(403,'Administrator access is required.');};
+      if(path==='/api/auth/me' && req.method==='GET')return json(res,200,{data:actor});
+      if(path==='/api/auth/logout' && req.method==='POST'){service.logout(token);res.setHeader('Set-Cookie',cookie('',true));return json(res,200,{data:{ok:true}});}
+      if(path==='/api/settings' && req.method==='GET')return json(res,200,{data:{timezone:env.TIMEZONE||'Asia/Beirut',demo,version,billing_currency:service.getBillingSettings(actor).currency,quota_bytes_per_mb:service.getBillingSettings(actor).quota_bytes_per_mb,daily_reset_timezone:service.getBillingSettings(actor).daily_reset_timezone,collector:{...collector},radius_client_sync:'sudo accel-radius-sync'}});
+      if(path==='/api/billing-settings' && req.method==='GET')return json(res,200,{data:service.getBillingSettings(actor)});
+      if(path==='/api/billing-settings' && req.method==='PATCH')return json(res,200,{data:service.updateBillingSettings(actor,await body(req))});
+      if(path==='/api/import-settings' && req.method==='GET'){admin();return json(res,200,{data:service.getImportedSettings(actor)});}
+      if(path==='/api/overview' && req.method==='GET'){
+        const data=service.overview(actor);if(actor.role==='admin')data.collector={...data.collector,...collector};
+        return json(res,200,{data});
+      }
+      if(path==='/api/plans/bulk' && req.method==='POST'){admin();return json(res,200,{data:service.bulkUpdatePlans(actor,await body(req,2097152))});}
+      if(path==='/api/services' && req.method==='GET')return json(res,200,{data:service.listPlans(actor)});
+      if(path==='/api/services' && req.method==='POST')return json(res,201,{data:service.createManagedService(actor,await body(req))});
+      if(path==='/api/service-distribution' && req.method==='GET')return json(res,200,{data:service.serviceDistribution(actor)});
+      if(path==='/api/reseller-services/adjust-prices' && req.method==='POST')return json(res,200,{data:service.adjustResellerPrices(actor,await body(req))});
+      if(path==='/api/static-ips/subnet' && req.method==='POST')return json(res,201,{data:service.createStaticSubnet(actor,await body(req))});
+      if(path==='/api/static-ips/subnet' && req.method==='DELETE')return json(res,200,{data:service.deleteStaticSubnet(actor,await body(req))});
+      if(path==='/api/refill-invoices' && req.method==='POST')return json(res,201,{data:service.createRefillInvoice(actor,await body(req))});
+      const extended={
+        'reseller-services':['listResellerServices','createResellerService','updateResellerService','deleteResellerService'],
+        'static-ips':['listStaticIps','createStaticIp','updateStaticIp','deleteStaticIp'],
+        'static-prices':['listStaticPrices','createStaticPrice','updateStaticPrice','deleteStaticPrice'],
+        'counters':['listCounters','createCounter','updateCounter','deleteCounter'],
+        'traffic-queues':['listTrafficQueues','createTrafficQueue','updateTrafficQueue','deleteTrafficQueue'],
+        'bandwidth-rules':['listBandwidthRules','createBandwidthRule','updateBandwidthRule','deleteBandwidthRule']
+      };
+      let extra=path.match(/^\/api\/(reseller-services|static-ips|static-prices|counters|traffic-queues|bandwidth-rules)(?:\/([^/]+))?$/);
+      if(extra){
+        const methods=extended[extra[1]],id=extra[2]?decodeURIComponent(extra[2]):null;
+        if(id==='usage' && req.method==='GET' && ['counters','traffic-queues'].includes(extra[1]))return json(res,200,{data:service[extra[1]==='counters'?'listCounterUsage':'listTrafficQueueUsage'](actor,Object.fromEntries(url.searchParams))});
+        if(!id && req.method==='GET')return json(res,200,{data:service[methods[0]](actor)});
+        if(!id && req.method==='POST')return json(res,201,{data:service[methods[1]](actor,await body(req))});
+        if(id && req.method==='PATCH')return json(res,200,{data:service[methods[2]](actor,id,await body(req))});
+        if(id && req.method==='DELETE')return json(res,200,{data:service[methods[3]](actor,id)});
+      }
+      extra=path.match(/^\/api\/static-ips\/([^/]+)\/(assign|renew|release)$/);
+      if(extra && req.method==='POST')return json(res,200,{data:service[{assign:'assignStaticIp',renew:'renewStaticIp',release:'releaseStaticIp'}[extra[2]]](actor,decodeURIComponent(extra[1]),await body(req))});
+      extra=path.match(/^\/api\/plans\/([^/]+)\/extras$/);
+      if(extra && req.method==='GET')return json(res,200,{data:service.getPlanExtras(actor,decodeURIComponent(extra[1]))});
+      if(extra && req.method==='PATCH')return json(res,200,{data:service.updatePlanExtras(actor,decodeURIComponent(extra[1]),await body(req))});
+      const lists={'/api/subscribers':'listSubscribers','/api/plans':'listPlans','/api/resellers':'listResellers','/api/invoices':'listInvoices','/api/bypasses':'listBypasses','/api/sessions':'listSessions','/api/nas':'listNas'};
+      if(lists[path] && req.method==='GET'){if(['/api/nas','/api/resellers'].includes(path))admin();return json(res,200,{data:service[lists[path]](actor)});}
+      const creates={'/api/subscribers':'createSubscriber','/api/plans':'createPlan','/api/resellers':'createReseller','/api/invoices':'createInvoice','/api/bypasses':'createBypass','/api/nas':'createNas'};
+      if(creates[path] && req.method==='POST')return json(res,201,{data:service[creates[path]](actor,await body(req))});
+      let match=path.match(/^\/api\/(subscribers|plans)\/([^/]+)$/);
+      if(match && req.method==='PATCH')return json(res,200,{data:service[match[1]==='subscribers'?'updateSubscriber':'updatePlan'](actor,decodeURIComponent(match[2]),await body(req))});
+      match=path.match(/^\/api\/invoices\/([^/]+)\/payments$/);
+      if(match && req.method==='POST')return json(res,200,{data:service.recordPayment(actor,decodeURIComponent(match[1]),await body(req))});
+      match=path.match(/^\/api\/bypasses\/([^/]+)$/);
+      if(match && req.method==='DELETE')return json(res,200,{data:service.deleteBypass(actor,decodeURIComponent(match[1]))??{ok:true}});
+      throw fail(404,'API route not found.');
+    }
+    if(req.method!=='GET' && req.method!=='HEAD')throw fail(405,'Use GET for this page.');
+    let relative=decodeURIComponent(path);
+    if(relative.includes('\0')||relative.includes('\\'))throw fail(400,'Invalid path.');
+    if(relative==='/')relative='/index.html';
+    const file=resolve(root,'.'+relative);
+    if(!file.startsWith(root+sep)||!existsSync(file)||!statSync(file).isFile()){
+      headers(res);res.writeHead(404,{'Content-Type':'text/html; charset=utf-8'});
+      return res.end('<!doctype html><html lang="en"><meta charset="utf-8"><title>Page not found · Nexus RADIUS</title><body><main><h1>Page not found</h1><p>Return to your network workspace.</p><a href="/">Open Nexus RADIUS</a></main></body></html>');
+    }
+    const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.woff2':'font/woff2','.ico':'image/x-icon'}[extname(file)];
+    if(!mime)throw fail(404,'Page not found.');
+    headers(res);res.writeHead(200,{'Content-Type':mime+(mime.startsWith('text/')?'; charset=utf-8':'')});
+    res.end(req.method==='HEAD'?undefined:readFileSync(file));
+  }catch(error){
+    const status=error instanceof URIError?400:Number.isInteger(error.status)&&error.status>=400&&error.status<=599?error.status:500;
+    if(status>=500)console.error('Web request failed:',error.stack);
+    if(!res.headersSent){const payload={error:status>=500?'The request failed. Check the service log.':error.message};if(status<500&&typeof error.plan_id==='string'&&error.plan_id.length<=128)payload.plan_id=error.plan_id;if(status<500&&typeof error.field==='string'&&/^[A-Za-z0-9_.\[\]-]{1,160}$/.test(error.field))payload.field=error.field;json(res,status,payload);}else res.end();
+  }
+};
+const internal=http.createServer(async(req,res)=>{
+  try{
+    const auth=req.headers.authorization||'';
+    if(!constantEqual(auth,`Bearer ${radiusToken}`))throw fail(401,'Unauthorized.');
+    if(req.method!=='POST')throw fail(405,'Use POST.');
+    const data=await body(req);
+    if(req.url==='/internal/radius/authorize')return json(res,200,service.authorize(data));
+    if(req.url==='/internal/radius/accounting'){service.accounting(data);res.writeHead(204);return res.end();}
+    throw fail(404,'Endpoint not found.');
+  }catch(error){const status=error.status||500;if(status>=500)console.error('RADIUS policy request failed:',error.message);json(res,status,{error:status>=500?'Policy backend failed.':error.message});}
+});
+const web=tls?https.createServer({cert:readFileSync(env.TLS_CERT_PATH),key:readFileSync(env.TLS_KEY_PATH),minVersion:'TLSv1.2'},webHandler):http.createServer(webHandler);
+for(const server of [web,internal]){server.requestTimeout=15000;server.headersTimeout=10000;server.maxHeadersCount=64;server.on('error',err=>{console.error('Listener failed:',err.message);process.exitCode=1;shutdown();});}
+const udp=dgram.createSocket('udp4');
+udp.on('message',(packet,rinfo)=>{
+  if(closing)return;
+  collector.packets++;collector.last_packet=new Date().toISOString();
+  let batch;
+  try{
+    const ip=normalizeIp(rinfo.address);
+    // Check the configured exporter allowlist before allocating template state.
+    const allowed=service.isExporterAllowed(ip);
+    if(!allowed)return;
+    batch=decoder.decode(packet,ip,rinfo.port);
+    if(batch.warnings?.length)collector.last_error=batch.warnings.join('; ').slice(0,300);
+    if(batch.records.length)service.ingestFlow({exporter_ip:ip,batch_id:batch.batch_id,records:batch.records});
+  }catch(error){
+    if(batch)collector.ingest_errors++;else collector.decode_errors++;
+    collector.last_error=String(error.message).slice(0,300);
+    if(Date.now()-lastFlowLog>5000){console.warn('Flow datagram rejected:',collector.last_error);lastFlowLog=Date.now();}
+  }
+});
+udp.on('error',error=>{collector.last_error=error.message;console.error('Flow socket failed:',error.message);process.exitCode=1;shutdown();});
+let working=false;
+async function tick(){
+  if(working||closing||demo)return;working=true;
+  try{
+    service.reconcile();
+    const actions=service.pendingActions().slice(0,100);
+    // Bounded concurrency prevents one unreachable NAS from blocking all others.
+    for(let i=0;i<actions.length;i+=8)await Promise.all(actions.slice(i,i+8).map(async action=>{
+      let result;try{result=await sendCoA(action);}catch(error){result={ok:false,detail:error.message};}
+      if(!closing)service.completeAction(action.id,result.ok,result.detail);
+    }));
+  }catch(error){console.error('Policy reconciliation failed:',error.message);}finally{working=false;}
+}
+const timer=setInterval(tick,10000);timer.unref();
+function shutdown(){
+  if(closing)return;closing=true;clearInterval(timer);
+  try{udp.close();}catch{}
+  web.close();internal.close();
+  const finish=()=>{if(!working){service.close();process.exit(process.exitCode||0);}else setTimeout(finish,100).unref();};
+  setTimeout(finish,100).unref();setTimeout(()=>process.exit(process.exitCode||0),8000).unref();
+}
+process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);
+internal.listen(internalPort,internalBind,()=>console.log(`RADIUS policy backend on ${internalBind}:${internalPort}`));
+udp.bind(flowPort,env.NETFLOW_BIND_ADDRESS || '0.0.0.0',()=>console.log(`NetFlow/IPFIX collector on UDP ${flowPort}`));
+web.listen(port,bind,()=>{console.log(`Nexus RADIUS listening on ${tls?'https':'http'}://${bind}:${port}${demo?' (demonstration data)':''}`);tick();});
