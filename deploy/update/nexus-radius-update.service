@@ -15,5 +15,5 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
-ReadWritePaths=/opt /etc/accel-radius /var/lib/accel-radius /var/lib/accel-radius-updates /var/backups/accel-radius /run
+ReadWritePaths=/opt /etc/accel-radius /etc/systemd/system /usr/local/lib/accel-radius-updater /usr/local/sbin /var/lib /var/backups/accel-radius /run
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

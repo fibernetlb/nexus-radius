@@ -13,6 +13,8 @@ const TARGET = '/opt/accel-radius', STATE = '/var/lib/accel-radius-updates', BAC
 const NODE = '/usr/local/bin/accel-radius-node', LOCK = '/run/lock/accel-radius-update.lock';
 const TOKEN = '/etc/accel-radius/github-token';
 const SERVICES = ['nexus-freeradius', 'nexus-radius'];
+const LIBRARY_FILES = ['accel-radius-update.mjs', 'core.mjs', 'probe-release.mjs', 'update-broker.py'];
+const UNIT_FILES = ['nexus-radius-update.service', 'nexus-radius-update.timer', 'nexus-radius-update-broker.service', 'nexus-radius-update-worker.service'];
 
 function command(executable, args, { cwd, timeout = 120000, quiet = false, env } = {}) {
   const result = spawnSync(executable, args, { cwd, env: env || process.env, encoding: 'utf8', timeout, maxBuffer: 4 * 1024 * 1024 });
@@ -29,6 +31,34 @@ function jsonFile(path, fallback) { return existsSync(path) ? JSON.parse(protect
 function writeJson(path, value) {
   const temporary = path + `.new-${process.pid}`;
   writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 }); renameSync(temporary, path);
+}
+function phase(stage) {
+  const id = process.env.NEXUS_UPDATE_JOB_ID;
+  if (id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) writeJson(join(STATE, 'dashboard-progress.json'), { id, stage });
+}
+function refreshUpdateTools(config) {
+  const source = join(TARGET, 'deploy/update');
+  const files = [...LIBRARY_FILES.map(name => [name, `/usr/local/lib/accel-radius-updater/${name}`, 0o644]), ...UNIT_FILES.map(name => [name, `/etc/systemd/system/${name}`, 0o644]), ['accel-radius-update', '/usr/local/sbin/accel-radius-update', 0o755]];
+  const prepared = [];
+  try {
+    // Validate the complete fixed manifest before replacing any trusted helper.
+    for (const [name, destination, mode] of files) {
+      const path = join(source, name), info = lstatSync(path), parent = lstatSync(dirname(destination));
+      if (!info.isFile() || info.isSymbolicLink() || info.uid !== 0 || info.mode & 0o022 || info.size > 2 * 1024 * 1024 || !parent.isDirectory() || parent.isSymbolicLink() || parent.uid !== 0 || parent.mode & 0o022) throw new Error('The verified update tool manifest has unsafe files or destinations.');
+      if (existsSync(destination)) { const old = lstatSync(destination); if (!old.isFile() || old.isSymbolicLink() || old.uid !== 0 || old.mode & 0o022) throw new Error('An installed update helper is not trusted.'); }
+      prepared.push({ destination, mode, data: readFileSync(path) });
+    }
+    for (const { destination, mode, data } of prepared) {
+      const temporary = `${destination}.update-${process.pid}`;
+      try { writeFileSync(temporary, data, { flag: 'wx', mode }); chmodSync(temporary, mode); chownSync(temporary, 0, 0); renameSync(temporary, destination); }
+      finally { rmSync(temporary, { force: true }); }
+    }
+    command('/usr/bin/systemctl', ['daemon-reload'], { quiet: true });
+    command('/usr/bin/systemctl', ['enable', 'nexus-radius-update-broker.service'], { quiet: true });
+    command('/usr/bin/systemctl', config.mode === 'check' ? ['enable', '--now', 'nexus-radius-update.timer'] : ['disable', '--now', 'nexus-radius-update.timer'], { quiet: true });
+    // The active worker is a separate unit and must never be restarted here.
+    command('/usr/bin/systemctl', ['restart', 'nexus-radius-update-broker.service'], { quiet: true });
+  } catch (error) { throw new Error('The application is installed, but update-tool refresh requires operator review.', { cause: error }); }
 }
 function readConfig() {
   const config = JSON.parse(protectedFile(CONFIG));
@@ -87,10 +117,15 @@ async function check(config, tag) {
   return { ...info, current, available };
 }
 function stageRelease(entries, tag) {
+  phase('testing');
   const directory = mkdtempSync('/opt/.accel-radius-stage-'); chmodSync(directory, 0o755);
   try {
     extractArchive(entries, directory);
-    for (const path of ['src/server.mjs', 'src/db.mjs', 'public/app.js', 'scripts/check.mjs', 'scripts/backup.mjs', 'scripts/render-radius.mjs', 'package.json']) if (!existsSync(join(directory, path)) || !lstatSync(join(directory, path)).isFile()) throw new Error(`The update is missing ${path}.`);
+    for (const path of ['src/server.mjs', 'src/db.mjs', 'public/app.js', 'scripts/check.mjs', 'scripts/backup.mjs', 'scripts/render-radius.mjs', 'package.json', ...LIBRARY_FILES.map(name => `deploy/update/${name}`), ...UNIT_FILES.map(name => `deploy/update/${name}`), 'deploy/update/accel-radius-update', 'deploy/update/broker-contract.test.mjs', 'deploy/update/broker.test.py']) if (!existsSync(join(directory, path)) || !lstatSync(join(directory, path)).isFile()) throw new Error(`The update is missing ${path}.`);
+    for (const name of [...LIBRARY_FILES, ...UNIT_FILES, 'accel-radius-update']) {
+      const info = lstatSync(join(directory, 'deploy/update', name));
+      if (!info.isFile() || info.isSymbolicLink() || info.size === 0 || info.size > 2 * 1024 * 1024 || (info.mode & 0o444) !== 0o444) throw new Error(`The update helper ${name} is not a readable regular file of the expected size.`);
+    }
     const pkg = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
     if (pkg.name !== 'nexus-radius' || pkg.type !== 'module' || compareVersions(pkg.version, tag) !== 0 || Object.keys(pkg.dependencies || {}).length) throw new Error('The release package identity, version or dependency model is unsupported.');
     const tests = readdirSync(join(directory, 'tests')).filter(name => name.endsWith('.test.mjs')).sort();
@@ -100,6 +135,7 @@ function stageRelease(entries, tag) {
     validate(['scripts/check.mjs']);
     validate(['--test', ...tests.map(name => `tests/${name}`)]);
     validate(['--test', 'deploy/update/core.test.mjs']);
+    validate(['--test', 'deploy/update/broker-contract.test.mjs']);
     return directory;
   } catch (error) { rmSync(directory, { recursive: true, force: true }); throw error; }
 }
@@ -162,6 +198,7 @@ async function health(env) {
 }
 async function apply(config, info) {
   if (!info.available) return;
+  phase('downloading');
   const assetUrl = asset => {
     if (!config.token) return asset.browser_download_url;
     if (!Number.isSafeInteger(asset.id) || asset.id <= 0) throw new Error('The private GitHub release is missing an asset ID.');
@@ -172,6 +209,7 @@ async function apply(config, info) {
   if (info.assets.checksums.digest && sha256(checksums) !== info.assets.checksums.digest.slice(7).toLowerCase()) throw new Error('GitHub checksum-asset digest mismatch.');
   const expected = parseChecksum(checksums.toString('utf8')), archive = await download(assetUrl(info.assets.archive), MAX_ARCHIVE_BYTES, options);
   if (archive.length !== info.assets.archive.size || sha256(archive) !== expected || info.assets.archive.digest && expected !== info.assets.archive.digest.slice(7).toLowerCase()) throw new Error('Release archive checksum or size mismatch.');
+  phase('verifying');
   const entries = inspectArchive(archive), staged = stageRelease(entries, info.release.tag_name);
   let previous, backupDirectory;
   try {
@@ -184,27 +222,28 @@ async function apply(config, info) {
     backupDirectory = mkdtempSync(join(BACKUPS, 'github-update-')); chmodSync(backupDirectory, 0o700);
     previous = `/opt/.accel-radius-previous-${basename(backupDirectory)}`;
     const source = sourceSwitcher(TARGET, staged, previous);
-    const stop = () => command('/usr/bin/systemctl', ['stop', ...SERVICES], { quiet: true });
-    const restart = () => command('/usr/bin/systemctl', ['start', 'nexus-radius', 'nexus-freeradius'], { quiet: true });
+    const stop = () => { phase('maintenance'); command('/usr/bin/systemctl', ['stop', ...SERVICES], { quiet: true }); };
+    const restart = () => { phase('restarting'); command('/usr/bin/systemctl', ['start', 'nexus-radius', 'nexus-freeradius'], { quiet: true }); };
     console.log(`Applying ${info.release.tag_name}; a brief maintenance interruption starts now. Backup: ${backupDirectory}`);
     await updateTransaction({
       stop,
       backup: async () => {
+        phase('backup');
         await snapshotDatabase(databasePath, join(backupDirectory, 'nexus.sqlite'));
         cpSync(TARGET, join(backupDirectory, 'source'), { recursive: true, preserveTimestamps: true, dereference: false });
         copyRadiusTree('/etc/accel-radius/freeradius', join(backupDirectory, 'freeradius'));
         writeJson(join(backupDirectory, 'release.json'), { repository: config.repository, from: info.current.version, to: info.release.tag_name, sha256: expected, database: databasePath, created_at: new Date().toISOString() });
       },
-      probation: () => candidateProbation(staged, backupDirectory, env),
-      activate: source.activate,
+      probation: () => { phase('probation'); candidateProbation(staged, backupDirectory, env); },
+      activate: () => { phase('installing'); source.activate(); },
       migrate: () => {
         command(NODE, [`--env-file=${ENVIRONMENT}`, join(TARGET, 'scripts/render-radius.mjs'), '/etc/accel-radius/freeradius'], { quiet: true });
         command('/usr/bin/chown', ['-R', 'root:freerad', '/etc/accel-radius/freeradius'], { quiet: true });
         command('/usr/sbin/freeradius', ['-C', '-d', '/etc/accel-radius/freeradius'], { quiet: true });
       },
       expose: restart,
-      publicHealth: () => health(env),
-      commit: () => writeJson(join(STATE, 'installed.json'), { version: info.release.tag_name.replace(/^v/, ''), tag: info.release.tag_name, repository: config.repository, release_id: info.release.id, sha256: expected, installed_at: new Date().toISOString(), backup: backupDirectory }),
+      publicHealth: () => { phase('health'); return health(env); },
+      commit: () => { phase('tools'); refreshUpdateTools(config); writeJson(join(STATE, 'installed.json'), { version: info.release.tag_name.replace(/^v/, ''), tag: info.release.tag_name, repository: config.repository, release_id: info.release.id, sha256: expected, installed_at: new Date().toISOString(), backup: backupDirectory }); },
       retain: error => {
         writeJson(join(STATE, 'installed.json'), { version: info.release.tag_name.replace(/^v/, ''), tag: info.release.tag_name, repository: config.repository, release_id: info.release.id, sha256: expected, installed_at: new Date().toISOString(), backup: backupDirectory, health: 'needs-operator-attention' });
         writeJson(join(backupDirectory, 'public-startup-error.json'), { at: new Date().toISOString(), error: error.message, action: 'Newest source/database retained; never restore the pre-start snapshot over newly accepted transactions.' });
@@ -259,6 +298,7 @@ export async function main(args = process.argv.slice(2)) {
   catch (error) { if (error.code === 'EEXIST') throw new Error('Another updater holds the lock. If a previous process crashed, inspect /run/lock/accel-radius-update.lock before removing it.'); throw error; }
   writeFileSync(join(LOCK, 'pid'), String(process.pid) + '\n', { mode: 0o600 });
   try {
+    phase('checking');
     const info = await check(config, tag);
     if (args[0] === 'apply') await apply(config, info);
   } finally { rmSync(LOCK, { recursive: true, force: true }); }

@@ -1,0 +1,25 @@
+[Unit]
+Description=Nexus RADIUS local dashboard update control
+After=network.target nexus-radius.service
+
+[Service]
+Type=simple
+User=root
+Group=accel-radius
+ExecStart=/usr/bin/python3 /usr/local/lib/accel-radius-updater/update-broker.py --serve
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=accel-radius-updater
+RuntimeDirectoryMode=0750
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/accel-radius-updates /run/accel-radius-updater
+InaccessiblePaths=-/var/lib/accel-radius -/var/backups/accel-radius -/var/lib/private -/var/lib/nexus-radius-update-seeds -/etc/accel-radius/environment -/etc/accel-radius/tls.key -/etc/accel-radius/tls.crt -/etc/accel-radius/initial-login -/etc/accel-radius/github-token
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
