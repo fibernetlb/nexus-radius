@@ -65,11 +65,13 @@ See [SERVICE_IMPORT.md](SERVICE_IMPORT.md) for catalogue import semantics and [C
 
 ## GitHub updates
 
-The intended public repository is [fibernetlb/nexus-radius](https://github.com/fibernetlb/nexus-radius). A server can check published stable releases daily while leaving installation manual:
+Native and offline installations configure [fibernetlb/nexus-radius](https://github.com/fibernetlb/nexus-radius) and daily release checks automatically. Administrators can open **Updates** in the dashboard, choose **Check for updates**, then **Update** and confirm the displayed release. No terminal commands or additional settings are required.
+
+The update runs independently of the dashboard, verifies the release, backs up the current installation and restarts its services. Progress and the final result remain available when the dashboard reconnects. RADIUS and the dashboard briefly pause during installation. Daily checks do not install releases automatically.
+
+The command line remains available for administrators who prefer it:
 
 ```sh
-sudo bash /opt/accel-radius/deploy/update/install-update.sh
-sudo accel-radius-update configure fibernetlb/nexus-radius --mode check
 sudo accel-radius-update check
 sudo accel-radius-update status
 # Run separately during a maintenance period:

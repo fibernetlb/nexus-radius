@@ -47,11 +47,11 @@ Store application source/version, the protected environment, private FreeRADIUS 
 
 ## Update checks
 
-Install the supplied updater, then configure the intended repository and check-only mode:
+The native and offline installers configure the public release repository, daily checks and local update service automatically. Sign in as an administrator and open **Updates**. Use **Check for updates**, then **Update** and confirm to install the displayed release. The dashboard reconnects to the persistent task after its services restart. Resellers cannot check or install server updates.
+
+The command line is optional:
 
 ```sh
-sudo bash /opt/accel-radius/deploy/update/install-update.sh
-sudo accel-radius-update configure fibernetlb/nexus-radius --mode check
 sudo accel-radius-update status
 sudo accel-radius-update check
 ```
