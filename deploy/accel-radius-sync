@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+[ "$(id -u)" = 0 ] || { echo 'Run with sudo.' >&2; exit 1; }
+/usr/local/bin/accel-radius-node --env-file=/etc/accel-radius/environment /opt/accel-radius/scripts/render-radius.mjs
+chown -R root:freerad /etc/accel-radius/freeradius
+/usr/sbin/freeradius -C -d /etc/accel-radius/freeradius >/dev/null
+systemctl reload nexus-freeradius
+echo 'RADIUS client configuration validated and reloaded.'

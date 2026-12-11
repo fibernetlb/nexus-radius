@@ -1,0 +1,20 @@
+[Unit]
+Description=FreeRADIUS for Nexus accel-ppp service
+After=network-online.target nexus-radius.service
+Wants=network-online.target nexus-radius.service
+
+[Service]
+Type=simple
+ExecStartPre=/usr/sbin/freeradius -C -d /etc/accel-radius/freeradius
+ExecStart=/usr/sbin/freeradius -f -d /etc/accel-radius/freeradius
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+NoNewPrivileges=true
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

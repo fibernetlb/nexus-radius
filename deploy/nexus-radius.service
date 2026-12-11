@@ -1,0 +1,27 @@
+[Unit]
+Description=Nexus RADIUS administration, billing and NetFlow collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=accel-radius
+Group=accel-radius
+WorkingDirectory=/opt/accel-radius
+EnvironmentFile=/etc/accel-radius/environment
+ExecStart=/usr/local/bin/accel-radius-node /opt/accel-radius/src/server.mjs
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/accel-radius
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
