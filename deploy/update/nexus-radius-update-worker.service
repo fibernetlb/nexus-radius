@@ -11,6 +11,8 @@ ExecStart=/usr/bin/python3 /usr/local/lib/accel-radius-updater/update-broker.py 
 TimeoutStartSec=infinity
 UMask=0077
 NoNewPrivileges=true
+# FreeRADIUS validation must drop to freerad under NoNewPrivileges/seccomp.
+AmbientCapabilities=CAP_SETUID
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
