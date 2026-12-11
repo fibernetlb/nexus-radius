@@ -45,7 +45,7 @@ curtin in-target --target=/target -- bash /opt/nexus-install/install-offline.sh 
 
 This script is for a dedicated, fresh target. It refuses an existing application, encryption environment or database. It does not call the ordinary `deploy/install.sh`, which intentionally supports online native installation. The stock `freeradius.service` is disabled/masked to avoid conflicting listeners. The appliance enables `nexus-appliance-setup`, `nexus-radius` and `nexus-freeradius` instead.
 
-If the verified application contains `deploy/update/install-update.sh`, the installer calls it with `--offline`. That hook must tolerate a missing bootstrap environment and must install only an unconfigured updater with its timer disabled. Repository selection and online update checks happen later, outside installation.
+If the verified application contains `deploy/update/install-update.sh`, the installer calls it with `--offline`. The hook tolerates a missing bootstrap environment and installs local dashboard update control without network access. Fresh appliances use `fibernetlb/nexus-radius`, with the daily check timer and broker enabled for boot. Existing valid repository/mode choices are preserved. The worker is never enabled as a boot task: a release installs only after an administrator clicks Update. Online checks happen after installation when networking is available.
 
 ## Network and timezone configuration
 

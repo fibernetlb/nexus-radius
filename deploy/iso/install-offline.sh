@@ -78,7 +78,7 @@ APT=(apt-get -o Dir::Etc::sourcelist="$WORK/apt/sources.list" -o Dir::Etc::sourc
   -o Dir::State::status=/var/lib/dpkg/status -o Dir::State::lists="$WORK/apt/lists"
   -o Dir::Cache::archives="$WORK/apt/archives" -o Dir::Log="$WORK/apt/log"
   -o APT::Sandbox::User=root -o Acquire::Languages=none -o Acquire::Retries=0)
-REQUIRED_PACKAGES=(freeradius freeradius-rest freeradius-utils ca-certificates openssl xz-utils iproute2)
+REQUIRED_PACKAGES=(freeradius freeradius-rest freeradius-utils ca-certificates openssl xz-utils iproute2 python3)
 "${APT[@]}" update
 "${APT[@]}" --no-remove --no-upgrade --no-install-recommends -y install "${REQUIRED_PACKAGES[@]}"
 unset APT_CONFIG
