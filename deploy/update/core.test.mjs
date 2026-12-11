@@ -160,7 +160,7 @@ test('five RADIUS backup/seed/candidate/probe/restore hops retain independent re
       assert.deepEqual(sourceSnapshot(from), before, 'Copying does not modify source bytes, links, modes or mtimes');
       for (const link of links) {
         assert.equal(isAbsolute(readlinkSync(join(destination, link))), false, link);
-        const target = relative(realpathSync(destination), realpathSync(join(destination, link)));
+        const target = relative(realpathSync.native(destination), realpathSync.native(join(destination, link)));
         assert.ok(target && target !== '..' && !target.startsWith('../') && !isAbsolute(target), link);
         assert.equal(lstatSync(join(destination, link)).mode & 0o777, 0o777);
       }
