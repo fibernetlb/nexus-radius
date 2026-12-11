@@ -1,0 +1,63 @@
+# Deployment guide
+
+## Host preparation
+
+Use a dedicated Ubuntu 24.04 LTS or Debian 12+ host with systemd. Choose its management address and hostname. Addresses in this guide use RFC 5737 documentation ranges and must be replaced for an actual installation.
+
+For an internet-connected installation:
+
+```sh
+sudo SERVER_IP=192.0.2.10 bash deploy/install.sh
+sudo cat /etc/accel-radius/initial-login
+```
+
+For offline installation, follow [deploy/iso/README.md](deploy/iso/README.md). The media installer asks the operator to select the disk, network and Linux account. A new application database starts without operational accounts, NAS definitions or billing history. The web administrator password and application secrets are generated uniquely.
+
+The dashboard uses HTTPS port 443. Its initial TLS certificate is locally issued. Keep `/etc/accel-radius/environment`, the TLS key, initial-login file and database backups protected; do not commit them to a source repository. The installer creates separate `nexus-radius` and `nexus-freeradius` systemd services and preserves the host's firewall configuration.
+
+## Connect a NAS
+
+In Network, register the actual NAS address, existing RADIUS secret, CoA port, exporter address and compatible shaping profile. Then run:
+
+```sh
+sudo accel-radius-sync
+sudo systemctl is-active nexus-radius nexus-freeradius
+```
+
+Synchronizing clients changes this RADIUS host only. Configure RADIUS authentication/accounting, accepted CoA sources and flow export on the appropriate network equipment through the operator's normal change process.
+
+Permit administrative HTTPS only from the management network and RADIUS/flow traffic only from the intended NAS/exporter sources. Keep the internal policy API on loopback. Verify that unsampled flows expose subscriber addresses at the chosen observation point. Confirm successful authentication, fresh accounting, traffic attribution, quota exemptions and policy acknowledgements before enabling subscriber service.
+
+## Operating configuration
+
+Create service plans, billing/quota settings, resellers and subscribers through the dashboard. Record prepaid payments with unique manual references. Existing paid invoice snapshots remain unchanged by plan edits. Use Settings for the global billing currency, grouped quota-unit convention and daily reset timezone.
+
+The private environment and persistent state live outside `/opt/accel-radius`. Keep the encryption key with protected backups; it is required to recover encrypted subscriber/NAS secrets. Never reuse example or test credentials for operations.
+
+## Backups
+
+The consistent backup command accepts a new destination and refuses to overwrite it:
+
+```sh
+sudo /usr/local/bin/accel-radius-node --env-file=/etc/accel-radius/environment \
+  /opt/accel-radius/scripts/backup.mjs /var/backups/accel-radius/manual/snapshot.sqlite
+```
+
+Store application source/version, the protected environment, private FreeRADIUS configuration and TLS material with an operator-controlled recovery procedure. Test recovery in an isolated environment. A database restore must account for transactions accepted since that snapshot.
+
+## Update checks
+
+Install the supplied updater, then configure the intended repository and check-only mode:
+
+```sh
+sudo bash /opt/accel-radius/deploy/update/install-update.sh
+sudo accel-radius-update configure fibernetlb/nexus-radius --mode check
+sudo accel-radius-update status
+sudo accel-radius-update check
+```
+
+Stable updates are installed manually during maintenance with `sudo accel-radius-update apply`. Automatic installation is disabled. Candidate tests and migration/HTTPS probation are isolated from live state. Pre-exposure failures can restore the protected snapshot; after any public restart attempt, automatic database rollback is forbidden so newly accepted payments and usage are preserved. See [deploy/update/README.md](deploy/update/README.md) for complete behavior and release-asset requirements.
+
+## Verification
+
+Run the source tests and offline-media contract checks before release. A built ISO's checksum and boot structures do not by themselves prove a complete installation: validate it in an isolated BIOS/UEFI virtual machine and confirm first boot, the unique administrator login, HTTPS and RADIUS service health. Keep per-host results, addresses and backup inventories in a private operations record.
