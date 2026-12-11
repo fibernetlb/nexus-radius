@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { parseEnv } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import https from 'node:https';
-import { MAX_ARCHIVE_BYTES, sha256, githubDownloadUrl, githubHeaders, repositoryName, releaseVersion, compareVersions, parseChecksum, releaseAssets, inspectArchive, extractArchive, sourceSwitcher, sandboxArguments, updateTransaction } from './core.mjs';
+import { MAX_ARCHIVE_BYTES, sha256, githubDownloadUrl, githubHeaders, repositoryName, releaseVersion, compareVersions, parseChecksum, releaseAssets, inspectArchive, extractArchive, copyRadiusTree, sourceSwitcher, sandboxArguments, updateTransaction } from './core.mjs';
 
 const CONFIG = '/etc/accel-radius/update.json', ENVIRONMENT = '/etc/accel-radius/environment';
 const TARGET = '/opt/accel-radius', STATE = '/var/lib/accel-radius-updates', BACKUPS = '/var/backups/accel-radius';
@@ -119,7 +119,7 @@ function candidateProbation(staged, backupDirectory, env) {
   const stateName = `nexus-radius-probe-${process.pid}-${Date.now()}`, alias = `/var/lib/${stateName}`;
   try {
     cpSync(join(backupDirectory, 'nexus.sqlite'), join(seed, 'nexus.sqlite'));
-    cpSync(join(backupDirectory, 'freeradius'), join(seed, 'freeradius'), { recursive: true, dereference: false });
+    copyRadiusTree(join(backupDirectory, 'freeradius'), join(seed, 'freeradius'));
     cpSync(ENVIRONMENT, join(seed, 'environment'));
     if (!env.TLS_CERT_PATH || !env.TLS_KEY_PATH) throw new Error('HTTPS credentials are required for isolated candidate probation.');
     cpSync(env.TLS_CERT_PATH, join(seed, 'tls.crt')); cpSync(env.TLS_KEY_PATH, join(seed, 'tls.key'));
@@ -192,7 +192,7 @@ async function apply(config, info) {
       backup: async () => {
         await snapshotDatabase(databasePath, join(backupDirectory, 'nexus.sqlite'));
         cpSync(TARGET, join(backupDirectory, 'source'), { recursive: true, preserveTimestamps: true, dereference: false });
-        cpSync('/etc/accel-radius/freeradius', join(backupDirectory, 'freeradius'), { recursive: true, preserveTimestamps: true, dereference: false });
+        copyRadiusTree('/etc/accel-radius/freeradius', join(backupDirectory, 'freeradius'));
         writeJson(join(backupDirectory, 'release.json'), { repository: config.repository, from: info.current.version, to: info.release.tag_name, sha256: expected, database: databasePath, created_at: new Date().toISOString() });
       },
       probation: () => candidateProbation(staged, backupDirectory, env),
@@ -210,9 +210,19 @@ async function apply(config, info) {
         writeJson(join(backupDirectory, 'public-startup-error.json'), { at: new Date().toISOString(), error: error.message, action: 'Newest source/database retained; never restore the pre-start snapshot over newly accepted transactions.' });
       },
       rollback: () => {
-        source.rollback();
-        rmSync('/etc/accel-radius/freeradius', { recursive: true, force: true }); cpSync(join(backupDirectory, 'freeradius'), '/etc/accel-radius/freeradius', { recursive: true, preserveTimestamps: true, dereference: false });
-        command('/usr/bin/chown', ['-R', 'root:freerad', '/etc/accel-radius/freeradius'], { quiet: true });
+        const restored = mkdtempSync('/etc/accel-radius/.freeradius-restore-'), displaced = `${restored}-previous`;
+        try {
+          // Validate and prepare the complete backup before touching the live
+          // configuration. Internal links stay valid after this directory move.
+          copyRadiusTree(join(backupDirectory, 'freeradius'), restored);
+          command('/usr/bin/chown', ['-R', 'root:freerad', restored], { quiet: true });
+          source.rollback();
+          if (existsSync(displaced)) throw new Error('RADIUS restore destination already exists.');
+          renameSync('/etc/accel-radius/freeradius', displaced);
+          try { renameSync(restored, '/etc/accel-radius/freeradius'); }
+          catch (error) { renameSync(displaced, '/etc/accel-radius/freeradius'); throw error; }
+          rmSync(displaced, { recursive: true, force: true });
+        } finally { rmSync(restored, { recursive: true, force: true }); }
         for (const suffix of ['', '-wal', '-shm']) rmSync(databasePath + suffix, { force: true });
         cpSync(join(backupDirectory, 'nexus.sqlite'), databasePath); chmodSync(databasePath, 0o600); chownSync(databasePath, databaseOwner.uid, databaseOwner.gid);
       },

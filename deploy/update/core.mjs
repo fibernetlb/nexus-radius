@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { mkdirSync, writeFileSync, existsSync, renameSync, rmSync, chmodSync, lstatSync, readdirSync } from 'node:fs';
-import { join, posix, resolve } from 'node:path';
+import { mkdirSync, writeFileSync, existsSync, renameSync, rmSync, chmodSync, lstatSync, readdirSync, readlinkSync, symlinkSync, realpathSync, openSync, closeSync, fstatSync, fchmodSync, futimesSync, readSync, writeSync, utimesSync, lutimesSync, constants } from 'node:fs';
+import { join, posix, resolve, relative, dirname, basename, isAbsolute, sep } from 'node:path';
 
 export const ARCHIVE_NAME = 'nexus-radius-update.tar.gz';
 export const MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;
@@ -10,6 +10,121 @@ const DOWNLOAD_HOSTS = new Set(['api.github.com', 'github.com', 'release-assets.
 const DOCUMENTS = new Set(['package.json', 'README.md', 'DEPLOYMENT.md', 'DESIGN.md', 'PRODUCT.md', 'CONTRACT.md', 'SERVICE_IMPORT.md', '.env.example', '.gitignore']);
 const ROOTS = new Set(['src', 'public', 'scripts', 'tests', 'deploy']);
 export const sha256 = data => createHash('sha256').update(data).digest('hex');
+
+// RADIUS uses links between directories inside its own configuration tree.
+// fs.cpSync's default symlink rewriting can retain references to the live tree.
+// Plan and validate the entire physical tree first, then copy without following
+// links. Absolute internal links become relative links in the independent copy.
+export function copyRadiusTree(source, destination) {
+  const sourceRoot = resolve(source), destinationRoot = resolve(destination);
+  const inside = (root, path) => { const value = relative(root, path); return value === '' || (!isAbsolute(value) && value !== '..' && !value.startsWith(`..${sep}`)); };
+  const optionalStat = path => { try { return lstatSync(path); } catch (error) { if (error.code === 'ENOENT') return undefined; throw error; } };
+  const sourceInfo = lstatSync(sourceRoot), destinationInfo = optionalStat(destinationRoot);
+  if (!sourceInfo.isDirectory() || sourceInfo.isSymbolicLink() || dirname(sourceRoot) === sourceRoot) throw new Error('RADIUS source must be a real, non-root directory.');
+  if (destinationInfo && (!destinationInfo.isDirectory() || destinationInfo.isSymbolicLink() || readdirSync(destinationRoot).length)) throw new Error('RADIUS destination must be a new, empty real directory.');
+  const sourceCanonical = realpathSync(sourceRoot);
+  if (dirname(sourceCanonical) === sourceCanonical) throw new Error('RADIUS source cannot resolve to a filesystem root.');
+  const destinationCanonical = destinationInfo ? realpathSync(destinationRoot) : join(realpathSync(dirname(destinationRoot)), basename(destinationRoot));
+  if (inside(sourceRoot, destinationRoot) || inside(destinationRoot, sourceRoot) || inside(sourceCanonical, destinationCanonical) || inside(destinationCanonical, sourceCanonical)) throw new Error('RADIUS source and destination must be separate, non-nested trees.');
+  const entries = new Map();
+  const visit = (key, info) => {
+    const path = key ? join(sourceRoot, ...key.split('/')) : sourceRoot;
+    const kind = info.isSymbolicLink() ? 'link' : info.isDirectory() ? 'directory' : info.isFile() ? 'file' : undefined;
+    if (!kind) throw new Error('RADIUS configuration contains a nonregular entry.');
+    const entry = { key, path, info, kind }; entries.set(key, entry);
+    if (kind === 'directory') {
+      entry.children = readdirSync(path).sort();
+      for (const name of entry.children) visit(key ? `${key}/${name}` : name, lstatSync(join(path, name)));
+    } else if (kind === 'link') entry.link = readlinkSync(path);
+  };
+  visit('', sourceInfo);
+  const tokens = value => value.split(process.platform === 'win32' ? /[\\/]/ : /\//);
+  const absoluteTail = value => {
+    for (const root of [sourceRoot, sourceCanonical]) {
+      const prefix = root.endsWith(sep) ? root : root + sep;
+      const comparable = process.platform === 'win32' ? value.toLowerCase() : value;
+      if (comparable === (process.platform === 'win32' ? root.toLowerCase() : root)) return '';
+      if (comparable.startsWith(process.platform === 'win32' ? prefix.toLowerCase() : prefix)) return value.slice(prefix.length);
+    }
+    throw new Error('RADIUS configuration links must remain inside their source tree.');
+  };
+  const resolveLink = (entry, active = new Set()) => {
+    if (entry.resolved !== undefined) return entry.resolved;
+    if (active.has(entry.key)) throw new Error('RADIUS configuration contains a cyclic link.');
+    const next = new Set(active); next.add(entry.key);
+    const absolute = isAbsolute(entry.link), tail = absolute ? absoluteTail(entry.link).replace(process.platform === 'win32' ? /^[\\/]+/ : /^\/+/, '') : entry.link;
+    let cursor = absolute ? [] : entry.key.split('/').slice(0, -1);
+    for (const part of tokens(tail)) {
+      if (!part) continue;
+      if (cursor.length && entries.get(cursor.join('/'))?.kind !== 'directory') throw new Error('RADIUS link traverses a non-directory entry.');
+      if (part === '.') continue;
+      if (part === '..') {
+        if (!cursor.length) throw new Error('RADIUS configuration links must remain inside their source tree.');
+        cursor.pop(); continue;
+      }
+      const key = [...cursor, part].join('/'), target = entries.get(key);
+      if (!target) throw new Error('RADIUS configuration contains a dangling link.');
+      cursor = (target.kind === 'link' ? resolveLink(target, next) : key).split('/');
+    }
+    const key = cursor.join('/');
+    if (!key) throw new Error('RADIUS links cannot target the configuration root.');
+    if ((tail.endsWith(sep) || (process.platform === 'win32' && tail.endsWith('/'))) && entries.get(key).kind !== 'directory') throw new Error('RADIUS link requires a directory target.');
+    entry.resolved = key;
+    // Keep relative links verbatim, including link/../ paths. For absolute
+    // links, retain the same path components after rebasing to the copy root.
+    entry.copyLink = absolute ? `${(`..${sep}`).repeat(entry.key.split('/').length - 1)}${tail}` : entry.link;
+    return key;
+  };
+  for (const entry of entries.values()) if (entry.kind === 'link') resolveLink(entry);
+  const same = (left, right) => left.dev === right.dev && left.ino === right.ino && left.mode === right.mode && left.size === right.size && left.mtimeMs === right.mtimeMs;
+  const unchanged = entry => {
+    const current = lstatSync(entry.path);
+    if (!same(entry.info, current) || (entry.kind === 'link' && readlinkSync(entry.path) !== entry.link) || (entry.kind === 'directory' && JSON.stringify(readdirSync(entry.path).sort()) !== JSON.stringify(entry.children))) throw new Error('RADIUS source changed while preparing its copy.');
+  };
+  for (const entry of entries.values()) unchanged(entry);
+  // No destination writes (including permissions) precede this complete plan.
+  if (destinationInfo) {
+    const current = lstatSync(destinationRoot);
+    if (!same(destinationInfo, current) || !current.isDirectory() || current.isSymbolicLink() || readdirSync(destinationRoot).length) throw new Error('RADIUS destination changed before copying.');
+  } else mkdirSync(destinationRoot, { mode: 0o700 });
+  const copyFile = (entry, target) => {
+    let sourceFd, destinationFd;
+    try {
+      // Check physical ancestors before opening a file; O_NOFOLLOW also guards
+      // the final component. Only bytes from the preflight inode are accepted.
+      const parts = entry.key.split('/');
+      for (let index = 0; index < parts.length; index++) unchanged(entries.get(parts.slice(0, index).join('/')));
+      sourceFd = openSync(entry.path, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+      if (!same(entry.info, fstatSync(sourceFd))) throw new Error('RADIUS source file changed before copying.');
+      destinationFd = openSync(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW || 0), 0o600);
+      const buffer = Buffer.allocUnsafe(1024 * 1024); let copied = 0, length;
+      while ((length = readSync(sourceFd, buffer, 0, buffer.length, null)) !== 0) {
+        let offset = 0;
+        while (offset < length) { const written = writeSync(destinationFd, buffer, offset, length - offset); if (!written) throw new Error('Incomplete RADIUS file copy.'); offset += written; }
+        copied += length;
+      }
+      if (copied !== entry.info.size || !same(entry.info, fstatSync(sourceFd))) throw new Error('RADIUS source file changed during copying.');
+      fchmodSync(destinationFd, entry.info.mode & 0o7777); futimesSync(destinationFd, entry.info.atimeMs / 1000, entry.info.mtimeMs / 1000);
+    } finally { if (destinationFd !== undefined) closeSync(destinationFd); if (sourceFd !== undefined) closeSync(sourceFd); }
+  };
+  for (const entry of entries.values()) {
+    if (!entry.key) continue;
+    const target = join(destinationRoot, ...entry.key.split('/'));
+    if (entry.kind === 'directory') mkdirSync(target, { mode: 0o700 });
+    else if (entry.kind === 'file') copyFile(entry, target);
+  }
+  for (const entry of entries.values()) if (entry.kind === 'link') {
+    unchanged(entry);
+    const target = join(destinationRoot, ...entry.key.split('/'));
+    symlinkSync(entry.copyLink, target, entries.get(entry.resolved).kind === 'directory' ? 'dir' : 'file');
+    lutimesSync(target, entry.info.atimeMs / 1000, entry.info.mtimeMs / 1000);
+  }
+  for (const entry of [...entries.values()].reverse()) if (entry.kind === 'directory') {
+    const target = entry.key ? join(destinationRoot, ...entry.key.split('/')) : destinationRoot;
+    chmodSync(target, entry.info.mode & 0o7777); utimesSync(target, entry.info.atimeMs / 1000, entry.info.mtimeMs / 1000);
+  }
+  return destinationRoot;
+}
 
 export function githubDownloadUrl(value) {
   const url = new URL(value);

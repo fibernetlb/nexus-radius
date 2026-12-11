@@ -10,7 +10,7 @@ import { userInfo } from 'node:os';
 import { DatabaseSync, backup } from 'node:sqlite';
 import https from 'node:https';
 import { checkServerIdentity } from 'node:tls';
-import { probeRadiusConfig } from './core.mjs';
+import { copyRadiusTree, probeRadiusConfig } from './core.mjs';
 
 process.umask(0o077);
 const source = resolve(process.argv[2] || ''), state = process.env.STATE_DIRECTORY, seed = '/run/nexus-update-seed';
@@ -47,10 +47,10 @@ async function probeHealth(env) {
 }
 try {
   cpSync(join(seed, 'nexus.sqlite'), candidate); chmodSync(candidate, 0o600);
-  cpSync(join(seed, 'freeradius'), candidateRadius, { recursive: true, dereference: false });
+  copyRadiusTree(join(seed, 'freeradius'), candidateRadius);
   const env = { ...original, PATH: '/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', HOME: state, NODE_ENV: 'production', DEMO: '0', DATABASE_PATH: candidate, BIND_ADDRESS: '127.0.0.1', PORT: '18443', INTERNAL_BIND_ADDRESS: '127.0.0.1', INTERNAL_PORT: '18081', NETFLOW_BIND_ADDRESS: '127.0.0.1', NETFLOW_PORT: '22055', TLS_CERT_PATH: join(seed, 'tls.crt'), TLS_KEY_PATH: join(seed, 'tls.key'), PUBLIC_ORIGIN: 'https://127.0.0.1:18443' };
   run(process.execPath, [join(source, 'scripts/render-radius.mjs'), candidateRadius], env);
-  cpSync(candidateRadius, testRadius, { recursive: true, dereference: false });
+  copyRadiusTree(candidateRadius, testRadius);
   const configPath = join(testRadius, 'radiusd.conf'), identity = userInfo().username;
   const config = probeRadiusConfig(readFileSync(configPath, 'utf8'), { directory: testRadius, state, identity });
   mkdirSync(join(state, 'radius-log'), { recursive: true }); mkdirSync(join(state, 'radius-run'), { recursive: true });
