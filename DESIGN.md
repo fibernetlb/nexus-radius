@@ -1,69 +1,296 @@
-# Nexus RADIUS interface
+---
+name: "Nexus RADIUS — Clearline"
+description: "A compact RADIUS operations interface with pale blue navigation, white work areas and cobalt controls."
+colors:
+  accent: "#2454d6"
+  accent-dark: "#1c43b0"
+  accent-soft: "#e7eeff"
+  accent-selected: "#dce7ff"
+  accent-hover: "#eef3ff"
+  on-accent: "#fff"
+  focus: "#2454d6"
+  sidebar: "#edf2ff"
+  sidebar-text: "#34476e"
+  table-head: "#edf2ff"
+  pinned: "#f2f6ff"
+  bypass: "#6c8fcd"
+  canvas: "#f5f7fb"
+  surface: "#fff"
+  ink: "#182335"
+  secondary: "#526176"
+  line: "#d6dfe9"
+  soft: "#eef2f8"
+  control-line: "#748695"
+  tooltip: "#182f55"
+  scrim: "#18233566"
+  success: "#18734d"
+  success-soft: "#e9f6ee"
+  danger: "#b42332"
+  danger-soft: "#fff0f2"
+  danger-line: "#d58a94"
+  warn: "#8a5b06"
+  warn-soft: "#fff4d8"
+  warn-line: "#d9b96e"
+  warn-fill: "#a96e0a"
+typography:
+  headline:
+    fontFamily: "Manrope, system-ui, sans-serif"
+    fontSize: "1.5rem"
+    fontWeight: 600
+    lineHeight: "2rem"
+    letterSpacing: "-0.025em"
+  title:
+    fontFamily: "Manrope, system-ui, sans-serif"
+    fontSize: "1.25rem"
+    fontWeight: 600
+    lineHeight: "1.75rem"
+    letterSpacing: "-0.02em"
+  section:
+    fontFamily: "Manrope, system-ui, sans-serif"
+    fontSize: "1rem"
+    fontWeight: 600
+    lineHeight: "1.5rem"
+  body:
+    fontFamily: "Manrope, system-ui, sans-serif"
+    fontSize: "0.875rem"
+    fontWeight: 400
+    lineHeight: "1.25rem"
+  label:
+    fontFamily: "Manrope, system-ui, sans-serif"
+    fontSize: "0.875rem"
+    fontWeight: 500
+    lineHeight: "1.25rem"
+  caption:
+    fontFamily: "Manrope, system-ui, sans-serif"
+    fontSize: "0.75rem"
+    fontWeight: 400
+    lineHeight: "1rem"
+  button:
+    fontFamily: "Manrope, system-ui, sans-serif"
+    fontSize: "0.875rem"
+    fontWeight: 600
+    lineHeight: "1.25rem"
+rounded:
+  small: "4px"
+  control: "6px"
+  nested: "8px"
+  surface: "12px"
+spacing:
+  micro: "2px"
+  tight: "4px"
+  small: "8px"
+  panel: "12px"
+  workspace: "16px"
+  large: "24px"
+components:
+  button-primary:
+    backgroundColor: "{colors.accent}"
+    textColor: "{colors.on-accent}"
+    typography: "{typography.button}"
+    rounded: "{rounded.control}"
+    padding: "4px 12px"
+    height: "32px"
+  button-primary-hover:
+    backgroundColor: "{colors.accent-dark}"
+  button-secondary:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.ink}"
+    typography: "{typography.button}"
+    rounded: "{rounded.control}"
+    padding: "4px 12px"
+    height: "32px"
+  button-danger:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.danger}"
+    typography: "{typography.button}"
+    rounded: "{rounded.control}"
+    padding: "4px 12px"
+    height: "32px"
+  button-quiet:
+    backgroundColor: "transparent"
+    textColor: "{colors.secondary}"
+    typography: "{typography.button}"
+    rounded: "{rounded.control}"
+    padding: "4px 12px"
+    height: "32px"
+  input:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.ink}"
+    typography: "{typography.body}"
+    rounded: "{rounded.control}"
+    padding: "4px 8px"
+    height: "32px"
+  navigation-current:
+    backgroundColor: "{colors.accent}"
+    textColor: "{colors.on-accent}"
+    rounded: "{rounded.nested}"
+    padding: "4px 12px"
+    height: "36px"
+  status-chip:
+    backgroundColor: "{colors.soft}"
+    textColor: "{colors.secondary}"
+    typography: "{typography.caption}"
+    rounded: "{rounded.control}"
+    padding: "2px 8px"
+  panel:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.surface}"
+    padding: "12px"
+  settings-tab-selected:
+    backgroundColor: "{colors.accent}"
+    textColor: "{colors.on-accent}"
+    typography: "{typography.button}"
+    rounded: "{rounded.control}"
+    padding: "4px 12px"
+    height: "32px"
+---
 
-## Surface
+# Design System: Nexus RADIUS
 
-Operate mode. Network administrators and resellers use this interface repeatedly to manage subscribers, fair usage and collection records. Familiar table and form conventions are intentional.
+## Overview
 
-## Direction
+**Creative North Star: "Clearline"**
 
-An understated operations console: a persistent charcoal navigation rail, a cool light workspace, white table surfaces, and a restrained teal accent. Teal identifies actions and normal access; amber identifies payment and allowance states; red identifies suspension and destructive actions. Color always accompanies a text label.
+Clearline is a compact working interface for repeated subscriber, service-policy and prepaid-collection tasks. Pale blue navigation frames white work areas on a cool light ground. Cobalt marks the current destination, selected tabs and primary controls, giving the interface one recognizable selection language.
+
+Manrope, tabular numbers, quiet dividers and bounded table scrolling keep dense records readable. Surfaces stay flat and functional; small movements confirm state, while explicit labels distinguish access, allowance, payment and expiry. The visual system replaces the former charcoal and teal direction without changing the product workflows.
+
+**Key Characteristics:**
+
+- Pale blue navigation, white work areas and cobalt controls.
+- Compact desktop density with full mobile and coarse-pointer targets.
+- One selected-state language across navigation, tabs and matrix focus.
+- Visible operational states, preserved drafts and explicit save recovery.
+
+## Colors
+
+The palette combines a cool light structure with a clear cobalt interaction accent. The frontmatter records the actual custom-property colors in `public/styles.css`.
+
+### Primary
+
+- **Clearline Cobalt** (`accent`, `accent-dark`): primary actions, links and selected navigation or tabs; the deeper tone is the primary-button hover state.
+- **Cobalt Tints** (`accent-soft`, `accent-selected`, `accent-hover`): supporting hover, pressed, selection and focused-cell planes. **On Cobalt** (`on-accent`) supplies readable white text. **Focus Cobalt** (`focus`) is the global focus ring.
+
+### Secondary
+
+- **Wayfinding Blue** (`sidebar`, `sidebar-text`): the pale navigation rail and its blue-gray labels. **Table Blue** (`table-head`) and **Pinned Blue** (`pinned`) distinguish table headings and pinned cells. **Bypass Blue** (`bypass`) identifies the bypass series beside chargeable traffic.
+- **Operational Green**, **Allowance Amber** and **Action Red** (`success*`, `warn*`, `danger*`): labeled positive, warning and destructive/error states. Their soft fills support badges, notices and inline feedback; line/fill variants remain dedicated to their controls and progress states.
+
+### Neutral
+
+- **Cool Ground** (`canvas`) frames **White Worksurface** (`surface`). **Ink** (`ink`) carries primary content; **Slate** (`secondary`) carries supporting text.
+- **Cool Divider** (`line`) separates regions; **Quiet Fill** (`soft`) groups secondary content; **Control Edge** (`control-line`) defines input and secondary-button boundaries.
+- **Popup Navy** (`tooltip`) supports help and toast text; the translucent **Scrim** (`scrim`) separates a dialog or mobile panel from the workspace.
+
+**The Clear Selection Rule.** Use cobalt for primary actions and current or selected controls. Keep success, warning and danger in their semantic families, always with readable text.
 
 ## Typography
 
-Manrope with an offline system sans fallback. One family serves the interface. Page headings use 20/28, routine text and tables use 14/20, and secondary metadata uses 12/16. Overview values use 20/28. Numeric data is tabular. Monospace appears only for network addresses, CIDRs and raw RADIUS values.
+**Body and heading font:** Manrope with `system-ui, sans-serif` fallback. Normal variable weights (400–700) are self-hosted as Latin and Latin Extended WOFF2 files with their OFL licence; `font-display: swap` keeps text available offline and during loading.
+
+**Character:** one calm, geometric family serves the whole interface. The frontmatter's headline, title, section, body, label, caption and button roles correspond to the source text styles. Headline is used by page and Services headings; title by smaller headings and summary values; section by panel headings. Body and label support forms and table rows; caption supports metadata and table headings. Explanatory prose usually stays within 75ch.
+
+Overview and Services metric values use the title size with slightly tighter tracking (−0.025em); financial values reset tracking to zero. The interface uses tabular numbers throughout. Editable mobile inputs rise to (16px/24px) while surrounding text retains its hierarchy.
+
+**The Data First Rule.** Use tabular numbers for operational values. Reserve monospace for network addresses, CIDRs and raw protocol attributes.
 
 ## Layout
 
-Desktop uses a compact 192px navigation rail, a 48px workspace bar and 16px main content padding. Mobile content uses 12px padding. Below 900px the rail becomes an accessible mobile panel. Tables scroll inside their own containers, with 4px by 8px cell padding. Regular controls and primary actions are 32px tall on desktop, with 28px small actions and 32px matrix controls. Mobile and coarse-pointer controls retain 44px touch targets; small help controls use 24px and 32px respectively. Data panels keep 12px radii and a full border, with 12px content padding and 8px by 12px form-grid gaps.
+Desktop has a fixed compact navigation rail (192px), workspace bar (48px minimum) and main padding (16px). Ordinary content is centered up to (1680px). At widths of (900px) and below, navigation becomes an accessible fixed panel (272px maximum width, constrained to the viewport) with an overlay and visible close control. Phone content uses (12px) padding. Dashboard content stacks below the wider desktop layout.
 
-This density applies throughout Overview, subscriber and reseller records, billing, sessions, Network, quota bypass and every Services view. Overview preserves all twelve operational values while reducing metric spacing and chart height. Service editors, static-IP inventory, counters, schedules, distribution reports and previews share the compact spacing. The bulk editor retains its tabbed groups, global Save controls and a Service column pinned to the left across every tab. Its width stays 200px on desktop and 160px on mobile. Active setting columns share the remaining window width and resize with their container. Minimum widths preserve usable inputs and allow internal horizontal scrolling on narrow windows. A fixed-layout colgroup keeps Service sizing independent of spare space. Header heights remain aligned with keyboard focus and scrolling offsets.
+The shared rhythm is tight: table cells use (4px 8px), panel content uses (12px), and forms use (8px 12px) gaps. Desktop controls and primary actions are (32px) minimum height, small actions (28px), and matrix controls (32px). Mobile and coarse-pointer controls retain (44px) targets. Supplementary help triggers are (24px) on desktop and (32px) for touch. These sizes apply across Overview, subscribers, resellers, billing, sessions, Network, quota bypass and every Services view.
 
-Services is a navigation group with List services, Service reseller, Static IP, Static price, Service distribution, List counters, Adjust bandwidth and Traffic queues. Add service and Table editor are available from the Services page rather than the sidebar. The Table editor route retains the complete bulk matrix. Source IDs, import labels and source-system totals are not decorative interface content.
+Overview retains twelve operational values in six related pairs: Online/Offline, Active/Inactive, Stopped/Expiring soon, Unpaid invoices/Income, New this month/Total, and Resellers/Outstanding balance. Each bordered group retains two metric columns. The layout uses three groups per row, two at (1040px) and below, and one at (560px) and below. Reseller views omit administrator-only reseller totals; currency totals occupy separate lines.
 
-List services uses a compact summary and searchable six-column service table without an Edit action column. The speed disclosure spans those six columns. Selecting a service name opens its Info/Quota editor. Info pairs the main form and complete base-profile controls with a side preview/actions area. Quota has Daily, Monthly, Free time, Refills and Daily counter sub-tabs. All tab controls have explicit labels, keyboard navigation and persistent in-session drafts. Saved sections show their own feedback and conflicts; switching tabs does not save them.
+The Table editor uses the full available workspace width and remaining window height. A scoped flex layout allocates space after heading, search, global actions, tabs and footer. The matrix owns both scroll axes; short/narrow windows and open creation forms fall back to main-content scrolling with a sticky global Save bar. Hidden groups must never widen the document.
 
-Each list-row speed value is a disclosure button for a full-width read-only shaping region beneath that row. Its labeled selector switches among saved base and daily profiles; enabled monthly profiles load on demand with explicit loading, error and retry states. Basic rates, group speed/flow cap/queue, shared category membership, network defaults and ordered attributes remain inspectable without entering the editor. Unset queues say NAS default. Search preserves open/selected state; Escape closes the region and refocuses its controlling speed button. Help distinguishes saved service configuration from subscriber-specific effective usage, refill, counter and scheduled policies. Opening or changing this preview never mutates a service.
+The Service column stays pinned left at (200px) desktop and (160px) mobile. A fixed-layout colgroup and the matrix width allocator divide the remaining space among active setting columns; minimum widths preserve inputs and allow internal scrolling. Shared-limit columns each keep a (320px) minimum. Header sizing and control scroll offsets stay aligned. Resizing updates width attributes without replacing draft controls.
 
-The retained Table editor uses service rows and setting columns. The Service column stays pinned on the left with row status/conflict Reload. A global toolbar provides Add group, Add FUP level, Save all changes, Revert all changes and the dirty-service count across every tab and hidden row. Basic settings is selected initially and combines service pricing/validity and base-profile rates/network defaults. Global currency, quota unit and daily reset timezone are edited in Settings. Standalone international rates, Address list and FUP management columns are omitted while saved policy values remain intact. Add FUP level opens an inline form for one service or all grouped services, preflights their thresholds/limits before changing drafts, and selects the added profile. Dynamic daily FUP tabs retain each level's threshold and settings; removing the last profile falls back to Basic settings. Only the active group's setting columns and the Service column are visible, with one sticky leaf-header row. All controls/drafts remain mounted; tabs change visibility, not payload coverage. The tab strip supports Left/Right/Home/End with explicit focus and selection states.
+## Elevation & Depth
 
-The service name and live Saved/Unsaved/Saving status share a compact baseline-aligned row. The name can wrap and the status uses at most half of the fixed Service column. Conflict Reload actions and errors remain below that row, with the existing live announcement and focus behavior.
+Working surfaces are flat: white fills, full cool borders and pale blue table context establish hierarchy. Only transient help and toast feedback use the shared popup shadow (`0 8px 24px #18233522`). Dialogs and mobile navigation use the scrim to separate the active layer.
 
-The grid scrolls on both axes inside a bounded viewport, including narrow screens; the document must not widen to fit hidden groups. Cells use 4px by 8px padding. Speed, Flow cap and Queue remain separate scalar columns, with service-specific accessible control names. Header searches use case-insensitive substring matches on current editable values; options include labels/values and membership fields include checked labels only. The Service search and main page search remain global. Inactive-group filters/sorts are suspended but retained per tab. Numeric/checkbox sorting and natural numeric text sorting keep blank/N/A last. Filtering hides row nodes and sorting moves them, preserving controls/drafts and header focus/caret. Hidden invalid fields automatically activate their group and reveal/focus the affected row/control. Related creation forms retain their responsive layout.
+**The Flat Worksurface Rule.** Separate working regions with white fill, cool borders and pale blue context. Reserve the popup shadow for transient help and feedback.
 
-Plans & daily FUP uses the browser window's full available workspace width and height. A scoped flex chain allocates the remaining height to the matrix after the page heading, search, save controls, tabs and footer. The table scrolls internally and the Service column retains its fixed width. Short/narrow windows and opened creation forms use a main-content scroll fallback so controls remain reachable. The Save bar stays sticky when that content scrolls. This layout does not change other dashboard pages or reduce control sizes.
+State transitions use the source easing (`cubic-bezier(.22,1,.36,1)`) and duration (300ms). Buttons move down (1px) on activation; toast entry moves up from (8px). Reduced-motion preferences remove animation and transitions. Motion confirms control state and never carries operational meaning by itself.
 
-Each of the nine registered traffic groups has its own bulk-editor tab, comparing base and daily FUP speeds, flow caps and queues. Shared limits uses one CDN heading and one International heading for the selected Base/FUP profile. Each compound cell contains clearly labeled Enabled, Total speed (Kbit/s) and Groups controls. Selected groups share one combined cap while their individual group limits still apply. The Profile selector changes which two compound columns are visible; the Service column stays pinned. Each shared column has a 320px minimum and receives spare window width through the same fixed-layout colgroup. Setting columns are generated from the available profiles and remain mounted across tabs. Inactive profiles retain controls, drafts, filters, sorting and scroll positions; validation selects the affected profile. Shared-limit search combines the speed value and checked labels, and sorting compares their combined text. Basic settings and FUP tabs retain basic rates and network defaults. FUP level numbers are managed internally; their column is omitted. Ordered Cisco attributes has a separate tab with one editable column per base/FUP profile. Raw and structured controls stay synchronized across tabs, and validation reveals the appropriate profile or attribute column. The upload label is Basic Upload; dashboard-split compatibility mode retains its unlimited upload requirement. Add group opens a compact inline form and adds a pending group to every grouped-service draft, including hidden services. Pending tabs remain explicitly labeled and contain editable per-profile settings and per-service add/remove actions. Save all changes persists pending configuration without assuming support in the selected NAS implementation; Revert all changes restores saved groups. Removing a group returns keyboard focus to the active tab.
+## Shapes
 
-The overview presents twelve operational values as six related pairs within one compact statistics surface: Online/Offline, Active/Inactive, Stopped/Expiring soon, Unpaid invoices/Income, New this month/Total, and Resellers/Outstanding balance. Total links to all subscribers, while Resellers links to the administrator's reseller directory. Desktop uses three groups per row, tablet uses two, and phone uses one; every group retains two metric columns. Reseller views omit administrator-only reseller totals. Currency totals use separate lines rather than combining currencies.
+Bordered working panels, summary surfaces and dialogs use the surface radius. Nested content, navigation items, notices and help popups use the nested radius; controls, tabs and status badges use the control radius. Small bars and compact sorting controls use the small radius. The frontmatter records these four observed steps. Borders are normally (1px); icons are small, consistent inline SVG geometry. The brand mark is a simple initial, with no raster imagery required by this system.
 
-Settings is an administrator-only sidebar page with one compact Billing and quota form. Its currency applies to service, reseller, static-IP and refill prices and new invoices. Prices use the existing two-decimal model, including LBP; zero/three-decimal locale defaults cannot round stored amounts. Existing invoice and payment snapshots keep their amounts/currencies. Quota unit selects Decimal MB or Binary MiB globally for grouped-service thresholds and refill packages; existing threshold numbers remain while their byte values are recalculated. Usage history is retained, and current FUP may change. Manual service allowances retain their GiB input. Settings save atomically with a revision; conflicts or uncertain saves require reloading the saved settings. Service forms omit currency/quota-unit controls and Address list inputs while preserving stored policy attributes and dirty drafts.
+## Components
 
-The same form owns Daily reset timezone. Daily flow grouping, quota/FUP, refills, counters and online-time quotas use this named timezone. The migration inherits the existing shared service timezone, with configured server timezone as fallback. Historical records remain intact. Existing calendar billing/monthly FUP and explicit schedules keep their previous timezone behavior. Daily labels and sidebar context use the reset timezone; ordinary date and financial reporting use the general application timezone. Service-level timezone controls are omitted.
+### Buttons
 
-## Components and states
+Compact and explicit. Primary actions have cobalt fill and white text; secondary actions have a white fill and visible control edge. Danger actions use red text and a red edge with a soft red hover. Quiet actions remove the edge and use supporting text. Shared padding and minimum height come from the component tokens; small actions use (4px 8px). Hover changes the fill; disabled controls reduce opacity and lose the pointer cursor. Busy controls use a wait cursor. Global focus is a visible cobalt outline (3px with 3px offset); selected cobalt controls use a white inset focus outline so selection and keyboard focus remain distinguishable.
 
-- Native form controls, selects, dialogs and progress values support keyboard navigation.
-- Creation and editing use inline panels so the surrounding records remain visible.
-- A protected confirmation dialog is used to remove a quota bypass.
-- Every API mutation shows pending, success or specific inline error feedback.
-- Empty production views describe the next configuration step.
-- Demonstration data is explicitly labeled; live status is never fabricated.
-- Focus rings, reduced motion support, a skip link and screen reader labels are shared across views.
-- Explanatory text is available through small `!` help controls next to its heading or field label. Help opens on hover or keyboard focus and can be toggled by tap. Escape and outside interactions dismiss it. Only one help popup is open at a time, and it remains readable inside scrolling tables and dialogs.
-- Labels, actual operational values, access/payment states, errors and confirmations remain visible. Help popups contain supplementary explanations rather than required actions or hidden form controls.
-- Service screens present current effective settings without import-origin badges, source record IDs, archived billing references or source-host panels. Internal provenance stays available to import protection and auditing. Active plan, traffic group, address pool and address-list names retain their protocol meaning.
-- Administrators edit group rates, flow limits, queues, category memberships, pool/DNS values and ordered Cisco attributes alongside pricing and FUP settings. Currency and quota unit are managed globally in Settings. Saved address-list attributes remain in policies without an editor control. Compatibility requirements and derived values stay explicit.
-- Each service row keeps its own draft and validation/conflict state, keyed by identity. Save all changes validates every cached dirty service and all tabs, including inactive-group controls and hidden rows, then commits atomically. Errors retain every draft and select/reveal the target group/row/field. Conflict Reload replaces only that service's draft. Revert all changes discards all unsaved bulk drafts across every group. Added/removed profiles take effect only after a successful bulk save. Individual Info/Quota editing keeps its section-save behavior.
-- Save setup and cleanup share one guarded lifecycle. Detached controls are skipped before their read callbacks run. A preparation failure reports that no changes were sent and retains drafts. Global and service busy flags are released before best-effort control refresh, rendering and error focus, so a stale reader cannot strand the editor in Saving. Browser API calls have a 30-second complete-response deadline, including JSON body reading. A timeout is an unconfirmed result: drafts remain, no retry is automatic, and Check saved revisions is available before retrying or replacing a draft with saved settings.
-- Matrix controls use 32px desktop height, aligned numeric inputs and visible keyboard focus. Touch controls retain 44px targets. QoS numeric fields omit pointer spinners to keep full rates readable at the same type size. Category memberships use labeled checkboxes; ordered raw attributes use a 96px multiline field that can be expanded vertically. Scrolling remains inside the matrix on narrow screens.
-- Overview statistics link to their supported subscriber, invoice or reseller views. Each link has a visible keyboard focus state and a restrained hover background. Supplementary metric explanations use sibling help controls so buttons are never nested inside the link.
-- Services summaries and distribution use real scoped local records. Projected default-price revenue is labeled as an estimate and currency amounts remain separate from collected income.
-- Service reseller uses a searchable left pane and service terms on the right. Inherited, enabled, disabled and removed assignments have distinct readable states; removing future sale eligibility does not imply that paid access was stopped.
-- Static IP uses an inventory table and explicit status filters. Rental duration, owner reservation and unpaid invoice state remain visible. Auto-renew is explained as invoice creation, with manual payment required; rental expiry and ordinary prepaid expiry are never presented as one date.
-- Counter forms distinguish Statistics from Bypass and explain free percentages. Traffic queues are labeled as subnet statistics, with no implication that the application edits Linux queues or measures ping. Free-time controls say charge ratio rather than speed.
-- Bandwidth schedules expose timezone and starting weekdays alongside percent/fixed changes, per-service exceptions and excluded resellers. Help states creation-order overlap behavior and cross-midnight semantics.
-- Compatibility help keeps source fees, proration/anchor metadata, unsupported burst shortcuts and dynamic time quotas separate from effective controls. No source configuration writes or live cutover are implied by the Services workspace.
+### Chips
 
-## Implementation
+Readable, compact state labels. Neutral badges use Quiet Fill and Slate; success, warning and danger badges use their paired semantic foreground and soft fill. A badge never replaces the state name. Environment labels distinguish demonstration data from a live workspace.
 
-`public/styles.css` owns the tokens and named text styles. `public/app.js` owns the shell and bulk matrix; `public/services-workspace.js` owns the Services views and editor; `public/service-matrix.js` shares profile draft/serialization behavior. `public/matrix-layout.js` allocates exact integer widths to the active columns. Resize observation updates table/column width attributes without replacing editable controls, and disconnects on rerender or navigation. Backend values use DOM text nodes, never interpolated HTML. No remote runtime assets or browser network calls are required outside the same origin API. Small consistent SVG icons and SVG traffic bars are geometric interface elements. The content security policy can disallow inline scripts and styles.
+### Cards / Containers
+
+White, fully bordered working regions with surface-radius corners and compact panel padding. Panel headings, content and footer remain visibly related; footer and toolbar dividers separate actions from records. Overview metric links use a restrained cobalt-tint hover and visible keyboard focus. Metric help controls are siblings of links, never nested buttons.
+
+### Inputs / Fields
+
+Native inputs, selects, textareas and checkboxes retain keyboard behavior. White fields have a visible Control Edge, control-radius corners and compact padding. Hover shifts the edge to cobalt; focus remains visible. Readonly and disabled fields use Quiet Fill and supporting text. Numeric matrix fields align right and omit pointer spinners; labeled checkbox memberships remain readable. Raw ordered attributes use an expandable multiline field (96px minimum) and monospace. Forms wrap or stack on narrow screens without reducing target sizes.
+
+### Navigation
+
+Pale blue rail, blue-gray default labels, pale selected hover and a solid cobalt current page. The Services disclosure group contains List services, Service reseller, Static IP, Static price, Service distribution, List counters, Adjust bandwidth and Traffic queues. Add service and Table editor are actions on the Services page. Navigation scrolls within the rail; the account area remains available. The mobile panel uses the same destination and selection language.
+
+### Services workspace
+
+List services uses a searchable six-column table without an Edit-action column. Selecting a service name opens Info/Quota. Info pairs the main form and complete base-profile controls with a preview/actions area; Quota contains Daily, Monthly, Free time, Refills and Daily counter sub-tabs. Tab controls have explicit labels and keyboard navigation. In-session drafts survive tab changes; switching tabs never saves. Each section keeps its own save feedback and conflict state.
+
+Every list-row speed is a disclosure control for a full-width, read-only shaping region beneath that row. A labeled selector chooses saved base or daily profiles; enabled monthly profiles load on demand with explicit loading, error and retry states. The region exposes basic rates, group speed/flow cap/queue, shared membership, network defaults and ordered attributes. Unset queues say NAS default. Search retains open/selected state; Escape closes and refocuses the speed control. Help distinguishes saved configuration from subscriber-specific effective usage, refills, counters and schedules. Viewing or changing this preview never mutates a service.
+
+### Bulk service matrix
+
+One table owns service rows, editable setting columns and the pinned Service column. Basic settings is initially selected and combines service pricing/validity with base-profile rates and network defaults. Every registered traffic group has a tab comparing base and daily FUP speed, flow cap and queue as separate scalar columns. Daily FUP tabs retain thresholds and profile settings; removing the last profile returns to Basic settings. Shared limits presents CDN and International compound columns for the selected Base/FUP profile. Each cell clearly labels Enabled, Total speed (Kbit/s) and Groups; selected groups share a combined cap while their individual group limits still apply. Ordered Cisco attributes has a separate tab with one editable column per profile; raw and structured controls remain synchronized. Internal FUP numbers, standalone international-rate and Address list controls are omitted while stored policy values remain intact. Basic Upload preserves compatibility-mode requirements.
+
+The global toolbar provides Add group, Add FUP level, Save all changes, Revert all changes and a dirty-service count spanning every tab and hidden row. There is one global bulk save action. Individual Info/Quota editing retains section saves. The Service name and live Saved/Unsaved/Saving status share a baseline-aligned row; the name wraps and status takes at most half of the fixed column. Conflict Reload and errors stay below that row with their live announcement and focus behavior.
+
+Only the active group's columns and pinned Service column are visible, with one sticky leaf-header row. All controls remain mounted: visibility changes never reduce payload coverage. Tabs support Left/Right/Home/End and explicit focus/selection states. Each tab retains filters, sorting and scroll positions. Header searches match current editable values case-insensitively; option labels and values are searchable, membership fields include checked labels only, and shared-limit search combines speed and checked labels. Service and page search remain global. Inactive-group filters/sorts are suspended. Numeric, checkbox and natural-text sorting keep blank/N/A last. Filtering hides existing rows and sorting moves them, preserving controls, drafts and header focus/caret.
+
+Each service has identity-keyed draft, validation and conflict state. Save all changes validates every cached dirty service, all tabs, inactive controls and hidden rows, then commits atomically. Invalid hidden fields activate the affected group/profile and reveal and focus the row/control. Errors retain all drafts. Conflict Reload replaces only that service's draft; Revert all changes discards all bulk drafts. Added or removed profiles take effect after successful save. Add FUP level uses an inline form for one service or all grouped services, preflights thresholds/limits and selects the new profile. Add group creates an explicitly Pending tab and per-profile/per-service draft controls, including hidden services. Save persists pending configuration subject to the selected NAS implementation's support; Revert restores saved groups. Removing a group returns focus to the active tab.
+
+Save preparation and cleanup share a guarded lifecycle. Detached controls are skipped before reading; preparation failure reports that no changes were sent and retains drafts. Busy flags are released before best-effort refresh/render/focus so a stale reader cannot strand Saving. API calls have a complete-response deadline (30 seconds), including JSON parsing. A timeout is unconfirmed: drafts remain, no retry is automatic, and Check saved revisions is available before retrying or replacing a draft.
+
+### Settings
+
+The administrator-only Billing and quota form owns global currency, quota unit and Daily reset timezone. Currency applies to service, reseller, static-IP and refill prices and new invoices. Prices retain two decimal places, including LBP; changing currency does not convert numeric amounts or alter existing invoice/payment snapshots. Grouped-service quota selects Decimal MB or Binary MiB: threshold numbers stay while bytes are recalculated, usage history remains and current FUP may change. Manual service allowance retains GiB. Save is atomic and revision-checked; conflicts or uncertain saves require reloading saved settings. Service forms omit these global controls and Address list inputs while preserving stored attributes and dirty drafts.
+
+Daily flow grouping, quota/FUP, refills, counters and online-time windows use the named daily reset timezone. Migration inherits the shared service timezone with configured server timezone fallback; historical records remain. Existing billing calendars, monthly FUP and explicit schedules keep their calendar behavior. Daily labels/sidebar context use the reset timezone; ordinary dates and financial reporting use the application timezone. Service-level timezone controls remain omitted.
+
+### Help, feedback and related tools
+
+Small information controls beside headings and labels expose supplementary text on hover, keyboard focus or tap. Escape and outside interaction dismiss the popup, only one is open at a time, and it remains readable in scrolling tables/dialogs. Required labels, values, access/payment states, errors, confirmations and actions remain visible. A skip link, screen-reader labels, reduced-motion support and native dialog behavior are shared. Creation/editing uses inline panels; quota-bypass removal uses a protected confirmation dialog. Every mutation has pending, success or specific inline error feedback. Empty views describe the next setup step; demonstration records are explicitly labeled.
+
+Services summaries/distribution use scoped saved records; projected default-price revenue is labeled an estimate and stays separate from collected income. Service reseller uses a searchable list beside service terms and readable inherited/enabled/disabled/removed states; removing future sale eligibility does not imply stopped paid access. Static-IP inventory keeps status filters, rental duration, owner reservation and unpaid invoice state visible; auto-renew means invoice creation with manual payment, and rental expiry remains distinct from prepaid expiry. Counter forms distinguish Statistics from Bypass and explain free percentages. Traffic queues are subnet statistics, without implying Linux queue editing or ping measurement. Free time says charge ratio. Bandwidth schedules expose timezone, starting weekdays, percent/fixed changes, exceptions and excluded resellers, with creation-order and cross-midnight help.
+
+Service screens omit import-origin badges, source record IDs, source-host panels and archived billing references. Internal provenance remains available to protection and audit logic; protocol-relevant plan, group, pool and address-list names retain their meaning. Compatibility help distinguishes stored fees, proration/anchors, unsupported burst shortcuts and dynamic time quotas from effective controls. The workspace does not imply source-configuration writes or a live network cutover.
+
+### Runtime boundaries
+
+The dependency-free Node and vanilla-browser implementation keeps tokens and text styles in `public/styles.css`, shell/bulk matrix in `public/app.js`, Services views in `public/services-workspace.js`, shared profile drafts in `public/service-matrix.js` and active-column allocation in `public/matrix-layout.js`. Resize observers disconnect on rerender/navigation. Backend values use DOM text nodes. Runtime assets, fonts, inline SVG icons and API calls stay on the same origin; the interface needs no remote asset service. The content security policy can disallow inline script/style.
+
+## Do's and Don'ts
+
+### Do:
+
+- **Do** use Clearline's pale blue navigation, white work areas and shared cobalt selection state.
+- **Do** preserve the compact rail, fixed Service column, internal matrix scrolling and full touch targets.
+- **Do** keep operational labels, conflicts, pending states and error recovery visible beside their controls.
+- **Do** validate and save every dirty bulk draft, including services and controls hidden by filters or tabs.
+- **Do** serve Manrope and its licence locally, with the existing system sans fallback.
+
+### Don't:
+
+- **Don't** restore the superseded charcoal rail or teal action palette.
+- **Don't** turn an unconfirmed save into a success message or retry it automatically.
+- **Don't** widen the document to fit matrix groups or resize the pinned Service column to consume spare width.
+- **Don't** replace required labels or actions with help popups, source-origin badges or color alone.
+- **Don't** invent live status, combine unlike currencies, or imply that viewing a policy changes it.
