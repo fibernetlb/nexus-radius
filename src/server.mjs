@@ -162,7 +162,7 @@ const webHandler=async(req,res)=>{
     const file=resolve(root,'.'+relative);
     if(!file.startsWith(root+sep)||!existsSync(file)||!statSync(file).isFile()){
       headers(res);res.writeHead(404,{'Content-Type':'text/html; charset=utf-8'});
-      return res.end('<!doctype html><html lang="en"><meta charset="utf-8"><title>Page not found · Nexus RADIUS</title><body><main><h1>Page not found</h1><p>Return to your network workspace.</p><a href="/">Open Nexus RADIUS</a></main></body></html>');
+      return res.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Page not found · Nexus RADIUS</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/styles.css"></head><body><main class="boot" id="main"><span class="brand-mark" aria-hidden="true">N</span><h1 class="heading-4">Page not found</h1><p class="muted">Return to your network workspace.</p><a class="btn primary" href="/">Open Nexus RADIUS</a></main></body></html>');
     }
     const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.woff2':'font/woff2','.ico':'image/x-icon'}[extname(file)];
     if(!mime)throw fail(404,'Page not found.');
