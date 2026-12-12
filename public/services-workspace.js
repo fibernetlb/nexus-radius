@@ -38,7 +38,7 @@ function tabs(label, entries, selected = entries[0]?.key) {
     if (focus) controls.get(key).focus();
   };
   for (const [index, entry] of entries.entries()) {
-    const panel = el('div', { class: 'svc-tab-panel', id: `${id}-${entry.key}-panel`, role: 'tabpanel', 'aria-labelledby': `${id}-${entry.key}` }, entry.content);
+    const panel = el('div', { class: 'svc-tab-panel', id: `${id}-${entry.key}-panel`, role: 'tabpanel', 'aria-labelledby': `${id}-${entry.key}`, tabindex: 0 }, entry.content);
     const control = el('button', { class: 'svc-tab', type: 'button', role: 'tab', id: `${id}-${entry.key}`, 'aria-controls': panel.id, onclick: () => activate(entry.key) }, entry.label);
     control.addEventListener('keydown', event => { const next = event.key === 'ArrowRight' ? (index + 1) % entries.length : event.key === 'ArrowLeft' ? (index + entries.length - 1) % entries.length : event.key === 'Home' ? 0 : event.key === 'End' ? entries.length - 1 : -1; if (next >= 0) { event.preventDefault(); activate(entries[next].key, true); } });
     panels.set(entry.key, panel); controls.set(entry.key, control); nav.append(control);
@@ -62,7 +62,7 @@ function grid(specs, state, ctx) { return el('div', { class: 'svc-form-grid' }, 
 function checked(label, value, changed) { const input = el('input', { type: 'checkbox', checked: Boolean(value), onchange: () => changed(input.checked) }); return el('label', {}, input, el('span', {}, label)); }
 function daysControl(state, key = 'days') { return el('div', { class: 'svc-checks' }, ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((label, day) => checked(label, (state[key] || []).includes(day), enabled => { const next = new Set(state[key] || []); if (enabled) next.add(day); else next.delete(day); state[key] = [...next].sort(); }))); }
 function section(title, content, ctx, helpText) { return el('section', { class: 'svc-section' }, el('div', { class: 'svc-section-head' }, el('h2', { class: 'heading-6' }, title), helpText ? ctx.help(helpText, title) : null), content); }
-function table(label, headers, rows) { return el('div', { class: 'svc-table-wrap', tabindex: 0, 'aria-label': `${label}; scroll horizontally for more columns` }, el('table', { class: 'svc-table data-table' }, el('caption', { class: 'sr-only' }, label), el('thead', {}, el('tr', {}, headers.map(h => el('th', { scope: 'col' }, h)))), el('tbody', {}, rows.length ? rows.map(row => el('tr', {}, row.map(value => el('td', {}, value ?? '—')))) : el('tr', {}, el('td', { colspan: headers.length, class: 'svc-empty' }, 'No records yet.'))))); }
+function table(label, headers, rows, emptyMessage = 'No records yet.') { return el('div', { class: 'svc-table-wrap', role: 'region', tabindex: 0, 'aria-label': `${label}; scroll horizontally for more columns` }, el('table', { class: 'svc-table data-table' }, el('caption', { class: 'sr-only' }, label), el('thead', {}, el('tr', {}, headers.map(h => el('th', { scope: 'col' }, h)))), el('tbody', {}, rows.length ? rows.map(row => el('tr', {}, row.map(value => el('td', {}, value ?? '—')))) : el('tr', {}, el('td', { colspan: headers.length, class: 'svc-empty' }, emptyMessage))))); }
 function summary(values, ctx) { return el('div', { class: 'svc-summary' }, values.map(([label, value, detail]) => el('div', { class: 'svc-metric' }, el('span', { class: 'caption-2 muted' }, label, detail && ctx ? ctx.help(detail, label) : null), el('strong', { class: 'heading-5' }, value)))); }
 function integer(value, label, min = 0, max = Number.MAX_SAFE_INTEGER) { if (!/^\d+$/.test(String(value)) || !Number.isSafeInteger(Number(value)) || Number(value) < min || Number(value) > max) throw new Error(`${label} must be a whole number from ${min} to ${max}.`); return Number(value); }
 function decimal(value, label, min = 0, max = Number.MAX_SAFE_INTEGER) { if (!/^\d+(?:\.\d+)?$/.test(String(value)) || !Number.isFinite(Number(value)) || Number(value) < min || Number(value) > max) throw new Error(`Enter a valid ${label.toLowerCase()}.`); return Number(value); }
@@ -79,13 +79,15 @@ export async function mountServicesWorkspace(host, options) {
   const billingCurrency = () => currency(ctx.settings.billing_currency || 'USD');
   const dailyResetTimezone = () => ctx.settings.daily_reset_timezone || ctx.settings.timezone || 'UTC';
   const date = value => formatDate(value, ctx.settings.timezone || 'UTC');
-  const app = el('div', { class: 'svc-workspace' }); host.replaceChildren(app);
+  const app = el('div', { class: 'svc-workspace', 'aria-busy': 'true' });
+  const pending = ctx.loading ? ctx.loading() : el('p', { class: 'caption-2 muted', role: 'status' }, 'Loading services…');
+  app.append(pending); host.replaceChildren(app);
   let disposed = false;
   const alive = () => !disposed && app.isConnected;
   const navigate = (route, params = {}) => ctx.navigate(route, params);
   const refresh = () => alive() && mountServicesWorkspace(host, { ...options, route: ctx.route, query: ctx.query });
-  const page = (title, actions = []) => app.append(el('header', { class: 'svc-page-head' }, el('h1', { class: 'heading-4' }, title), el('div', { class: 'svc-actions' }, button('Refresh', refresh), actions)));
-  const loadError = error => { if (!alive()) return; const node = errorNode(); showError(node, error); app.append(node, button('Try again', refresh, 'primary')); };
+  const page = (title, actions = []) => app.prepend(el('header', { class: 'svc-page-head' }, el('h1', { class: 'heading-4' }, title), el('div', { class: 'svc-actions' }, button('Refresh', refresh), actions)));
+  const loadError = error => { if (!alive()) return; const node = errorNode(); app.append(node, button('Try again', refresh, 'primary')); showError(node, error); };
   const link = (label, route, params = {}) => button(label, () => navigate(route, params), 'small');
   const plans = async () => items(await ctx.api('/plans'));
   const resellers = async () => items(await ctx.api('/resellers'));
@@ -95,11 +97,11 @@ export async function mountServicesWorkspace(host, options) {
   function inlineForm(target, title, specs, initial, saveLabel, save, helpText) {
     const state = clone(initial), error = errorNode(), form = el('form', { novalidate: true }), submit = el('button', { type: 'submit', class: 'btn primary' }, saveLabel);
     form.append(grid(specs, state, ctx), error, el('div', { class: 'svc-actions form-actions' }, submit, button('Cancel', () => target.replaceChildren())));
-    form.addEventListener('submit', async event => { event.preventDefault(); if (!validForm(form)) return; error.hidden = true; submit.disabled = true; submit.textContent = 'Saving…'; try { await save(state); } catch (failure) { showError(error, failure); } finally { submit.disabled = false; submit.textContent = saveLabel; } });
+    form.addEventListener('submit', async event => { event.preventDefault(); if (!validForm(form)) return; error.hidden = true; submit.disabled = true; submit.ariaBusy = 'true'; submit.textContent = 'Saving…'; try { await save(state); } catch (failure) { showError(error, failure); } finally { submit.disabled = false; submit.ariaBusy = null; submit.textContent = saveLabel; } });
     target.replaceChildren(section(title, form, ctx, helpText)); form.querySelector('input,select')?.focus(); return state;
   }
   function confirmAction(target, title, text, label, action) {
-    const error = errorNode(), confirm = button(label, async () => { confirm.disabled = true; try { await action(); } catch (failure) { showError(error, failure); confirm.disabled = false; } }, 'danger');
+    const error = errorNode(), confirm = button(label, async () => { confirm.disabled = true; confirm.ariaBusy = 'true'; try { await action(); } catch (failure) { showError(error, failure); confirm.disabled = false; } finally { confirm.ariaBusy = null; } }, 'danger');
     target.replaceChildren(section(title, el('div', {}, el('p', { class: 'body-6' }, text), error, el('div', { class: 'svc-actions form-actions' }, confirm, button('Cancel', () => target.replaceChildren()))), ctx));
   }
   function usageSection(path, rows, kind) {
@@ -130,6 +132,7 @@ export async function mountServicesWorkspace(host, options) {
       default: throw new Error('This Services page could not be found.');
     }
   } catch (failure) { loadError(failure); }
+  finally { if (alive()) { pending.remove(); app.removeAttribute('aria-busy'); } }
   return { dispose() { disposed = true; } };
 
   async function renderServiceList() {
@@ -142,6 +145,7 @@ export async function mountServicesWorkspace(host, options) {
     const estimate = [...totals].map(([code, amount]) => money(amount, code)).join(' · ') || money(0);
     app.append(summary([['Services', count(catalogue.length)], ['Active subscribers', count(active)], ['Unused services', count(unused)], ['Projected revenue · estimate', estimate, 'Estimate at current default prices, not collected income']], ctx));
     const records = el('div'), search = el('input', { class: 'control', type: 'search', placeholder: 'Search services…', 'aria-label': 'Search services' });
+    const resultCount = el('span', { class: 'caption-5 muted', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' });
     const expanded = new Set(), selectedProfiles = new Map(), extras = new Map();
     const savedRate = value => value === undefined || value === null || value === '' ? 'Not set' : rate(value);
     const wireRate = value => value === undefined || value === null || value === '' ? 'Not set' : /^\d+k$/.test(String(value)) ? savedRate(Number.parseInt(value, 10)) : String(value);
@@ -204,17 +208,18 @@ export async function mountServicesWorkspace(host, options) {
       return { control, detailRow, restore: () => expanded.has(plan.id) && setOpen(true) };
     }
     const render = () => {
-      const query = search.value.toLowerCase(), selected = catalogue.filter(p => p.name.toLowerCase().includes(query));
+      const query = search.value.trim().toLowerCase(), selected = catalogue.filter(p => p.name.toLowerCase().includes(query));
+      resultCount.textContent = query ? `${count(selected.length)} of ${count(catalogue.length)} services` : `${count(catalogue.length)} service${catalogue.length === 1 ? '' : 's'}`;
       const disclosures = selected.map(shapingDisclosure);
       const catalogueTable = table('Service catalogue', ['Service', 'Speed down / up', 'Active subscribers', 'Default price', 'Projected revenue', 'Pool'], selected.map((p, index) => {
         const info = distribution.get(p.id) || {}, base = p.service_settings?.base;
-        return [button(p.name, () => navigate('service-edit', { id: p.id }), 'quiet'), disclosures[index].control, count(info.active), money(p.price_cents, p.currency), money(number(p.price_cents) * number(info.active), p.currency), base?.framed_pool || 'Not set'];
-      }));
+        return [ctx.admin ? button(p.name, () => navigate('service-edit', { id: p.id }), 'quiet') : el('span', { class: 'cell-primary' }, p.name), disclosures[index].control, count(info.active), money(p.price_cents, p.currency), money(number(p.price_cents) * number(info.active), p.currency), base?.framed_pool || 'Not set'];
+      }), query ? 'No services match your search. Try another service name.' : ctx.admin ? 'No services yet. Add a service to begin.' : 'No services are available for this account.');
       catalogueTable.classList.add('svc-catalogue');
       [...catalogueTable.querySelector('tbody').children].forEach((row, index) => { if (disclosures[index]) row.after(disclosures[index].detailRow); });
       records.replaceChildren(catalogueTable); disclosures.forEach(disclosure => disclosure.restore());
     };
-    search.addEventListener('input', render); app.append(el('div', { class: 'svc-toolbar' }, search), records); render();
+    search.addEventListener('input', render); app.append(el('div', { class: 'svc-toolbar' }, search, resultCount), records); render();
   }
 
   async function renderStaticPrices() {
@@ -327,10 +332,10 @@ export async function mountServicesWorkspace(host, options) {
         const err = errorNode(); container.append(controls, err, el('div', { class: 'svc-actions' }, button('Add override', () => { if (!validForm(container)) return; try { const level = integer(s.level, 'Profile level', 0, 1000); if (state.overrides.some(r => r.plan_id === s.plan_id && Number(r.level) === level)) throw new Error('This service and profile already has an override. Remove it before adding a replacement.'); state.overrides.push({ plan_id: s.plan_id, level, ...(state.mode === 'percent' ? { percent: integer(s.percent, 'Override percentage', 1, 1000) } : { download_kbps: integer(s.download_kbps, 'Override download', 64, 1000000), upload_kbps: integer(s.upload_kbps, 'Override upload', 1, 1000000) }) }); container.remove(); renderOverrides(); } catch (failure) { showError(err, failure); } }), button('Cancel', () => container.remove()))); overrides.append(container); };
       overrides.append(el('h3', { class: 'title-3' }, 'Service and FUP level overrides'), overrideList, button('Add override', addOverride)); renderOverrides();
       form.append(grid([{ key: 'name', label: 'Rule name', required: true, maxlength: 120 }, { key: 'enabled', label: 'Enabled', type: 'checkbox' }, { key: 'download_only', label: 'Download only', type: 'checkbox' }, { key: 'start_time', label: 'Start time', type: 'time', required: true }, { key: 'end_time', label: 'End time', type: 'time', required: true }, { key: 'timezone', label: 'Schedule timezone', required: true }, { key: 'mode', label: 'Speed change mode', choices: [['percent', 'Percentage of current profile'], ['fixed', 'Fixed rates']] }, { key: 'percent', label: 'Rate percentage', type: 'number', min: 1, max: 1000, step: 1 }, { key: 'download_kbps', label: 'Fixed download (Kbit/s)', type: 'number', min: 64, max: 1000000, step: 1 }, { key: 'upload_kbps', label: 'Fixed upload (Kbit/s)', type: 'number', min: 1, max: 1000000, step: 1 }, { key: 'plan_ids', label: 'Apply to services', choices: catalogue.map(p => [p.id, p.name]), multiple: true, full: true, help: 'No selection applies to all services.' }, { key: 'excluded_reseller_ids', label: 'Excluded resellers', choices: partners.map(p => [p.id, p.name]), multiple: true, full: true }], state, ctx), el('p', { class: 'title-4' }, 'Days when the window starts'), daysControl(state), overrides, grid([{ key: 'custom_attributes', label: 'Ordered Cisco attributes', textarea: true, full: true, help: 'One validated Cisco AVPair per line. Unsupported or incompatible policies are rejected before saving.' }], state, ctx), error, el('div', { class: 'svc-actions form-actions' }, save, button('Cancel', () => editor.replaceChildren())));
-      form.addEventListener('submit', async event => { event.preventDefault(); if (!validForm(form)) return; save.disabled = true; error.hidden = true; try {
+      form.addEventListener('submit', async event => { event.preventDefault(); if (!validForm(form)) return; save.disabled = true; save.ariaBusy = 'true'; error.hidden = true; try {
         const overrides = state.overrides;
         await ctx.api(`/bandwidth-rules${row ? '/' + encodeURIComponent(row.id) : ''}`, { method: row ? 'PATCH' : 'POST', body: { name: state.name, enabled: Boolean(state.enabled), download_only: Boolean(state.download_only), start_time: state.start_time, end_time: state.end_time, timezone: state.timezone, days: state.days, mode: state.mode, percent: integer(state.percent, 'Rate percentage', 1, 1000), download_kbps: integer(state.download_kbps, 'Fixed download', 64, 1000000), upload_kbps: integer(state.upload_kbps, 'Fixed upload', 1, 1000000), plan_ids: state.plan_ids, excluded_reseller_ids: state.excluded_reseller_ids, overrides, custom_attributes: String(state.custom_attributes).split(/\r?\n/).filter(line => line.trim()).map(value => ({ name: 'Cisco-AVPair', value })), ...(row?.revision !== undefined ? { revision: row.revision } : {}) } }); ctx.toast('Bandwidth rule saved. Applicable session policies will reconcile.'); refresh();
-      } catch (failure) { showError(error, failure); save.disabled = false; } });
+      } catch (failure) { showError(error, failure); save.disabled = false; } finally { save.ariaBusy = null; } });
       editor.replaceChildren(section(row ? 'Edit bandwidth adjustment' : 'Add bandwidth adjustment', form, ctx, 'Enabled overlapping rules apply in creation order. A window crossing midnight belongs to its starting weekday. Matching rules use supported RADIUS attributes and acknowledged CoA; unlimited groups remain unlimited.'));
     };
     page('Bandwidth adjustments', ctx.admin ? [button('Add rule', () => edit(), 'primary')] : []);
@@ -380,7 +385,7 @@ export async function mountServicesWorkspace(host, options) {
         if (invalid) throw Object.assign(new Error('Check the highlighted service setting.'), { field: invalid.path, input: invalid.input });
         payload = buildPayload(draft);
       } catch (failure) { revealCoreFailure(failure); return; }
-      coreError.hidden = true; saving = true; saveButtons.forEach(b => { b.disabled = true; b.textContent = 'Saving…'; });
+      coreError.hidden = true; saving = true; saveButtons.forEach(b => { b.disabled = true; b.ariaBusy = 'true'; b.textContent = 'Saving…'; });
       try {
         const saved = await ctx.api(editing ? `/plans/${encodeURIComponent(original.id)}` : '/services', { method: editing ? 'PATCH' : 'POST', body: editing ? payload : { template_plan_id: original.id, name: payload.name, price_cents: payload.price_cents, currency: payload.currency, ...(payload.service_settings ? { service_settings: payload.service_settings } : {}) } });
         if (!editing) { draftCache.delete(key); ctx.toast('Service created.'); navigate('service-edit', { id: saved.id }); return; }
@@ -389,7 +394,7 @@ export async function mountServicesWorkspace(host, options) {
         for (const stage of draft.stages.slice(1)) { const canonical = saved.service_settings?.daily_fup.find(item => item.level === Number(stage.level)); if (canonical) { stage.source_id = canonical.source_id; if (canonical.local) stage.local = true; } }
         syncBindings(); renderPreview(); ctx.toast('Service saved. Issued invoices retain their original terms.');
       } catch (failure) { revealCoreFailure(failure); if (failure.status === 409 || failure.statusCode === 409) coreError.append(button('Reload saved service', reloadCore, 'small')); }
-      finally { saving = false; saveButtons.forEach(b => { b.disabled = false; b.textContent = editing ? 'Save service' : 'Create service'; }); }
+      finally { saving = false; saveButtons.forEach(b => { b.disabled = false; b.ariaBusy = null; b.textContent = editing ? 'Save service' : 'Create service'; }); }
     }
     const saveAction = () => { const control = button(editing ? 'Save service' : 'Create service', saveCore, 'primary'); control.disabled = !ctx.admin; saveButtons.push(control); return control; };
     async function reloadCore() { try { const saved = items(await ctx.api('/plans')).find(p => p.id === original.id); if (!saved) throw new Error('This service no longer exists.'); cache.draft = createDraft(saved); cache.dirty = false; refresh(); } catch (failure) { showError(coreError, failure); } }
@@ -451,10 +456,10 @@ export async function mountServicesWorkspace(host, options) {
     }
     async function saveExtra(key, value, save, error) {
       if (!editing || !cache.extras || !ctx.admin) return;
-      error.hidden = true; save.disabled = true;
+      error.hidden = true; save.disabled = true; save.ariaBusy = 'true';
       try { const result = await ctx.api(`/plans/${encodeURIComponent(original.id)}/extras`, { method: 'PATCH', body: { revision: cache.extras.revision, settings: { ...clone(cache.extras.settings), [key]: value } } }); cache.extras = clone(result); if (cache.extraDraft[key] && !Array.isArray(cache.extraDraft[key])) Object.assign(cache.extraDraft[key], clone(result.settings[key])); else cache.extraDraft[key] = clone(result.settings[key]); ctx.toast('Service policy saved.'); }
       catch (failure) { showError(error, failure); if (failure.status === 409 || failure.statusCode === 409) error.append(button('Reload saved policy', () => reloadExtra(key, error), 'small')); }
-      finally { save.disabled = false; }
+      finally { save.disabled = false; save.ariaBusy = null; }
     }
     async function reloadExtra(key, error) { try { const latest = await ctx.api(`/plans/${encodeURIComponent(original.id)}/extras`); cache.extras = clone(latest); cache.extraDraft[key] = clone(latest.settings[key]); if (key === 'monthly_fup') cache.monthlyDraft = null; refresh(); } catch (failure) { showError(error, failure); } }
     function extraForm(target, title, key, specs, state, serialize = value => value, extraContent, helpText) {
