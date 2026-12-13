@@ -17,12 +17,9 @@ The dashboard uses HTTPS port 443. Its initial TLS certificate is locally issued
 
 ## Connect a NAS
 
-In Network, register the actual NAS address, existing RADIUS secret, CoA port, exporter address and compatible shaping profile. Then run:
+In **NAS settings**, add an access server or open its **Settings** action. Set the actual NAS address, existing RADIUS secret, CoA port, exporter address and compatible installed shaping profile. Leave the replacement secret blank when keeping an existing secret.
 
-```sh
-sudo accel-radius-sync
-sudo systemctl is-active nexus-radius nexus-freeradius
-```
+Select **Save & apply**. The dashboard saves the record, validates a staged client configuration and applies it automatically. A client-address or shared-secret change briefly restarts only the local RADIUS service. Failed activation restores the previous client configuration. Saved NAS records remain available with **Check status** and **Retry apply**; no shell command is required.
 
 Synchronizing clients changes this RADIUS host only. Configure RADIUS authentication/accounting, accepted CoA sources and flow export on the appropriate network equipment through the operator's normal change process.
 

@@ -27,7 +27,7 @@ RADIUS accounting identifies subscriber sessions. Unsampled NetFlow/IPFIX suppli
 - Operators supply actual NAS/exporter addresses, subscriber accounts, prices and traffic policies.
 - Daily quota/FUP uses the global daily reset timezone; explicit schedules and billing calendars retain their own calendar semantics.
 - Quota exemptions affect future flow ingestion and preserve connection-speed limits.
-- NAS/exporter changes require local FreeRADIUS client synchronization.
+- NAS settings support administrator edits with revision checks. Saving automatically validates and applies local FreeRADIUS clients; failed application keeps saved settings and offers status checks and retry.
 - Reseller roles scope visible and editable records.
 - Global currency changes preserve historical invoice/payment snapshots and do not convert numeric amounts.
 - A single application process owns SQLite; capacity requires workload-specific validation.

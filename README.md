@@ -35,13 +35,13 @@ See [DEPLOYMENT.md](DEPLOYMENT.md) for installation, operating checks and backup
 ## Configure a network
 
 1. Create service plans and set the global billing currency, quota-unit convention and daily reset timezone in Settings.
-2. Add the NAS and actual flow-exporter source addresses in Network. Supply the shared secret and CoA port configured for that NAS.
-3. Run `sudo accel-radius-sync` to validate and reload this host's FreeRADIUS client configuration.
+2. Open NAS settings and add the NAS and actual flow-exporter source addresses. Supply the existing shared secret, CoA port and compatible installed shaper profile.
+3. Select **Save & apply**. The dashboard validates and applies this host's RADIUS clients automatically and shows Applied or a recoverable pending state.
 4. Create reseller or direct subscriber accounts, issue prepaid invoices and record manual payments.
 5. Add optional remote-subnet quota exclusions in Quota bypass.
 6. Verify authentication, accounting, flow attribution and acknowledged policy changes before providing subscriber access.
 
-NAS RADIUS/CoA configuration and NetFlow export are separate operator tasks. The installer and synchronization command do not log into or reconfigure accel-ppp. Usage attribution requires unsampled flows at one observation point with subscriber addresses visible before NAT.
+NAS RADIUS/CoA configuration and NetFlow export are separate operator tasks. The dashboard applies clients on the RADIUS host without logging into or reconfiguring accel-ppp. Usage attribution requires unsampled flows at one observation point with subscriber addresses visible before NAT.
 
 | Listener | Purpose |
 | --- | --- |
