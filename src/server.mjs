@@ -10,6 +10,7 @@ import { NetflowDecoder } from './netflow.mjs';
 import { normalizeIp } from './ip.mjs';
 import { sendCoA } from './coa.mjs';
 import { requestUpdates, validateUpdateRequest, disabledUpdateStatus, UpdateClientError } from './update-client.mjs';
+import { requestNasControl, validateNasSyncRequest, disabledNasStatus, NasClientError } from './nas-client.mjs';
 
 const {version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
 if(typeof version!=='string'||!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)||version.split('.').some(part=>!Number.isSafeInteger(Number(part))))throw new Error('package.json must contain a valid stable application version.');
@@ -105,7 +106,19 @@ const webHandler=async(req,res)=>{
           return json(res,action==='status'?200:202,{data:update});
         }catch(error){if(error instanceof UpdateClientError)return json(res,error.status,{error:error.message,code:error.code});throw error;}
       }
-      if(path==='/api/settings' && req.method==='GET')return json(res,200,{data:{timezone:env.TIMEZONE||'Asia/Beirut',demo,version,billing_currency:service.getBillingSettings(actor).currency,quota_bytes_per_mb:service.getBillingSettings(actor).quota_bytes_per_mb,daily_reset_timezone:service.getBillingSettings(actor).daily_reset_timezone,collector:{...collector},radius_client_sync:'sudo accel-radius-sync'}});
+      if(['/api/nas/status','/api/nas/sync'].includes(path)){
+        admin();
+        const action=path.endsWith('/status')?'status':'sync';
+        if(req.method!==(action==='status'?'GET':'POST'))throw fail(405,action==='status'?'Use GET for NAS apply status.':'Use POST to apply NAS settings.');
+        try{
+          const payload=action==='sync'?validateNasSyncRequest(await body(req,2048)):undefined;
+          if(demo && action==='sync')throw fail(409,'NAS changes are simulated in this demonstration. Applying RADIUS clients requires an installed Linux server.');
+          const status=demo?disabledNasStatus():await requestNasControl(action,payload,{...(env.NEXUS_UPDATE_SOCKET?{socketPath:env.NEXUS_UPDATE_SOCKET}:{})});
+          const current_revision=service.nasConfigurationRevision();
+          return json(res,action==='status'?200:202,{data:{...status,current_revision,pending:status.applied_revision!==current_revision}});
+        }catch(error){if(error instanceof NasClientError)return json(res,error.status,{error:error.message,code:error.code});throw error;}
+      }
+      if(path==='/api/settings' && req.method==='GET')return json(res,200,{data:{timezone:env.TIMEZONE||'Asia/Beirut',demo,version,billing_currency:service.getBillingSettings(actor).currency,quota_bytes_per_mb:service.getBillingSettings(actor).quota_bytes_per_mb,daily_reset_timezone:service.getBillingSettings(actor).daily_reset_timezone,collector:{...collector},radius_client_sync:'automatic'}});
       if(path==='/api/billing-settings' && req.method==='GET')return json(res,200,{data:service.getBillingSettings(actor)});
       if(path==='/api/billing-settings' && req.method==='PATCH')return json(res,200,{data:service.updateBillingSettings(actor,await body(req))});
       if(path==='/api/import-settings' && req.method==='GET'){admin();return json(res,200,{data:service.getImportedSettings(actor)});}
@@ -147,6 +160,8 @@ const webHandler=async(req,res)=>{
       if(lists[path] && req.method==='GET'){if(['/api/nas','/api/resellers'].includes(path))admin();return json(res,200,{data:service[lists[path]](actor)});}
       const creates={'/api/subscribers':'createSubscriber','/api/plans':'createPlan','/api/resellers':'createReseller','/api/invoices':'createInvoice','/api/bypasses':'createBypass','/api/nas':'createNas'};
       if(creates[path] && req.method==='POST')return json(res,201,{data:service[creates[path]](actor,await body(req))});
+      const nasEdit=path.match(/^\/api\/nas\/([^/]+)$/);
+      if(nasEdit && req.method==='PATCH'){admin();return json(res,200,{data:service.updateNas(actor,decodeURIComponent(nasEdit[1]),await body(req))});}
       let match=path.match(/^\/api\/(subscribers|plans)\/([^/]+)$/);
       if(match && req.method==='PATCH')return json(res,200,{data:service[match[1]==='subscribers'?'updateSubscriber':'updatePlan'](actor,decodeURIComponent(match[2]),await body(req))});
       match=path.match(/^\/api\/invoices\/([^/]+)\/payments$/);
@@ -178,6 +193,11 @@ const internal=http.createServer(async(req,res)=>{
   try{
     const auth=req.headers.authorization||'';
     if(!constantEqual(auth,`Bearer ${radiusToken}`))throw fail(401,'Unauthorized.');
+    if(req.url==='/internal/radius/clients'){
+      if(req.method!=='GET')throw fail(405,'Use GET for the client snapshot.');
+      if(req.headers['transfer-encoding'] || req.headers['content-length'] && req.headers['content-length']!=='0')throw fail(400,'A body is not allowed.');
+      return json(res,200,{revision:service.nasConfigurationRevision(),clients:service.radiusClients().map(({ip,secret})=>({ip,secret}))});
+    }
     if(req.method!=='POST')throw fail(405,'Use POST.');
     const data=await body(req);
     if(req.url==='/internal/radius/authorize')return json(res,200,service.authorize(data));

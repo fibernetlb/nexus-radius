@@ -61,6 +61,14 @@ function planRow(row) {
   const result={...row,service_settings:row.service_settings_json?JSON.parse(row.service_settings_json):null,local_override:Boolean(row.local_override)};
   delete result.service_settings_json;return result;
 }
+function nasRevision(row) {
+  // The encrypted value includes a random GCM nonce. This is a revision of the
+  // stored record, never a reusable hash of a potentially weak shared secret.
+  return tokenHash('nas-revision-v1\0' + JSON.stringify([row.id,row.name,row.ip,row.exporter_ip,row.coa_port,row.rate_profile,row.secret]));
+}
+function nasRow(row) {
+  return { id:row.id,name:row.name,ip:row.ip,coa_port:row.coa_port,exporter_ip:row.exporter_ip,rate_profile:row.rate_profile,created_at:row.created_at,revision:nasRevision(row) };
+}
 const serviceNetworkSnapshot=settings=>[...new Set([settings.base,...settings.daily_fup].map(stage=>JSON.stringify({framed_pool:stage.framed_pool,dns_primary:stage.dns_primary,dns_secondary:stage.dns_secondary,address_list:stage.address_list})))].sort();
 function serviceEditSummary(before,after) {
   const changed=[];
@@ -119,6 +127,33 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     if (!row) fail(404, 'Subscriber not found'); return row;
   }
   function plan(id) { const row = get('SELECT * FROM plans WHERE id=?', id); if (!row) fail(404, 'Plan not found'); return planRow(row); }
+  function validateNasInput(data, { editing = false } = {}) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) fail(400, 'NAS settings must be an object');
+    const allowed = new Set(['name','ip','exporter_ip','coa_port','rate_profile','secret',...(editing ? ['revision'] : [])]);
+    for (const key of Object.keys(data)) if (!allowed.has(key)) fail(400, 'Unsupported NAS setting');
+  }
+  function validateNasProfile(profile) {
+    for (const p of all('SELECT * FROM plans').map(planRow)) {
+      try {
+        for (const used of [0,1]) {
+          const policy = buildRatePolicy({ ...p, daily_quota_bytes:1 }, used, profile);
+          const decoded = basePolicyFields(policy);
+          if (!decoded.radius_attributes) rateAttributes(decoded);
+        }
+        const saved = get('SELECT settings_json FROM plan_policies WHERE plan_id=?', p.id);
+        const monthly = saved ? JSON.parse(saved.settings_json).monthly_fup : null;
+        if (!p.service_settings && monthly?.enabled && monthly.profile) {
+          const m = monthly.profile;
+          const policy = buildRatePolicy({ ...p,daily_quota_bytes:0,down_kbps:m.download_kbps,up_kbps:m.upload_kbps,international_kbps:m.international_kbps }, 0, profile);
+          rateAttributes(basePolicyFields(policy));
+        }
+      } catch (error) { fail(400, `The selected NAS shaper profile is incompatible with service "${p.name}": ${error.message}`); }
+    }
+  }
+  function checkNasAddresses(nasIp, exporterIp, excludeId = '') {
+    if (get('SELECT id FROM nas WHERE ip=? AND id<>?', nasIp, excludeId)) fail(409, 'This NAS IP address is already registered to another access server');
+    if (get('SELECT id FROM nas WHERE exporter_ip=? AND id<>?', exporterIp, excludeId)) fail(409, 'This flow exporter IP is already assigned to another access server');
+  }
   function usage(subscriberId, day = planDay(null, Date.now())) { return get('SELECT * FROM daily_usage WHERE subscriber_id=? AND day=?', subscriberId, day) ?? { chargeable_bytes: 0, bypass_bytes: 0 }; }
   function policyFor(sub, rateProfile = 'filter-id', now = Date.now()) {
     const resellerActive = !sub.reseller_id || get('SELECT status FROM resellers WHERE id=?', sub.reseller_id)?.status === 'active';
@@ -483,18 +518,34 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       check(actor, true); const row = get('SELECT * FROM bypasses WHERE id=?', id); if (!row) fail(404, 'Bypass rule not found');
       tx(() => { run('DELETE FROM bypasses WHERE id=?', id); audit(actor, 'Quota bypass removed', row.cidr); }); return { id };
     },
-    listNas(actor) { check(actor, true); return all('SELECT id,name,ip,coa_port,exporter_ip,rate_profile,created_at FROM nas ORDER BY name'); },
+    listNas(actor) { check(actor, true); return all('SELECT * FROM nas ORDER BY name').map(nasRow); },
+    nasConfigurationRevision() { return tokenHash(JSON.stringify(all('SELECT * FROM nas ORDER BY id').map(nasRow).sort((a,b)=>a.id.localeCompare(b.id)).map(row=>[row.id,row.revision]))); },
     radiusClients() { return all('SELECT name,ip,exporter_ip,rate_profile,secret FROM nas ORDER BY name').map(n => ({ ...n, secret: box.decrypt(n.secret) })); },
     knownExporterIps() { return all('SELECT exporter_ip FROM nas').map(n => n.exporter_ip); },
     isExporterAllowed(address) { try { return !!get('SELECT id FROM nas WHERE exporter_ip=?', normalizeIp(address)); } catch { return false; } },
     createNas(actor, data) {
-      check(actor, true); const id = randomId(), name = text(data.name, 'Name'), nasIp = ip(data.ip), exporterIp = ip(data.exporter_ip, 'Flow exporter IP'), port = integer(data.coa_port ?? 3799, 'CoA port', 1, 65535), encrypted = box.encrypt(password(data.secret, 'RADIUS secret', 8));
+      check(actor, true); validateNasInput(data);
+      const id = randomId(), name = text(data.name, 'Name'), nasIp = ip(data.ip), exporterIp = ip(data.exporter_ip, 'Flow exporter IP'), port = integer(data.coa_port ?? 3799, 'CoA port', 1, 65535), encrypted = box.encrypt(password(data.secret, 'RADIUS secret', 8));
       const rateProfile = validateRateProfile(data.rate_profile);
-      if (rateProfile === 'dashboard-split') for (const p of all('SELECT * FROM plans').map(planRow)) {
-        buildRatePolicy({ ...p, daily_quota_bytes: 1 }, 0, rateProfile); buildRatePolicy({ ...p, daily_quota_bytes: 1 }, 1, rateProfile);
-      }
-      tx(() => { run('INSERT INTO nas(id,name,ip,coa_port,secret,exporter_ip,created_at,rate_profile) VALUES(?,?,?,?,?,?,?,?)', id, name, nasIp, port, encrypted, exporterIp, iso(), rateProfile); audit(actor, 'NAS registered', `${name} (${nasIp})`); });
-      return service.listNas(actor).find(n => n.id === id);
+      tx(() => { checkNasAddresses(nasIp, exporterIp); validateNasProfile(rateProfile); run('INSERT INTO nas(id,name,ip,coa_port,secret,exporter_ip,created_at,rate_profile) VALUES(?,?,?,?,?,?,?,?)', id, name, nasIp, port, encrypted, exporterIp, iso(), rateProfile); audit(actor, 'NAS registered', `${name} (${nasIp})`); });
+      return nasRow(get('SELECT * FROM nas WHERE id=?', id));
+    },
+    updateNas(actor, id, data) {
+      check(actor, true); validateNasInput(data, { editing:true });
+      return tx(() => {
+        const before = get('SELECT * FROM nas WHERE id=?', id); if (!before) fail(404, 'Access server not found');
+        if (data.revision === undefined) fail(428, 'Reload the NAS settings before saving; a revision is required');
+        if (typeof data.revision !== 'string' || !/^[a-f0-9]{64}$/.test(data.revision)) fail(400, 'The NAS settings revision is invalid; reload before saving');
+        if (data.revision !== nasRevision(before)) fail(409, 'Reload the NAS settings before saving; another edit changed this access server');
+        const name = data.name === undefined ? before.name : text(data.name, 'Name');
+        const nasIp = data.ip === undefined ? before.ip : ip(data.ip), exporterIp = data.exporter_ip === undefined ? before.exporter_ip : ip(data.exporter_ip, 'Flow exporter IP');
+        const port = data.coa_port === undefined ? before.coa_port : integer(data.coa_port, 'CoA port', 1, 65535), rateProfile = data.rate_profile === undefined ? before.rate_profile : validateRateProfile(data.rate_profile);
+        const encrypted = data.secret === undefined || data.secret === '' ? before.secret : box.encrypt(password(data.secret, 'RADIUS secret', 8));
+        checkNasAddresses(nasIp, exporterIp, id); validateNasProfile(rateProfile);
+        run('UPDATE nas SET name=?,ip=?,exporter_ip=?,coa_port=?,rate_profile=?,secret=? WHERE id=?', name,nasIp,exporterIp,port,rateProfile,encrypted,id);
+        audit(actor, 'NAS settings updated', `${name} (${nasIp})`);
+        return nasRow(get('SELECT * FROM nas WHERE id=?', id));
+      });
     },
     listSessions(actor) {
       check(actor); const [where, args] = scoped(actor);
