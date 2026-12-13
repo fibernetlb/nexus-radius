@@ -149,6 +149,63 @@ class BrokerIntegration(unittest.TestCase):
         self.assertEqual(value['error'], broker.PHASES['interrupted'])
         self.assertEqual(self.starts, 2)
 
+    def test_nas_queue_is_idempotent_separate_from_updates_and_mutually_exclusive(self):
+        identifier = str(uuid.uuid4())
+        payload = {'request_id': identifier}
+        with self.serving() as path:
+            status, initial = self.request(path, endpoint='/nas/status')
+            self.assertEqual(status, 200)
+            self.assertEqual(set(initial['data']), {'supported', 'busy', 'can_sync', 'applied_revision', 'last_applied_at', 'job'})
+            for invalid in ({'request_id': identifier, 'secret': 'never-accept-secret'}, {'request_id': identifier, 'host': '192.0.2.9'}, {'request_id': '../escape'}):
+                self.assertEqual(self.request(path, 'POST', '/nas/sync', invalid)[0], 400)
+            self.assertEqual(self.request(path, 'POST', '/nas/sync', payload)[0], 202)
+            self.assertEqual(self.request(path, 'POST', '/nas/sync', payload)[0], 202)
+            self.assertEqual(self.starts, 1)
+            self.assertEqual(self.request(path, 'POST', '/check', {'request_id': str(uuid.uuid4())})[0], 409)
+            self.assertFalse(self.request(path)[1]['data']['can_apply'])
+            self.assertIsNone(self.request(path)[1]['data']['job'], 'NAS operations never replace the updater job')
+        revision = 'a' * 64
+        broker.nas_worker(self.control, execute=lambda: {'revision': revision, 'clients_count': 2, 'restarted': True})
+        self.alive = False
+        status = self.control.nas_status()
+        self.assertEqual(status['applied_revision'], revision)
+        self.assertEqual(status['job']['status'], 'succeeded')
+        self.assertTrue(status['can_sync'])
+        self.assertNotIn('clients_count', json.dumps(status))
+        self.assertEqual(self.control.nas_submit(payload)['job']['id'], identifier)
+        self.assertEqual(self.starts, 1)
+        with self.assertRaises(broker.PublicError) as conflict:
+            self.control.submit('check', payload)
+        self.assertEqual(conflict.exception.code, 'request_conflict')
+
+    def test_nas_failure_preserves_previous_applied_revision_and_sanitizes_private_result(self):
+        journal = self.control.nas_journal()
+        journal.update(applied_revision='b' * 64, last_applied_at=broker.now())
+        self.control.nas_save(journal)
+        self.control.nas_submit({'request_id': str(uuid.uuid4())})
+        broker.nas_worker(self.control, execute=lambda: {'revision': 'c' * 64, 'clients_count': 2, 'restarted': True, 'secret': 'private-diagnostic'})
+        self.alive = False
+        status = self.control.nas_status()
+        self.assertEqual(status['applied_revision'], 'b' * 64)
+        self.assertEqual(status['job']['status'], 'failed')
+        self.assertEqual(status['job']['error'], 'sync_failed')
+        self.assertNotIn('private-diagnostic', json.dumps(status))
+        self.control.nas_submit({'request_id': str(uuid.uuid4())})
+        broker.nas_worker(self.control, execute=lambda: {'error': 'rollback_failed'})
+        self.alive = False
+        self.assertEqual(self.control.nas_status()['job']['error'], 'rollback_failed')
+
+    def test_nas_interrupted_queue_and_standalone_cli_lock_fail_closed(self):
+        self.cli_lock.mkdir()
+        with self.assertRaises(broker.PublicError) as busy:
+            self.control.nas_submit({'request_id': str(uuid.uuid4())})
+        self.assertEqual(busy.exception.code, 'busy')
+        self.cli_lock.rmdir()
+        self.control.nas_submit({'request_id': str(uuid.uuid4())})
+        self.alive = False
+        self.assertEqual(self.control.nas_status()['job']['stage'], 'interrupted')
+        self.assertIsNone(self.control.nas_status()['applied_revision'])
+
     def test_untrusted_state_symlinks_and_group_writable_config_fail_closed(self):
         self.config.chmod(0o660)
         with self.assertRaises(ValueError):
