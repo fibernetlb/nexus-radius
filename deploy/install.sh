@@ -85,4 +85,4 @@ systemctl enable --now nexus-radius nexus-freeradius
 echo 'Installed Nexus RADIUS. Get the initial login with: sudo cat /etc/accel-radius/initial-login'
 echo 'HTTPS dashboard :443; RADIUS UDP1812/1813; NetFlow/IPFIX UDP2055.'
 echo 'The dashboard certificate is locally issued. Replace it with your organization certificate for trusted access.'
-echo 'Add a NAS in Network, then run sudo accel-radius-sync. No accel-ppp server was changed.'
+echo 'Add or edit an access server in NAS settings. Saving validates and applies RADIUS clients automatically.'
