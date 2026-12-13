@@ -7,7 +7,7 @@ import { fetchJsonWithTimeout } from './api-request.js';
 const $ = (selector, base = document) => base.querySelector(selector);
 const app = $('#app');
 const state = { actor: null, settings: { timezone: 'UTC', demo: false, version: '1.0.0', billing_currency: 'USD', quota_bytes_per_mb: 1000000 }, page: 'overview', data: {}, query: '', filter: 'all', busy: false, planTab: 'basic', planEditors: new Set(), planTableEditing: false, planTableDrafts: new Map(), planPageTabs: null, matrixDrafts: new Map() };
-let updatesView = null, updateIntent = null, navigationView = null;
+let updatesView = null, updateIntent = null, navigationView = null, nasView = null, nasIntent = null;
 const paths = {
   grid: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   users: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M16 3a4 4 0 0 1 0 8M22 21v-2a4 4 0 0 0-3-3.87M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
@@ -179,7 +179,7 @@ const pages = {
   updates: { title: 'Updates', nav: 'Updates', icon: 'download', admin: true, description: 'Check for a new release and choose when to install it. Daily checks never install an update.' },
   bypasses: { title: 'Quota bypass', nav: 'Quota bypass', icon: 'shield', description: 'Exclude traffic to selected remote subnets from daily FUP allowances.' },
   sessions: { title: 'Subscriber sessions', nav: 'Sessions', icon: 'activity', description: 'RADIUS accounting sessions and the most recent access information.' },
-  nas: { title: 'Network', nav: 'Network', icon: 'network', admin: true, description: 'Register accel-ppp access servers, CoA endpoints and trusted flow exporters.' },
+  nas: { title: 'NAS settings', nav: 'NAS settings', icon: 'network', admin: true, description: 'Manage accel-ppp access servers, CoA endpoints and trusted flow exporters.' },
 };
 const recordFilters = {
   subscribers: [['all', 'All subscribers'], ['online', 'Online'], ['offline', 'Offline'], ['active', 'Active'], ['inactive', 'Inactive'], ['stopped', 'Stopped'], ['expiring_soon', 'Expiring within 7 days'], ['new_this_month', 'New this month'], ['fup', 'Using FUP'], ['expired', 'Expired'], ['suspended', 'Suspended']],
@@ -189,7 +189,7 @@ function pageHelp() {
   const information = {
     plans: `Chargeable usage selects the highest daily FUP level reached. Profiles reset at midnight in the global daily reset timezone. Service profiles support separate group and flow limits. A zero manual allowance means unlimited usage.`,
     bypasses: 'Matching remote subnets are measured separately and do not consume daily quota. Rules apply to future flows; connection speed limits still apply.',
-    nas: 'Register the NAS and exporter here, then synchronize FreeRADIUS clients. The NAS must send accounting and unsampled flows from the registered addresses. Select the shaper already installed on the access server.',
+    nas: 'Save an access server to apply its RADIUS client settings automatically. The NAS must send accounting and unsampled flows from the registered addresses. Use the shared secret and shaper already configured on the access server.',
     sessions: 'Accounting counters describe the full connection, including bypass traffic. Daily chargeable usage comes from flow records.',
     invoices: 'Record the exact invoice amount with a unique reference. A payment activates or extends service once; duplicate payments cannot extend it again.',
   };
@@ -241,6 +241,7 @@ function mountNavigation(shellNode, sidebar, workspace, trigger, close, overlay)
 function renderLogin(errorMessage = '') {
   navigationView?.dispose(); navigationView = null;
   stopUpdatesView(); updateIntent = null;
+  stopNasView(); nasIntent = null; state.nasSyncError = ''; state.nasSaveNotice = '';
   clearMatrixColumnFit();
   resetServicesWorkspace();
   state.matrixView = null;
@@ -296,6 +297,7 @@ function focusMainAfterNavigation(main, requested) { if (requested && main.isCon
 async function loadPage({ focusMain = false } = {}) {
   if (!state.actor) return;
   stopUpdatesView();
+  stopNasView();
   clearMatrixColumnFit();
   closeHelp();
   const [pageName, search = ''] = location.hash.slice(1).split('?');
@@ -366,7 +368,7 @@ function renderPage(main = $('#main')) {
   main.append(heading(pageActions));
   if (state.page === 'overview') return renderOverview(main);
   if (state.page === 'settings') return renderBillingSettings(main);
-  if (state.page === 'nas') main.append(notice('After registering a NAS', 'Run sudo accel-radius-sync on the RADIUS server to apply its FreeRADIUS clients.', 'warning'));
+  if (state.page === 'nas') mountNasStatus(main);
   const editorHost = e('div', { id: 'editor-host' }), records = listPanel();
   state.planPageTabs = null;
   main.append(editorHost, records);
@@ -374,6 +376,112 @@ function renderPage(main = $('#main')) {
     const selected = state.data.invoices?.find(row => row.id === state.invoiceFocus);
     if (selected?.status === 'pending') editPayment(selected);
   }
+}
+function stopNasView() { nasView?.dispose(); nasView = null; }
+function nasJobBusy(value) { return Boolean(value?.busy || updateJobBusy(value?.job)); }
+function adoptNasStatus(value, actor) {
+  if (state.actor?.id !== actor) return;
+  state.data.nasStatus = value;
+  if (nasIntent?.actor === actor && (value?.job?.id === nasIntent.id || value?.supported === false)) nasIntent = null;
+  state.nasSyncError = '';
+}
+async function requestNasApply({ afterSave = false, retryIntent = null } = {}) {
+  if (!isAdmin() || nasIntent?.submitting) return;
+  const actor = state.actor.id;
+  if (afterSave) state.nasSaveNotice = 'Settings saved.';
+  if (nasIntent?.actor === actor && !retryIntent) { nasView?.paint(); return; }
+  let snapshot;
+  try {
+    snapshot = await api('/nas/status', { timeoutMs: 10000 });
+    if (state.actor?.id !== actor) return;
+    adoptNasStatus(snapshot, actor);
+  } catch {
+    if (state.actor?.id === actor) { state.nasSyncError = afterSave ? 'Settings were saved. Apply is pending because the RADIUS service could not be reached.' : 'The RADIUS service could not be reached. Check status before trying again.'; nasView?.paint(); }
+    return;
+  }
+  if (retryIntent && nasIntent !== retryIntent) { nasView?.paint(); return; }
+  if (snapshot.supported === false) {
+    state.nasSaveNotice = afterSave ? 'Settings saved in the demonstration workspace. RADIUS apply is available on an installed server.' : '';
+    nasView?.paint(); return;
+  }
+  if (nasJobBusy(snapshot) || snapshot.can_sync !== true) {
+    state.nasSyncError = afterSave ? 'Settings were saved. Another operation is running; apply these settings when it finishes.' : 'Another operation is running. Check status before applying NAS settings.';
+    nasView?.paint(); return;
+  }
+  const intent = retryIntent || { id: crypto.randomUUID(), actor };
+  nasIntent = intent; intent.submitting = true; intent.uncertain = false;
+  state.nasSyncError = ''; nasView?.paint();
+  try {
+    const value = await api('/nas/sync', { method: 'POST', body: { request_id: intent.id }, timeoutMs: 10000 });
+    if (state.actor?.id !== actor) return;
+    adoptNasStatus(value, actor);
+    if (nasIntent === intent) nasIntent = null;
+  } catch (failure) {
+    if (state.actor?.id !== actor) return;
+    intent.uncertain = !failure.status || failure.status >= 500;
+    if (!intent.uncertain && nasIntent === intent) nasIntent = null;
+    state.nasSyncError = intent.uncertain ? 'Apply was requested, but its result is unconfirmed. Check status before retrying the same request.' : 'Settings are saved; apply is pending. Check status and retry when the RADIUS service is ready.';
+  } finally {
+    intent.submitting = false;
+    if (state.actor?.id === actor) { nasView?.paint(); nasView?.refresh(); }
+  }
+}
+function mountNasStatus(main) {
+  stopNasView();
+  const actor = state.actor?.id;
+  let disposed = false, polling = false, timer, sequence = 0;
+  const active = () => !disposed && state.page === 'nas' && isAdmin() && state.actor?.id === actor && main.isConnected;
+  const status = e('span', { class: 'badge' });
+  const message = e('span', { class: 'caption-2 muted' });
+  const error = e('div', { class: 'form-error', role: 'alert', hidden: true });
+  const apply = button('Apply NAS settings', () => requestNasApply(), '', 'check');
+  const check = button('Check status', refreshStatus, 'quiet', 'refresh');
+  const retry = button('Retry same request', () => requestNasApply({ retryIntent: nasIntent }), '', 'refresh');
+  const panel = e('section', { class: 'panel nas-sync-panel', 'aria-label': 'RADIUS client configuration' },
+    e('div', { class: 'nas-sync-line' }, e('div', { class: 'nas-sync-status', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, status,
+      help('Saving applies the trusted RADIUS clients automatically. When client addresses or shared secrets change, only the local RADIUS service restarts briefly. Select Check status if an operation is interrupted.', 'Applying NAS settings'), message), e('div', { class: 'nas-sync-actions' }, check, retry, apply)), error);
+  main.append(panel);
+  const view = { paint, refresh: refreshStatus, dispose() { disposed = true; ++sequence; clearTimeout(timer); } };
+  nasView = view;
+  function schedule() { clearTimeout(timer); if (active()) timer = setTimeout(refreshStatus, nasJobBusy(state.data.nasStatus) || nasIntent?.uncertain ? 1500 : 12000); }
+  function paint() {
+    if (!active()) return;
+    const value = state.data.nasStatus, intent = nasIntent?.actor === actor ? nasIntent : null;
+    const busy = nasJobBusy(value), pending = Boolean(intent?.submitting), uncertain = Boolean(intent?.uncertain);
+    const failed = value?.job?.status === 'failed';
+    let label = 'Checking status', detail = '', variant = '';
+    if (pending) { label = 'Applying settings'; detail = 'Submitting RADIUS settings…'; }
+    else if (busy) { label = updateJobBusy(value?.job) ? 'Applying settings' : 'Waiting to apply'; detail = updateJobBusy(value?.job) ? value.job.message : 'Waiting for the current operation to finish.'; }
+    else if (uncertain) { label = 'Apply unconfirmed'; detail = 'Check the saved result or retry the same request.'; variant = 'warning'; }
+    else if (!value) { label = 'Status unavailable'; detail = 'Check status to reconnect.'; variant = 'warning'; }
+    else if (value.supported === false) { label = 'Demonstration'; detail = 'RADIUS apply is available on an installed server.'; }
+    else if (failed) { label = 'Apply pending'; detail = value.job.error || value.job.message || 'Check status and retry apply.'; variant = 'warning'; }
+    else if (value.pending || !value.applied_revision) { label = 'Apply pending'; detail = 'Saved NAS settings are ready to apply.'; variant = 'warning'; }
+    else { label = 'Applied'; detail = value.last_applied_at ? `Last applied ${date(value.last_applied_at, true)}` : 'The RADIUS clients match the saved settings.'; variant = 'success'; }
+    status.className = `badge ${variant}`;
+    setUpdatesText(status, label); setUpdatesText(message, `${state.nasSaveNotice ? state.nasSaveNotice + ' ' : ''}${detail}`);
+    const errorText = state.nasSyncError || '';
+    setUpdatesText(error, errorText); error.hidden = !errorText;
+    apply.disabled = value?.supported !== true || value?.can_sync !== true || busy || pending || uncertain;
+    apply.ariaBusy = pending || busy ? 'true' : null;
+    setUpdatesText($('span', apply), pending || busy ? 'Applying…' : failed ? 'Retry apply' : 'Apply NAS settings');
+    check.disabled = polling || pending; check.ariaBusy = polling ? 'true' : null;
+    retry.hidden = !uncertain; retry.disabled = polling || pending || busy;
+  }
+  async function refreshStatus() {
+    if (!active() || polling) return;
+    if (nasIntent?.submitting) { schedule(); return; }
+    polling = true; const request = ++sequence; paint();
+    try {
+      const value = await api('/nas/status', { timeoutMs: 10000 });
+      if (!active() || request !== sequence) return;
+      adoptNasStatus(value, actor);
+    } catch {
+      if (!active() || request !== sequence) return;
+      state.nasSyncError = state.nasSaveNotice ? 'Settings are saved. Apply status is unavailable; check again shortly.' : 'Apply status is unavailable. Check again shortly.';
+    } finally { polling = false; if (active()) { paint(); schedule(); } }
+  }
+  paint(); refreshStatus();
 }
 function stopUpdatesView() {
   updatesView?.dispose();
@@ -597,7 +705,7 @@ function renderOverview(main) {
   else chartBody.append(e('div', { class: 'empty' }, helpHeading('h3', 'title-3', 'Waiting for usage data', 'Traffic appears when a trusted exporter sends flows for an identified subscriber session.')));
   chartPanel.append(chartBody, e('div', { class: 'panel-footer' }, e('span', {}, dailyResetTimezone())));
   const recent = Boolean(c.last_seen) && Date.now() - new Date(c.last_seen).getTime() < 5 * 60 * 1000;
-  const exporterSetup = hintedCell(isAdmin() ? e('a', { href: '#nas' }, 'Configure exporter') : 'Flow exporter setup', isAdmin() ? 'Register an access server and its trusted flow exporter in Network.' : 'An administrator can register the access server and trusted flow exporter in Network.', 'Flow exporter setup');
+  const exporterSetup = hintedCell(isAdmin() ? e('a', { href: '#nas' }, 'Configure exporter') : 'Flow exporter setup', isAdmin() ? 'Register an access server and its trusted flow exporter in NAS settings.' : 'An administrator can register the access server and trusted flow exporter in NAS settings.', 'Flow exporter setup');
   const policy = e('section', { class: 'panel' }, e('div', { class: 'panel-head' }, helpHeading('h2', 'heading-6', 'Daily policy', 'Current allowance window. Bypass subnet traffic is measured separately and never reduces the allowance.')), e('div', { class: 'policy-summary' }, policyRow('Policy day', dailyDate(new Date())), policyRow('Reset time', '00:00'), policyRow('Timezone', dailyResetTimezone()), policyRow('Quota source', 'Unsampled NetFlow')), e('div', { class: 'collector-health' }, e('span', { class: `health-icon${recent ? '' : ' warning'}` }, icon(recent ? 'check' : 'clock')), e('div', {}, e('p', { class: 'title-4' }, recent ? 'Flow ingestion active' : c.last_seen ? 'No recent flows' : 'No flows received yet'), e('p', { class: 'caption-5 muted' }, c.last_seen ? `Last received ${date(c.last_seen, true)}` : exporterSetup))));
   $('.policy-summary', policy).append(policyRow('Using FUP speed', e('a', { href: '#subscribers?filter=fup', 'aria-label': 'View subscribers using FUP speed' }, count(m.fup))));
   main.append(e('div', { class: 'dashboard-grid' }, chartPanel, policy));
@@ -649,7 +757,7 @@ function renderTable(host) {
     invoices: [['Invoice', r => cell(r.number || r.id, date(r.created_at))], ['Subscriber', r => cell(r.subscriber_name || r.username, r.username)], ['Item', r => cell(r.plan_name, r.kind === 'refill' ? 'Daily quota refill' : servicePeriod(r))], ['Amount', r => money(r.amount_cents, r.currency)], ['Status', r => badge(r.status === 'paid' ? 'Paid' : r.status === 'cancelled' ? 'Cancelled' : 'Awaiting payment', r.status === 'paid' ? 'success' : r.status === 'cancelled' ? '' : 'warning')], ['', r => rowActions(r.status === 'pending' ? button('Record payment', () => editPayment(r), 'small', 'receipt') : e('span', { class: 'caption-5 muted' }, r.status === 'paid' ? r.payment_reference || 'Payment recorded' : 'Cancelled'))]],
     bypasses: [['Subnet name', r => cell(r.name)], ['Remote subnet', r => e('span', { class: 'mono' }, r.cidr)], ['Scope', () => badge('All subscribers', 'success')], ['Added', r => date(r.created_at)], ...(isAdmin() ? [['', r => rowActions(button('Remove', () => deleteBypass(r), 'small danger', 'trash'))]] : [])],
     sessions: [['Subscriber', r => cell(r.subscriber_name || r.name || r.username, r.username)], ['Address', r => e('span', { class: 'mono' }, r.framed_ip || '—')], ['Access server', r => cell(r.nas_name || r.nas_ip, r.session_id || r.acct_session_id)], ['Accounting traffic', r => hintedCell(`${bytes(r.input_bytes)} up / ${bytes(r.output_bytes)} down`, 'Accounting totals include bypass traffic.', 'Accounting traffic')], ['Status', r => r.ended_at || r.stopped_at || r.status === 'stopped' ? badge('Ended') : r.online === false ? badge('Stale accounting', 'warning') : badge('Online', 'success')], ['Policy delivery', r => r.ended_at || r.online === false ? '—' : r.coa_error ? cell(badge('Retrying CoA', 'warning'), `${count(r.coa_attempts)} attempts · ${r.coa_error}`) : r.applied_policy ? badge('Acknowledged', 'success') : badge('Pending')], ['Last update', r => date(r.updated_at || r.last_seen, true)]],
-    nas: [['Access server', r => cell(r.name, r.ip)], ['Flow exporter', r => e('span', { class: 'mono' }, r.exporter_ip)], ['Shaper profile', r => badge(r.rate_profile === 'dashboard-split' ? 'Dashboard split' : 'Standard Filter-Id')], ['CoA port', r => count(r.coa_port)], ['Configuration', () => badge('Registered')], ['Added', r => date(r.created_at)]],
+    nas: [['Access server', r => cell(r.name, r.ip)], ['Flow exporter', r => e('span', { class: 'mono' }, r.exporter_ip)], ['Shaper profile', r => badge(r.rate_profile === 'dashboard-split' ? 'Dashboard split' : 'Standard Filter-Id')], ['CoA port', r => String(r.coa_port)], ['Added', r => date(r.created_at)], ['', r => rowActions(planAction('Settings', `Settings for ${r.name}`, () => editNas(r), 'sliders'))]],
   };
   const columns = definitions[page];
   const table = e('table', { class: 'data-table', 'data-page': page }, e('caption', { class: 'sr-only' }, pages[page].nav), e('thead', {}, e('tr', {}, columns.map(([label]) => e('th', { scope: 'col' }, label || e('span', { class: 'sr-only' }, 'Actions'))))), e('tbody', {}, rows.map(row => e('tr', {}, columns.map(([, render]) => e('td', {}, render(row)))))));
@@ -1730,7 +1838,36 @@ function deleteBypass(r) {
   const remove = button('Remove bypass', async () => { remove.disabled = true; remove.ariaBusy = 'true'; try { await api(`/bypasses/${encodeURIComponent(r.id)}`, { method: 'DELETE' }); d.close(); await loadPage(); toast('Quota bypass removed for future flows.'); } catch (err) { const error = $('.form-error', d); error.textContent = err.message; error.classList.remove('hide'); remove.disabled = false; } finally { remove.ariaBusy = null; } }, 'danger', 'trash');
   d.append(e('div', { class: 'form-actions' }, button('Keep bypass', () => d.close()), remove)); d.addEventListener('close', () => d.remove()); document.body.append(d); d.showModal();
 }
-function editNas() { editor('Add accel-ppp access server', 'After adding this record, run sudo accel-radius-sync on the RADIUS server to update its trusted clients.', [{ name: 'name', label: 'Access server name', required: true, maxlength: 120 }, { name: 'ip', label: 'NAS IP address', required: true, autocomplete: 'off', placeholder: '192.0.2.10', help: 'Must match NAS-IP-Address in RADIUS requests.' }, { name: 'exporter_ip', label: 'Flow exporter source IP', required: true, autocomplete: 'off', placeholder: '192.0.2.10', help: 'Use the observed exporter address. One exporter maps to one NAS.' }, { name: 'coa_port', label: 'CoA UDP port', type: 'number', value: 3799, min: 1, max: 65535, step: 1, required: true }, { name: 'rate_profile', label: 'Shaper profile', type: 'select', value: 'filter-id', options: [['filter-id', 'Standard accel-ppp · Filter-Id'], ['dashboard-split', 'Installed dashboard split shaper']], help: 'Dashboard split applies download speed to eight local groups and uses a separate international rate. Upload is not controlled.' }, { name: 'secret', label: 'RADIUS & CoA shared secret', type: 'password', minlength: 8, required: true, autocomplete: 'new-password', full: true, help: 'Use the existing shared secret configured on accel-ppp. It is encrypted at rest and is never shown again.' }], 'Register access server', async d => { const body = Object.fromEntries(d); body.coa_port = num(body.coa_port); await save('/nas', 'POST', body, 'Access server registered. Run sudo accel-radius-sync to apply FreeRADIUS clients.'); }); }
+function editNas(row) {
+  const actor = state.actor?.id, session = {}, host = $('#editor-host');
+  state.nasEditorSession = session;
+  const fields = [
+    { name: 'name', label: 'Access server name', value: row?.name, required: true, maxlength: 120 },
+    { name: 'ip', label: 'NAS IP address', value: row?.ip, required: true, autocomplete: 'off', placeholder: '192.0.2.10', help: 'Must match the request source and NAS-IP-Address sent by accel-ppp.' },
+    { name: 'exporter_ip', label: 'Flow exporter source IP', value: row?.exporter_ip, required: true, autocomplete: 'off', placeholder: '192.0.2.10', help: 'Use the exporter source address. Each exporter maps to one access server.' },
+    { name: 'coa_port', label: 'CoA UDP port', type: 'number', value: row?.coa_port ?? 3799, min: 1, max: 65535, step: 1, required: true, help: 'Use the CoA port already configured on accel-ppp.' },
+    { name: 'rate_profile', label: 'Shaper profile', type: 'select', value: row?.rate_profile || 'filter-id', options: [['filter-id', 'Standard accel-ppp · Filter-Id'], ['dashboard-split', 'Installed dashboard split shaper']], help: 'Choose the shaper installed on the access server. Dashboard split uses the existing traffic groups and keeps upload unlimited.' },
+    { name: 'secret', label: row ? 'Replace shared secret (optional)' : 'RADIUS & CoA shared secret', type: 'password', minlength: 8, maxlength: 256, required: !row, autocomplete: 'new-password', help: row ? 'Leave blank to keep the current RADIUS and CoA secret. A replacement must match accel-ppp.' : 'Use the shared secret configured on accel-ppp. It is encrypted and never returned to this form.' }
+  ];
+  editor(row ? `NAS settings · ${row.name}` : 'Add accel-ppp access server', 'Save to apply the RADIUS clients automatically. Connection and shaping values must match the existing accel-ppp configuration.', fields, state.settings.demo ? 'Save NAS settings' : 'Save & apply', async form => {
+    const body = Object.fromEntries(form); body.coa_port = num(body.coa_port);
+    if (row) { body.revision = row.revision; if (body.secret === '') delete body.secret; }
+    let saved;
+    try { saved = await api(`/nas${row ? `/${encodeURIComponent(row.id)}` : ''}`, { method: row ? 'PATCH' : 'POST', body }); }
+    catch (failure) { if (row && (failure.status === 428 || failure.status === 409 && /reload|revision|another edit/i.test(failure.message))) throw new Error('This NAS has changed since you opened it. Your entries are kept here. Copy any changes you need, then close this form and refresh before editing again.'); throw failure; }
+    if (state.actor?.id !== actor) return;
+    const rows = state.data.nas || [], index = rows.findIndex(item => item.id === saved.id);
+    if (index >= 0) rows[index] = saved; else rows.push(saved);
+    state.data.nas = rows;
+    state.nasSaveNotice = 'Settings saved.';
+    if (state.data.nasStatus) state.data.nasStatus = { ...state.data.nasStatus, pending: true };
+    if (state.page === 'nas') {
+      if (state.nasEditorSession === session) { host?.replaceChildren(); state.nasEditorSession = null; }
+      renderTable($('#table-content')); nasView?.paint();
+    }
+    await requestNasApply({ afterSave: true });
+  }, { onCancel() { if (state.nasEditorSession === session) state.nasEditorSession = null; host?.replaceChildren(); } });
+}
 window.addEventListener('hashchange', () => { if (state.actor) loadPage({ focusMain: true }); });
 async function boot() { try { state.settings = { ...state.settings, ...await api('/settings') }; } catch {} try { const actor = await api('/auth/me'); state.actor = actor.actor || actor; await startWorkspace(); } catch { renderLogin(); } }
 boot();
