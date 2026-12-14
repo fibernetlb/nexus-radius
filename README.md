@@ -16,6 +16,27 @@ Native Linux RADIUS administration, prepaid billing, reseller access, daily fair
 
 The repository's service-catalogue fixture is synthetic test data. Operational accounts, prices, network addresses and policies are supplied by each operator.
 
+## v1.1.0 Reference interface
+
+The header style chooser preserves the Clearline interface and adds Reference
+style with 67 menu entries, 11 user tabs and 13 preference tabs. Both styles use
+the same native data and permissions. See [Reference interface](docs/REFERENCE-INTERFACE.md)
+for the workflows, access rules, telemetry and integration boundaries.
+
+Reference add/renew flows for users assigned to a reseller show a quote before
+confirmation and automatically debit that reseller's funded wallet. Insufficient
+funds prevent the purchase. Direct subscriber creation and the existing manual
+invoice/payment workflow remain available. External providers remain disabled
+until an operator configures a supported adapter; saved settings alone do not
+activate them.
+
+Release validation includes application tests and native Linux smoke checks for
+RADIUS authentication/accounting, billing and post-authentication audit records.
+These checks use isolated fixtures and do not assert production deployment.
+For the first v1.0.5 to v1.1.0 upgrade, the host administrator must install and
+verify the reviewed trusted updater helpers, including the system worker, before
+starting the dashboard update. Later routine checks retain the workflow below.
+
 ## Install on a dedicated Linux host
 
 Supported targets are Ubuntu 24.04 LTS or Debian 12 and later, with systemd. The native installer downloads packages from the distribution repositories and Node.js from its official release server. Use the offline media build described in [deploy/iso/README.md](deploy/iso/README.md) when internet access will be unavailable.
