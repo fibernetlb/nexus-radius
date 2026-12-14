@@ -1,3 +1,4 @@
+import { removeReferenceExtensions } from './fixtures/migration-tools.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
@@ -18,13 +19,13 @@ const cisco=(local=10000)=>[
 function sourceService(id,name,price){
   const record=(kind,recordId,info,custom=[],level)=>({target:{service:id,kind,id:recordId},info,custom,...(level===undefined?{}:{level})});
   return {id,name,records:[
-    record('service',id,{'service-name':name,'service-pool':'Original Pool','service-upload':'0k','service-download':'2000k','expiry-unit':0,'expiry-value':1,'default-price':price,'service-price':72.5,'monthly-account':1,'monthly-start':9,'charge-entire-month':0,'dns-primary':'192.0.2.53','dns-secondary':'192.0.2.54','address-list':'Original access'}),
+    record('service',id,{'service-name':name,'service-pool':'Original Pool','service-upload':'0k','service-download':'2000k','expiry-unit':0,'expiry-value':1,'default-price':price,'service-price':1000000,'monthly-account':1,'monthly-start':5,'charge-entire-month':0,'dns-primary':'192.0.2.53','dns-secondary':'192.0.2.54','address-list':'Original access'}),
     record('attributes',id,{},cisco()),record('time',id,{dynamic:0,tquota:'00:00'}),
     record('daily',id+100,{abovemb:3000,basic:'0k/2000k',poolname:'Original Pool',primarydns:'192.0.2.53',secondarydns:'192.0.2.54',addresslist:'FUP access'},cisco(8000),1),
     record('daily',id+200,{abovemb:6000,basic:'0k/8000k',poolname:'Original Pool',primarydns:'',secondarydns:'',addresslist:'Original access'},cisco(6000),2)
   ]};
 }
-const bundle=()=>({source_host:'192.0.2.20',source_radius:'192.0.2.10',revision:1,captured_at:'2026-12-09T01:00:00Z',price_field:'default-price',currency:'USD',billing_mode:'full-calendar-month',quota_bytes_per_mb:1000000,quota_timezone:'UTC',settings:{timezone:'UTC'},services:[sourceService(8001,'Editable tier A',12.75),sourceService(8002,'Other tier B',21.25)]});
+const bundle=()=>({source_host:'192.0.2.20',source_radius:'192.0.2.10',revision:1,captured_at:'2026-12-09T01:00:00Z',price_field:'default-price',currency:'USD',billing_mode:'full-calendar-month',quota_bytes_per_mb:1000000,quota_timezone:'UTC',settings:{timezone:'UTC'},services:[sourceService(570,'Editable six GB',13),sourceService(571,'Other eight GB',20)]});
 function fixture(t,dbPath){
   const service=createService({dbPath,encryptionKey:key,adminEmail:'admin',adminPassword,timezone:'UTC'});t.after(()=>{try{service.close();}catch{}});
   const actor=service.login('admin',adminPassword).actor,input=bundle(),plan=service.importCatalogue(actor,input).plans[0];
@@ -71,7 +72,7 @@ test('same-source reimport preserves local edits and changed-source conflicts ro
   const {service:s,actor,input,plan,current}=fixture(t);s.updatePlan(actor,plan.id,{price_cents:1750,edit_revision:0});
   assert.equal(s.importCatalogue(actor,{...input,revision:200,captured_at:'2026-12-10T01:00:00Z'}).unchanged,2);assert.equal(current().price_cents,1750);assert.equal(current().local_override,true);
   const changed=clone(input);changed.services[0].records[0].info['default-price']=15;changed.services[1].records[0].info['default-price']=30;
-  const beforeSettings=clone(s.getImportedSettings(actor));assert.throws(()=>s.importCatalogue(actor,changed),{status:409});assert.equal(current().price_cents,1750);assert.equal(s.listPlans(actor).find(p=>p.source_id===8002).price_cents,2125);assert.deepEqual(s.getImportedSettings(actor),beforeSettings);
+  const beforeSettings=clone(s.getImportedSettings(actor));assert.throws(()=>s.importCatalogue(actor,changed),{status:409});assert.equal(current().price_cents,1750);assert.equal(s.listPlans(actor).find(p=>p.source_id===571).price_cents,2000);assert.deepEqual(s.getImportedSettings(actor),beforeSettings);
 });
 
 test('rate and FUP-only edits send updated CoA and allow adding or removing levels without unnecessary reconnection',t=>{
@@ -87,9 +88,9 @@ test('rate and FUP-only edits send updated CoA and allow adding or removing leve
 test('schema v4 migration adds edit metadata without changing imported services or invoice history',t=>{
   const folder=mkdtempSync(join(tmpdir(),'nexus-service-migration-'));t.after(()=>{const checked=resolve(folder);if(checked.startsWith(resolve(tmpdir())+sep)&&basename(checked).startsWith('nexus-service-migration-'))rmSync(checked,{recursive:true,force:true,maxRetries:3});});
   const path=join(folder,'test.sqlite');const {service:s,actor,plan,paid}=fixture(t,path);
-  s.db.exec('DROP TABLE billing_settings; ALTER TABLE plans DROP COLUMN edit_revision; ALTER TABLE plans DROP COLUMN local_override; PRAGMA user_version=4;');s.close();
+  removeReferenceExtensions(s.db);s.db.exec('DROP TABLE operator_preferences; DROP TABLE billing_settings; ALTER TABLE plans DROP COLUMN edit_revision; ALTER TABLE plans DROP COLUMN local_override; PRAGMA user_version=4;');s.close();
   const reopened=createService({dbPath:path,encryptionKey:key,adminEmail:'admin',adminPassword,timezone:'UTC'});
-  try{const migrated=reopened.listPlans(actor).find(p=>p.id===plan.id);assert.equal(migrated.edit_revision,0);assert.equal(migrated.local_override,false);assert.equal(migrated.source_hash,plan.source_hash);assert.deepEqual(migrated.service_settings,plan.service_settings);assert.equal(reopened.listInvoices(actor).find(i=>i.id===paid.id).status,'paid');assert.equal(reopened.db.prepare('PRAGMA user_version').get().user_version,8);}finally{reopened.close();}
+  try{const migrated=reopened.listPlans(actor).find(p=>p.id===plan.id);assert.equal(migrated.edit_revision,0);assert.equal(migrated.local_override,false);assert.equal(migrated.source_hash,plan.source_hash);assert.deepEqual(migrated.service_settings,plan.service_settings);assert.equal(reopened.listInvoices(actor).find(i=>i.id===paid.id).status,'paid');assert.equal(reopened.db.prepare('PRAGMA user_version').get().user_version,20);}finally{reopened.close();}
 });
 
 test('schema v4 migration recognizes previous local billing or name overrides without marking untouched imports',t=>{
@@ -97,10 +98,10 @@ test('schema v4 migration recognizes previous local billing or name overrides wi
   const path=join(folder,'test.sqlite');const {service:s,actor,input,plan}=fixture(t,path);
   const oldSettings=clone(plan.service_settings);oldSettings.billing.invoice_price_cents=1750;oldSettings.billing.invoice_currency='USD';
   s.db.prepare('UPDATE plans SET name=?,price_cents=?,service_settings_json=? WHERE id=?').run('Existing local name',1750,JSON.stringify(oldSettings),plan.id);
-  s.db.exec('DROP TABLE billing_settings; ALTER TABLE plans DROP COLUMN edit_revision; ALTER TABLE plans DROP COLUMN local_override; PRAGMA user_version=4;');s.close();
+  removeReferenceExtensions(s.db);s.db.exec('DROP TABLE operator_preferences; DROP TABLE billing_settings; ALTER TABLE plans DROP COLUMN edit_revision; ALTER TABLE plans DROP COLUMN local_override; PRAGMA user_version=4;');s.close();
   const reopened=createService({dbPath:path,encryptionKey:key,adminEmail:'admin',adminPassword,timezone:'UTC'});
   try{
-    const rows=reopened.listPlans(actor),edited=rows.find(p=>p.id===plan.id),untouched=rows.find(p=>p.source_id===8002);
+    const rows=reopened.listPlans(actor),edited=rows.find(p=>p.id===plan.id),untouched=rows.find(p=>p.source_id===571);
     assert.equal(edited.name,'Existing local name');assert.equal(edited.price_cents,1750);assert.equal(edited.local_override,true);assert.equal(edited.edit_revision,1);
     assert.equal(untouched.local_override,false);assert.equal(untouched.edit_revision,0);
     const changed=clone(input);changed.services[0].records[0].info['default-price']=14;assert.throws(()=>reopened.importCatalogue(actor,changed),{status:409});

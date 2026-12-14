@@ -50,7 +50,7 @@ test('matrix updates numeric QoS aliases without creating a duplicate named grou
   const invalid=getCustomText(stage)+'\nUNSUPPORTED;keep=this\n\n';setCustomText(stage,invalid);
   assert.equal(getCustomText(stage),invalid);assert.ok(stage.custom.some(a=>a.value==='UNSUPPORTED;keep=this'));
   const before=structuredClone(draft);assert.throws(()=>buildPayload(draft),error=>error.field==='stages.0.custom');assert.deepEqual(draft,before);assert.equal(getCustomText(stage),invalid);
-  const malformed=createDraft(plans[0]);setCustomText(malformed.stages[0],getCustomText(malformed.stages[0]).replace(';Real=2750k',';Reala'));
+  const malformed=createDraft(plans[0]),originalText=getCustomText(malformed.stages[0]),malformedText=originalText.replace(/;Real=[^;\n]+/,';Reala');assert.notEqual(malformedText,originalText,'The fixture must contain the group being made malformed');setCustomText(malformed.stages[0],malformedText);
   setQosEntry(malformed.stages[0],'QOS','Real','3000k');assert.ok(getCustomText(malformed.stages[0]).includes(';Reala;'),'Structured editing cannot silently repair or erase malformed raw text');assert.throws(()=>buildPayload(malformed),error=>error.field==='stages.0.custom');
 });
 

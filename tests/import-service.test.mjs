@@ -17,14 +17,14 @@ function qos(real,local,flow){
 }
 function sourceService(id,name,price){
   return {id,name,records:[
-    {target:{service:id,kind:'service',id},info:{'service-name':name,'service-download':'3000k','service-upload':'0k','service-pool':name,'dns-primary':'192.0.2.53','dns-secondary':'192.0.2.54','address-list':name,'expiry-unit':0,'expiry-value':1,'monthly-account':1,'monthly-start':9,'charge-entire-month':0,'default-price':price,'service-price':72.5},custom:[]},
+    {target:{service:id,kind:'service',id},info:{'service-name':name,'service-download':'3000k','service-upload':'0k','service-pool':name,'dns-primary':'192.0.2.53','dns-secondary':'192.0.2.54','address-list':name,'expiry-unit':0,'expiry-value':1,'monthly-account':1,'monthly-start':5,'charge-entire-month':0,'default-price':price,'service-price':1000000},custom:[]},
     {target:{service:id,kind:'attributes',id},info:{},custom:qos(3000,15000,2000)},
     {target:{service:id,kind:'time',id},info:{dynamic:0,tquota:'00:00'},custom:[]},
     {target:{service:id,kind:'daily',id:id+100},level:1,info:{abovemb:4000,basic:'0k/3000k',poolname:name,primarydns:'192.0.2.53',secondarydns:'192.0.2.54',addresslist:name+' FUP'},custom:qos(3000,12000,1500)},
     {target:{service:id,kind:'daily',id:id+200},level:2,info:{abovemb:8000,basic:'0k/8000k',poolname:name,primarydns:'',secondarydns:'',addresslist:''},custom:qos(3000,9000,900)}
   ]};
 }
-const bundle=()=>({source_host:'192.0.2.20',source_radius:'192.0.2.10',revision:7,captured_at:'2000-01-01T00:00:00Z',excluded_pending_drafts:2,price_field:'default-price',currency:'USD',billing_mode:'full-calendar-month',quota_bytes_per_mb:1000000,quota_timezone:'UTC',settings:{timezone:'UTC',qos_registry:{groups:[{id:1220,name:'Real'}]},applied_rules:[{subnet:'198.51.100.0/24',group:'Cache'}],pools:[{name:'Example tier A',ranges:['100.64.0.1-100.64.0.254']}]},services:[sourceService(8001,'Example tier A',14.25),sourceService(8002,'Example tier B',23.75)]});
+const bundle=()=>({source_host:'192.0.2.20',source_radius:'192.0.2.10',revision:7,captured_at:'2026-12-08T20:00:00Z',excluded_pending_drafts:2,price_field:'default-price',currency:'USD',billing_mode:'full-calendar-month',quota_bytes_per_mb:1000000,quota_timezone:'UTC',settings:{timezone:'UTC',qos_registry:{groups:[{id:1220,name:'Real'}]},applied_rules:[{subnet:'198.51.100.0/24',group:'Cache'}],pools:[{name:'Source 8 GB',ranges:['100.64.0.1-100.64.0.254']}]},services:[sourceService(570,'Source 8 GB',16),sourceService(571,'Source 10 GB',20)]});
 function fixture(t){
   const service=createService({encryptionKey:key,adminEmail:'admin',adminPassword:password,timezone:'UTC'});
   t.after(()=>service.close());
@@ -37,7 +37,7 @@ function fixture(t){
 test('catalogue import preserves exact two-stage policies and is atomic and idempotent by source identity',t=>{
   const {service:s,actor,legacy}=fixture(t),input=bundle();
   const first=s.importCatalogue(actor,input);assert.equal(first.created,2);assert.equal(first.updated,0);assert.equal(s.listPlans(actor).length,3);
-  const original=first.plans[0];assert.equal(original.up_kbps,0);assert.equal(original.price_cents,1425);assert.equal(original.service_settings.daily_fup.length,2);assert.equal(original.service_settings.base.custom[0].value.includes('Unlimited=0k'),true);
+  const original=first.plans[0];assert.equal(original.up_kbps,0);assert.equal(original.price_cents,1600);assert.equal(original.service_settings.daily_fup.length,2);assert.equal(original.service_settings.base.custom[0].value.includes('Unlimited=0k'),true);
   const repeated=s.importCatalogue(actor,{...input,revision:99,captured_at:'2026-12-09T10:00:00Z'});assert.equal(repeated.unchanged,2);assert.equal(repeated.plans[0].id,original.id);
   assert.equal(s.listPlans(actor).find(p=>p.id===legacy.id).name,'Unrelated plan');
   const invalid=structuredClone(input);invalid.services[0].name='Changed valid first name';invalid.services[0].records[0].info['service-name']=invalid.services[0].name;invalid.services[1].records[4].info.primarydns='invalid';
@@ -54,7 +54,7 @@ test('imported authorization preserves repeated VSAs, unlimited upload, both FUP
   const sub=s.createSubscriber(actor,{name:'Imported subscriber',username:'imported-user',password:'SubscriberPassword',plan_id:plan.id});
   const invoice=s.listInvoices(actor).find(i=>i.subscriber_id===sub.id);s.recordPayment(actor,invoice.id,{amount_cents:invoice.amount_cents,reference:'IMPORTED-PAYMENT'});
   const request={'User-Name':'imported-user','NAS-IP-Address':'192.0.2.10'};
-  const reply=s.authorize(request);assert.deepEqual(reply['reply:Cisco-AVPair'].value,input.services[0].records[1].custom.map(a=>a.value));assert.equal(reply['reply:Cisco-AVPair'].op,'+=');assert.deepEqual(reply['reply:Mikrotik-Rate-Limit'].value,['0k/3000k']);assert.deepEqual(reply['reply:Framed-Pool'].value,['Example tier A']);assert.deepEqual(reply['reply:MS-Primary-DNS-Server'].value,['192.0.2.53']);assert.equal(reply['reply:Filter-Id'],undefined);
+  const reply=s.authorize(request);assert.deepEqual(reply['reply:Cisco-AVPair'].value,input.services[0].records[1].custom.map(a=>a.value));assert.equal(reply['reply:Cisco-AVPair'].op,'+=');assert.deepEqual(reply['reply:Mikrotik-Rate-Limit'].value,['0k/3000k']);assert.deepEqual(reply['reply:Framed-Pool'].value,['Source 8 GB']);assert.deepEqual(reply['reply:MS-Primary-DNS-Server'].value,['192.0.2.53']);assert.equal(reply['reply:Filter-Id'],undefined);
   const day=new Date().toISOString().slice(0,10);
   const setUsed=bytes=>s.db.prepare('INSERT INTO daily_usage VALUES(?,?,?,0) ON CONFLICT(subscriber_id,day) DO UPDATE SET chargeable_bytes=excluded.chargeable_bytes').run(sub.id,day,bytes);
   setUsed(4000000000);assert.deepEqual(s.authorize(request)['reply:Cisco-AVPair'].value,input.services[0].records[3].custom.map(a=>a.value));assert.equal(s.listSubscribers(actor).find(p=>p.id===sub.id).fup_level,1);
@@ -70,9 +70,9 @@ test('imported billing edits preserve source records and invoice calendar terms 
   const {service:s,actor}=fixture(t),input=bundle(),plan=s.importCatalogue(actor,input).plans[0];
   const editable=structuredClone(plan.service_settings);editable.base.download_kbps=9999;
   assert.equal(s.updatePlan(actor,plan.id,{service_settings:editable,edit_revision:plan.edit_revision}).down_kbps,9999);
-  const changed=s.updatePlan(actor,plan.id,{name:'Customer facing service',price_cents:1800});assert.equal(changed.service_settings.billing.source_prices.default_price,14.25);assert.equal(changed.service_settings.billing.invoice_price_cents,1800);
+  const changed=s.updatePlan(actor,plan.id,{name:'Customer facing service',price_cents:1800});assert.equal(changed.service_settings.billing.source_prices.default_price,16);assert.equal(changed.service_settings.billing.invoice_price_cents,1800);
   assert.equal(s.importCatalogue(actor,input).unchanged,2);assert.equal(s.listPlans(actor).find(p=>p.id===plan.id).price_cents,1800);
-  const sub=s.createSubscriber(actor,{name:'Calendar subscriber',username:'calendar-user',password:'CalendarPassword',plan_id:plan.id});const invoice=s.listInvoices(actor).find(i=>i.subscriber_id===sub.id);assert.equal(invoice.billing_terms.unit,'month');assert.equal(invoice.billing_terms.count,1);assert.equal(invoice.billing_terms.anchor_day,9);assert.equal(invoice.billing_terms.activation_mode,'full_calendar_period');assert.equal(invoice.billing_terms.prorate_first_period,false);assert.equal(invoice.billing_terms.honor_source_anchor,false);assert.equal(invoice.amount_cents,1800);
+  const sub=s.createSubscriber(actor,{name:'Calendar subscriber',username:'calendar-user',password:'CalendarPassword',plan_id:plan.id});const invoice=s.listInvoices(actor).find(i=>i.subscriber_id===sub.id);assert.equal(invoice.billing_terms.unit,'month');assert.equal(invoice.billing_terms.count,1);assert.equal(invoice.billing_terms.anchor_day,5);assert.equal(invoice.billing_terms.activation_mode,'full_calendar_period');assert.equal(invoice.billing_terms.prorate_first_period,false);assert.equal(invoice.billing_terms.honor_source_anchor,false);assert.equal(invoice.amount_cents,1800);
   const current=s.listPlans(actor).find(p=>p.id===plan.id),nextTerms=structuredClone(current.service_settings);nextTerms.billing.count=2;s.updatePlan(actor,plan.id,{service_settings:nextTerms,edit_revision:current.edit_revision});assert.equal(s.listInvoices(actor).find(i=>i.id===invoice.id).billing_terms.count,1);
   const base=Date.parse('2030-01-31T12:15:30Z');s.db.prepare('UPDATE subscribers SET valid_until=? WHERE id=?').run(new Date(base).toISOString(),sub.id);
   s.recordPayment(actor,invoice.id,{amount_cents:1800,reference:'CALENDAR-SNAPSHOT'});assert.equal(s.listSubscribers(actor).find(p=>p.id===sub.id).valid_until,'2030-02-28T12:15:30.000Z');
@@ -83,7 +83,7 @@ test('calendar service expiry clamps month ends and preserves local wall time th
   assert.equal(extendServiceTerm('2026-02-15T17:00:00Z',{unit:'month',count:1,timezone:'America/New_York'}),'2026-03-15T16:00:00.000Z');
   assert.equal(extendServiceTerm('2026-10-15T16:00:00Z',{unit:'month',count:1,timezone:'America/New_York'}),'2026-11-15T17:00:00.000Z');
   assert.equal(extendServiceTerm('2026-02-08T07:30:00Z',{unit:'month',count:1,timezone:'America/New_York'}),'2026-03-08T07:30:00.000Z');
-  const terms=snapshotBillingTerms({cycle_days:30,service_settings:{billing:{unit:'month',count:1,anchor_day:9,monthly_account:true,charge_entire_month:false}}},'UTC');assert.equal(terms.anchor_day,9);assert.equal(extendServiceTerm('2026-12-20T12:00:00Z',terms),'2027-01-20T12:00:00.000Z','Unverified anchor semantics must remain metadata rather than an invented expiry on the anchor day');
+  const terms=snapshotBillingTerms({cycle_days:30,service_settings:{billing:{unit:'month',count:1,anchor_day:5,monthly_account:true,charge_entire_month:false}}},'UTC');assert.equal(terms.anchor_day,5);assert.equal(extendServiceTerm('2026-12-20T12:00:00Z',terms),'2027-01-20T12:00:00.000Z','Unverified anchor semantics must remain metadata rather than invented fifth-of-month expiry');
 });
 
 test('reimporting changed DNS or pool settings disconnects instead of claiming a shaping-only CoA applied them',t=>{

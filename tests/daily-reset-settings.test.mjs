@@ -1,3 +1,4 @@
+import { removeReferenceExtensions } from './fixtures/migration-tools.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
@@ -35,9 +36,9 @@ test('schema7 migration inherits one legacy quota timezone without rewriting rec
   }
   s.db.prepare('INSERT INTO policy_monthly_usage VALUES(?,?,?)').run(customer.id,'2026-11',1000000000);
   const before=snapshot(s,['plans','subscribers','invoices','payments','plan_policies','policy_monthly_usage']);
-  s.db.exec('ALTER TABLE billing_settings DROP COLUMN daily_reset_timezone; PRAGMA user_version=7;');s.close();
+  removeReferenceExtensions(s.db);s.db.exec('DROP TABLE operator_preferences; ALTER TABLE billing_settings DROP COLUMN daily_reset_timezone; PRAGMA user_version=7;');s.close();
   const migrated=createService({...base,dbPath:path});handles.push(migrated);
-  assert.equal(migrated.db.prepare('PRAGMA user_version').get().user_version,8);assert.equal(migrated.getBillingSettings(f.actor).daily_reset_timezone,'America/New_York');
+  assert.equal(migrated.db.prepare('PRAGMA user_version').get().user_version,20);assert.equal(migrated.getBillingSettings(f.actor).daily_reset_timezone,'America/New_York');
   assert.deepEqual(snapshot(migrated,Object.keys(before)),before);
   assert.equal(migrated.listSubscribers(f.actor).find(row=>row.id===customer.id).monthly_fup,true);
   migrated.updateBillingSettings(f.actor,{currency:'USD',quota_bytes_per_mb:1000000,daily_reset_timezone:'Asia/Beirut',revision:0});
@@ -57,7 +58,7 @@ test('migration uses configured timezone for an empty or mixed legacy catalogue 
       const plans=s.importCatalogue(actor,catalogue).plans;
       for(const [index,plan] of plans.entries()){const settings=structuredClone(plan.service_settings);settings.quota.timezone=index?'America/New_York':'UTC';s.db.prepare('UPDATE plans SET service_settings_json=? WHERE id=?').run(JSON.stringify(settings),plan.id);}
     }
-    const before=snapshot(s,['plans']);s.db.exec('ALTER TABLE billing_settings DROP COLUMN daily_reset_timezone; PRAGMA user_version=7;');s.close();
+    const before=snapshot(s,['plans']);removeReferenceExtensions(s.db);s.db.exec('DROP TABLE operator_preferences; ALTER TABLE billing_settings DROP COLUMN daily_reset_timezone; PRAGMA user_version=7;');s.close();
     const migrated=createService({...base,timezone:'Asia/Beirut',dbPath:path});handles.push(migrated);assert.equal(migrated.getBillingSettings(actor).daily_reset_timezone,'Asia/Beirut');assert.deepEqual(snapshot(migrated,['plans']),before);
     migrated.updateBillingSettings(actor,{currency:'USD',quota_bytes_per_mb:1000000,daily_reset_timezone:'Europe/Paris',revision:0});migrated.close();
     const again=createService({...base,timezone:'UTC',dbPath:path});handles.push(again);assert.equal(again.getBillingSettings(actor).daily_reset_timezone,'Europe/Paris');

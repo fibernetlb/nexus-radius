@@ -14,12 +14,12 @@ function attributes(real=2000,local=10000,flow=1000){return[
   {name:'Cisco-AVPair',value:'QOS-INTERNATIONAL-MEMBERS;Real=1'},
 ];}
 function plan(){
- const rec=(kind,id,info,custom=[],level)=>({target:{service:8001,kind,id},info,custom,...(level?{level}:{})});
- return normalizeCatalogue({source_host:'192.0.2.20',price_field:'default-price',currency:'USD',billing_mode:'full-calendar-month',quota_bytes_per_mb:1000000,quota_timezone:'UTC',settings:{timezone:'UTC'},services:[{id:8001,name:'Source service',records:[
-  rec('service',8001,{'service-name':'Source service','service-pool':'Source Pool','service-upload':'0k','service-download':'2000k','expiry-unit':0,'expiry-value':1,'default-price':12.75,'service-price':72.5,'service-resetfup':0.45,'monthly-account':1,'monthly-start':9,'charge-entire-month':0,'dns-primary':'192.0.2.53','dns-secondary':'192.0.2.54','address-list':'Source list'}),
-  rec('attributes',8001,{},attributes()),rec('time',8001,{dynamic:0,tquota:'00:00'}),
-  rec('daily',9001,{abovemb:3000,basic:'0k/2000k',poolname:'Source Pool',primarydns:'192.0.2.53',secondarydns:'192.0.2.54',addresslist:'Source FUP'},attributes(2000,8000,900),1),
-  rec('daily',9002,{abovemb:6000,basic:'0k/8000k',poolname:'Source Pool',primarydns:'',secondarydns:'',addresslist:''},attributes(2000,6000,600),2),
+ const rec=(kind,id,info,custom=[],level)=>({target:{service:570,kind,id},info,custom,...(level?{level}:{})});
+ return normalizeCatalogue({source_host:'192.0.2.20',price_field:'default-price',currency:'USD',billing_mode:'full-calendar-month',quota_bytes_per_mb:1000000,quota_timezone:'UTC',settings:{timezone:'UTC'},services:[{id:570,name:'Source service',records:[
+  rec('service',570,{'service-name':'Source service','service-pool':'Source Pool','service-upload':'0k','service-download':'2000k','expiry-unit':0,'expiry-value':1,'default-price':13,'service-price':1000000,'service-resetfup':0.3,'monthly-account':1,'monthly-start':5,'charge-entire-month':0,'dns-primary':'192.0.2.53','dns-secondary':'192.0.2.54','address-list':'Source list'}),
+  rec('attributes',570,{},attributes()),rec('time',570,{dynamic:0,tquota:'00:00'}),
+  rec('daily',577,{abovemb:3000,basic:'0k/2000k',poolname:'Source Pool',primarydns:'192.0.2.53',secondarydns:'192.0.2.54',addresslist:'Source FUP'},attributes(2000,8000,900),1),
+  rec('daily',589,{abovemb:6000,basic:'0k/8000k',poolname:'Source Pool',primarydns:'',secondarydns:'',addresslist:''},attributes(2000,6000,600),2),
  ]}]}).plans[0];
 }
 
@@ -41,7 +41,7 @@ test('complete service edits rebuild every derivative while preserving immutable
  assert.ok(s.base.reply_attributes.some(a=>a.name==='Framed-Pool'&&a.value==='Local custom pool'));assert.ok(s.base.reply_attributes.some(a=>a.name==='MS-Primary-DNS-Server'&&a.value==='198.51.100.53'));
  assert.ok(!s.daily_fup[0].reply_attributes.some(a=>['Framed-Pool','MS-Primary-DNS-Server','MS-Secondary-DNS-Server','Mikrotik-Address-List'].includes(a.name)),'Explicit blank network values must omit the attributes');
  assert.deepEqual(s.source,existing.service_settings.source);assert.deepEqual(s.source_snapshot,existing.service_settings.source_snapshot);assert.equal(edited.source_hash,existing.source_hash);
- assert.equal(s.billing.invoice_price_cents,1599);assert.equal(s.billing.invoice_currency,'EUR');assert.equal(s.billing.anchor_day,9);assert.equal(s.billing.honor_source_anchor,false);
+ assert.equal(s.billing.invoice_price_cents,1599);assert.equal(s.billing.invoice_currency,'EUR');assert.equal(s.billing.anchor_day,5);assert.equal(s.billing.honor_source_anchor,false);
  assert.deepEqual(s.billing.source_prices,existing.service_settings.billing.source_prices);assert.equal(edited.local_edited,true);
 });
 
@@ -49,8 +49,8 @@ test('daily stages can be added, removed and reordered without forging source id
  const existing=plan(),first=copy(existing.service_settings.daily_fup[0]);
  const added={kind:'daily',level:3,threshold_mb:9000,download_kbps:3500,upload_kbps:0,custom:attributes(1800,5000,1000)};
  const edited=editImportedService(existing,{service_settings:{daily_fup:[added,first]}}),stages=edited.service_settings.daily_fup;
- assert.deepEqual(stages.map(s=>s.level),[1,3]);assert.equal(stages[0].source_id,9001);assert.equal(stages[0].local,undefined);
- assert.ok(stages[1].source_id>9002);assert.equal(stages[1].local,true);assert.equal(stages[1].framed_pool,'Source Pool');assert.equal(stages[1].dns_primary,'192.0.2.53');
+ assert.deepEqual(stages.map(s=>s.level),[1,3]);assert.equal(stages[0].source_id,577);assert.equal(stages[0].local,undefined);
+ assert.ok(stages[1].source_id>589);assert.equal(stages[1].local,true);assert.equal(stages[1].framed_pool,'Source Pool');assert.equal(stages[1].dns_primary,'192.0.2.53');
  const again=editImportedService({...existing,...edited},{service_settings:copy(edited.service_settings)});assert.equal(again.service_settings.daily_fup[1].source_id,stages[1].source_id);assert.equal(again.service_settings.daily_fup[1].local,true);
  const unlimited=editImportedService(existing,{service_settings:{daily_fup:[]}});assert.equal(unlimited.daily_quota_bytes,0);assert.equal(unlimited.service_settings.daily_fup.length,0);assert.equal(unlimited.fup_down_kbps,unlimited.down_kbps);
  assert.equal(unlimited.service_settings.source_snapshot.records.filter(r=>r.target.kind==='daily').length,2);

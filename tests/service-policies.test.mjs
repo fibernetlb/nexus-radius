@@ -13,8 +13,8 @@ const custom = [
   { name: 'Cisco-AVPair', value: 'QOS-CDN-MEMBERS;WhatsApp=1;FBCache=1' },
 ];
 function importedPlan() {
-  const record = (kind, id, info, attrs = [], level) => ({ target: { service: 8001, kind, id }, info, custom: attrs, ...(level ? { level } : {}) });
-  return { id: 'p1', ...normalizeCatalogue({ source_host: '192.0.2.1', price_field: 'default-price', currency: 'USD', billing_mode: 'full-calendar-month', quota_bytes_per_mb: 1000000, quota_timezone: 'UTC', services: [{ id: 8001, name: 'Policy test', records: [record('service', 8001, { 'service-name': 'Policy test', 'service-upload': '0k', 'service-download': '2000k', 'expiry-unit': 0, 'expiry-value': 1, 'default-price':12.75, 'service-pool': 'Original pool', 'address-list': 'Original list' }), record('attributes', 8001, {}, custom), record('time', 8001, { dynamic: 0, tquota: '00:00' }), record('daily', 8002, { basic: '0k/1000k', abovemb: 1, poolname: 'Original pool', addresslist: 'FUP list' }, custom, 1)] }] }).plans[0] };
+  const record = (kind, id, info, attrs = [], level) => ({ target: { service: 570, kind, id }, info, custom: attrs, ...(level ? { level } : {}) });
+  return { id: 'p1', ...normalizeCatalogue({ source_host: '192.0.2.1', price_field: 'default-price', currency: 'USD', billing_mode: 'full-calendar-month', quota_bytes_per_mb: 1000000, quota_timezone: 'UTC', services: [{ id: 570, name: 'Policy test', records: [record('service', 570, { 'service-name': 'Policy test', 'service-upload': '0k', 'service-download': '2000k', 'expiry-unit': 0, 'expiry-value': 1, 'default-price': 13, 'service-pool': 'Original pool', 'address-list': 'Original list' }), record('attributes', 570, {}, custom), record('time', 570, { dynamic: 0, tquota: '00:00' }), record('daily', 571, { basic: '0k/1000k', abovemb: 1, poolname: 'Original pool', addresslist: 'FUP list' }, custom, 1)] }] }).plans[0] };
 }
 function fixture(t, timezone = 'UTC') {
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());

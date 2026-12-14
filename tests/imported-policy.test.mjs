@@ -14,22 +14,22 @@ const custom = (cdn = 10000, realFlow = 1800) => [
   {name:'Cisco-AVPair',value:'QOS-INTERNATIONAL-MEMBERS;Real=1'},
 ];
 function bundle() {
-  const record = (kind,id,info,attrs=[],level) => ({target:{service:8001,kind,id},info,custom:attrs,...(level===undefined?{}:{level})});
-  return {source_host:'192.0.2.20',source_radius:'192.0.2.10',revision:5,captured_at:'2000-01-01T00:00:00Z',excluded_pending_drafts:2,price_field:'default-price',currency:'USD',quota_bytes_per_mb:1000000,quota_timezone:'Asia/Beirut',settings:{timezone:'Etc/UTC',qos_groups:{revision:1}},services:[{id:8001,name:'Example tier A',records:[
-    record('service',8001,{'service-name':'Example tier A','service-pool':'Example pool with spaces','service-upload':'0k','service-download':'2000k','expiry-unit':0,'expiry-value':1,'default-price':12.75,'service-price':72.5,'service-resetfup':0.45,'monthly-account':1,'monthly-start':9,'charge-entire-month':0,'dns-primary':'192.0.2.2','dns-secondary':'192.0.2.6','address-list':'Example normal'}),
-    record('attributes',8001,{},custom()),record('time',8001,{dynamic:0,tquota:'00:00'}),
-    record('daily',9001,{abovemb:3000,basic:'0k/2000k',poolname:'Example pool with spaces',primarydns:'192.0.2.2',secondarydns:'192.0.2.6',addresslist:'Example FUP'},custom(8000,1200),1),
-    record('daily',9002,{abovemb:6000,basic:'0k/8000k',poolname:'Example pool with spaces',primarydns:'',secondarydns:'',addresslist:''},custom(6000,600),2),
+  const record = (kind,id,info,attrs=[],level) => ({target:{service:570,kind,id},info,custom:attrs,...(level===undefined?{}:{level})});
+  return {source_host:'192.0.2.20',source_radius:'192.0.2.10',revision:5,captured_at:'2026-12-08T12:00:00Z',excluded_pending_drafts:2,price_field:'default-price',currency:'USD',quota_bytes_per_mb:1000000,quota_timezone:'Asia/Beirut',settings:{timezone:'Etc/UTC',qos_groups:{revision:1}},services:[{id:570,name:'Example 6GB',records:[
+    record('service',570,{'service-name':'Example 6GB','service-pool':'Example pool with spaces','service-upload':'0k','service-download':'2000k','expiry-unit':0,'expiry-value':1,'default-price':13,'service-price':1000000,'service-resetfup':0.3,'monthly-account':1,'monthly-start':5,'charge-entire-month':0,'dns-primary':'192.0.2.2','dns-secondary':'192.0.2.6','address-list':'Example normal'}),
+    record('attributes',570,{},custom()),record('time',570,{dynamic:0,tquota:'00:00'}),
+    record('daily',577,{abovemb:3000,basic:'0k/2000k',poolname:'Example pool with spaces',primarydns:'192.0.2.2',secondarydns:'192.0.2.6',addresslist:'Example FUP'},custom(8000,1200),1),
+    record('daily',589,{abovemb:6000,basic:'0k/8000k',poolname:'Example pool with spaces',primarydns:'',secondarydns:'',addresslist:''},custom(6000,600),2),
   ]}]};
 }
 const normalized = () => normalizeCatalogue(bundle()).plans[0];
 
 test('normalization preserves source prices, calendar metadata, unlimited upload and every ordered QoS attribute',()=>{
   const plan=normalized(),s=plan.service_settings;
-  assert.equal(plan.price_cents,1275);assert.equal(plan.currency,'USD');assert.equal(plan.up_kbps,0);
-  assert.equal(s.billing.unit,'month');assert.equal(s.billing.count,1);assert.equal(s.billing.anchor_day,9);assert.equal(s.billing.monthly_account,true);
+  assert.equal(plan.price_cents,1300);assert.equal(plan.currency,'USD');assert.equal(plan.up_kbps,0);
+  assert.equal(s.billing.unit,'month');assert.equal(s.billing.count,1);assert.equal(s.billing.anchor_day,5);assert.equal(s.billing.monthly_account,true);
   assert.equal(s.billing.activation_mode,'full_calendar_period');assert.equal(s.billing.prorate_first_period,false);assert.equal(s.billing.honor_source_anchor,false);
-  assert.deepEqual(s.billing.source_prices,{service_price:72.5,default_price:12.75});assert.equal(s.billing.reset_fup_price,0.45);
+  assert.deepEqual(s.billing.source_prices,{service_price:1000000,default_price:13});assert.equal(s.billing.reset_fup_price,0.3);
   assert.equal(s.quota.timezone,'Asia/Beirut');assert.equal(s.base.framed_pool,'Example pool with spaces');
   assert.deepEqual(s.base.custom,custom());assert.equal(s.base.coa_attributes.length,7);
   assert.equal(s.daily_fup[1].download_kbps,8000,'Source FUP basic increase must be preserved rather than corrected');
