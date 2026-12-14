@@ -1,8 +1,11 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createService } from '../src/service.mjs';
+import { renderPostAuthModule,renderPostAuthSection } from './radius-post-auth.mjs';
 const directory=resolve(process.argv[2] || '/etc/accel-radius/freeradius');
 if(!/^[a-f0-9]{64}$/i.test(process.env.RADIUS_API_TOKEN||''))throw new Error('RADIUS_API_TOKEN must be 64 hexadecimal characters.');
+const internalPort=Number(process.env.INTERNAL_PORT||8081);
+const postAuthModule=renderPostAuthModule(internalPort),postAuthSection=renderPostAuthSection(process.env.RADIUS_API_TOKEN);
 const service=createService({dbPath:process.env.DATABASE_PATH,encryptionKey:process.env.ENCRYPTION_KEY,timezone:process.env.TIMEZONE,adminEmail:process.env.ADMIN_USERNAME || process.env.ADMIN_EMAIL,adminPassword:process.env.ADMIN_PASSWORD});
 const clients=service.radiusClients();service.close();
 function quoted(value){return '"'+String(value).replaceAll('\\','\\\\').replaceAll('"','\\"').replaceAll('$','\\$').replaceAll('%','\\%')+'"';}
@@ -14,7 +17,6 @@ clients.filter(n=>n.ip!=='127.0.0.1' || !process.env.LOCAL_RADIUS_SECRET).forEac
 mkdirSync(directory,{recursive:true});
 writeFileSync(resolve(directory,'clients.conf'),config,{mode:0o640});
 const token=process.env.RADIUS_API_TOKEN;
-const internalPort=Number(process.env.INTERNAL_PORT||8081);
 mkdirSync(resolve(directory,'mods-enabled'),{recursive:true});mkdirSync(resolve(directory,'sites-enabled'),{recursive:true});
 writeFileSync(resolve(directory,'mods-enabled/nexus_rest'),`rest nexus_rest {
  connect_uri = "http://127.0.0.1:${internalPort}"
@@ -45,6 +47,7 @@ writeFileSync(resolve(directory,'mods-enabled/nexus_rest'),`rest nexus_rest {
  }
 }
 `,{mode:0o640});
+writeFileSync(resolve(directory,'mods-enabled/nexus_auth_reply'),postAuthModule,{mode:0o640});
 const validateNas=`if (!&NAS-IP-Address) {\n reject\n }\n if (&NAS-IP-Address != &Packet-Src-IP-Address) {\n reject\n }`;
 const callRest=`update control {\n  REST-HTTP-Header := "Authorization: Bearer ${token}"\n }\n nexus_rest\n if (!(ok || updated)) {\n reject\n }`;
 writeFileSync(resolve(directory,'sites-enabled/nexus'),`server nexus {
@@ -72,6 +75,7 @@ writeFileSync(resolve(directory,'sites-enabled/nexus'),`server nexus {
  ${validateNas}
  ${callRest}
  }
+ ${postAuthSection}
 }
 `,{mode:0o640});
 console.log(`Generated ${clients.length} NAS clients and local diagnostic client. No shared secrets printed.`);

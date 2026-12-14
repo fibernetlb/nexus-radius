@@ -9,6 +9,7 @@ import { resolve, join, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import net from 'node:net';
+import http from 'node:http';
 import dgram from 'node:dgram';
 import { createService } from '../src/service.mjs';
 import { rateAttributes } from '../src/rate-profile.mjs';
@@ -40,6 +41,15 @@ function command(executable, args, input, expected = [0]) {
   const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
   if (result.error || !expected.includes(result.status)) throw new Error(redact(`${executable} failed (${result.status}): ${result.error?.message ?? ''}\n${output}`));
   return output;
+}
+function asyncCommand(executable,args,input,expected=[0]) {
+  return new Promise((resolveResult,reject)=>{
+    const process=spawn(executable,args,{cwd:project,env,stdio:['pipe','pipe','pipe']});let output='',settled=false;
+    const timer=setTimeout(()=>{process.kill('SIGKILL');finish(new Error('Synthetic RADIUS command timed out'));},15000);
+    const finish=error=>{if(settled)return;settled=true;clearTimeout(timer);error?reject(error):resolveResult(output);};
+    for(const stream of[process.stdout,process.stderr])stream.on('data',chunk=>{output+=chunk.toString();if(Buffer.byteLength(output)>1024*1024){process.kill('SIGKILL');finish(new Error('Synthetic RADIUS output exceeded its bound'));}});
+    process.once('error',error=>finish(new Error(redact(error.message))));process.once('close',code=>finish(expected.includes(code)?null:new Error(redact(`${executable} failed (${code}):\n${output}`))));process.stdin.on('error',()=>{});process.stdin.end(input);
+  });
 }
 function executable(name) {
   const result = command('/usr/bin/which', [name]).trim();
@@ -139,6 +149,7 @@ async function rawChapAccessRequest(port, username, password, radiusSecret) {
   });
 }
 let failures = 0;
+let historyProxy;
 try {
   const freeradius = executable('freeradius'), radclient = executable('radclient');
   const freeradUid = Number(command('/usr/bin/id', ['-u', 'freerad']).trim()), freeradGid = Number(command('/usr/bin/id', ['-g', 'freerad']).trim());
@@ -184,6 +195,25 @@ try {
   // a copied link back into the production configuration tree.
   const config = join(temporary, 'freeradius'); cpSync(sourceConfig, config, { recursive: true, dereference: true });
   command(process.execPath, [join(project, 'scripts/render-radius.mjs'), config]);
+  // The private callback proxy is a synthetic loopback failure seam. It never
+  // receives authorize bodies, PPP passwords or shared NAS secrets.
+  let historyMode='healthy';
+  historyProxy=http.createServer(async(req,res)=>{
+    try{
+      if(req.method!=='POST'||req.url!=='/internal/radius/post-auth'||req.headers.authorization!==`Bearer ${env.RADIUS_API_TOKEN}`){res.writeHead(403);return res.end();}
+      let length=0;const chunks=[];for await(const chunk of req){length+=chunk.length;if(length>4096){res.writeHead(413);return res.end();}chunks.push(chunk);}
+      const body=Buffer.concat(chunks).toString('utf8'),data=JSON.parse(body);
+      if(Object.keys(data).some(name=>!['nas_ip','username_hex','reply_code'].includes(name))){res.writeHead(400);return res.end();}
+      if(historyMode==='error'){res.writeHead(500);return res.end();}
+      if(historyMode==='timeout'){await delay(1000);res.writeHead(503);return res.end();}
+      if(historyMode==='attributes'){res.writeHead(200,{'content-type':'application/json'});return res.end(JSON.stringify({'reply:Filter-Id':{op:':=',value:['injected-history-rate']}}));}
+      const response=await fetch(`http://127.0.0.1:${env.INTERNAL_PORT}/internal/radius/post-auth`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${env.RADIUS_API_TOKEN}`},body,signal:AbortSignal.timeout(1000)});
+      res.writeHead(response.status);res.end();
+    }catch{if(!res.headersSent)res.writeHead(500);res.end();}
+  });
+  await new Promise((resolveResult,reject)=>{historyProxy.once('error',reject);historyProxy.listen(0,'127.0.0.1',resolveResult);});
+  const historyModule=join(config,'mods-enabled/nexus_auth_reply'),historyPort=historyProxy.address().port;
+  writeFileSync(historyModule,readFileSync(historyModule,'utf8').replace(`http://127.0.0.1:${env.INTERNAL_PORT}/internal/radius/post-auth`,`http://127.0.0.1:${historyPort}/internal/radius/post-auth`));
   const siteFile = join(config, 'sites-enabled/nexus');
   writeFileSync(siteFile, readFileSync(siteFile, 'utf8').replaceAll('ipaddr = 0.0.0.0', 'ipaddr = 127.0.0.1').replace('port = 1812', `port = ${authPort}`).replace('port = 1813', `port = ${acctPort}`));
   for (const folder of ['run', 'log', 'log/radacct', 'lib']) mkdirSync(join(temporary, folder), { recursive: true, mode: 0o750 });
@@ -209,26 +239,34 @@ try {
     assert.equal(response.status, expected, body.error ?? 'Unexpected service edit response');
     return body.data;
   };
-  const radiusRequest = (kind, pairs, expectedCodes = [0]) => command(radclient, ['-x', '-S', secretFile, '-r', '1', '-t', '3', `127.0.0.1:${kind === 'auth' ? authPort : acctPort}`, kind], `${pairs.join('\n')}\n\n`, expectedCodes);
+  const radiusRequest = (kind, pairs, expectedCodes = [0]) => asyncCommand(radclient, ['-x', '-S', secretFile, '-r', '1', '-t', '3', `127.0.0.1:${kind === 'auth' ? authPort : acctPort}`, kind], `${pairs.join('\n')}\n\n`, expectedCodes);
   const common = ['User-Name = "native-smoke"', 'NAS-IP-Address = 127.0.0.1', 'Message-Authenticator = 0x00000000000000000000000000000000'];
   const pap = password => radiusRequest('auth', [...common, `User-Password = "${password}"`], [0, 1]);
   const expectedNormal = rateAttributes({ rate_profile: 'dashboard-split', rate: '30000/10000', international_kbps: 12000 });
-  const accepted = pap(pppPassword); assert.match(accepted, /Received Access-Accept/);
+  const accepted = await pap(pppPassword); assert.match(accepted, /Received Access-Accept/);
   assert.ok(accepted.includes(expectedNormal['Mikrotik-Rate-Limit'])); assert.ok(accepted.includes(expectedNormal['Cisco-AVPair'])); assert.ok(!/Filter-Id\s*=/.test(accepted));
   console.log('PASS: actual FreeRADIUS PAP Access-Accept returns both installed-profile VSAs and all nine QoS groups.');
-  assert.match(pap('incorrect-test-password'), /Received Access-Reject/);
+  assert.match(await pap('incorrect-test-password'), /Received Access-Reject/);
   console.log('PASS: actual FreeRADIUS rejects an incorrect PPP password.');
   const chap = await rawChapAccessRequest(authPort, 'native-smoke', pppPassword, secret);
   assert.equal(chap, 2, 'Actual FreeRADIUS must accept the correctly encoded raw CHAP-MD5 request');
   console.log('PASS: actual FreeRADIUS CHAP-MD5 Access-Accept with authenticated raw UDP packets.');
+  const replyHistory=await api(`reference/users/${subscriber.id}/logs/authentication-replies`);
+  assert.equal(replyHistory.total,3);assert.equal(replyHistory.items.filter(row=>row.reply_code==='Access-Accept').length,2);assert.equal(replyHistory.items.filter(row=>row.reply_code==='Access-Reject').length,1);assert.equal(replyHistory.items.every(row=>row.nas_ip==='127.0.0.1'&&row.username==='native-smoke'),true);assert.equal(replyHistory.retention_days,30);
+  console.log('PASS: actual terminal FreeRADIUS post-auth callback records exact PAP/CHAP Accept and Reject facts without inferring PPP sessions.');
+  for(const mode of['error','timeout','attributes']){
+    historyMode=mode;const healthy=await pap(pppPassword);assert.match(healthy,/Received Access-Accept/,`Logger ${mode} must preserve valid PAP Access-Accept`);assert.ok(healthy.includes(expectedNormal['Mikrotik-Rate-Limit']));assert.ok(!healthy.includes('injected-history-rate'));assert.match(await pap('incorrect-test-password'),/Received Access-Reject/,`Logger ${mode} must preserve invalid PAP Access-Reject`);
+  }
+  assert.equal((await api(`reference/users/${subscriber.id}/logs/authentication-replies`)).total,3);historyMode='healthy';
+  console.log('PASS: post-auth HTTP500, timeout and unexpected response attributes cannot reject valid PPP, accept invalid PPP or alter the policy reply.');
   const now = Math.floor(Date.now() / 1000);
   const accounting = (id, status, elapsed, event, extra = []) => radiusRequest('acct', [...common, `Acct-Session-Id = "${id}"`, `Acct-Status-Type = ${status}`, 'Framed-IP-Address = 100.64.253.2', `Acct-Session-Time = ${elapsed}`, `Event-Timestamp = ${event}`, ...extra]);
-  for (const [status, elapsed, event, extra] of [['Start', 0, now - 120, []], ['Interim-Update', 60, now - 60, ['Acct-Input-Octets = 91', 'Acct-Input-Gigawords = 1', 'Acct-Output-Octets = 123', 'Acct-Output-Gigawords = 2']], ['Stop', 90, now - 30, ['Acct-Input-Octets = 102', 'Acct-Input-Gigawords = 1', 'Acct-Output-Octets = 135', 'Acct-Output-Gigawords = 2']]]) assert.match(accounting('native-accounting-test', status, elapsed, event, extra), /Received Accounting-Response/);
+  for (const [status, elapsed, event, extra] of [['Start', 0, now - 120, []], ['Interim-Update', 60, now - 60, ['Acct-Input-Octets = 91', 'Acct-Input-Gigawords = 1', 'Acct-Output-Octets = 123', 'Acct-Output-Gigawords = 2']], ['Stop', 90, now - 30, ['Acct-Input-Octets = 102', 'Acct-Input-Gigawords = 1', 'Acct-Output-Octets = 135', 'Acct-Output-Gigawords = 2']]]) assert.match(await accounting('native-accounting-test', status, elapsed, event, extra), /Received Accounting-Response/);
   const sessions = await api('sessions'), stopped = sessions.find(s => s.session_id === 'native-accounting-test');
   assert.equal(stopped.input_bytes, 4294967398); assert.equal(stopped.output_bytes, 8589934727); assert.ok(stopped.ended_at);
   assert.equal((await api('subscribers')).find(s => s.id === subscriber.id).used_bytes, 0);
   console.log('PASS: actual RADIUS Start, Interim and Stop preserve 64-bit accounting counters without charging NetFlow quota.');
-  assert.match(accounting('native-flow-test', 'Start', 0, now - 60), /Received Accounting-Response/);
+  assert.match(await accounting('native-flow-test', 'Start', 0, now - 60), /Received Accounting-Response/);
   const sender = dgram.createSocket('udp4'); sockets.push(sender); await new Promise(resolve => sender.bind(0, '127.0.0.1', resolve));
   const chargedPacket = v5Packet('1.1.1.1', 2048, 1), bypassPacket = v5Packet('198.18.0.2', 4096, 2);
   const send = packet => new Promise((resolve, reject) => sender.send(packet, Number(env.NETFLOW_PORT), '127.0.0.1', error => error ? reject(error) : resolve()));
@@ -237,7 +275,7 @@ try {
   await send(chargedPacket); await delay(200);
   assert.equal((await api('subscribers')).find(s => s.id === subscriber.id).used_bytes, 2048);
   console.log('PASS: real UDP NetFlow v5 triggers daily FUP, excludes bypass subnet and ignores duplicate export packets.');
-  const expectedFup = rateAttributes({ rate_profile: 'dashboard-split', rate: '4000/2000', international_kbps: 1000 }), throttled = pap(pppPassword);
+  const expectedFup = rateAttributes({ rate_profile: 'dashboard-split', rate: '4000/2000', international_kbps: 1000 }), throttled = await pap(pppPassword);
   assert.match(throttled, /Received Access-Accept/); assert.ok(throttled.includes(expectedFup['Mikrotik-Rate-Limit'])); assert.ok(throttled.includes(expectedFup['Cisco-AVPair']));
   console.log('PASS: post-quota RADIUS authentication returns FUP local/international speeds with all nine QoS groups.');
   await waitUntil(() => coaPackets.some(p => p?.['14988/8'] === expectedFup['Mikrotik-Rate-Limit'] && p?.['9/1'] === expectedFup['Cisco-AVPair']), 'Temporary mock NAS did not receive the live FUP CoA', 18000);
@@ -251,7 +289,7 @@ try {
         for (const stage of [example.plan.service_settings.base, ...example.plan.service_settings.daily_fup]) {
           const day = dayFormatter.format(new Date());
           fixture.db.prepare('INSERT INTO daily_usage(subscriber_id,day,chargeable_bytes,bypass_bytes) VALUES(?,?,?,0) ON CONFLICT(subscriber_id,day) DO UPDATE SET chargeable_bytes=excluded.chargeable_bytes,bypass_bytes=0').run(example.subscriber.id, day, stage.threshold_bytes);
-          const output = radiusRequest('auth', [`User-Name = "${example.username}"`, 'NAS-IP-Address = 127.0.0.1', 'Message-Authenticator = 0x00000000000000000000000000000000', `User-Password = "${pppPassword}"`]);
+          const output = await radiusRequest('auth', [`User-Name = "${example.username}"`, 'NAS-IP-Address = 127.0.0.1', 'Message-Authenticator = 0x00000000000000000000000000000000', `User-Password = "${pppPassword}"`]);
           assert.match(output, /Received Access-Accept/);
           const cisco = [...output.matchAll(/^\s*Cisco-AVPair = "([^"\r\n]*)"\s*$/gm)].map(match => match[1]);
           const expectedCisco = stage.coa_attributes.filter(a => a.name === 'Cisco-AVPair').map(a => a.value);
@@ -277,15 +315,15 @@ try {
       const day = dayFormatter.format(new Date());
       fixture.db.prepare('UPDATE daily_usage SET chargeable_bytes=0 WHERE subscriber_id=? AND day=?').run(example.subscriber.id, day);
       const importedAuth = () => radiusRequest('auth', [`User-Name = "${example.username}"`, 'NAS-IP-Address = 127.0.0.1', 'Message-Authenticator = 0x00000000000000000000000000000000', `User-Password = "${pppPassword}"`]);
-      const checkEditedReply = (stage) => {
-        const output = importedAuth(); assert.match(output, /Received Access-Accept/);
+      const checkEditedReply = async (stage) => {
+        const output = await importedAuth(); assert.match(output, /Received Access-Accept/);
         assert.deepEqual([...output.matchAll(/^\s*Cisco-AVPair = "([^"\r\n]*)"\s*$/gm)].map(match => match[1]), stage.coa_attributes.filter(a => a.name === 'Cisco-AVPair').map(a => a.value));
         assert.ok(output.includes(`Mikrotik-Rate-Limit = "${stage.coa_attributes.find(a => a.name === 'Mikrotik-Rate-Limit').value}"`));
         if (stage.framed_pool) assert.ok(output.includes(`Framed-Pool = "${stage.framed_pool}"`));
         if (stage.dns_primary) assert.ok(output.includes(`MS-Primary-DNS-Server = ${stage.dns_primary}`));
         if (stage.dns_secondary) assert.ok(output.includes(`MS-Secondary-DNS-Server = ${stage.dns_secondary}`));
       };
-      assert.match(radiusRequest('acct', [`User-Name = "${example.username}"`, 'NAS-IP-Address = 127.0.0.1', 'Message-Authenticator = 0x00000000000000000000000000000000', 'Acct-Session-Id = "native-service-edit"', 'Acct-Status-Type = Start', 'Framed-IP-Address = 100.64.253.9', 'Acct-Session-Time = 0']), /Received Accounting-Response/);
+      assert.match(await radiusRequest('acct', [`User-Name = "${example.username}"`, 'NAS-IP-Address = 127.0.0.1', 'Message-Authenticator = 0x00000000000000000000000000000000', 'Acct-Session-Id = "native-service-edit"', 'Acct-Status-Type = Start', 'Framed-IP-Address = 100.64.253.9', 'Acct-Session-Time = 0']), /Received Accounting-Response/);
       const settings = structuredClone(original.service_settings);
       settings.base.download_kbps += 64;
       const flowAttribute = settings.base.custom.find(a => a.value.startsWith('QOS-FLOW;'));
@@ -299,7 +337,7 @@ try {
       assert.equal(edited.edit_revision, original.edit_revision + 1); assert.equal(edited.local_override, true);
       assert.deepEqual(edited.service_settings.source_snapshot, original.service_settings.source_snapshot);
       assert.equal(edited.service_settings.daily_fup[0].threshold_bytes, settings.daily_fup[0].threshold_mb * settings.quota.bytes_per_mb);
-      checkEditedReply(edited.service_settings.base);
+      await checkEditedReply(edited.service_settings.base);
       await waitUntil(() => coaPackets.some(p => p?.code === 43 && p.username === example.username && p['14988/8'] === `0k/${settings.base.download_kbps}k` && JSON.stringify(p.cisco) === JSON.stringify(edited.service_settings.base.coa_attributes.filter(a => a.name === 'Cisco-AVPair').map(a => a.value))), 'Edited service policy did not reach the authenticated mock NAS by CoA', 18000);
       assert.deepEqual((await api('invoices')).filter(row => row.subscriber_id === example.subscriber.id), beforeInvoices);
       const invalid = structuredClone(edited.service_settings); invalid.base.dns_primary = 'invalid-dns';
@@ -312,13 +350,13 @@ try {
       delete persistedService.service_settings_json;
       assert.deepEqual(persistedService, edited, 'Rejected validation and stale-revision saves must leave every persisted service field, revision and provenance unchanged');
       fixture.db.prepare('UPDATE daily_usage SET chargeable_bytes=? WHERE subscriber_id=? AND day=?').run(edited.service_settings.daily_fup[0].threshold_bytes, example.subscriber.id, day);
-      checkEditedReply(edited.service_settings.daily_fup[0]);
+      await checkEditedReply(edited.service_settings.daily_fup[0]);
       const networkSettings = structuredClone(edited.service_settings);
       networkSettings.base.framed_pool = 'Native edited pool'; networkSettings.base.dns_primary = '192.0.2.53'; networkSettings.base.dns_secondary = '192.0.2.54';
       const networkEdited = await patchPlan(edited.id, { edit_revision: edited.edit_revision, service_settings: networkSettings });
       await waitUntil(() => coaPackets.some(p => p?.code === 40 && p.username === example.username), 'Changed network defaults did not request a reconnect through the mock NAS', 18000);
       fixture.db.prepare('UPDATE daily_usage SET chargeable_bytes=0 WHERE subscriber_id=? AND day=?').run(example.subscriber.id, day);
-      checkEditedReply(networkEdited.service_settings.base);
+      await checkEditedReply(networkEdited.service_settings.base);
       console.log('PASS: HTTP service editing persists validated policy, updates real RADIUS base/FUP replies and authenticated CoA, reconnects for changed pools/DNS, preserves invoice/source snapshots, and rejects invalid or stale saves.');
     } finally { fixture.close(); }
   }
@@ -327,6 +365,7 @@ try {
   failures = 1; console.error(`FAIL: ${redact(error.stack ?? error.message)}`);
   for (let i = 0; i < processes.length; i++) if (processes[i].logs) console.error(`Temporary process ${i + 1} log:\n${redact(processes[i].logs)}`);
 } finally {
+  if(historyProxy){historyProxy.closeAllConnections();historyProxy.close();}
   for (const socket of sockets) { try { socket.close(); } catch {} }
   for (const item of processes.reverse()) if (item.process.exitCode === null) item.process.kill('SIGTERM');
   await Promise.all(processes.map(async item => {
