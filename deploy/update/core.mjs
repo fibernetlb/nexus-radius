@@ -7,7 +7,7 @@ export const ARCHIVE_NAME = 'nexus-radius-update.tar.gz';
 export const MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;
 export const MAX_TREE_BYTES = 128 * 1024 * 1024;
 const DOWNLOAD_HOSTS = new Set(['api.github.com', 'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com']);
-const DOCUMENTS = new Set(['package.json', 'README.md', 'DEPLOYMENT.md', 'DESIGN.md', 'PRODUCT.md', 'CONTRACT.md', 'SERVICE_IMPORT.md', '.env.example', '.gitignore']);
+const DOCUMENTS = new Set(['package.json', 'README.md', 'DEPLOYMENT.md', 'DESIGN.md', 'PRODUCT.md', 'CONTRACT.md', 'SERVICE_IMPORT.md', '.env.example', '.gitignore', 'docs/REFERENCE-INTERFACE.md']);
 const ROOTS = new Set(['src', 'public', 'scripts', 'tests', 'deploy']);
 export const sha256 = data => createHash('sha256').update(data).digest('hex');
 
@@ -156,7 +156,8 @@ export function safeProjectPath(value, directory = false) {
   const segments = path.split('/');
   if (!path || segments.some(part => !part || part === '.' || part === '..') || posix.normalize(path) !== path) throw new Error('Unsafe archive path.');
   if (segments.some(part => ['.git', 'node_modules', '.env', 'data', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache'].includes(part)) || /\.(?:sqlite|sqlite3|db|key|pem|log)(?:$|[-.])/.test(path) || /(?:\.py[co]|\.sw[op]|\.tmp|\.temp|~)$/.test(path)) throw new Error('A release cannot contain live data, credentials or generated temporary files.');
-  if (segments.length === 1 ? directory ? !ROOTS.has(path) : !DOCUMENTS.has(path) : !ROOTS.has(segments[0])) throw new Error('Archive contains a path outside the application allowlist.');
+  const exactDocument=!directory&&DOCUMENTS.has(path),documentDirectory=directory&&path==='docs';
+  if (!exactDocument&&!documentDirectory&&(segments.length === 1 ? directory ? !ROOTS.has(path) : true : !ROOTS.has(segments[0]))) throw new Error('Archive contains a path outside the application allowlist.');
   return path;
 }
 export function parseChecksum(text, name = ARCHIVE_NAME) {

@@ -27,6 +27,17 @@ SOCKET = Path('/run/accel-radius-updater/control.sock')
 WORKER = 'nexus-radius-update-worker.service'
 CLI = '/usr/local/sbin/accel-radius-update'
 NAS_HELPER = '/usr/local/lib/accel-radius-updater/nas-sync.py'
+SYSTEM_HELPER = '/usr/local/lib/accel-radius-updater/system-control.py'
+SYSTEM_ACTIONS = ('restart-radius', 'reboot', 'shutdown')
+SYSTEM_STATES = ('active', 'inactive', 'failed', 'activating', 'deactivating', 'reloading', 'unknown')
+SYSTEM_PHASES = {
+    'queued': 'Waiting for the confirmed system action.',
+    'executing': 'Executing the confirmed system action.',
+    'complete': 'RADIUS service restart verified active.',
+    'requested': 'Power request accepted; completion cannot be observed here.',
+    'failed': 'The system action could not be confirmed.',
+    'interrupted': 'The system action was interrupted; outcome is unknown. It will not be repeated automatically.'
+}
 NAS_PHASES = {
     'queued': 'Waiting to apply NAS settings.',
     'applying': 'Validating and applying RADIUS clients.',
@@ -106,6 +117,20 @@ def atomic_json(path, value):
         temporary.unlink(missing_ok=True)
 
 
+def trusted_helper(path, owner=0):
+    path = Path(path)
+    parent = path.parent.lstat()
+    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != owner or parent.st_mode & 0o022 or path.parent.resolve(strict=True) != path.parent:
+        raise ValueError('Untrusted system helper')
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_mode & 0o022 or info.st_nlink != 1 or not 0 < info.st_size <= 2 * 1024 * 1024:
+            raise ValueError('Untrusted system helper')
+    finally:
+        os.close(descriptor)
+
+
 class PublicError(Exception):
     def __init__(self, code, message, status=400):
         super().__init__(message)
@@ -113,10 +138,34 @@ class PublicError(Exception):
 
 
 class Control:
-    def __init__(self, state=STATE, config=CONFIG, package=PACKAGE, cli_lock=CLI_LOCK, owner=0, launch=None, active=None):
+    def __init__(self, state=STATE, config=CONFIG, package=PACKAGE, cli_lock=CLI_LOCK, owner=0, launch=None, active=None, system_probe=None):
         self.state, self.config, self.package, self.cli_lock, self.owner = Path(state), Path(config), Path(package), Path(cli_lock), owner
         self.launch = launch or self.launch_worker
         self.active = active or self.worker_active
+        self.system_probe = system_probe or self.probe_system
+        self.system_probe_override = system_probe is not None
+
+    def system_supported(self):
+        if self.system_probe_override:
+            return True
+        try:
+            trusted_helper(SYSTEM_HELPER, self.owner)
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def probe_system(self):
+        trusted_helper(SYSTEM_HELPER, self.owner)
+        result = subprocess.run(['/usr/bin/python3', '-B', SYSTEM_HELPER, '--status'],
+                                env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8'},
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=5, check=False, shell=False, close_fds=True)
+        if result.returncode != 0 or len(result.stdout) > 4096:
+            raise ValueError('System observation unavailable')
+        value = json.loads(result.stdout)
+        if not isinstance(value, dict) or set(value) != {'radius_state', 'observed_at'} or value['radius_state'] not in SYSTEM_STATES or value['observed_at'] is not None and (not isinstance(value['observed_at'], str) or len(value['observed_at']) > 40):
+            raise ValueError('Invalid system observation')
+        return value
 
     @staticmethod
     def launch_worker():
@@ -179,6 +228,105 @@ class Control:
     def nas_save(self, journal):
         atomic_json(self.state / 'nas-jobs.json', journal)
 
+    def system_journal(self):
+        value = trusted_json(self.state / 'system-jobs.json', self.owner, {'schema': 1, 'jobs': []})
+        if not isinstance(value, dict) or value.get('schema') != 1 or not isinstance(value.get('jobs'), list) or len(value['jobs']) > 64:
+            raise ValueError('Invalid system journal')
+        seen = set()
+        for job in value['jobs']:
+            request_id(job['id'])
+            if job['id'] in seen or job.get('action') not in SYSTEM_ACTIONS or job.get('status') not in ACTIVE | {'complete', 'requested', 'failed'} or job.get('stage') not in SYSTEM_PHASES or job.get('error') not in (None, 'command_failed', 'interrupted', 'busy', 'history_full', 'unavailable') or type(job.get('service_verified')) is not bool or job.get('power_observed') is not False:
+                raise ValueError('Invalid system job')
+            if job['status'] == 'complete' and (job['action'] != 'restart-radius' or not job['service_verified']) or job['status'] == 'requested' and (job['action'] == 'restart-radius' or job['service_verified']):
+                raise ValueError('Invalid system completion claim')
+            if job['service_verified'] and (job['action'] != 'restart-radius' or job['status'] != 'complete'):
+                raise ValueError('Invalid service verification')
+            pairs = {'queued': ('queued',), 'running': ('executing',), 'complete': ('complete',), 'requested': ('requested',), 'failed': ('failed', 'interrupted')}
+            if job['stage'] not in pairs[job['status']] or job['status'] != 'failed' and job['error'] is not None:
+                raise ValueError('Invalid system stage')
+            seen.add(job['id'])
+        return value
+
+    def system_save(self, journal):
+        atomic_json(self.state / 'system-jobs.json', journal)
+
+    def system_reconcile(self, journal):
+        job = journal['jobs'][-1] if journal['jobs'] else None
+        if job and job['status'] in ACTIVE and not self.active():
+            # Never launch a delayed reboot/shutdown after a daemon or host restart.
+            job.update(status='failed', stage='interrupted', error='interrupted', finished_at=now())
+            self.system_save(journal)
+        return journal
+
+    def system_snapshot(self, journal, selected=None, observe=True):
+        supported = self.system_supported()
+        observation = {'radius_state': 'unknown', 'observed_at': None}
+        if supported and observe:
+            try:
+                candidate = self.system_probe()
+                if isinstance(candidate, dict) and set(candidate) == {'radius_state', 'observed_at'} and candidate['radius_state'] in SYSTEM_STATES and (candidate['observed_at'] is None or isinstance(candidate['observed_at'], str) and len(candidate['observed_at']) <= 40):
+                    observation = candidate
+            except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+                pass
+        job = selected if selected is not None else (journal['jobs'][-1] if journal['jobs'] else None)
+        public = None
+        if job:
+            public = {key: job.get(key) for key in ('id', 'action', 'status', 'stage', 'started_at', 'finished_at', 'error', 'service_verified')}
+            public.update(message=SYSTEM_PHASES[job['stage']], power_observed=False)
+        busy = any(row['status'] in ACTIVE for row in journal['jobs'] + self.journal()['jobs'] + self.nas_journal()['jobs']) or os.path.lexists(self.cli_lock) or self.active()
+        return {'supported': supported, 'busy': busy, 'can_run': supported and not busy and len(journal['jobs']) < 64,
+                **observation, 'job': public, 'error': None if supported else 'unavailable'}
+
+    def system_status(self):
+        with self.lock():
+            value = self.system_snapshot(self.system_reconcile(self.system_journal()), observe=False)
+        # Observation never holds the queue lock while waiting on PID 1.
+        if value['supported']:
+            try:
+                observation = self.system_probe()
+                if isinstance(observation, dict) and set(observation) == {'radius_state', 'observed_at'} and observation['radius_state'] in SYSTEM_STATES and (observation['observed_at'] is None or isinstance(observation['observed_at'], str) and len(observation['observed_at']) <= 40):
+                    value.update(observation)
+            except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+                pass
+        return value
+
+    def system_submit(self, payload):
+        try:
+            if not isinstance(payload, dict) or set(payload) != {'request_id', 'action', 'confirm'} or payload['confirm'] is not True or payload['action'] not in SYSTEM_ACTIONS:
+                raise ValueError('Invalid fields')
+            identifier = request_id(payload['request_id'])
+            if not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', identifier):
+                raise ValueError('Invalid UUID')
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise PublicError('invalid_request', 'Confirm one supported system action.') from None
+        with self.lock():
+            journal = self.system_reconcile(self.system_journal())
+            for job in journal['jobs']:
+                if job['id'] == identifier:
+                    if job['action'] != payload['action']:
+                        raise PublicError('request_conflict', 'This request identifier was already used.', 409)
+                    return self.system_snapshot(journal, job, observe=False)
+            updates, nas = self.reconcile(self.journal()), self.nas_reconcile(self.nas_journal())
+            if any(row['id'] == identifier for row in updates['jobs'] + nas['jobs']):
+                raise PublicError('request_conflict', 'This request identifier was already used.', 409)
+            if any(row['status'] in ACTIVE for row in journal['jobs'] + updates['jobs'] + nas['jobs']) or os.path.lexists(self.cli_lock) or self.active():
+                raise PublicError('busy', 'Another maintenance task is running.', 409)
+            if not self.system_supported():
+                raise PublicError('unavailable', 'The fixed system worker is unavailable.', 503)
+            if len(journal['jobs']) >= 64:
+                raise PublicError('history_full', 'Protected system history requires operator review.', 503)
+            job = {'id': identifier, 'action': payload['action'], 'status': 'queued', 'stage': 'queued', 'error': None,
+                   'service_verified': False, 'power_observed': False, 'started_at': now(), 'finished_at': None}
+            journal['jobs'].append(job)
+            self.system_save(journal)
+            try:
+                self.launch()
+            except (OSError, subprocess.SubprocessError):
+                job.update(status='failed', stage='failed', error='unavailable', finished_at=now())
+                self.system_save(journal)
+                raise PublicError('unavailable', 'The fixed system worker is unavailable.', 503) from None
+            return self.system_snapshot(journal, observe=False)
+
     def nas_reconcile(self, journal, recover_queued=False):
         job = journal['jobs'][-1] if journal['jobs'] else None
         if job and job['status'] in ACTIVE and not self.active() and not (job['status'] == 'queued' and recover_queued):
@@ -192,7 +340,7 @@ class Control:
         if selected:
             job = {key: selected.get(key) for key in ('id', 'status', 'stage', 'started_at', 'finished_at')}
             job.update(message=NAS_PHASES[selected['stage']], error=selected.get('error'))
-        busy = any(row['status'] in ACTIVE for row in journal['jobs']) or any(row['status'] in ACTIVE for row in self.journal()['jobs']) or os.path.lexists(self.cli_lock) or self.active()
+        busy = any(row['status'] in ACTIVE for row in journal['jobs'] + self.journal()['jobs'] + self.system_journal()['jobs']) or os.path.lexists(self.cli_lock) or self.active()
         return {'supported': True, 'busy': busy, 'can_sync': not busy,
                 'applied_revision': journal.get('applied_revision'), 'last_applied_at': journal.get('last_applied_at'), 'job': job}
 
@@ -213,10 +361,11 @@ class Control:
                 if job['id'] == identifier:
                     return self.nas_snapshot(journal, job)
             updates = self.reconcile(self.journal())
-            if any(job['status'] in ACTIVE for job in journal['jobs'] + updates['jobs']) or os.path.lexists(self.cli_lock) or self.active():
+            systems = self.system_reconcile(self.system_journal())
+            if any(job['status'] in ACTIVE for job in journal['jobs'] + updates['jobs'] + systems['jobs']) or os.path.lexists(self.cli_lock) or self.active():
                 raise PublicError('busy', 'Another maintenance task is running.', 409)
             # IDs are global across both queues so a retry cannot mean another operation.
-            if any(job['id'] == identifier for job in updates['jobs']):
+            if any(job['id'] == identifier for job in updates['jobs'] + systems['jobs']):
                 raise PublicError('request_conflict', 'This request identifier was already used.', 409)
             job = {'id': identifier, 'status': 'queued', 'stage': 'queued', 'error': None, 'started_at': now(), 'finished_at': None}
             journal['jobs'] = (journal['jobs'] + [job])[-64:]
@@ -257,7 +406,7 @@ class Control:
         if job:
             public = {key: job.get(key) for key in ('id', 'action', 'status', 'stage', 'started_at', 'finished_at')}
             public.update(message=PHASES[job['stage']], error=PHASES[job['stage']] if job['status'] == 'failed' else None, restart_expected=job['action'] == 'apply' and job['status'] in ACTIVE and job['stage'] in ('maintenance', 'backup', 'probation', 'installing', 'restarting', 'health', 'tools'))
-        busy = any(item['status'] in ACTIVE for item in journal['jobs'] + self.nas_journal()['jobs']) or os.path.lexists(self.cli_lock) or self.active()
+        busy = any(item['status'] in ACTIVE for item in journal['jobs'] + self.nas_journal()['jobs'] + self.system_journal()['jobs']) or os.path.lexists(self.cli_lock) or self.active()
         return {'supported': True, 'repository': config['repository'], 'mode': config['mode'], 'current_version': current, 'latest_version': latest, 'last_checked': checked, 'available': available, 'can_apply': available and not busy, 'job': public}
 
     def reconcile(self, journal, recover_queued=False):
@@ -289,9 +438,10 @@ class Control:
                     return self.snapshot(journal, job)
             status = self.snapshot(journal)
             nas = self.nas_reconcile(self.nas_journal())
-            if any(job['status'] in ACTIVE for job in journal['jobs'] + nas['jobs']) or os.path.lexists(self.cli_lock) or self.active():
+            systems = self.system_reconcile(self.system_journal())
+            if any(job['status'] in ACTIVE for job in journal['jobs'] + nas['jobs'] + systems['jobs']) or os.path.lexists(self.cli_lock) or self.active():
                 raise PublicError('busy', 'Another update task is running.', 409)
-            if any(job['id'] == identifier for job in nas['jobs']):
+            if any(job['id'] == identifier for job in nas['jobs'] + systems['jobs']):
                 raise PublicError('request_conflict', 'This request identifier was already used.', 409)
             if action == 'apply' and (not status['available'] or payload['version'] != status['latest_version']):
                 raise PublicError('version_changed', 'Check for updates again before installing.', 409)
@@ -310,11 +460,17 @@ class Control:
         with self.lock():
             journal = self.reconcile(self.journal(), recover_queued=True)
             nas = self.nas_reconcile(self.nas_journal(), recover_queued=True)
+            self.system_reconcile(self.system_journal())
             if (journal['jobs'] and journal['jobs'][-1]['status'] == 'queued') or (nas['jobs'] and nas['jobs'][-1]['status'] == 'queued'):
                 self.launch()
 
 
 def worker(control):
+    with control.lock():
+        systems = control.system_journal()
+        system_pending = bool(systems['jobs'] and systems['jobs'][-1]['status'] == 'queued')
+    if system_pending:
+        return system_worker(control)
     with control.lock():
         nas = control.nas_journal()
         nas_pending = bool(nas['jobs'] and nas['jobs'][-1]['status'] == 'queued')
@@ -325,7 +481,7 @@ def worker(control):
         if not journal['jobs'] or journal['jobs'][-1]['status'] != 'queued':
             return
         job = journal['jobs'][-1]
-        if os.path.lexists(control.cli_lock):
+        if os.path.lexists(control.cli_lock) or any(row['status'] in ACTIVE for row in control.system_journal()['jobs']):
             job.update(status='failed', stage='failed', finished_at=now())
             control.save(journal)
             return
@@ -376,7 +532,7 @@ def nas_worker(control, execute=None):
         if not journal['jobs'] or journal['jobs'][-1]['status'] != 'queued':
             return
         job = journal['jobs'][-1]
-        if os.path.lexists(control.cli_lock) or any(row['status'] in ACTIVE for row in control.journal()['jobs']):
+        if os.path.lexists(control.cli_lock) or any(row['status'] in ACTIVE for row in control.journal()['jobs'] + control.system_journal()['jobs']):
             job.update(status='failed', stage='failed', error='sync_failed', finished_at=now())
             control.nas_save(journal)
             return
@@ -410,6 +566,52 @@ def nas_worker(control, execute=None):
         control.nas_save(journal)
 
 
+def system_worker(control, execute=None):
+    with control.lock():
+        journal = control.system_journal()
+        if not journal['jobs'] or journal['jobs'][-1]['status'] != 'queued':
+            return
+        job = journal['jobs'][-1]
+        if os.path.lexists(control.cli_lock) or any(row['status'] in ACTIVE for row in control.journal()['jobs'] + control.nas_journal()['jobs']):
+            job.update(status='failed', stage='failed', error='busy', finished_at=now())
+            control.system_save(journal)
+            return
+        job.update(status='running', stage='executing')
+        control.system_save(journal)
+        identifier, action = job['id'], job['action']
+    result = None
+    try:
+        if execute is None:
+            trusted_helper(SYSTEM_HELPER, control.owner)
+            completed = subprocess.run(['/usr/bin/python3', '-B', SYSTEM_HELPER, '--run', identifier, action],
+                                       env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8'},
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                       timeout=45, check=False, shell=False, close_fds=True)
+            if len(completed.stdout) <= 4096:
+                result = json.loads(completed.stdout)
+            if completed.returncode != 0 and not (isinstance(result, dict) and result.get('outcome') == 'failed'):
+                result = None
+        else:
+            result = execute(identifier, action)
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        pass
+    expected = {'id', 'action', 'outcome', 'radius_state', 'service_verified', 'power_observed', 'error', 'started_at', 'finished_at'}
+    valid = isinstance(result, dict) and set(result) == expected and result.get('id') == identifier and result.get('action') == action and result.get('radius_state') in SYSTEM_STATES and type(result.get('service_verified')) is bool and result.get('power_observed') is False
+    complete = valid and action == 'restart-radius' and result['outcome'] == 'complete' and result['radius_state'] == 'active' and result['service_verified'] and result['error'] is None
+    requested = valid and action in ('reboot', 'shutdown') and result['outcome'] == 'requested' and not result['service_verified'] and result['error'] is None
+    with control.lock():
+        journal = control.system_journal()
+        job = journal['jobs'][-1]
+        if job['id'] != identifier:
+            raise ValueError('Active system job changed unexpectedly')
+        interrupted = valid and result.get('outcome') == 'failed' and result.get('error') == 'interrupted'
+        status = 'complete' if complete else 'requested' if requested else 'failed'
+        job.update(status=status, stage=status if status != 'failed' else 'interrupted' if interrupted else 'failed',
+                   error=None if complete or requested else 'interrupted' if interrupted else 'command_failed',
+                   service_verified=bool(complete), power_observed=False, finished_at=now())
+        control.system_save(journal)
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
@@ -430,12 +632,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             if self.headers.get('Transfer-Encoding') or self.headers.get('Expect'):
                 raise PublicError('invalid_request', 'Invalid update request.')
-            if self.command == 'GET' and self.path in ('/status', '/nas/status'):
+            if self.command == 'GET' and self.path in ('/status', '/nas/status', '/system/status'):
                 if self.headers.get('Content-Length', '0') != '0':
                     raise PublicError('invalid_request', 'Invalid update request.')
-                result = self.server.control.nas_status() if self.path == '/nas/status' else self.server.control.status()
+                result = self.server.control.system_status() if self.path == '/system/status' else self.server.control.nas_status() if self.path == '/nas/status' else self.server.control.status()
                 return self.respond(200, {'data': result})
-            if self.command != 'POST' or self.path not in ('/check', '/apply', '/nas/sync'):
+            if self.command != 'POST' or self.path not in ('/check', '/apply', '/nas/sync', '/system/run'):
                 raise PublicError('invalid_request', 'Unknown update operation.', 404)
             try:
                 if len(self.headers.get_all('Content-Length', [])) != 1:
@@ -449,7 +651,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 payload = json.loads(self.rfile.read(length))
             except (ValueError, UnicodeError):
                 raise PublicError('invalid_request', 'Invalid update request.') from None
-            result = self.server.control.nas_submit(payload) if self.path == '/nas/sync' else self.server.control.submit(self.path[1:], payload)
+            result = self.server.control.system_submit(payload) if self.path == '/system/run' else self.server.control.nas_submit(payload) if self.path == '/nas/sync' else self.server.control.submit(self.path[1:], payload)
             return self.respond(202, {'data': result})
         except PublicError as error:
             self.respond(error.status, {'code': error.code, 'error': error.message})

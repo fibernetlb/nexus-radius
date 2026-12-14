@@ -50,7 +50,9 @@ test('checksum manifests require one exact asset and never accept a checksum for
 });
 test('archive paths reject traversal, runtime credentials, persistence and unexpected roots', () => {
   for (const path of ['../src/server.mjs', 'src/../../etc/passwd', '/etc/passwd', 'C:/file', 'src\\server.mjs', 'src//x', 'src/./x', 'src/.env', 'data/nexus.sqlite', 'src/private.key', 'public/.git/config', 'public/node_modules/evil.js', 'nexus.sqlite', 'unrelated/readme', 'src/a\0b', 'deploy/iso/__pycache__/build.pyc', 'src/editor.tmp', 'public/app.js~']) assert.throws(() => safeProjectPath(path), path);
-  for (const path of ['.env.example', 'public/fonts/manrope.woff2', 'tests/fixtures/service-catalogue.json', 'deploy/update/core.mjs']) assert.equal(safeProjectPath(path), path);
+  for (const path of ['.env.example', 'public/fonts/manrope.woff2', 'tests/fixtures/service-catalogue.json', 'deploy/update/core.mjs','docs/REFERENCE-INTERFACE.md']) assert.equal(safeProjectPath(path), path);
+  assert.equal(safeProjectPath('docs',true),'docs');
+  for(const path of ['docs','docs/other.md','docs/private.env','docs/REFERENCE-INTERFACE.md/extra','docs/nested/REFERENCE-INTERFACE.md'])assert.throws(()=>safeProjectPath(path),path);
 });
 test('deterministic USTAR round trip preserves exact source bytes without executable archive metadata', () => {
   const first = createArchive(fixture()), second = createArchive(fixture()); assert.deepEqual(first, second);

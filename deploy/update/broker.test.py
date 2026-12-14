@@ -237,6 +237,60 @@ class BrokerIntegration(unittest.TestCase):
             broker.bootstrap(self.config, os.getuid())
         self.assertEqual(self.config.read_bytes(), before)
 
+    def test_system_socket_strict_contract_concurrent_replay_and_maintenance_exclusion(self):
+        control = broker.Control(self.state, self.config, self.package, self.cli_lock, os.getuid(),
+                                 self.launch, lambda: self.alive,
+                                 system_probe=lambda: {'radius_state': 'active', 'observed_at': broker.now()})
+        identifier = str(uuid.uuid4())
+        payload = {'request_id': identifier, 'action': 'reboot', 'confirm': True}
+        with self.serving(control) as path:
+            status, value = self.request(path, endpoint='/system/status')
+            self.assertEqual(status, 200)
+            self.assertTrue(value['data']['can_run'])
+            for invalid in [{**payload, 'confirm': False}, {**payload, 'unit': 'nginx'}, {**payload, 'action': 'shell'}, {**payload, 'argv': ['id']}]:
+                self.assertEqual(self.request(path, 'POST', '/system/run', invalid)[0], 400)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                replies = list(pool.map(lambda _: self.request(path, 'POST', '/system/run', payload), range(4)))
+            self.assertTrue(all(status == 202 for status, _ in replies))
+            self.assertTrue(all(value['data']['job']['id'] == identifier for _, value in replies))
+            self.assertEqual(self.starts, 1)
+            self.assertEqual(self.request(path, 'POST', '/system/run', {**payload, 'action': 'shutdown'})[0], 409)
+            self.assertEqual(self.request(path, 'POST', '/nas/sync', {'request_id': str(uuid.uuid4())})[0], 409)
+            self.assertEqual(self.request(path, 'POST', '/check', {'request_id': str(uuid.uuid4())})[0], 409)
+        self.alive = False
+        control.recover()
+        self.assertEqual(control.system_status()['job']['stage'], 'interrupted')
+        self.assertEqual(self.starts, 1, 'Interrupted power requests are never automatically executed')
+
+    def test_system_worker_only_accepts_verified_restart_or_requested_power(self):
+        control = broker.Control(self.state, self.config, self.package, self.cli_lock, os.getuid(),
+                                 self.launch, lambda: self.alive,
+                                 system_probe=lambda: {'radius_state': 'active', 'observed_at': broker.now()})
+        def result(identifier, action):
+            return {'id': identifier, 'action': action, 'outcome': 'complete' if action == 'restart-radius' else 'requested',
+                    'radius_state': 'active' if action == 'restart-radius' else 'unknown',
+                    'service_verified': action == 'restart-radius', 'power_observed': False, 'error': None,
+                    'started_at': broker.now(), 'finished_at': broker.now()}
+        for action in ['restart-radius', 'reboot', 'shutdown']:
+            self.alive = False
+            control.system_submit({'request_id': str(uuid.uuid4()), 'action': action, 'confirm': True})
+            broker.system_worker(control, execute=result)
+            self.alive = False
+            value = control.system_status()
+            self.assertEqual(value['job']['status'], 'complete' if action == 'restart-radius' else 'requested')
+            self.assertIs(value['job']['power_observed'], False)
+        control.system_submit({'request_id': str(uuid.uuid4()), 'action': 'reboot', 'confirm': True})
+        broker.system_worker(control, execute=lambda identifier, action: {**result(identifier, action), 'outcome': 'complete', 'service_verified': True, 'secret': 'PRIVATE'})
+        self.alive = False
+        self.assertEqual(control.system_status()['job']['status'], 'failed')
+        self.assertNotIn('PRIVATE', json.dumps(control.system_status()))
+
+    def test_fixed_system_helper_mock_suite_is_part_of_linux_broker_verification(self):
+        # This suite replaces every systemctl call with a fake executor.
+        result = subprocess.run([sys.executable, '-B', str(Path(__file__).with_name('system-control.test.py'))],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, (result.stderr or result.stdout)[-8000:])
+
     def test_actual_worker_survives_broker_restart_pins_tag_and_exposes_no_diagnostic(self):
         fake = self.root / 'fake-cli'
         trace = self.root / 'arguments.json'

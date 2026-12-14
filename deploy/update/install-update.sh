@@ -4,7 +4,7 @@ set -euo pipefail
 [[ $(id -u) == 0 ]] || { echo 'Run with sudo.' >&2; exit 1; }
 [[ $# == 0 || $# == 1 && $1 == --offline ]] || { echo 'Usage: install-update.sh [--offline]' >&2; exit 1; }
 source_dir=$(cd -- "$(dirname -- "$0")" && pwd)
-[[ -f "$source_dir/accel-radius-update.mjs" && -f "$source_dir/core.mjs" && -f "$source_dir/update-broker.py" && -f "$source_dir/nas-sync.py" ]] || exit 1
+[[ -f "$source_dir/accel-radius-update.mjs" && -f "$source_dir/core.mjs" && -f "$source_dir/update-broker.py" && -f "$source_dir/nas-sync.py" && -f "$source_dir/system-control.py" ]] || exit 1
 [[ -x /usr/bin/python3 ]] || { echo 'Python3 is required for local update control.' >&2; exit 1; }
 install -d -m 0755 -o root -g root /usr/local/lib/accel-radius-updater
 install -d -m 0755 -o root -g root /etc/accel-radius
@@ -16,7 +16,7 @@ for directory in /var/lib/private /var/lib/nexus-radius-update-seeds; do
   if [[ ! -e "$directory" ]]; then install -d -m 0700 -o root -g root "$directory"; fi
   [[ -d "$directory" && $(stat -c %u "$directory") == 0 && $(stat -c %a "$directory") == 700 ]] || { echo 'Private update-state parents must be root-owned directories with mode 0700.' >&2; exit 1; }
 done
-for file in accel-radius-update.mjs core.mjs probe-release.mjs update-broker.py nas-sync.py; do
+for file in accel-radius-update.mjs core.mjs probe-release.mjs update-broker.py nas-sync.py system-control.py; do
   install -m 0644 -o root -g root "$source_dir/$file" "/usr/local/lib/accel-radius-updater/$file"
 done
 install -m 0755 -o root -g root "$source_dir/accel-radius-update" /usr/local/sbin/accel-radius-update

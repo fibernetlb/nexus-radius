@@ -24,7 +24,7 @@ function collect(path) {
   if (path === 'package.json') { const pkg = JSON.parse(data); pkg.version = version; data = Buffer.from(JSON.stringify(pkg, null, 2) + '\n'); }
   files.push({ path, data });
 }
-for (const name of ['src', 'public', 'scripts', 'tests', 'deploy', 'package.json', 'README.md', 'DEPLOYMENT.md', 'DESIGN.md', 'PRODUCT.md', 'CONTRACT.md', 'SERVICE_IMPORT.md', '.env.example', '.gitignore']) collect(name);
+for (const name of ['src', 'public', 'scripts', 'tests', 'deploy', 'package.json', 'README.md', 'DEPLOYMENT.md', 'DESIGN.md', 'PRODUCT.md', 'CONTRACT.md', 'SERVICE_IMPORT.md', '.env.example', '.gitignore', 'docs/REFERENCE-INTERFACE.md']) collect(name);
 const archive = createArchive(files);
 mkdirSync(destination, { recursive: true });
 writeFileSync(join(destination, ARCHIVE_NAME), archive, { flag: 'wx', mode: 0o644 });
