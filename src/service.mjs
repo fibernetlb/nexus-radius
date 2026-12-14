@@ -6,6 +6,24 @@ import { normalizeCatalogue, editImportedService } from './imported-service.mjs'
 import { snapshotBillingTerms, extendServiceTerm } from './billing-term.mjs';
 import { createServiceCommerce } from './service-commerce.mjs';
 import { createServicePolicies, decodeServicePolicy as policyFields, networkServicePolicyChanged } from './service-policies.mjs';
+import { createUiPreferences } from './ui-preferences.mjs';
+import { createReferenceSubscribers } from './reference-subscribers.mjs';
+import { createReferenceOperations } from './reference-operations.mjs';
+import { createReferenceInsights } from './reference-insights.mjs';
+import { createReferenceAuth } from './reference-auth.mjs';
+import { createReferenceAccess, READONLY_SERVICE_READ_PERMISSIONS } from './reference-access.mjs';
+import { createReferenceSystem } from './reference-system.mjs';
+import { createReferenceUserControls } from './reference-user-controls.mjs';
+import { createReferenceDocuments } from './reference-documents.mjs';
+import { createReferencePolicyObserver } from './reference-policy-observer.mjs';
+import { createReferenceDiagnostics } from './reference-diagnostics.mjs';
+import { createReferenceRefillCancel } from './reference-refill-cancel.mjs';
+import { createReferenceRefunds } from './reference-refunds.mjs';
+import { createReferencePunishment } from './reference-punishment.mjs';
+import { createReferenceReports } from './reference-reports.mjs';
+import { createReferenceTelemetry } from './reference-telemetry.mjs';
+import { createReferenceAuthLog } from './reference-auth-log.mjs';
+import { createReferencePurchases } from './reference-purchases.mjs';
 
 const iso = (value = Date.now()) => new Date(value).toISOString();
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
@@ -80,7 +98,7 @@ function serviceEditSummary(before,after) {
   return changed.join(', ').slice(0,380)||'Service settings';
 }
 
-export function createService({ dbPath = ':memory:', encryptionKey, timezone = 'Asia/Beirut', adminEmail, adminPassword, demo = false }) {
+export function createService({ dbPath = ':memory:', encryptionKey, timezone = 'Asia/Beirut', adminEmail, adminPassword, demo = false, version='development' }) {
   const dayFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
   const dayOf = time => dayFormatter.format(new Date(time));
   const inCurrentMonth = (value, now) => {
@@ -96,7 +114,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   };
   const db = openDatabase(dbPath, { timezone }), box = secretBox(encryptionKey);
   const sentActions = new Map();
-  let commerce, policies;
+  let commerce, policies, referenceSubscribers, referenceAuth, referenceAccess, referenceUserControls,referencePolicyObserver,referencePunishment,referenceTelemetry;
   const get = (sql, ...args) => plain(db.prepare(sql).get(...args));
   const all = (sql, ...args) => db.prepare(sql).all(...args).map(plain);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
@@ -111,6 +129,9 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       throw error;
     }
   };
+  // Validate tentative policy changes within their existing mutation commit.
+  // Callers keep their own post-commit reconciliation and uncertainty handling.
+  const profileTx=fn=>tx(()=>{const result=fn();referencePunishment?.validateActive();return result;});
   const actorFields = op => ({ id: op.id, role: op.role, reseller_id: op.reseller_id, email: op.email, name: op.name });
   function check(actor, admin = false) {
     if (!actor || !['admin', 'reseller'].includes(actor.role)) fail(401, 'Sign in to continue');
@@ -157,10 +178,11 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   function usage(subscriberId, day = planDay(null, Date.now())) { return get('SELECT * FROM daily_usage WHERE subscriber_id=? AND day=?', subscriberId, day) ?? { chargeable_bytes: 0, bypass_bytes: 0 }; }
   function policyFor(sub, rateProfile = 'filter-id', now = Date.now()) {
     const resellerActive = !sub.reseller_id || get('SELECT status FROM resellers WHERE id=?', sub.reseller_id)?.status === 'active';
-    if (sub.status !== 'active' || !resellerActive || !sub.valid_until || Date.parse(sub.valid_until) <= now) return 'disconnect';
+    if (sub.status !== 'active' || !resellerActive || !sub.valid_until || Date.parse(sub.valid_until) <= now || referenceSubscribers && !referenceSubscribers.referenceAccessAllowed(sub)) return 'disconnect';
     const p = plan(sub.plan_id), u = usage(sub.id, planDay(p,now));
     const policy = buildRatePolicy(p, u.chargeable_bytes, rateProfile);
-    return policies.effectivePolicy({ sub, plan: p, used_bytes: u.chargeable_bytes, policy, rate_profile: rateProfile, now });
+    const effective=policies.effectivePolicy({ sub, plan: p, used_bytes: u.chargeable_bytes, policy, rate_profile: rateProfile, now });
+    return referencePunishment?referencePunishment.apply({sub,policy:effective,rate_profile:rateProfile}):effective;
   }
   const sessionPolicy = (sub, session) => {
     if (session.force_disconnect || commerce.sessionMustReconnect(sub, session) || (sub.static_ip && session.framed_ip && sub.static_ip !== session.framed_ip)) return 'disconnect';
@@ -185,7 +207,8 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     delete result.billing_terms_json;delete result.resource_snapshot_json;return result;
   }
   function createInvoiceRaw(actor, sub) {
-    const effective = commerce.assertSale(sub.reseller_id, sub.plan_id);
+    const basePrice = commerce.assertSale(sub.reseller_id, sub.plan_id);
+    const effective = referenceSubscribers?.referenceInvoicePrice(sub,basePrice)??basePrice;
     const existing = get('SELECT * FROM invoices WHERE subscriber_id=? AND status=\'pending\' AND kind=\'service\'', sub.id);
     if (existing) return invoiceRow(existing);
     const p = plan(sub.plan_id), id = randomId();
@@ -302,21 +325,24 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       }
       return result;
     },
-    login(mail, pass) {
+    login(mail, pass, factor={}) {
       const op = get('SELECT * FROM operators WHERE email=? COLLATE NOCASE', typeof mail === 'string' ? mail.trim().toLowerCase() : '');
       const digest = op?.password_hash ?? hashPassword('unusable-fixed-password');
       const matches = verifyPassword(pass, digest);
       if (!op || !matches || op.status !== 'active' || (op.reseller_id && get('SELECT status FROM resellers WHERE id=?', op.reseller_id)?.status !== 'active')) fail(401, 'Email or password is incorrect');
+      referenceAuth?.verifyLogin({operator:op,code:factor.code,recovery_code:factor.recovery_code});
+      const projected=referenceAccess?referenceAccess.projectActor(op):actorFields(op);
+      if(!projected)fail(401,'This account is disabled or its access profile has changed');
       const token = randomId() + randomId();
       run('DELETE FROM login_sessions WHERE expires_at<=?', iso());
       run('INSERT INTO login_sessions VALUES(?,?,?)', tokenHash(token), op.id, iso(Date.now() + 12 * 3600000));
-      return { token, actor: actorFields(op) };
+      return { token, actor: projected };
     },
     authenticate(token) {
       if (typeof token !== 'string' || token.length !== 64) return null;
       const op = get('SELECT o.* FROM operators o JOIN login_sessions l ON l.operator_id=o.id WHERE l.token_hash=? AND l.expires_at>? AND o.status=\'active\'', tokenHash(token), iso());
       if (!op || (op.reseller_id && get('SELECT status FROM resellers WHERE id=?', op.reseller_id)?.status !== 'active')) return null;
-      return actorFields(op);
+      return referenceAccess?referenceAccess.projectActor(op):actorFields(op);
     },
     logout(token) { if (typeof token === 'string') run('DELETE FROM login_sessions WHERE token_hash=?', tokenHash(token)); },
     listPlans(actor) { check(actor); return all('SELECT * FROM plans ORDER BY price_cents,name').map(planRow).map(p => commerce.decoratePlan(actor, p)); },
@@ -342,7 +368,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       checkLocalConflict();
       const result={created:0,updated:0,unchanged:0,source_host:source.host,source_hash:source.hash};
       const fields=['name','price_cents','currency','cycle_days','daily_quota_bytes','down_kbps','up_kbps','fup_down_kbps','fup_up_kbps','international_kbps','fup_international_kbps'];
-      tx(()=>{
+      profileTx(()=>{
         checkLocalConflict();
         for(const imported of normalized.plans){
           const existing=get('SELECT id,source_hash,service_settings_json FROM plans WHERE source_host=? AND source_id=?',imported.source_host,imported.source_id);
@@ -367,12 +393,12 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     createPlan(actor, data) {
       check(actor, true); const values = validatePlan({ ...data, currency: billingCurrency() }), id = randomId();
       policies.validatePlanPolicies({ ...data, id, service_settings: null });
-      tx(() => { run('INSERT INTO plans(id,name,price_cents,currency,cycle_days,daily_quota_bytes,down_kbps,up_kbps,fup_down_kbps,fup_up_kbps,international_kbps,fup_international_kbps,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', id, ...values, iso()); audit(actor, 'Plan created', values[0]); });
+      profileTx(() => { run('INSERT INTO plans(id,name,price_cents,currency,cycle_days,daily_quota_bytes,down_kbps,up_kbps,fup_down_kbps,fup_up_kbps,international_kbps,fup_international_kbps,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', id, ...values, iso()); audit(actor, 'Plan created', values[0]); });
       return plan(id);
     },
     updatePlan(actor, id, data) {
       check(actor, true); const prepared = preparePlanUpdate(actor, id, data);
-      tx(() => prepared.apply());
+      profileTx(() => prepared.apply());
       service.reconcile(); return plan(id);
     },
     bulkUpdatePlans(actor, data) {
@@ -385,7 +411,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
         seen.add(id); const payload = { ...entry }; delete payload.id;
         return { id, payload };
       });
-      const saved = tx(() => {
+      const saved = profileTx(() => {
         const prepared = updates.map(({ id, payload }) => {
           try { return preparePlanUpdate(actor, id, payload, true); }
           catch (error) { throw bulkPlanError(error, id, payload); }
@@ -404,20 +430,20 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       }
       return saved;
     },
-    listSubscribers(actor, now = Date.now()) {
-      check(actor); const [where, args] = scoped(actor), today = planDay(null,now);
-      return all(`SELECT s.id,s.name,s.username,s.email,s.plan_id,s.reseller_id,s.status,s.valid_until,s.created_at,s.static_ip configured_framed_ip,s.framed_pool,p.name plan_name,p.daily_quota_bytes quota_bytes,p.down_kbps,p.up_kbps,p.fup_down_kbps,p.fup_up_kbps,p.international_kbps,p.fup_international_kbps,p.currency,r.name reseller_name,r.status reseller_status,COALESCE(u.chargeable_bytes,0) used_bytes,COALESCE(u.bypass_bytes,0) bypass_bytes FROM subscribers s JOIN plans p ON p.id=s.plan_id LEFT JOIN resellers r ON r.id=s.reseller_id LEFT JOIN daily_usage u ON u.subscriber_id=s.id AND u.day=? WHERE 1=1${where} ORDER BY s.created_at DESC,s.name`, today, ...args).map(s => {
+    listSubscribers(actor, now = Date.now(), subscriberId = null) {
+      check(actor); const [where, args] = scoped(actor), today = planDay(null,now), target=subscriberId===null?null:text(subscriberId,'Subscriber ID',1,128);
+      return all(`SELECT s.id,s.name,s.username,s.email,s.plan_id,s.reseller_id,s.status,s.valid_until,s.created_at,s.static_ip configured_framed_ip,s.framed_pool,p.name plan_name,p.daily_quota_bytes quota_bytes,p.down_kbps,p.up_kbps,p.fup_down_kbps,p.fup_up_kbps,p.international_kbps,p.fup_international_kbps,p.currency,r.name reseller_name,r.status reseller_status,COALESCE(u.chargeable_bytes,0) used_bytes,COALESCE(u.bypass_bytes,0) bypass_bytes FROM subscribers s JOIN plans p ON p.id=s.plan_id LEFT JOIN resellers r ON r.id=s.reseller_id LEFT JOIN daily_usage u ON u.subscriber_id=s.id AND u.day=? WHERE 1=1${where}${target===null?'':' AND s.id=?'} ORDER BY s.created_at DESC,s.name`, today, ...args, ...(target===null?[]:[target])).map(s => {
         const onlineSession = get('SELECT framed_ip FROM sessions WHERE subscriber_id=? AND ended_at IS NULL AND last_seen>? ORDER BY last_seen DESC LIMIT 1', s.id, iso(now - 180000));
         const p=plan(s.plan_id);
         const current=usage(s.id,planDay(p,now));s.used_bytes=current.chargeable_bytes;s.bypass_bytes=current.bypass_bytes;
-        const credit = policies.getRefillCredits(s.id, planDay(p, now), p.id), effectiveUsed = Math.max(0, s.used_bytes - credit);
+        const credit = policies.getRefillCredits(s.id, planDay(p, now), p.id), manualCredit=referenceUserControls?.extraDailyCredit(s.id,planDay(p,now),p.id)??0, effectiveUsed = Math.max(0, s.used_bytes - credit);
         const effectivePolicy = policies.effectivePolicy({ sub: s, plan: p, used_bytes: s.used_bytes, rate_profile: p.service_settings ? 'dashboard-split' : 'filter-id', now });
         const stage = p.service_settings && effectivePolicy !== 'disconnect' ? policyFields(effectivePolicy) : null;
         const monthlyFup = policies.monthlyFupActive({ sub: s, plan: p, now });
         const expiry = Date.parse(s.valid_until);
         const active = s.status === 'active' && expiry > now && (!s.reseller_id || s.reseller_status === 'active');
         const leasedIp = commerce.activeLeaseAddress(s.id, now);
-        return { ...s, active, inactive: !active, expired: !s.valid_until || expiry <= now, stopped: s.status === 'suspended', expiring_soon: active && expiry <= now + 7 * 86400000, new_this_month: inCurrentMonth(s.created_at, now), refill_credit_bytes: credit, effective_used_bytes: effectiveUsed, leased_framed_ip: leasedIp, monthly_fup: monthlyFup, fup: monthlyFup || (stage?stage.stage_level>0:s.quota_bytes > 0 && effectiveUsed >= s.quota_bytes), fup_level: monthlyFup ? 0 : stage?.stage_level??(s.quota_bytes > 0 && effectiveUsed >= s.quota_bytes?1:0), online: !!onlineSession, framed_ip: leasedIp ?? s.configured_framed_ip ?? onlineSession?.framed_ip ?? null };
+        return { ...s, active, inactive: !active, expired: !s.valid_until || expiry <= now, stopped: s.status === 'suspended', expiring_soon: active && expiry <= now + 7 * 86400000, new_this_month: inCurrentMonth(s.created_at, now), refill_credit_bytes: credit-manualCredit, manual_credit_bytes:manualCredit, total_quota_credit_bytes:credit, effective_used_bytes: effectiveUsed, leased_framed_ip: leasedIp, monthly_fup: monthlyFup, fup: monthlyFup || (stage?stage.stage_level>0:s.quota_bytes > 0 && effectiveUsed >= s.quota_bytes), fup_level: monthlyFup ? 0 : stage?.stage_level??(s.quota_bytes > 0 && effectiveUsed >= s.quota_bytes?1:0), online: !!onlineSession, framed_ip: leasedIp ?? s.configured_framed_ip ?? onlineSession?.framed_ip ?? null };
       });
     },
     createSubscriber(actor, data) {
@@ -434,7 +460,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
         const sub = get('SELECT * FROM subscribers WHERE id=?', id);
         createInvoiceRaw(actor, sub); audit(actor, 'Subscriber created', username, resellerId);
       });
-      return service.listSubscribers(actor).find(s => s.id === id);
+      return service.listSubscribers(actor,Date.now(),id)[0];
     },
     updateSubscriber(actor, id, data) {
       const before = subscriber(actor, id), name = data.name === undefined ? before.name : text(data.name, 'Name');
@@ -443,14 +469,15 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       const status = data.status ?? before.status; if (!['active', 'suspended'].includes(status)) fail(400, 'Status must be active or suspended');
       const secret = data.password === undefined ? before.secret : box.encrypt(password(data.password, 'PPP password', 8));
       const address = addressAssignment(data, before);
-      tx(() => {
+      profileTx(() => {
         if (planId !== before.plan_id) commerce.assertSale(before.reseller_id, planId, { creating: true, exclude_id: id });
         if (address.staticIp !== before.static_ip) commerce.assertStaticAddressAvailable(address.staticIp, id);
         run('UPDATE subscribers SET name=?,plan_id=?,status=?,secret=?,static_ip=?,framed_pool=? WHERE id=?', name, planId, status, secret, address.staticIp, address.pool, id);
         if (planId !== before.plan_id) {
           const pending = get('SELECT id FROM invoices WHERE subscriber_id=? AND status=\'pending\' AND kind=\'service\'', id);
           if (pending) {
-            const effective = commerce.assertSale(before.reseller_id, planId);
+            const basePrice = commerce.assertSale(before.reseller_id, planId);
+            const effective = referenceSubscribers?.referenceInvoicePrice(before,basePrice)??basePrice;
             run('UPDATE invoices SET plan_id=?,plan_name=?,amount_cents=?,currency=?,cycle_days=?,billing_terms_json=? WHERE id=? AND status=\'pending\' AND kind=\'service\'', selectedPlan.id, selectedPlan.name, effective.price_cents, effective.currency, selectedPlan.cycle_days, JSON.stringify(snapshotBillingTerms(selectedPlan,timezone)), pending.id);
             audit(actor, 'Pending invoice repriced', `Renewal invoice for ${before.username}: ${selectedPlan.name}`, before.reseller_id);
           }
@@ -458,7 +485,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
         if (address.staticIp !== before.static_ip || address.pool !== before.framed_pool) run('UPDATE sessions SET force_disconnect=1 WHERE subscriber_id=? AND ended_at IS NULL', id);
         audit(actor, 'Subscriber updated', before.username, before.reseller_id);
       });
-      service.reconcile(); return service.listSubscribers(actor).find(s => s.id === id);
+      service.reconcile(); return service.listSubscribers(actor,Date.now(),id)[0];
     },
     listResellers(actor) {
       check(actor, true);
@@ -472,9 +499,9 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       tx(() => { run('INSERT INTO resellers VALUES(?,?,?,?)', id, name, 'active', iso()); run('INSERT INTO operators VALUES(?,?,?,?,?,?,?,?)', randomId(), 'reseller', id, mail, name, hash, 'active', iso()); audit(actor, 'Reseller created', name, id); });
       return service.listResellers(actor).find(r => r.id === id);
     },
-    listInvoices(actor, now = Date.now()) {
-      check(actor); const [where, args] = scoped(actor);
-      return all(`SELECT i.*,s.name subscriber_name,s.username,s.reseller_id,p.reference payment_reference,p.created_at payment_recorded_at,p.amount_cents payment_amount_cents FROM invoices i JOIN subscribers s ON s.id=i.subscriber_id LEFT JOIN payments p ON p.invoice_id=i.id WHERE 1=1${where} ORDER BY i.seq DESC`, ...args).map(row => invoiceRow(row, now));
+    listInvoices(actor, now = Date.now(), subscriberId = null) {
+      check(actor); const [where, args] = scoped(actor), target=subscriberId===null?null:text(subscriberId,'Subscriber ID',1,128);
+      return all(`SELECT i.*,s.name subscriber_name,s.username,s.reseller_id,p.reference payment_reference,p.created_at payment_recorded_at,p.amount_cents payment_amount_cents FROM invoices i JOIN subscribers s ON s.id=i.subscriber_id LEFT JOIN payments p ON p.invoice_id=i.id WHERE 1=1${where}${target===null?'':' AND s.id=?'} ORDER BY i.seq DESC`, ...args, ...(target===null?[]:[target])).map(row => invoiceRow(row, now));
     },
     createInvoice(actor, data) { const sub = subscriber(actor, data.subscriber_id); return tx(() => createInvoiceRaw(actor, sub)); },
     createRefillInvoice(actor, data) { const sub = subscriber(actor, data.subscriber_id), quote = policies.refillQuote(actor, sub.id, data); return tx(() => invoiceFromQuote(actor, sub, quote)); },
@@ -527,12 +554,12 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       check(actor, true); validateNasInput(data);
       const id = randomId(), name = text(data.name, 'Name'), nasIp = ip(data.ip), exporterIp = ip(data.exporter_ip, 'Flow exporter IP'), port = integer(data.coa_port ?? 3799, 'CoA port', 1, 65535), encrypted = box.encrypt(password(data.secret, 'RADIUS secret', 8));
       const rateProfile = validateRateProfile(data.rate_profile);
-      tx(() => { checkNasAddresses(nasIp, exporterIp); validateNasProfile(rateProfile); run('INSERT INTO nas(id,name,ip,coa_port,secret,exporter_ip,created_at,rate_profile) VALUES(?,?,?,?,?,?,?,?)', id, name, nasIp, port, encrypted, exporterIp, iso(), rateProfile); audit(actor, 'NAS registered', `${name} (${nasIp})`); });
+      profileTx(() => { checkNasAddresses(nasIp, exporterIp); validateNasProfile(rateProfile); run('INSERT INTO nas(id,name,ip,coa_port,secret,exporter_ip,created_at,rate_profile) VALUES(?,?,?,?,?,?,?,?)', id, name, nasIp, port, encrypted, exporterIp, iso(), rateProfile); audit(actor, 'NAS registered', `${name} (${nasIp})`); });
       return nasRow(get('SELECT * FROM nas WHERE id=?', id));
     },
     updateNas(actor, id, data) {
       check(actor, true); validateNasInput(data, { editing:true });
-      return tx(() => {
+      return profileTx(() => {
         const before = get('SELECT * FROM nas WHERE id=?', id); if (!before) fail(404, 'Access server not found');
         if (data.revision === undefined) fail(428, 'Reload the NAS settings before saving; a revision is required');
         if (typeof data.revision !== 'string' || !/^[a-f0-9]{64}$/.test(data.revision)) fail(400, 'The NAS settings revision is invalid; reload before saving');
@@ -576,6 +603,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       const nas = get('SELECT id,rate_profile FROM nas WHERE ip=?', nasIp); if (!nas) fail(403, 'NAS is not registered');
       const stored = get('SELECT * FROM subscribers WHERE username=?', typeof name === 'string' ? name : ''); if (!stored) fail(404, 'Subscriber not found');
       const sub = commerce.authorizedSubscriber(stored), p = plan(sub.plan_id);
+      referenceUserControls?.authorizeMac(attributes,sub);
       const leaseSeconds = commerce.authorizationLeaseSeconds(sub.id);
       if (leaseSeconds !== null && leaseSeconds < 1) fail(403, 'The static IP rental is expiring; reconnect after its expiry or renewal');
       const policy = policyFor(sub, nas.rate_profile); if (policy === 'disconnect') fail(403, 'Service is inactive or unpaid');
@@ -612,15 +640,17 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       const input = octets('Acct-Input-Octets', 'Acct-Input-Gigawords'), output = octets('Acct-Output-Octets', 'Acct-Output-Gigawords'), startedAt = iso(event - uptime * 1000);
       tx(() => {
         const previous = get('SELECT * FROM sessions WHERE nas_id=? AND acct_session_id=?', nas.id, sessionId);
+        const persistedSessionId = previous?.id ?? randomId();
         if (previous) {
           if (previous.subscriber_id !== sub.id) fail(409, 'Accounting session ID was reused for another subscriber');
           if (event < Date.parse(previous.last_event) || uptime < previous.session_time || (previous.ended_at && status !== 'Stop')) return;
           if (previous.framed_ip && framedIp && previous.framed_ip !== framedIp) fail(409, 'An accounting session cannot change its framed address');
           run('UPDATE sessions SET framed_ip=COALESCE(framed_ip,?),ended_at=?,last_seen=?,last_event=?,session_time=?,input_bytes=?,output_bytes=?,started_at=? WHERE id=?', framedIp, status === 'Stop' ? iso(event) : previous.ended_at, iso(), iso(event), uptime, Math.max(input, previous.input_bytes), Math.max(output, previous.output_bytes), previous.started_at < startedAt ? previous.started_at : startedAt, previous.id);
         } else {
-          run('INSERT INTO sessions(id,nas_id,acct_session_id,subscriber_id,framed_ip,started_at,ended_at,last_seen,last_event,session_time,input_bytes,output_bytes,applied_policy) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', randomId(), nas.id, sessionId, sub.id, framedIp, startedAt, status === 'Stop' ? iso(event) : null, iso(), iso(event), uptime, input, output, null);
+          run('INSERT INTO sessions(id,nas_id,acct_session_id,subscriber_id,framed_ip,started_at,ended_at,last_seen,last_event,session_time,input_bytes,output_bytes,applied_policy) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', persistedSessionId, nas.id, sessionId, sub.id, framedIp, startedAt, status === 'Stop' ? iso(event) : null, iso(), iso(event), uptime, input, output, null);
         }
         policies.onAccounting({ subscriber_id: sub.id, session_id: `${nas.id}:${sessionId}`, status, event_at: event, session_time: uptime });
+        referenceTelemetry.recordAccounting({id:persistedSessionId});
       });
       service.reconcile();
     },
@@ -653,6 +683,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
             const charged = classified.chargeable_bytes, excluded = classified.bypass_bytes;
             if (!Number.isSafeInteger(existing.chargeable_bytes + charged) || !Number.isSafeInteger(existing.bypass_bytes + excluded)) fail(400, 'Daily usage exceeds safe integer capacity');
             run('INSERT INTO daily_usage VALUES(?,?,?,?) ON CONFLICT(subscriber_id,day) DO UPDATE SET chargeable_bytes=chargeable_bytes+excluded.chargeable_bytes,bypass_bytes=bypass_bytes+excluded.bypass_bytes', subscriberId, day, charged, excluded);
+            referenceTelemetry.recordFlow({subscriber_id:subscriberId,plan_id:p.id,policy_day:day,timestamp:end,chargeable_bytes:charged,bypass_bytes:excluded});
           }
           stats.accepted++;
         }
@@ -679,8 +710,9 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     pendingActions() {
       service.reconcile();
       for (const [id, sent] of sentActions) if (sent.sent_at < Date.now() - 600000) sentActions.delete(id);
-      return all('SELECT a.*,t.acct_session_id,t.framed_ip,s.username,n.ip,n.coa_port,n.secret,n.rate_profile FROM coa_actions a JOIN sessions t ON t.id=a.session_id JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id WHERE a.next_attempt<=? AND t.ended_at IS NULL AND t.last_seen>? ORDER BY a.created_at LIMIT 50', iso(), iso(Date.now() - 180000)).map(a => {
-        sentActions.set(a.id, { session_id: a.session_id, policy: a.policy, sent_at: Date.now() });
+      return all('SELECT a.*,t.acct_session_id,t.framed_ip,t.subscriber_id,t.applied_policy previous_policy,s.username,n.ip,n.coa_port,n.secret,n.rate_profile FROM coa_actions a JOIN sessions t ON t.id=a.session_id JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id WHERE a.next_attempt<=? AND t.ended_at IS NULL AND t.last_seen>? ORDER BY a.created_at LIMIT 50', iso(), iso(Date.now() - 180000)).map(a => {
+        let snapshot;try{snapshot=referencePolicyObserver?.capture(a.subscriber_id,a.policy);}catch(error){console.error('FUP observation could not be captured:',error.message);}
+        sentActions.set(a.id, { session_id: a.session_id, policy: a.policy,previous_policy:a.previous_policy,fup_snapshot:snapshot, sent_at: Date.now() });
         while (sentActions.size > 1000) sentActions.delete(sentActions.keys().next().value);
         return { id: a.id, host: a.ip, nas_ip: a.ip, framed_ip: a.framed_ip, port: a.coa_port, secret: box.decrypt(a.secret), username: a.username, session_id: a.acct_session_id, ...(a.policy === 'disconnect' ? { rate: null, rate_profile: a.rate_profile, international_kbps: null } : policyFields(a.policy)), disconnect: a.policy === 'disconnect' };
       });
@@ -689,16 +721,80 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       const action = get('SELECT * FROM coa_actions WHERE id=?', id), sent = sentActions.get(id) ?? action;
       sentActions.delete(id); if (!sent) return;
       tx(() => {
-        if (ok) { run('UPDATE sessions SET applied_policy=? WHERE id=?', sent.policy, sent.session_id); run('DELETE FROM coa_actions WHERE id=?', id); }
+        if (ok) { run('UPDATE sessions SET applied_policy=? WHERE id=?', sent.policy, sent.session_id); run('DELETE FROM coa_actions WHERE id=?', id);try{referencePolicyObserver?.acknowledge({action_id:id,session_id:sent.session_id,policy:sent.policy,previous_policy:sent.previous_policy,snapshot:sent.fup_snapshot});}catch(error){console.error('Acknowledged FUP policy could not be recorded:',error.message);} }
         else if (action) { const attempts = action.attempts + 1; run('UPDATE coa_actions SET attempts=?,next_attempt=?,last_error=? WHERE id=?', attempts, iso(Date.now() + Math.min(300, 2 ** Math.min(attempts, 8)) * 1000), String(detail ?? 'CoA request failed').slice(0, 500), id); }
       });
       service.reconcile();
     }
   };
-  policies = createServicePolicies({ db, get, all, run, tx, check, audit, subscriber, plan, timezone, billingCurrency, quotaBytesPerMb, dailyResetTimezone, now: () => Date.now() });
-  commerce = createServiceCommerce({ db, check, audit, subscriber, plan, invoiceRow, invoiceFromQuote, timezone, tx, billingCurrency, quotaBytesPerMb, dailyResetTimezone, validatePlanPolicies: p => policies.validatePlanPolicies(p), reconcile: () => service.reconcile(), listSubscribers: actor => service.listSubscribers(actor) });
+  Object.assign(service, createUiPreferences({ db, check, tx }));
+  policies = createServicePolicies({ db, get, all, run, tx:profileTx, check, audit, subscriber, plan, timezone, billingCurrency, quotaBytesPerMb, dailyResetTimezone, now: () => Date.now(),manualDailyCredit:(...args)=>referenceUserControls?.extraDailyCredit(...args)??0,monthlyChargeable:(subscriberId,month,planId,measured)=>referenceUserControls?.monthlyChargeable(subscriberId,month,planId,measured)??measured });
+  commerce = createServiceCommerce({ db, check, audit, subscriber, plan, invoiceRow, invoiceFromQuote, timezone, tx:profileTx, billingCurrency, quotaBytesPerMb, dailyResetTimezone, validatePlanPolicies: p => policies.validatePlanPolicies(p), reconcile: () => service.reconcile(), listSubscribers: actor => service.listSubscribers(actor) });
   for (const name of ['listResellerServices','createResellerService','updateResellerService','deleteResellerService','adjustResellerPrices','listStaticPrices','createStaticPrice','updateStaticPrice','deleteStaticPrice','listStaticIps','createStaticIp','createStaticSubnet','deleteStaticSubnet','updateStaticIp','deleteStaticIp','assignStaticIp','renewStaticIp','releaseStaticIp','serviceDistribution','createManagedService']) service[name] = commerce[name];
   for (const name of ['listCounters','createCounter','updateCounter','deleteCounter','listTrafficQueues','createTrafficQueue','updateTrafficQueue','deleteTrafficQueue','listBandwidthRules','createBandwidthRule','updateBandwidthRule','deleteBandwidthRule','getPlanExtras','updatePlanExtras','listCounterUsage','listTrafficQueueUsage']) service[name] = (...args) => { const result = policies[name](...args); if (/^(create|update|delete)/.test(name)) service.reconcile(); return result; };
+  let systemMaintenanceTimer=null,maintenanceJob=null;const systemJobs=new Set();
+  let referencePurchases;
+  const referenceContext={db,get,all,run,tx,check,audit,service,box,iso,randomId,fail,dbPath,timezone,operationKey:encryptionKey,version,telemetryEnabled:true,timerInstalled:()=>systemMaintenanceTimer!==null,purchaseServiceInvoice:args=>referencePurchases.purchaseServiceInvoice(args),purchaseBulkUsers:args=>referencePurchases.bulkUsers(args)};
+  referenceSubscribers=createReferenceSubscribers(referenceContext);
+  referencePurchases=createReferencePurchases({...referenceContext,payAssignedResellerInvoice:(actor,data)=>referenceSubscribers.payAssignedResellerInvoice(actor,data)});
+  referencePolicyObserver=createReferencePolicyObserver({get,recordPolicyEvent:data=>referenceSubscribers.recordPolicyEvent(data),policyFields,plan,usage:(id,p)=>({...usage(id,planDay(p,Date.now())),day:planDay(p,Date.now())}),refillCredits:(id,p)=>policies.getRefillCredits(id,planDay(p,Date.now()),p.id),monthlyFupActive:args=>policies.monthlyFupActive(args),hash:tokenHash});
+  referenceAuth=createReferenceAuth({...referenceContext,verifyPassword});
+  referenceAccess=createReferenceAccess(referenceContext);
+  referenceUserControls=createReferenceUserControls(referenceContext);
+  referencePunishment=createReferencePunishment(referenceContext);
+  const referenceOperations=createReferenceOperations(referenceContext),referenceInsights=createReferenceInsights(referenceContext);
+  const referenceDocuments=createReferenceDocuments(referenceContext);
+  const referenceDiagnostics=createReferenceDiagnostics(referenceContext),referenceRefillCancel=createReferenceRefillCancel(referenceContext),referenceRefunds=createReferenceRefunds(referenceContext);
+  const referenceReports=createReferenceReports(referenceContext);
+  referenceTelemetry=createReferenceTelemetry(referenceContext);
+  const referenceAuthLog=createReferenceAuthLog(referenceContext);
+  const referenceSystem=createReferenceSystem(referenceContext);
+  function trackSystem(promise) {let tracked;tracked=Promise.resolve(promise).then(value=>{systemJobs.delete(tracked);return value;},error=>{systemJobs.delete(tracked);throw error;});systemJobs.add(tracked);return tracked;}
+  service.startReferenceMaintenance=()=>{if(systemMaintenanceTimer)return;systemMaintenanceTimer=setInterval(()=>{try{referenceTelemetry.tick();}catch(error){console.error('Scheduled telemetry capture failed:',error.message);}try{referenceAuthLog.prune(10000);}catch(error){console.error('Scheduled authentication history cleanup failed:',error.message);}if(maintenanceJob)return;maintenanceJob=trackSystem(referenceSystem.tick()).catch(error=>console.error('Scheduled database snapshot failed:',error.message)).finally(()=>{maintenanceJob=null;});},60000);systemMaintenanceTimer.unref();};
+  service.stopReferenceMaintenance=()=>{clearInterval(systemMaintenanceTimer);systemMaintenanceTimer=null;};
+  const originalClose=service.close;
+  service.close=()=>{service.stopReferenceMaintenance();void referenceDiagnostics.close();return systemJobs.size?Promise.allSettled([...systemJobs]).then(()=>originalClose()):originalClose();};
+  service.authorizeApi=(actor,method,path)=>referenceAccess.authorize({actor,method,path});
+  service.referenceRequest=request=>{
+    request={...request,actor:service.authorizeApi(request.actor,request.method,'/api/reference'+request.path)};
+    if(request.method==='GET'&&/^\/operations\/[a-f0-9-]{36}$/.test(request.path)){
+      const requestId=request.path.split('/').at(-1),row=get('SELECT action,result_json,created_at FROM reference_operations WHERE operator_id=? AND request_id=?',request.actor.id,requestId)||get('SELECT action,result_json,created_at FROM reference_user_control_operations WHERE operator_id=? AND request_id=?',request.actor.id,requestId)||get("SELECT 'cancel-refill' action,result_json,created_at FROM reference_refill_cancellations WHERE operator_id=? AND request_id=?",request.actor.id,requestId)||get('SELECT action,result_json,created_at FROM reference_refund_operations WHERE operator_id=? AND request_id=?',request.actor.id,requestId)||get('SELECT action,result_json,created_at FROM reference_punishment_operations WHERE operator_id=? AND request_id=?',request.actor.id,requestId);
+      if(row){const result=JSON.parse(row.result_json),summary=Object.fromEntries(['id','subscriber_id','invoice_id','transfer_id','amount_cents','currency','balance_cents','status','posted_at','valid_until'].filter(key=>Object.hasOwn(result,key)).map(key=>[key,result[key]]));return {data:{found:true,state:'completed',action:row.action,created_at:row.created_at,summary}};}
+      const snapshot=get('SELECT id,state,created_at,error_code FROM reference_backups WHERE request_id=? AND created_by=?',requestId,request.actor.id);
+      return {data:snapshot?{found:true,state:snapshot.state,action:'database-backup',created_at:snapshot.created_at,summary:{id:snapshot.id,error_code:snapshot.error_code}}:{found:false,state:'unknown'}};
+    }
+    if(request.path==='/settings/backups'||request.path.startsWith('/settings/backups/')||['/settings/network','/settings/services'].includes(request.path))return trackSystem(referenceSystem.handle(request));
+    const result=referenceAccess.handle(request)??referenceAuth.handle(request)??referenceUserControls.handle(request)??referenceDocuments.handle(request)??referenceDiagnostics.handle(request)??referenceRefillCancel.handle(request)??referenceRefunds.handle(request)??referencePunishment.handle(request)??referenceReports.handle(request)??referenceTelemetry.handle(request)??referenceAuthLog.handle(request)??referencePurchases.handle(request)??referenceSubscribers.handle(request)??referenceOperations.handle(request)??referenceInsights.handle(request);
+    if(result&&typeof result.then==='function')return trackSystem(result);
+    if(result&&request.method==='GET'&&/^\/users\/[^/]+$/.test(request.path)&&result.data.user){
+      const controls=referenceUserControls.getUserControlState(request.actor,result.data.user.id),values={mac_binding_active:controls.mac_binding_active,mac_address:controls.mac_address||result.data.user.mac_address};
+      result.data.controls=controls;Object.assign(result.data.user,values);Object.assign(result.data.tabs.info,values);delete result.data.tabs.info.unsupported.mac_binding;result.data.tabs.documents=referenceDocuments.decorateMetadata(result.data.tabs.documents);result.data.punishment=referencePunishment.getState(request.actor,result.data.user.id);
+      Object.assign(result.data.capabilities,{mac_binding:true,document_content_upload:true,manual_fup_reset:request.actor.role==='admin',manual_monthly_reset:request.actor.role==='admin',hourly_usage_history:true,accounting_interval_graph:true,live_traffic_stream:false,authentication_reply_history:true});
+      Object.assign(result.data.tabs.logs,{authentication_reply_history_supported:true,authentication_replies_url:`/api/reference/users/${result.data.user.id}/logs/authentication-replies`});
+    }
+    if(result&&request.method==='GET'&&/^\/users\/[^/]+\/info$/.test(request.path)){
+      const controls=referenceUserControls.getUserControlState(request.actor,result.data.id);Object.assign(result.data,{mac_binding_active:controls.mac_binding_active,mac_address:controls.mac_address||result.data.mac_address});if(result.data.unsupported)delete result.data.unsupported.mac_binding;
+    }
+    if(result&&request.method==='GET'&&['/users','/users/export','/users/archived'].includes(request.path)){
+      result.data.items=result.data.items.map(row=>{const binding=referenceUserControls.getMacBinding(row.id),punishment=referencePunishment.getState(request.actor,row.id);return {...row,mac_binding_active:Boolean(binding),mac_address:binding||row.mac_address,punished:punishment.active};});
+    }
+    if(result&&request.method==='GET'&&['/readonly-users','/readonly-users/list'].includes(request.path))result.data.items=result.data.items.map(row=>{const link=get('SELECT operator_id FROM reference_operator_access WHERE readonly_user_id=?',row.id),active=link&&referenceAccess.projectActor({id:link.operator_id});return {...row,operator_id:link?.operator_id??null,login_enabled:Boolean(active),enforcement:link?'single_reseller_readonly':'not_activated'};});
+    if(result&&request.method==='GET'&&request.path==='/readonly-users/add')Object.assign(result.data,{activation_available:true,enforcement:'activation_required',reason:'Create the restricted profile, then activate its login with a password and exactly one reseller scope.'});
+    return result;
+  };
+  for(const name of Object.keys(service)) {
+    const original=service[name];if(typeof original!=='function')continue;
+    if(/^(create|update|delete|record|import|adjust|assign|renew|release|bulk)/.test(name)&&name!=='updateUiPreferences')service[name]=(actor,...args)=>{
+      const current=referenceAccess.assertMutation(actor);
+      return original(current,...args);
+    };
+    else if(READONLY_SERVICE_READ_PERMISSIONS[name])service[name]=(actor,...args)=>original(referenceAccess.assertView(actor,READONLY_SERVICE_READ_PERMISSIONS[name]),...args);
+    else if(/^(get|list)/.test(name)&&!['getUiPreferences','getBillingSettings'].includes(name))service[name]=(actor,...args)=>original(referenceAccess.assertView(actor,'unsupported_read:'+name),...args);
+  }
+  // Trusted loopback adapter and scheduled maintenance only. These are not
+  // operator mutations and are never passed through the actor-based wrappers.
+  service.recordRadiusPostAuth=data=>referenceAuthLog.recordPostAuth(data);
+  service.pruneRadiusAuthHistory=limit=>referenceAuthLog.prune(limit);
   function validatePlan(data) {
     const name = text(data.name, 'Plan name'), currency = text(data.currency ?? 'USD', 'Currency', 3, 3).toUpperCase();
     if (!/^[A-Z]{3}$/.test(currency)) fail(400, 'Currency must be a three letter ISO code');
@@ -746,5 +842,10 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     audit(actor, 'Demonstration workspace initialized', 'All accounts, usage and financial records in this workspace are simulated');
     service.reconcile();
   }
+  service.auditSystemMaintenance=(actor,stage,data)=>{
+    const current=referenceAccess.authorize({actor,method:'POST',path:'/api/system/run'});check(current,'admin');
+    if(!['requested','accepted'].includes(stage)||!data||!['restart-radius','reboot','shutdown'].includes(data.action)||typeof data.request_id!=='string'||!/^[a-f0-9-]{36}$/.test(data.request_id))fail(400,'Invalid system audit event');
+    tx(()=>audit(current,'System maintenance '+stage,`${data.action}; request ${data.request_id}`));
+  };
   return service;
 }

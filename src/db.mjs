@@ -3,13 +3,26 @@ import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { SERVICE_COMMERCE_SCHEMA } from './service-commerce.mjs';
 import { SERVICE_POLICY_SCHEMA } from './service-policies.mjs';
+import { UI_PREFERENCES_SCHEMA } from './ui-preferences.mjs';
+import { REFERENCE_SUBSCRIBERS_SCHEMA } from './reference-subscribers.mjs';
+import { REFERENCE_OPERATIONS_SCHEMA } from './reference-operations.mjs';
+import { REFERENCE_AUTH_SCHEMA } from './reference-auth.mjs';
+import { REFERENCE_ACCESS_SCHEMA } from './reference-access.mjs';
+import { REFERENCE_SYSTEM_SCHEMA } from './reference-system.mjs';
+import { REFERENCE_USER_CONTROLS_SCHEMA } from './reference-user-controls.mjs';
+import { REFERENCE_DOCUMENTS_SCHEMA } from './reference-documents.mjs';
+import { REFERENCE_REFILL_CANCEL_SCHEMA } from './reference-refill-cancel.mjs';
+import { REFERENCE_REFUNDS_SCHEMA } from './reference-refunds.mjs';
+import { REFERENCE_PUNISHMENT_SCHEMA } from './reference-punishment.mjs';
+import { REFERENCE_TELEMETRY_SCHEMA } from './reference-telemetry.mjs';
+import { REFERENCE_AUTH_LOG_SCHEMA } from './reference-auth-log.mjs';
 
 export function openDatabase(path, { timezone = 'UTC' } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;');
   const version = db.prepare('PRAGMA user_version').get().user_version;
-  if (version > 8) { db.close(); throw new Error('Database schema is newer than this application'); }
+  if (version > 20) { db.close(); throw new Error('Database schema is newer than this application'); }
   if (version === 0) db.exec(`BEGIN IMMEDIATE;
     CREATE TABLE resellers(id TEXT PRIMARY KEY,name TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'active',created_at TEXT NOT NULL);
     CREATE TABLE operators(id TEXT PRIMARY KEY,role TEXT NOT NULL CHECK(role IN ('admin','reseller')),reseller_id TEXT REFERENCES resellers(id),email TEXT NOT NULL UNIQUE COLLATE NOCASE,name TEXT NOT NULL,password_hash TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'active',created_at TEXT NOT NULL);
@@ -88,12 +101,33 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
     try { db.prepare('UPDATE billing_settings SET daily_reset_timezone=? WHERE id=1').run(seeded); db.exec('PRAGMA user_version=8; COMMIT;'); }
     catch (error) { db.exec('ROLLBACK'); db.close(); throw error; }
   }
+  if (version <= 8) db.exec(`BEGIN IMMEDIATE; ${UI_PREFERENCES_SCHEMA} PRAGMA user_version=9; COMMIT;`);
+  if (version <= 9) db.exec(`BEGIN IMMEDIATE; ${REFERENCE_SUBSCRIBERS_SCHEMA} ${REFERENCE_OPERATIONS_SCHEMA} PRAGMA user_version=10; COMMIT;`);
+  if (version <= 10) db.exec(`BEGIN IMMEDIATE; ${REFERENCE_AUTH_SCHEMA} PRAGMA user_version=11; COMMIT;`);
+  if (version <= 11) db.exec(`BEGIN IMMEDIATE; ${REFERENCE_ACCESS_SCHEMA} PRAGMA user_version=12; COMMIT;`);
+  if (version <= 12) db.exec(`BEGIN IMMEDIATE; ${REFERENCE_SYSTEM_SCHEMA} PRAGMA user_version=13; COMMIT;`);
+  if (version <= 13) db.exec(`BEGIN IMMEDIATE; ${REFERENCE_USER_CONTROLS_SCHEMA} PRAGMA user_version=14; COMMIT;`);
+  if (version <= 14) db.exec(`BEGIN IMMEDIATE; ${REFERENCE_DOCUMENTS_SCHEMA} PRAGMA user_version=15; COMMIT;`);
+  if (version <= 15) db.exec(`BEGIN IMMEDIATE; ${REFERENCE_REFILL_CANCEL_SCHEMA} PRAGMA user_version=16; COMMIT;`);
+  if (version <= 16) db.exec(`BEGIN IMMEDIATE; ${REFERENCE_REFUNDS_SCHEMA} PRAGMA user_version=17; COMMIT;`);
+  if (version <= 17) db.exec(`BEGIN IMMEDIATE; ${REFERENCE_PUNISHMENT_SCHEMA} PRAGMA user_version=18; COMMIT;`);
+  if (version <= 18) db.exec(`BEGIN IMMEDIATE; ${REFERENCE_TELEMETRY_SCHEMA} PRAGMA user_version=19; COMMIT;`);
+  if (version <= 19) db.exec(`BEGIN IMMEDIATE; ${REFERENCE_AUTH_LOG_SCHEMA} PRAGMA user_version=20; COMMIT;`);
   if (path !== ':memory:') { try { chmodSync(path, 0o600); } catch {} }
   return db;
 }
 
+const transactions=new WeakMap();
 export function transaction(db, work) {
-  db.exec('BEGIN IMMEDIATE');
-  try { const result = work(); db.exec('COMMIT'); return result; }
-  catch (error) { db.exec('ROLLBACK'); throw error; }
+  const state=transactions.get(db)||{depth:0,sequence:0};transactions.set(db,state);
+  const nested=state.depth>0||db.isTransaction===true,name=`nexus_${++state.sequence}`;
+  db.exec(nested?`SAVEPOINT ${name}`:'BEGIN IMMEDIATE');state.depth++;
+  try {
+    const result=work();
+    if(result&&typeof result.then==='function')throw new TypeError('Database transactions must be synchronous');
+    db.exec(nested?`RELEASE SAVEPOINT ${name}`:'COMMIT');return result;
+  } catch(error) {
+    if(nested){db.exec(`ROLLBACK TO SAVEPOINT ${name}`);db.exec(`RELEASE SAVEPOINT ${name}`);}else db.exec('ROLLBACK');
+    throw error;
+  } finally{state.depth--;}
 }

@@ -1,0 +1,136 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+
+export const REFERENCE_REFUNDS_SCHEMA = `
+CREATE TABLE reference_refunds(
+ id TEXT PRIMARY KEY,subscriber_id TEXT NOT NULL REFERENCES subscribers(id),invoice_id TEXT NOT NULL REFERENCES invoices(id),
+ payment_id TEXT NOT NULL REFERENCES payments(id),operator_id TEXT NOT NULL REFERENCES operators(id),
+ amount_cents INTEGER NOT NULL CHECK(typeof(amount_cents)='integer' AND amount_cents BETWEEN 1 AND 1000000000),
+ currency TEXT NOT NULL CHECK(length(currency)=3 AND currency GLOB '[A-Z][A-Z][A-Z]'),
+ method TEXT NOT NULL CHECK(method IN ('manual_cash','original_wallet')),
+ reference TEXT NOT NULL UNIQUE COLLATE NOCASE CHECK(length(reference) BETWEEN 3 AND 160),
+ reason TEXT NOT NULL CHECK(length(reason) BETWEEN 3 AND 1000),status TEXT NOT NULL CHECK(status='recorded'),
+ keep_service INTEGER NOT NULL CHECK(keep_service=1),wallet_account_id TEXT REFERENCES reference_wallet_accounts(id),
+ wallet_entry_id TEXT UNIQUE REFERENCES reference_wallet_entries(id),created_at TEXT NOT NULL,
+ CHECK((method='manual_cash' AND wallet_account_id IS NULL AND wallet_entry_id IS NULL) OR (method='original_wallet' AND wallet_account_id IS NOT NULL AND wallet_entry_id IS NOT NULL))
+);
+CREATE INDEX reference_refunds_invoice ON reference_refunds(invoice_id,created_at);
+CREATE INDEX reference_refunds_subscriber ON reference_refunds(subscriber_id,created_at);
+CREATE TABLE reference_refund_operations(
+ operator_id TEXT NOT NULL REFERENCES operators(id),request_id TEXT NOT NULL CHECK(length(request_id)=36),
+ subscriber_id TEXT NOT NULL REFERENCES subscribers(id),receipt_id TEXT NOT NULL UNIQUE REFERENCES reference_refunds(id),
+ action TEXT NOT NULL CHECK(action='refund'),payload_hmac TEXT NOT NULL CHECK(length(payload_hmac)=64),
+ result_json TEXT NOT NULL CHECK(json_valid(result_json)),created_at TEXT NOT NULL,PRIMARY KEY(operator_id,request_id)
+);
+CREATE TRIGGER reference_refunds_amount_guard BEFORE INSERT ON reference_refunds
+ WHEN NOT EXISTS(
+  SELECT 1 FROM invoices i JOIN payments p ON p.invoice_id=i.id JOIN operators o ON o.id=NEW.operator_id
+  WHERE i.id=NEW.invoice_id AND i.subscriber_id=NEW.subscriber_id AND i.status='paid' AND p.id=NEW.payment_id
+   AND i.currency=NEW.currency AND p.amount_cents=i.amount_cents AND p.amount_cents>0
+   AND o.role='admin' AND o.status='active' AND NOT EXISTS(SELECT 1 FROM reference_operator_access a WHERE a.operator_id=o.id)
+   AND NEW.amount_cents
+    +COALESCE((SELECT SUM(r.amount_cents) FROM reference_refunds r WHERE r.invoice_id=i.id),0)
+    +COALESCE((SELECT SUM(e.amount_cents) FROM reference_wallet_entries e WHERE e.invoice_id=i.id AND e.amount_cents>0
+      AND e.id<>COALESCE(NEW.wallet_entry_id,'') AND NOT EXISTS(SELECT 1 FROM reference_refunds r WHERE r.wallet_entry_id=e.id)),0)
+    <=p.amount_cents
+ ) BEGIN SELECT RAISE(ABORT,'Refund exceeds the original payment or paid history is inconsistent'); END;
+CREATE TRIGGER reference_refunds_original_wallet_guard BEFORE INSERT ON reference_refunds
+ WHEN NEW.method='original_wallet' AND (
+  (SELECT COUNT(*) FROM reference_wallet_entries d WHERE d.invoice_id=NEW.invoice_id AND d.type='invoice_payment')<>1
+  OR NOT EXISTS(
+   SELECT 1 FROM reference_wallet_entries d JOIN reference_wallet_accounts a ON a.id=d.account_id
+    JOIN payments p ON p.id=NEW.payment_id JOIN reference_wallet_entries c ON c.id=NEW.wallet_entry_id
+   WHERE d.invoice_id=NEW.invoice_id AND d.type='invoice_payment' AND d.amount_cents=-p.amount_cents
+    AND a.id=NEW.wallet_account_id AND a.currency=NEW.currency
+    AND c.account_id=a.id AND c.invoice_id=NEW.invoice_id AND c.type='refund' AND c.amount_cents=NEW.amount_cents
+    AND c.operator_id=NEW.operator_id AND c.operation_id='reference-refund:'||NEW.id
+  )
+ ) BEGIN SELECT RAISE(ABORT,'Refund must credit the single original paying wallet'); END;
+CREATE TRIGGER reference_refunds_no_update BEFORE UPDATE ON reference_refunds BEGIN SELECT RAISE(ABORT,'Refund receipts are immutable'); END;
+CREATE TRIGGER reference_refunds_no_delete BEFORE DELETE ON reference_refunds BEGIN SELECT RAISE(ABORT,'Refund receipts must be retained'); END;
+CREATE TRIGGER reference_refund_operations_no_update BEFORE UPDATE ON reference_refund_operations BEGIN SELECT RAISE(ABORT,'Refund operation history is immutable'); END;
+CREATE TRIGGER reference_refund_operations_no_delete BEFORE DELETE ON reference_refund_operations BEGIN SELECT RAISE(ABORT,'Refund operation history must be retained'); END;
+`;
+
+const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const MAX_MONEY=1000000000,MAX_BALANCE=9000000000000;
+const HELP='A refund receipt records an operator-confirmed outside cash return or a credit to the original paying wallet. It does not cancel service, rewind prepaid validity, or reset quota or usage.';
+const FIELDS=['invoice_id','amount_cents','confirm_amount_cents','method','reference','reason','keep_service','request_id'];
+const stable=value=>Array.isArray(value)?value.map(stable):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,stable(value[key])])):value;
+const failDefault=(status,message)=>{throw Object.assign(new Error(message),{status});};
+
+export function createReferenceRefunds(ctx){
+ const {db,tx,check,audit,randomId,iso=()=>new Date().toISOString(),fail=failDefault}=ctx;
+ if(typeof ctx.operationKey!=='string'||!/^[a-f0-9]{64}$/i.test(ctx.operationKey))throw new Error('Refund operation key is missing or invalid');
+ const operationKey=Buffer.from(ctx.operationKey,'hex');
+ const get=ctx.get??((sql,...args)=>db.prepare(sql).get(...args));
+ const all=ctx.all??((sql,...args)=>db.prepare(sql).all(...args));
+ const run=ctx.run??((sql,...args)=>db.prepare(sql).run(...args));
+ function object(value,allowed){if(!value||typeof value!=='object'||Array.isArray(value)||![Object.prototype,null].includes(Object.getPrototypeOf(value))||Object.keys(value).some(key=>!allowed.includes(key)))fail(400,'Unsupported refund field');return value;}
+ function identifier(value){if(typeof value!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(value))fail(400,'Invalid refund record identifier');return value;}
+ function text(value,label,min,max,multiline=false){if(typeof value!=='string'||value.trim().length<min||value.length>max||(multiline?/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/:/[\u0000-\u001f\u007f]/).test(value))fail(400,`${label} must contain ${min}–${max} characters`);return value.trim();}
+ function actorNow(actor,write=false){
+  check(actor,write);const current=actor?.id&&get('SELECT id,role,reseller_id,status FROM operators WHERE id=?',actor.id);
+  if(!current||current.status!=='active')fail(401,'Sign in to continue');
+  if(current.role!==actor.role||current.role==='reseller'&&current.reseller_id!==actor.reseller_id)fail(403,'Stored operator scope does not match this identity');
+  if(!['admin','reseller'].includes(current.role)||current.role==='reseller'&&(!current.reseller_id||get('SELECT status FROM resellers WHERE id=?',current.reseller_id)?.status!=='active'))fail(401,'Sign in to continue');
+  if(write&&(current.role!=='admin'||actor.read_only===true||get('SELECT operator_id FROM reference_operator_access WHERE operator_id=?',current.id)))fail(403,'Only an active administrator may record a refund');
+  return current;
+ }
+ function scopedUser(actor,subscriberId){const row=get(`SELECT id,reseller_id FROM subscribers WHERE id=?${actor.role==='admin'?'':' AND reseller_id=?'}`,identifier(subscriberId),...(actor.role==='admin'?[]:[actor.reseller_id]));if(!row)fail(404,'User not found');return row;}
+ function data(body){object(body,FIELDS);identifier(body.invoice_id);if(!Number.isSafeInteger(body.amount_cents)||body.amount_cents<1||body.amount_cents>MAX_MONEY||body.confirm_amount_cents!==body.amount_cents)fail(400,'Confirm the exact positive integer refund amount in cents');if(!['manual_cash','original_wallet'].includes(body.method))fail(400,'Choose manual_cash or original_wallet');if(body.keep_service!==true)fail(400,'keep_service:true is required: this receipt does not cancel service or rewind prepaid validity');if(typeof body.request_id!=='string'||!UUID.test(body.request_id))fail(400,'Use a canonical lowercase UUID request_id');return {...body,reference:text(body.reference,'Refund reference',3,160),reason:text(body.reason,'Refund reason',3,1000,true)};}
+ function publicReceipt(row){return {id:row.id,subscriber_id:row.subscriber_id,invoice_id:row.invoice_id,payment_id:row.payment_id,amount_cents:row.amount_cents,currency:row.currency,method:row.method,reference:row.reference,reason:row.reason,status:'recorded',keep_service:true,recorded_by:row.operator_id,created_at:row.created_at,wallet_entry_id:row.wallet_entry_id??null,wallet_credit_recorded:row.method==='original_wallet',cash_return_recording_only:row.method==='manual_cash',external_delivery:false,service_cancellation:false,help:HELP};}
+ function alreadyReturned(invoice){
+  const native=get('SELECT COALESCE(SUM(amount_cents),0) total FROM reference_refunds WHERE invoice_id=?',invoice.id).total;
+  const outside=all('SELECT e.amount_cents,a.currency FROM reference_wallet_entries e JOIN reference_wallet_accounts a ON a.id=e.account_id WHERE e.invoice_id=? AND e.amount_cents>0 AND NOT EXISTS(SELECT 1 FROM reference_refunds r WHERE r.wallet_entry_id=e.id)',invoice.id);
+  let total=native;for(const row of outside){if(row.currency!==invoice.currency||!Number.isSafeInteger(row.amount_cents)||row.amount_cents<1)fail(409,'Existing invoice-linked wallet returns require review');total+=row.amount_cents;}
+  if(!Number.isSafeInteger(total)||total<0)fail(409,'Refund history requires review');return total;
+ }
+ function recordRefund(actor,subscriberId,body){
+  const operator=actorNow(actor,true),input=data(body),uid=identifier(subscriberId);
+  const hmac=createHmac('sha256',operationKey).update('nexus-reference-refunds-v1\0').update(JSON.stringify(stable({operator_id:operator.id,subscriber_id:uid,action:'refund',body}))).digest('hex');
+  return tx(()=>{
+   // Revalidate stored authorization inside the same write transaction.
+   const current=actorNow(actor,true),sub=scopedUser(current,uid);
+   const prior=get('SELECT * FROM reference_refund_operations WHERE operator_id=? AND request_id=?',current.id,input.request_id);
+   if(prior){if(prior.subscriber_id!==uid||!timingSafeEqual(Buffer.from(prior.payload_hmac,'hex'),Buffer.from(hmac,'hex')))fail(409,'This request_id was used for a different refund payload');return {data:JSON.parse(prior.result_json),status:200};}
+   const invoice=get('SELECT * FROM invoices WHERE id=? AND subscriber_id=?',input.invoice_id,sub.id);if(!invoice)fail(404,'Paid invoice not found for this user');
+   const payment=get('SELECT * FROM payments WHERE invoice_id=?',invoice.id);
+   if(invoice.status!=='paid'||!payment||!Number.isSafeInteger(payment.amount_cents)||payment.amount_cents<1||payment.amount_cents!==invoice.amount_cents||!/^[A-Z]{3}$/.test(invoice.currency))fail(409,'Refund requires a paid invoice with a consistent actual payment');
+   if(get('SELECT id FROM reference_refunds WHERE reference=? COLLATE NOCASE',input.reference))fail(409,'This human refund reference has already been recorded');
+   const returned=alreadyReturned(invoice);if(returned+input.amount_cents>payment.amount_cents)fail(409,'Refund would exceed the unreturned portion of the original payment');
+   const receiptId=randomId(),created=iso();let account=null,entryId=null;
+   if(input.method==='original_wallet'){
+    const debits=all("SELECT e.*,a.currency FROM reference_wallet_entries e JOIN reference_wallet_accounts a ON a.id=e.account_id WHERE e.invoice_id=? AND e.type='invoice_payment'",invoice.id);
+    if(debits.length!==1||debits[0].amount_cents!==-payment.amount_cents||debits[0].currency!==invoice.currency)fail(409,'There is no single matching original paying wallet debit');
+    account=get('SELECT * FROM reference_wallet_accounts WHERE id=?',debits[0].account_id);if(!account||account.currency!==invoice.currency)fail(409,'Original wallet account requires review');
+    const balance=get('SELECT COALESCE(SUM(amount_cents),0) total FROM reference_wallet_entries WHERE account_id=?',account.id).total,next=balance+input.amount_cents;
+    if(!Number.isSafeInteger(balance)||balance<0||balance>MAX_BALANCE||!Number.isSafeInteger(next)||next>MAX_BALANCE)fail(409,'Original wallet balance would exceed its supported bound');
+    entryId=randomId();run('INSERT INTO reference_wallet_entries(id,account_id,amount_cents,balance_after_cents,type,operation_id,transfer_id,invoice_id,note,operator_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',entryId,account.id,input.amount_cents,next,'refund','reference-refund:'+receiptId,null,invoice.id,'Refund receipt '+receiptId,current.id,created);
+    run('UPDATE reference_wallet_accounts SET revision=revision+1 WHERE id=?',account.id);
+   }
+   run('INSERT INTO reference_refunds(id,subscriber_id,invoice_id,payment_id,operator_id,amount_cents,currency,method,reference,reason,status,keep_service,wallet_account_id,wallet_entry_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',receiptId,sub.id,invoice.id,payment.id,current.id,input.amount_cents,invoice.currency,input.method,input.reference,input.reason,'recorded',1,account?.id??null,entryId,created);
+   const result=publicReceipt(get('SELECT * FROM reference_refunds WHERE id=?',receiptId));
+   audit(current,input.method==='manual_cash'?'Manual cash-return receipt recorded':'Original wallet refund recorded',`Receipt ${receiptId}; ${input.amount_cents} ${invoice.currency} cents; service history retained`,sub.reseller_id);
+   run('INSERT INTO reference_refund_operations VALUES(?,?,?,?,?,?,?,?)',current.id,input.request_id,sub.id,receiptId,'refund',hmac,JSON.stringify(result),created);
+   return {data:result,status:201};
+  });
+ }
+ function listRefunds(actor,subscriberId=null,query={}){
+  const current=actorNow(actor);object(query,['subscriber_id','invoice_id','from','to','page','page_size']);
+  if(subscriberId!==null)scopedUser(current,subscriberId);if(query.subscriber_id!==undefined){identifier(query.subscriber_id);scopedUser(current,query.subscriber_id);if(subscriberId!==null&&query.subscriber_id!==subscriberId)fail(400,'Subscriber filter does not match the route');subscriberId=query.subscriber_id;}
+  const where=[],args=[];if(current.role==='reseller'){where.push('s.reseller_id=?');args.push(current.reseller_id);}if(subscriberId!==null){where.push('r.subscriber_id=?');args.push(identifier(subscriberId));}if(query.invoice_id!==undefined){where.push('r.invoice_id=?');args.push(identifier(query.invoice_id));}
+  for(const [key,operator]of [['from','>='],['to','<=']])if(query[key]!==undefined){const value=query[key];if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||!Number.isFinite(Date.parse(value+'T00:00:00Z'))||new Date(value+'T00:00:00Z').toISOString().slice(0,10)!==value)fail(400,'Use a valid YYYY-MM-DD refund date filter');where.push(`r.created_at${operator}?`);args.push(value+(key==='from'?'T00:00:00.000Z':'T23:59:59.999Z'));}
+  function number(value,fallback,min,max){if(value===undefined)return fallback;if(typeof value!=='string'||!/^\d{1,6}$/.test(value)||Number(value)<min||Number(value)>max)fail(400,'Invalid refund pagination');return Number(value);}
+  const page=number(query.page,1,1,100000),pageSize=number(query.page_size,100,1,500),scope=where.length?' WHERE '+where.join(' AND '):'',base=' FROM reference_refunds r JOIN subscribers s ON s.id=r.subscriber_id';
+  const total=get('SELECT COUNT(*) total'+base+scope,...args).total,items=all('SELECT r.*'+base+scope+' ORDER BY r.created_at DESC,r.id DESC LIMIT ? OFFSET ?',...args,pageSize,(page-1)*pageSize).map(publicReceipt);
+  const totals=all('SELECT r.currency,SUM(r.amount_cents) amount_cents'+base+scope+' GROUP BY r.currency ORDER BY r.currency',...args);
+  return {items,total,page,page_size:pageSize,totals_by_currency:totals,service_kept:true,external_delivery:false,help:HELP};
+ }
+ function handle({actor,method,path,body={},query={}}){
+  if(typeof path!=='string'||path.length>512)return undefined;const action=path.match(/^\/users\/([^/]+)\/actions\/refund$/),list=path.match(/^\/users\/([^/]+)\/refunds$/);
+  if(action){if(method!=='POST')fail(405,'Use POST to record a refund');object(query,[]);return recordRefund(actor,action[1],body);}
+  if(list||path==='/reports/refunds'){if(method!=='GET')fail(405,'Use GET for refund receipts');return {data:listRefunds(actor,list?.[1]??null,query)};}
+  return undefined;
+ }
+ return {recordRefund,listRefunds,handle};
+}

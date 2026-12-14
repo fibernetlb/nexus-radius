@@ -11,6 +11,7 @@ import { normalizeIp } from './ip.mjs';
 import { sendCoA } from './coa.mjs';
 import { requestUpdates, validateUpdateRequest, disabledUpdateStatus, UpdateClientError } from './update-client.mjs';
 import { requestNasControl, validateNasSyncRequest, disabledNasStatus, NasClientError } from './nas-client.mjs';
+import { requestSystemControl, validateSystemRunRequest, disabledSystemStatus, SystemClientError } from './system-client.mjs';
 
 const {version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
 if(typeof version!=='string'||!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)||version.split('.').some(part=>!Number.isSafeInteger(Number(part))))throw new Error('package.json must contain a valid stable application version.');
@@ -31,7 +32,7 @@ if(demo && !['127.0.0.1','::1'].includes(bind)) throw new Error('Demo must bind 
 if(!['127.0.0.1','::1'].includes(internalBind)) throw new Error('Internal RADIUS HTTP must bind to loopback. Use a local FreeRADIUS instance.');
 if(!tls && !['127.0.0.1','::1'].includes(bind)) throw new Error('External HTTP requires TLS_CERT_PATH and TLS_KEY_PATH.');
 const service = createService({dbPath:env.DATABASE_PATH || resolve('data/nexus.sqlite'), encryptionKey:key,
-  timezone:env.TIMEZONE || 'Asia/Beirut', adminEmail:adminLogin, adminPassword:env.ADMIN_PASSWORD, demo});
+  timezone:env.TIMEZONE || 'Asia/Beirut', adminEmail:adminLogin, adminPassword:env.ADMIN_PASSWORD, demo,version});
 const root = resolve(dirname(fileURLToPath(import.meta.url)),'../public');
 const attempts = new Map();
 const collector = {packets:0,decode_errors:0,ingest_errors:0,last_packet:null,last_error:null};
@@ -54,7 +55,7 @@ function sessionToken(req){const match=(req.headers.cookie||'').match(/(?:^|;\s*
 async function body(req,maxBytes=262144){
   if(!String(req.headers['content-type']||'').startsWith('application/json'))throw fail(415,'Use application/json.');
   let length=0;const chunks=[];
-  for await(const chunk of req){length+=chunk.length;if(length>maxBytes)throw fail(413,maxBytes===2097152?'Bulk request body exceeds 2 MiB.':maxBytes===2048?'Update request body exceeds 2 KiB.':'Request body exceeds 256 KiB.');chunks.push(chunk);}
+  for await(const chunk of req){length+=chunk.length;if(length>maxBytes)throw fail(413,maxBytes===2097152?'Bulk request body exceeds 2 MiB.':maxBytes===4096?'Authentication reply body exceeds 4 KiB.':maxBytes===2048?'Update request body exceeds 2 KiB.':'Request body exceeds 256 KiB.');chunks.push(chunk);}
   try{const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!data || typeof data!=='object' || Array.isArray(data))throw 0;return data;}catch{throw fail(400,'A JSON object is required.');}
 }
 function protectMutation(req){
@@ -84,16 +85,51 @@ const webHandler=async(req,res)=>{
         checkLoginRate(req);const data=await body(req);
         const login = data.username ?? data.email;
         if(typeof login!=='string'||typeof data.password!=='string'||login.length>254||data.password.length>1024)throw fail(400,'Enter your username or email and password.');
-        const result=service.login(login,data.password);
+        if(data.code!==undefined&&(typeof data.code!=='string'||data.code.length>64)||data.recovery_code!==undefined&&(typeof data.recovery_code!=='string'||data.recovery_code.length>128))throw fail(400,'Enter a valid authentication code.');
+        const result=service.login(login,data.password,{code:data.code,recovery_code:data.recovery_code});
         res.setHeader('Set-Cookie',cookie(result.token));
         attempts.delete(req.socket.remoteAddress||'unknown');
         return json(res,200,{data:result.actor});
       }
-      const token=sessionToken(req),actor=service.authenticate(token);
+      const token=sessionToken(req);let actor=service.authenticate(token);
       if(!actor)throw fail(401,'Sign in to continue.');
+      actor=service.authorizeApi(actor,req.method,path);
       const admin=()=>{if(actor.role!=='admin')throw fail(403,'Administrator access is required.');};
       if(path==='/api/auth/me' && req.method==='GET')return json(res,200,{data:actor});
       if(path==='/api/auth/logout' && req.method==='POST'){service.logout(token);res.setHeader('Set-Cookie',cookie('',true));return json(res,200,{data:{ok:true}});}
+      if(['/api/system/status','/api/system/run'].includes(path)){
+        admin();const action=path.endsWith('/status')?'status':'run';
+        if(req.method!==(action==='status'?'GET':'POST'))throw fail(405,action==='status'?'Use GET for system status.':'Use POST to confirm a system action.');
+        if(url.searchParams.size)throw fail(400,'System controls do not accept query settings.');
+        try{
+          const payload=action==='run'?validateSystemRunRequest(await body(req,2048)):undefined;
+          if(demo){if(action==='run')throw fail(409,'System maintenance requires an installed Linux server.');return json(res,200,{data:disabledSystemStatus()});}
+          if(action==='run')service.auditSystemMaintenance(actor,'requested',payload);
+          const status=await requestSystemControl(action,payload,{...(env.NEXUS_UPDATE_SOCKET?{socketPath:env.NEXUS_UPDATE_SOCKET}:{})});
+          if(action==='run'){try{service.auditSystemMaintenance(actor,'accepted',payload);}catch{console.error('System maintenance audit could not be completed:',JSON.stringify({operator_id:actor.id,request_id:payload.request_id,action:payload.action}));}}
+          return json(res,action==='status'?200:202,{data:status});
+        }catch(error){if(error instanceof SystemClientError)return json(res,error.status,{error:error.message,code:error.code});throw error;}
+      }
+      if(path.startsWith('/api/reference/')){
+        const documentUpload=/^\/api\/reference\/users\/[A-Za-z0-9_-]+\/documents\/(?:upload|[A-Za-z0-9_-]+\/content)$/.test(path);
+        const limit=path==='/api/reference/settings/backups/validate-upload'?12582912:path==='/api/reference/users/bulk'||documentUpload?2097152:262144;
+        const result=await service.referenceRequest({actor,method:req.method,path:path.slice('/api/reference'.length),body:['GET','HEAD'].includes(req.method)?{}:await body(req,limit),query:Object.fromEntries(url.searchParams)});
+        if(result?.download){
+          const file=result.download;
+          if(!file.stream||typeof file.stream.pipe!=='function'||!Number.isSafeInteger(file.size)||file.size<1||file.size>1073741824||!/^[A-Za-z0-9_.-]{1,128}$/.test(file.filename)||!/^[a-f0-9]{64}$/.test(file.sha256)){file.stream?.destroy();throw fail(500,'Invalid backup download descriptor');}
+          if(req.aborted||res.destroyed){file.stream.destroy();return;}
+          const stop=()=>file.stream.destroy();req.once('aborted',stop);res.once('close',stop);
+          file.stream.once('error',()=>{if(!res.destroyed)res.destroy();});
+          headers(res);res.writeHead(200,{'Content-Type':'application/vnd.sqlite3','Content-Disposition':`attachment; filename="${file.filename}"`,'Content-Length':file.size,'X-Content-SHA256':file.sha256});file.stream.pipe(res);return;
+        }
+        if(result)return json(res,result.status||200,{data:result.data});
+        throw fail(404,'Reference API route not found.');
+      }
+      if(path==='/api/ui-preferences'){
+        if(req.method==='GET')return json(res,200,{data:service.getUiPreferences(actor)});
+        if(req.method==='PATCH')return json(res,200,{data:service.updateUiPreferences(actor,await body(req))});
+        throw fail(405,'Use GET or PATCH for appearance preferences.');
+      }
       if(['/api/updates','/api/updates/check','/api/updates/apply'].includes(path)){
         admin();
         const action=path==='/api/updates'?'status':path.endsWith('/check')?'check':'apply';
@@ -186,7 +222,7 @@ const webHandler=async(req,res)=>{
   }catch(error){
     const status=error instanceof URIError?400:Number.isInteger(error.status)&&error.status>=400&&error.status<=599?error.status:500;
     if(status>=500)console.error('Web request failed:',error.stack);
-    if(!res.headersSent){const payload={error:status>=500?'The request failed. Check the service log.':error.message};if(status<500&&typeof error.plan_id==='string'&&error.plan_id.length<=128)payload.plan_id=error.plan_id;if(status<500&&typeof error.field==='string'&&/^[A-Za-z0-9_.\[\]-]{1,160}$/.test(error.field))payload.field=error.field;json(res,status,payload);}else res.end();
+    if(!res.headersSent){const payload={error:status>=500?'The request failed. Check the service log.':error.message};if(status<500&&typeof error.plan_id==='string'&&error.plan_id.length<=128)payload.plan_id=error.plan_id;if(status<500&&typeof error.field==='string'&&/^[A-Za-z0-9_.\[\]-]{1,160}$/.test(error.field))payload.field=error.field;if(status<500&&typeof error.code==='string'&&/^[A-Z_]{1,64}$/.test(error.code))payload.code=error.code;if(status<500&&Number.isSafeInteger(error.retry_after)&&error.retry_after>0)payload.retry_after=error.retry_after;json(res,status,payload);}else res.end();
   }
 };
 const internal=http.createServer(async(req,res)=>{
@@ -199,6 +235,7 @@ const internal=http.createServer(async(req,res)=>{
       return json(res,200,{revision:service.nasConfigurationRevision(),clients:service.radiusClients().map(({ip,secret})=>({ip,secret}))});
     }
     if(req.method!=='POST')throw fail(405,'Use POST.');
+    if(req.url==='/internal/radius/post-auth'){service.recordRadiusPostAuth(await body(req,4096));res.writeHead(204);return res.end();}
     const data=await body(req);
     if(req.url==='/internal/radius/authorize')return json(res,200,service.authorize(data));
     if(req.url==='/internal/radius/accounting'){service.accounting(data);res.writeHead(204);return res.end();}
@@ -242,13 +279,13 @@ async function tick(){
 }
 const timer=setInterval(tick,10000);timer.unref();
 function shutdown(){
-  if(closing)return;closing=true;clearInterval(timer);
+  if(closing)return;closing=true;clearInterval(timer);service.stopReferenceMaintenance();
   try{udp.close();}catch{}
   web.close();internal.close();
-  const finish=()=>{if(!working){service.close();process.exit(process.exitCode||0);}else setTimeout(finish,100).unref();};
+  const finish=async()=>{if(!working){await service.close();process.exit(process.exitCode||0);}else setTimeout(finish,100).unref();};
   setTimeout(finish,100).unref();setTimeout(()=>process.exit(process.exitCode||0),8000).unref();
 }
 process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);
 internal.listen(internalPort,internalBind,()=>console.log(`RADIUS policy backend on ${internalBind}:${internalPort}`));
 udp.bind(flowPort,env.NETFLOW_BIND_ADDRESS || '0.0.0.0',()=>console.log(`NetFlow/IPFIX collector on UDP ${flowPort}`));
-web.listen(port,bind,()=>{console.log(`Nexus RADIUS listening on ${tls?'https':'http'}://${bind}:${port}${demo?' (demonstration data)':''}`);tick();});
+web.listen(port,bind,()=>{console.log(`Nexus RADIUS listening on ${tls?'https':'http'}://${bind}:${port}${demo?' (demonstration data)':''}`);service.startReferenceMaintenance();tick();});
