@@ -3,6 +3,7 @@ import {parseSubscriberCsv,csvCell} from './reference-csv.js';
 import {createReferenceIntents} from './reference-intents.js';
 import {accountingChart} from './reference-traffic.js';
 import {renderReferenceSystemControls} from './reference-system.js';
+import {createReferenceNases} from './reference-nases.js';
 
 const items = value => Array.isArray(value) ? value : value?.items || [];
 const replace=(node,...children)=>Element.prototype.replaceChildren.call(node,...children.flat().filter(value=>value!==null&&value!==undefined&&value!==false));
@@ -25,6 +26,7 @@ const serviceRoutes = {'/services':'services','/services/add':'service-add','/se
 
 export function createReferencePages(ctx) {
   const {api,navigate,actor,settings,toast,legacy}=ctx;
+  const nases=createReferenceNases({api,navigate,actor,settings,toast});
   const drafts=new Map(),userTabs=new Map();let generation=0,currentRoute='/',stopView=null;
   const intents=createReferenceIntents({send:(path,options)=>api('/reference'+path,options),storageKey:'nexus.reference.pending.'+actor.id});
   const request=(path,options={})=>intents.request(path,options);
@@ -264,7 +266,7 @@ export function createReferencePages(ctx) {
     try {
       if(path==='/'||path==='/overview'){const data=await request('/overview');if(token===generation)renderReferenceDashboard(main,data,{navigate,refresh});}
       else if(serviceRoutes[path]||/^\/services\/edit\//.test(path))await legacy(serviceRoutes[path]||'service-edit',main,/^\/services\/edit\//.test(path)?new URLSearchParams({id:decodeURIComponent(path.split('/').at(-1))}):query);
-      else if(path==='/nases')await legacy('nas',main,query);
+      else if(path==='/nases'){stopView=()=>nases.destroy();await nases.render(main,query);}
       else if(path==='/updates')await legacy('updates',main,query);
       else if(path==='/billing')await legacy('invoices',main,query);
       else if(['/users','/users/archived'].includes(path))await userList(main,path,query);
