@@ -309,7 +309,7 @@ export function createReferencePages(ctx) {
     if(path==='/settings/backups')return backupsPage(main);
     if(path==='/settings/network'){
       const data=await request(path),rows=data.interfaces.flatMap(n=>n.addresses.map(a=>({interface:n.name,...a})));
-      replace(main,heading('Network'),panel('Current interfaces',data.interfaces_available===false?message('Interface details are unavailable under the server’s security restrictions.'):recordTable(rows,['interface','family','address','netmask','cidr','internal'])),panel('DNS',data.dns_available===false?message('DNS server details are temporarily unavailable.'):details({servers:data.dns_servers,observed:date(data.observed_at)})),message('Network configuration is read-only. Live address changes require a privileged network worker with timed rollback.'));
+      replace(main,heading('Network'),panel('Current interfaces',data.interfaces_available===false?message('Interface details are unavailable under the server’s security restrictions.'):recordTable(rows,['interface','family','address','netmask','cidr','internal'])),panel('DNS',data.dns_available===false?message('DNS server details are temporarily unavailable.'):details({servers:data.dns_servers.join(', ')||'No DNS servers reported',observed:date(data.observed_at)})),message('Network configuration is read-only. Live address changes require a privileged network worker with timed rollback.'));
       return;
     }
     if(path==='/settings/change-bulk')return bulkUsers(main,true);
