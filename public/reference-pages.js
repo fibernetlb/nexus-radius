@@ -4,6 +4,7 @@ import {createReferenceIntents} from './reference-intents.js';
 import {accountingChart} from './reference-traffic.js';
 import {renderReferenceSystemControls} from './reference-system.js';
 import {createReferenceNases} from './reference-nases.js';
+import {createRadiusLogs} from './radius-logs.js';
 
 const items = value => Array.isArray(value) ? value : value?.items || [];
 const replace=(node,...children)=>Element.prototype.replaceChildren.call(node,...children.flat().filter(value=>value!==null&&value!==undefined&&value!==false));
@@ -27,6 +28,7 @@ const serviceRoutes = {'/services':'services','/services/add':'service-add','/se
 export function createReferencePages(ctx) {
   const {api,navigate,actor,settings,toast,legacy}=ctx;
   const nases=createReferenceNases({api,navigate,actor,settings,toast});
+  const radiusLogs=createRadiusLogs({api,actor,toast,style:'reference'});
   const drafts=new Map(),userTabs=new Map();let generation=0,currentRoute='/',stopView=null;
   const intents=createReferenceIntents({send:(path,options)=>api('/reference'+path,options),storageKey:'nexus.reference.pending.'+actor.id});
   const request=(path,options={})=>intents.request(path,options);
@@ -267,6 +269,7 @@ export function createReferencePages(ctx) {
       if(path==='/'||path==='/overview'){const data=await request('/overview');if(token===generation)renderReferenceDashboard(main,data,{navigate,refresh});}
       else if(serviceRoutes[path]||/^\/services\/edit\//.test(path))await legacy(serviceRoutes[path]||'service-edit',main,/^\/services\/edit\//.test(path)?new URLSearchParams({id:decodeURIComponent(path.split('/').at(-1))}):query);
       else if(path==='/nases'){stopView=()=>nases.destroy();await nases.render(main,query);}
+      else if(path==='/radius-logs'){stopView=()=>radiusLogs.destroy();await radiusLogs.render(main,query);}
       else if(path==='/updates')await legacy('updates',main,query);
       else if(path==='/billing')await legacy('invoices',main,query);
       else if(['/users','/users/archived'].includes(path))await userList(main,path,query);
@@ -458,5 +461,5 @@ export function createReferencePages(ctx) {
     const data=await request('/notifications');
     await resource(main,{title:'Notifications',path:'/notifications',data,fields:'schema',columns:['name','status','expires_at','updated_at'],canDelete:true,description:'Deliver announcements to reseller inboxes in this dashboard. Email, SMS, WhatsApp and push require configured delivery providers.',actions:r=>el('div',{class:'rf-row-actions'},button('Preview',async()=>{const value=await request(`/notifications/${r.id}/preview`),d=dialog('Preview',details(value),{onClose:()=>d.remove()});document.body.append(d);d.showModal();},{variant:'quiet'}),button('Deliver in app',e=>withBusy(e.currentTarget,async()=>{const result=await request(`/notifications/${r.id}/deliver`,{method:'POST',body:{revision:r.revision,channel:'in_app'}});toast(`${result.delivered} local inbox deliveries recorded`);} ),{disabled:r.status!=='enabled'}))});
   }
-  return {render,reviewPending,pendingActions:()=>intents.pending(),dispose(){generation++;stopView?.();drafts.clear();userTabs.clear();intents.dispose();},get hasDrafts(){return drafts.size>0;}};
+  return {render,reviewPending,pendingActions:()=>intents.pending(),stopLiveView(){stopView?.();stopView=null;},dispose(){generation++;stopView?.();stopView=null;drafts.clear();userTabs.clear();intents.dispose();},get hasDrafts(){return drafts.size>0;}};
 }

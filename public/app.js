@@ -5,6 +5,7 @@ import { fitMatrixColumns } from './matrix-layout.js';
 import { fetchJsonWithTimeout } from './api-request.js';
 import { createReferenceShell } from './reference-layout.js';
 import { createReferencePages } from './reference-pages.js';
+import { createRadiusLogs } from './radius-logs.js';
 
 const $ = (selector, base = document) => base.querySelector(selector);
 const app = $('#app');
@@ -12,8 +13,9 @@ document.querySelector('.skip-link')?.addEventListener('click',event=>{event.pre
 const state = { actor: null, settings: { timezone: 'UTC', demo: false, version: '1.0.0', billing_currency: 'USD', quota_bytes_per_mb: 1000000 }, page: 'overview', data: {}, query: '', filter: 'all', busy: false, planTab: 'basic', planEditors: new Set(), planTableEditing: false, planTableDrafts: new Map(), planPageTabs: null, matrixDrafts: new Map() };
 let updatesView = null, updateIntent = null, navigationView = null, nasView = null, nasIntent = null;
 let referenceShell=null, referencePages=null;
+let radiusLogsView=null;
 state.appearance={dashboard_style:'clearline',reference_theme:'light'};
-const referencePaths={overview:'/',subscribers:'/users',services:'/services','service-add':'/services/add','service-resellers':'/services/reseller','static-ips':'/services/static-ip','static-prices':'/services/static-price','service-distribution':'/services/distribution','service-counters':'/services/counters','bandwidth-rules':'/services/adjust-bandwidth/list','traffic-queues':'/services/traffic-queues',plans:'/services/table',resellers:'/resellers/list',invoices:'/billing',nas:'/nases',settings:'/settings/preferences',updates:'/updates',sessions:'/reports/ip-audit',bypasses:'/services/counters'};
+const referencePaths={overview:'/',subscribers:'/users',services:'/services','service-add':'/services/add','service-resellers':'/services/reseller','static-ips':'/services/static-ip','static-prices':'/services/static-price','service-distribution':'/services/distribution','service-counters':'/services/counters','bandwidth-rules':'/services/adjust-bandwidth/list','traffic-queues':'/services/traffic-queues',plans:'/services/table',resellers:'/resellers/list',invoices:'/billing',nas:'/nases','radius-logs':'/radius-logs',settings:'/settings/preferences',updates:'/updates',sessions:'/reports/ip-audit',bypasses:'/services/counters'};
 function referencePathForLegacy(page,query='') {if(page==='service-edit'){const p=new URLSearchParams(query);return '/services/edit/'+encodeURIComponent(p.get('id')||'');}return(referencePaths[page]||'/')+(query?'?'+query:'');}
 async function changeDashboardStyle(style) {
   if(!['clearline','reference'].includes(style))return;
@@ -223,6 +225,7 @@ const pages = {
   bypasses: { title: 'Quota bypass', nav: 'Quota bypass', icon: 'shield', description: 'Exclude traffic to selected remote subnets from daily FUP allowances.' },
   sessions: { title: 'Subscriber sessions', nav: 'Sessions', icon: 'activity', description: 'RADIUS accounting sessions and the most recent access information.' },
   nas: { title: 'NAS settings', nav: 'NAS settings', icon: 'network', admin: true, description: 'Manage accel-ppp access servers, CoA endpoints and trusted flow exporters.' },
+  'radius-logs': { title: 'RADIUS Logs', nav: 'RADIUS Logs', icon: 'activity', admin: true },
 };
 const recordFilters = {
   subscribers: [['all', 'All subscribers'], ['online', 'Online'], ['offline', 'Offline'], ['active', 'Active'], ['inactive', 'Inactive'], ['stopped', 'Stopped'], ['expiring_soon', 'Expiring within 7 days'], ['new_this_month', 'New this month'], ['fup', 'Using FUP'], ['expired', 'Expired'], ['suspended', 'Suspended']],
@@ -282,6 +285,7 @@ function mountNavigation(shellNode, sidebar, workspace, trigger, close, overlay)
   return { close: () => setOpen(false, true), dispose() { document.removeEventListener('keydown', keydown); mobile.removeEventListener('change', resize); workspace.inert = false; sidebar.inert = false; shellNode.classList.remove('menu-open'); } };
 }
 function renderLogin(errorMessage = '') {
+  radiusLogsView?.destroy();radiusLogsView=null;
   referenceShell?.destroy();referenceShell=null;referencePages?.dispose();referencePages=null;document.documentElement.dataset.dashboardStyle='clearline';delete document.documentElement.dataset.referenceTheme;
   navigationView?.dispose(); navigationView = null;
   stopUpdatesView(); updateIntent = null;
@@ -321,8 +325,9 @@ function shell() {
   const p = pages[state.page] || pages.overview;
   const nav = e('nav', { class: 'nav', 'aria-label': 'Main navigation' });
   const navLink = (id, sub = false) => { const page = pages[id], current = id === state.page || id === 'services' && state.page === 'service-edit'; return e('a', { href: `#${id}`, class: sub ? 'nav-sub-link' : '', ...(current ? { 'aria-current': 'page' } : {}), onclick: () => navigationView?.close() }, sub ? null : icon(page.icon), id === 'plans' ? 'Edit all services' : page.nav); };
-  for (const id of ['overview', 'subscribers', 'services', 'resellers', 'invoices', 'bypasses', 'sessions', 'nas', 'settings', 'updates']) {
+  for (const id of ['overview', 'subscribers', 'services', 'resellers', 'invoices', 'bypasses', 'sessions', 'nas', 'radius-logs', 'settings', 'updates']) {
     if (pages[id].admin && !isAdmin()) continue;
+    if(id==='radius-logs'&&state.actor.read_only)continue;
     if (id !== 'services') { nav.append(navLink(id)); continue; }
     const expanded = state.servicesOpen ?? (Boolean(pages[state.page]?.service) || state.page === 'plans');
     const links = e('div', { class: 'nav-service-links', id: 'services-navigation', hidden: !expanded });
@@ -353,6 +358,7 @@ async function startWorkspace() { try { state.settings = { ...state.settings, ..
 function focusMainAfterNavigation(main, requested) { if (requested && main.isConnected && !main.contains(document.activeElement)) main.focus({ preventScroll: true }); }
 async function loadPage({ focusMain = false } = {}) {
   if (!state.actor) return;
+  radiusLogsView?.destroy();radiusLogsView=null;referencePages?.stopLiveView();
   stopUpdatesView();
   stopNasView();
   clearMatrixColumnFit();
@@ -365,7 +371,12 @@ async function loadPage({ focusMain = false } = {}) {
   state.filter = recordFilters[state.page]?.some(([value]) => value === requestedFilter) ? requestedFilter : 'all';
   if (!pages[state.page]) { const main = shell(); main.append(e('div', { class: 'empty' }, e('h1', { class: 'heading-4' }, 'This view could not be found'), e('p', {}, 'Choose a workspace view to continue.'), e('a', { class: 'btn primary', href: '#overview' }, 'Open overview'))); focusMainAfterNavigation(main, focusMain); return; }
   if (pages[state.page].admin && !isAdmin()) { location.hash = 'overview'; return; }
+  if(state.page==='radius-logs'&&state.actor.read_only){location.hash='overview';return;}
   const page = state.page; const main = shell(); main.append(loading());
+  if(page==='radius-logs'){
+    const view=createRadiusLogs({api,actor:state.actor,toast,style:'clearline'});radiusLogsView=view;
+    await view.render(main,new URLSearchParams(search));if(radiusLogsView===view&&state.actor&&main.isConnected)focusMainAfterNavigation(main,focusMain);return;
+  }
   if (page === 'updates') {
     state.updatesLoadError = '';
     try {

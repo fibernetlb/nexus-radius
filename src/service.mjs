@@ -25,9 +25,12 @@ import { createReferenceTelemetry } from './reference-telemetry.mjs';
 import { createReferenceAuthLog } from './reference-auth-log.mjs';
 import { createReferencePurchases } from './reference-purchases.mjs';
 import { createReferenceNases } from './reference-nases.mjs';
+import { createRadiusEvents } from './radius-events.mjs';
+import { createReferenceRadiusLogs } from './reference-radius-logs.mjs';
+import {dirname,resolve} from 'node:path';
 
 const iso = (value = Date.now()) => new Date(value).toISOString();
-const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
+const fail = (status, message, radius_code) => { throw Object.assign(new Error(message), { status,...(radius_code?{radius_code}:{}) }); };
 const billingCurrencies = new Set(Intl.supportedValuesOf('currency'));
 function billingCurrencyCode(value) {
   if (typeof value !== 'string' || !/^[A-Za-z]{3}$/.test(value) || !billingCurrencies.has(value.toUpperCase()) || new Intl.NumberFormat('en', { style:'currency', currency:value.toUpperCase() }).resolvedOptions().maximumFractionDigits > 2) fail(400, 'Choose a supported billing currency with at most two decimal places');
@@ -99,7 +102,7 @@ function serviceEditSummary(before,after) {
   return changed.join(', ').slice(0,380)||'Service settings';
 }
 
-export function createService({ dbPath = ':memory:', encryptionKey, timezone = 'Asia/Beirut', adminEmail, adminPassword, demo = false, version='development', flowCollectorPort=2055 }) {
+export function createService({ dbPath = ':memory:', encryptionKey, timezone = 'Asia/Beirut', adminEmail, adminPassword, demo = false, version='development', flowCollectorPort=2055, radiusLogging=false, radiusLogPath } = {}) {
   const dayFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
   const dayOf = time => dayFormatter.format(new Date(time));
   const inCurrentMonth = (value, now) => {
@@ -114,6 +117,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     return policyDayFormats.get(zone).format(new Date(time));
   };
   const db = openDatabase(dbPath, { timezone }), box = secretBox(encryptionKey);
+  const radiusEvents=createRadiusEvents({enabled:radiusLogging,path:radiusLogPath??(dbPath===':memory:'?':memory:':resolve(dirname(dbPath),'radius-events.sqlite')),key:encryptionKey});
   const sentActions = new Map();
   let commerce, policies, referenceSubscribers, referenceAuth, referenceAccess, referenceUserControls,referencePolicyObserver,referencePunishment,referenceTelemetry,referenceNases;
   const get = (sql, ...args) => plain(db.prepare(sql).get(...args));
@@ -613,14 +617,14 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     },
     authorize(attributes) {
       const name = radiusValue(attributes, 'User-Name'), nasIp = ip(radiusValue(attributes, 'NAS-IP-Address'));
-      const nas = get('SELECT id,rate_profile FROM nas WHERE ip=? AND deleted_at IS NULL', nasIp); if (!nas) fail(403, 'NAS is not registered');
-      const stored = get('SELECT * FROM subscribers WHERE username=?', typeof name === 'string' ? name : ''); if (!stored) fail(404, 'Subscriber not found');
+      const nas = get('SELECT id,rate_profile FROM nas WHERE ip=? AND deleted_at IS NULL', nasIp); if (!nas) fail(403, 'NAS is not registered','nas_unregistered');
+      const stored = get('SELECT * FROM subscribers WHERE username=?', typeof name === 'string' ? name : ''); if (!stored) fail(404, 'Subscriber not found','subscriber_unknown');
       const sub = commerce.authorizedSubscriber(stored), p = plan(sub.plan_id);
-      referenceUserControls?.authorizeMac(attributes,sub);
+      try{referenceUserControls?.authorizeMac(attributes,sub);}catch(error){if(error?.status===403)error.radius_code='mac_binding';throw error;}
       const leaseSeconds = commerce.authorizationLeaseSeconds(sub.id);
       if (leaseSeconds !== null && leaseSeconds < 1) fail(403, 'The static IP rental is expiring; reconnect after its expiry or renewal');
-      const policy = policyFor(sub, nas.rate_profile); if (policy === 'disconnect') fail(403, 'Service is inactive or unpaid');
-      const limits = policies.authorizeLimits({ sub, plan: p, now: Date.now() }); if (!limits.allowed) fail(403, 'The daily online time allowance is exhausted');
+      const policy = policyFor(sub, nas.rate_profile); if (policy === 'disconnect') fail(403, 'Service is inactive or unpaid','policy_rejected');
+      const limits = policies.authorizeLimits({ sub, plan: p, now: Date.now() }); if (!limits.allowed) fail(403, 'The daily online time allowance is exhausted','time_quota');
       const attr = value => ({ value: [value], op: ':=', do_xlat: false });
       const fields=policyFields(policy),rates={};
       if(fields.reply_attributes){
@@ -638,14 +642,14 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       return { 'control:Cleartext-Password': attr(box.decrypt(sub.secret)), ...rates, 'reply:Acct-Interim-Interval': attr(60), 'reply:Session-Timeout': attr(Math.max(1, Math.min(86400, leaseSeconds ?? 86400, limits.session_timeout ?? 86400, Math.floor((Date.parse(sub.valid_until) - Date.now()) / 1000)))), ...(sub.static_ip ? { 'reply:Framed-IP-Address': attr(sub.static_ip) } : {}), ...(sub.framed_pool ? { 'reply:Framed-Pool': attr(sub.framed_pool) } : {}) };
     },
     accounting(attributes) {
-      const nasIp = ip(radiusValue(attributes, 'NAS-IP-Address')), nas = get('SELECT * FROM nas WHERE ip=? AND deleted_at IS NULL', nasIp); if (!nas) fail(403, 'NAS is not registered');
+      const nasIp = ip(radiusValue(attributes, 'NAS-IP-Address')), nas = get('SELECT * FROM nas WHERE ip=? AND deleted_at IS NULL', nasIp); if (!nas) fail(403, 'NAS is not registered','nas_unregistered');
       const rawStatus = radiusValue(attributes, 'Acct-Status-Type'), status = ({ 1: 'Start', 2: 'Stop', 3: 'Interim-Update', 7: 'Accounting-On', 8: 'Accounting-Off' })[rawStatus] ?? rawStatus;
       const event = timestamp(radiusValue(attributes, 'Event-Timestamp'));
       if (event > Date.now() + 300000 || event < Date.now() - 48 * 3600000) fail(400, 'Accounting timestamp is outside the accepted window');
       const reuseCutoff=nasReuseCutoff(nas),explicitEvent=radiusValue(attributes,'Event-Timestamp');
       if(reuseCutoff!==null&&explicitEvent!==undefined&&explicitEvent!==null&&explicitEvent!==''&&event<reuseCutoff)fail(400,'Accounting timestamp predates this NAS registration');
       if (['Accounting-On', 'Accounting-Off'].includes(status)) {
-        run('UPDATE sessions SET ended_at=?,last_event=? WHERE nas_id=? AND ended_at IS NULL AND last_event<=?', iso(event), iso(event), nas.id, iso(event)); return;
+        run('UPDATE sessions SET ended_at=?,last_event=? WHERE nas_id=? AND ended_at IS NULL AND last_event<=?', iso(event), iso(event), nas.id, iso(event)); return {packet_type:status,ignored:false};
       }
       if (!['Start', 'Stop', 'Interim-Update'].includes(status)) fail(400, 'Unsupported accounting status');
       const username = radiusValue(attributes, 'User-Name'), sub = get('SELECT * FROM subscribers WHERE username=?', username ?? ''); if (!sub) fail(404, 'Subscriber not found');
@@ -653,13 +657,13 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       const framed = radiusValue(attributes, 'Framed-IP-Address'), framedIp = framed ? ip(framed) : null;
       function octets(base, giga) { const n = integer(Number(radiusValue(attributes, base, 0)), base, 0, 0xffffffff), g = integer(Number(radiusValue(attributes, giga, 0)), giga, 0, 0x1fffff); return integer(g * 4294967296 + n, base); }
       const input = octets('Acct-Input-Octets', 'Acct-Input-Gigawords'), output = octets('Acct-Output-Octets', 'Acct-Output-Gigawords'), startedAt = iso(event - uptime * 1000);
-      tx(() => {
+      const accountingResult=tx(() => {
         if(!get('SELECT id FROM nas WHERE id=? AND deleted_at IS NULL',nas.id))fail(403,'NAS is not registered');
         const previous = get('SELECT * FROM sessions WHERE nas_id=? AND acct_session_id=?', nas.id, sessionId);
         const persistedSessionId = previous?.id ?? randomId();
         if (previous) {
           if (previous.subscriber_id !== sub.id) fail(409, 'Accounting session ID was reused for another subscriber');
-          if (event < Date.parse(previous.last_event) || uptime < previous.session_time || (previous.ended_at && status !== 'Stop')) return;
+          if (event < Date.parse(previous.last_event) || uptime < previous.session_time || (previous.ended_at && status !== 'Stop')) return {packet_type:status,ignored:true,session_id:previous.id};
           if (previous.framed_ip && framedIp && previous.framed_ip !== framedIp) fail(409, 'An accounting session cannot change its framed address');
           run('UPDATE sessions SET framed_ip=COALESCE(framed_ip,?),ended_at=?,last_seen=?,last_event=?,session_time=?,input_bytes=?,output_bytes=?,started_at=? WHERE id=?', framedIp, status === 'Stop' ? iso(event) : previous.ended_at, iso(), iso(event), uptime, Math.max(input, previous.input_bytes), Math.max(output, previous.output_bytes), previous.started_at < startedAt ? previous.started_at : startedAt, previous.id);
         } else {
@@ -667,8 +671,10 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
         }
         policies.onAccounting({ subscriber_id: sub.id, session_id: `${nas.id}:${sessionId}`, status, event_at: event, session_time: uptime });
         referenceTelemetry.recordAccounting({id:persistedSessionId});
+        return {packet_type:status,ignored:false,session_id:persistedSessionId};
       });
       service.reconcile();
+      return accountingResult;
     },
     ingestFlow({ exporter_ip, batch_id, records }) {
       const exporterIp = ip(exporter_ip, 'Exporter IP'), nas = get('SELECT * FROM nas WHERE exporter_ip=? AND deleted_at IS NULL', exporterIp);
@@ -768,13 +774,14 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   const referenceReports=createReferenceReports(referenceContext);
   referenceTelemetry=createReferenceTelemetry(referenceContext);
   const referenceAuthLog=createReferenceAuthLog(referenceContext);
+  const referenceRadiusLogs=createReferenceRadiusLogs({...referenceContext,store:radiusEvents});
   referenceNases=createReferenceNases(referenceContext);
   const referenceSystem=createReferenceSystem(referenceContext);
   function trackSystem(promise) {let tracked;tracked=Promise.resolve(promise).then(value=>{systemJobs.delete(tracked);return value;},error=>{systemJobs.delete(tracked);throw error;});systemJobs.add(tracked);return tracked;}
   service.startReferenceMaintenance=()=>{if(systemMaintenanceTimer)return;systemMaintenanceTimer=setInterval(()=>{try{referenceTelemetry.tick();}catch(error){console.error('Scheduled telemetry capture failed:',error.message);}try{referenceAuthLog.prune(10000);}catch(error){console.error('Scheduled authentication history cleanup failed:',error.message);}if(maintenanceJob)return;maintenanceJob=trackSystem(referenceSystem.tick()).catch(error=>console.error('Scheduled database snapshot failed:',error.message)).finally(()=>{maintenanceJob=null;});},60000);systemMaintenanceTimer.unref();};
   service.stopReferenceMaintenance=()=>{clearInterval(systemMaintenanceTimer);systemMaintenanceTimer=null;};
   const originalClose=service.close;
-  service.close=()=>{service.stopReferenceMaintenance();void referenceDiagnostics.close();return systemJobs.size?Promise.allSettled([...systemJobs]).then(()=>originalClose()):originalClose();};
+  service.close=()=>{service.stopReferenceMaintenance();void referenceDiagnostics.close();const finish=()=>{radiusEvents.close();return originalClose();};return systemJobs.size?Promise.allSettled([...systemJobs]).then(finish):finish();};
   service.authorizeApi=(actor,method,path)=>referenceAccess.authorize({actor,method,path});
   service.referenceRequest=request=>{
     request={...request,actor:service.authorizeApi(request.actor,request.method,'/api/reference'+request.path)};
@@ -785,7 +792,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       return {data:snapshot?{found:true,state:snapshot.state,action:'database-backup',created_at:snapshot.created_at,summary:{id:snapshot.id,error_code:snapshot.error_code}}:{found:false,state:'unknown'}};
     }
     if(request.path==='/settings/backups'||request.path.startsWith('/settings/backups/')||['/settings/network','/settings/services'].includes(request.path))return trackSystem(referenceSystem.handle(request));
-    const result=referenceNases.handle(request)??referenceAccess.handle(request)??referenceAuth.handle(request)??referenceUserControls.handle(request)??referenceDocuments.handle(request)??referenceDiagnostics.handle(request)??referenceRefillCancel.handle(request)??referenceRefunds.handle(request)??referencePunishment.handle(request)??referenceReports.handle(request)??referenceTelemetry.handle(request)??referenceAuthLog.handle(request)??referencePurchases.handle(request)??referenceSubscribers.handle(request)??referenceOperations.handle(request)??referenceInsights.handle(request);
+    const result=referenceRadiusLogs.handle(request)??referenceNases.handle(request)??referenceAccess.handle(request)??referenceAuth.handle(request)??referenceUserControls.handle(request)??referenceDocuments.handle(request)??referenceDiagnostics.handle(request)??referenceRefillCancel.handle(request)??referenceRefunds.handle(request)??referencePunishment.handle(request)??referenceReports.handle(request)??referenceTelemetry.handle(request)??referenceAuthLog.handle(request)??referencePurchases.handle(request)??referenceSubscribers.handle(request)??referenceOperations.handle(request)??referenceInsights.handle(request);
     if(result&&typeof result.then==='function')return trackSystem(result);
     if(result&&request.method==='GET'&&/^\/users\/[^/]+$/.test(request.path)&&result.data.user){
       const controls=referenceUserControls.getUserControlState(request.actor,result.data.user.id),values={mac_binding_active:controls.mac_binding_active,mac_address:controls.mac_address||result.data.user.mac_address};
@@ -814,7 +821,38 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   }
   // Trusted loopback adapter and scheduled maintenance only. These are not
   // operator mutations and are never passed through the actor-based wrappers.
-  service.recordRadiusPostAuth=data=>referenceAuthLog.recordPostAuth(data);
+  const radiusContext=attributes=>{
+    const context={};try{
+      const rawName=radiusValue(attributes,'User-Name');
+      if(typeof rawName==='string'&&Buffer.byteLength(rawName)<=253){const user=get('SELECT id,username FROM subscribers WHERE username=?',rawName);if(user){context.user_id=user.id;context.username=user.username;}else context.unknown_username=rawName;}
+      const rawIp=radiusValue(attributes,'NAS-IP-Address');if(typeof rawIp==='string'){
+        context.nas_ip=normalizeIp(rawIp);const nas=get('SELECT id,name,deleted_at FROM nas WHERE ip=? ORDER BY (deleted_at IS NULL) DESC,created_at DESC LIMIT 1',context.nas_ip);if(nas){context.nas_id=nas.id;context.nas_name=nas.name;if(nas.deleted_at)context.nas_deleted=true;}
+      }
+    }catch{}return context;
+  };
+  function radiusCapture(code,attributes,detail={}){
+    if(!radiusLogging)return;try{const {nas_deleted,...context}=radiusContext(attributes);radiusEvents.enqueue({code,...context,details:{...detail,...(nas_deleted?{nas_deleted:true}:{})}});}catch{}
+  }
+  const statusFor=error=>Number.isInteger(error?.status)&&error.status>=400&&error.status<=599?error.status:500;
+  const reasonFor=error=>['nas_unregistered','subscriber_unknown','inactive_or_unpaid','mac_binding','time_quota','policy_rejected'].includes(error?.radius_code)?error.radius_code:statusFor(error)>=500?'backend_error':statusFor(error)===400?'invalid_request':'policy_rejected';
+  const rawAuthorize=service.authorize;
+  service.authorize=attributes=>{const start=Date.now();try{const result=rawAuthorize(attributes);try{radiusCapture('AUTH_POLICY_ALLOWED',attributes,{source:'policy_backend',http_status:200,duration_ms:Math.max(0,Math.min(60000,Date.now()-start)),auth_method:attributes?.['CHAP-Password']?'CHAP':attributes?.['MS-CHAP2-Response']||attributes?.['MS-CHAP-Response']?'MS-CHAP':attributes?.['EAP-Message']?'EAP':attributes?.['User-Password']?'PAP':'unknown'});}catch{}return result;}catch(error){try{radiusCapture(statusFor(error)>=500?'AUTH_POLICY_ERROR':'AUTH_POLICY_REJECTED',attributes,{source:'policy_backend',http_status:statusFor(error),reason:reasonFor(error),duration_ms:Math.max(0,Math.min(60000,Date.now()-start))});}catch{}throw error;}};
+  const rawAccounting=service.accounting;
+  service.accounting=attributes=>{const packet=({1:'Start',2:'Stop',3:'Interim-Update',7:'Accounting-On',8:'Accounting-Off'})[radiusValue(attributes,'Acct-Status-Type')]??radiusValue(attributes,'Acct-Status-Type'),kind=({'Start':'START','Interim-Update':'INTERIM','Stop':'STOP','Accounting-On':'ON','Accounting-Off':'OFF'})[packet];
+    try{const result=rawAccounting(attributes),detail={source:'accounting_backend',http_status:204,packet_type:kind?packet:'unknown',...(result?.session_id?{session_id:result.session_id}:{})};if(result?.ignored)detail.reason='out_of_order';radiusCapture(result?.ignored?'ACCT_REPLAY_IGNORED':'ACCT_'+kind+'_ACCEPTED',attributes,detail);return result;}
+    catch(error){try{radiusCapture(statusFor(error)>=500?'ACCT_ERROR':'ACCT_REJECTED',attributes,{source:'accounting_backend',http_status:statusFor(error),packet_type:kind?packet:'unknown',reason:reasonFor(error)});}catch{}throw error;}
+  };
+  service.recordRadiusPostAuth=data=>{
+    let attributes=null,code=null;try{if(typeof data?.username_hex==='string'&&/^(?:[a-f0-9]{2}){1,253}$/i.test(data.username_hex)&&['Access-Accept','Access-Reject','Access-Challenge'].includes(data.reply_code)){const name=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.from(data.username_hex,'hex'));attributes={'NAS-IP-Address':data.nas_ip,'User-Name':name};code='AUTH_ACCESS_'+data.reply_code.slice(7).toUpperCase();}}catch{}
+    try{const result=referenceAuthLog.recordPostAuth(data);if(code&&!result.deduplicated)radiusCapture(code,attributes,{source:'freeradius_post_auth'});return result;}
+    catch(error){try{radiusCapture('POST_AUTH_CAPTURE_FAILED',attributes??{},{source:'freeradius_post_auth',reason:reasonFor(error)});}catch{}throw error;}
+  };
+  service.logRadiusOperationalEvent=(code,details={},nasIp=null)=>radiusCapture(code,nasIp?{'NAS-IP-Address':nasIp}:{},details);
+  service.logRadiusAction=(id,code,details={})=>{
+    if(!radiusLogging)return;try{const sent=sentActions.get(id),row=sent?get('SELECT t.id session_id,s.id user_id,s.username,n.id nas_id,n.name nas_name,n.ip nas_ip FROM sessions t JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id WHERE t.id=?',sent.session_id):get('SELECT t.id session_id,s.id user_id,s.username,n.id nas_id,n.name nas_name,n.ip nas_ip FROM coa_actions a JOIN sessions t ON t.id=a.session_id JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id WHERE a.id=?',id);if(row){const{session_id,...identity}=row;radiusEvents.enqueue({code,...identity,details:{source:'coa_sender',action_id:id,session_id,...details}});}}catch{}
+  };
+  service.flushRadiusLogs=()=>radiusEvents.flush();
+  service.radiusLogCoverage=()=>radiusEvents.coverage();
   service.pruneRadiusAuthHistory=limit=>referenceAuthLog.prune(limit);
   function validatePlan(data) {
     const name = text(data.name, 'Plan name'), currency = text(data.currency ?? 'USD', 'Currency', 3, 3).toUpperCase();

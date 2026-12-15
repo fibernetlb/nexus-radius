@@ -1,0 +1,93 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {createHash} from 'node:crypto';
+import {mkdtempSync,realpathSync,rmSync,readFileSync,lstatSync,writeFileSync,linkSync,symlinkSync,unlinkSync,chmodSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,dirname,basename} from 'node:path';
+import {createRadiusEvents,coaEventCode} from '../src/radius-events.mjs';
+
+const key='b6'.repeat(32);
+function temporary(t){const parent=realpathSync(tmpdir()),directory=mkdtempSync(join(parent,'radius-events-')),connections=[];t.after(()=>{for(const store of connections)store.close();const checked=realpathSync(directory);assert.equal(dirname(checked),parent);assert.ok(basename(checked).startsWith('radius-events-'));rmSync(checked,{recursive:true,force:true,maxRetries:3});});return{directory,path:join(directory,'radius-events.sqlite'),track:store=>{connections.push(store);return store;}};}
+function fixture(t,options={}){let clock=Date.parse('2032-02-10T12:00:00.000Z');const store=createRadiusEvents({enabled:true,key,autoStart:false,now:()=>clock,...options});t.after(()=>store.close());return{store,advance:ms=>clock+=ms};}
+
+test('event allowlists reject raw packets, messages, attributes, secrets and unbounded values without throwing',t=>{
+ const{store}=fixture(t);
+ for(const input of[{code:'arbitrary'},{code:'SERVICE_STARTED',message:'secret'},{code:'SERVICE_STARTED',details:{password:'secret'}},{code:'SERVICE_STARTED',details:{source:'caller-supplied'}},{code:'COA_ACK',details:{error_cause:-1}},{code:'SERVICE_STARTED',nas_ip:'example.test'},{code:'AUTH_POLICY_ALLOWED',username:'No authoritative user ID'},{code:'AUTH_POLICY_REJECTED',unknown_username:'x'.repeat(254)}])assert.equal(store.enqueue(input),false);
+ assert.equal(store.enqueue({code:'SERVICE_STARTED',details:{source:'node_service'}}),true);assert.equal(store.flush(),true);
+ const result=store.query();assert.equal(result.total,1);assert.equal(result.coverage.dropped_events,8);assert.equal(result.items[0].message,'RADIUS application listener started.');assert.equal(JSON.stringify(result).includes('secret'),false);
+});
+
+test('unknown names are keyed fingerprints only and DTOs never expose plaintext, digest or raw storage fields',t=>{
+ const f=temporary(t),store=f.track(createRadiusEvents({enabled:true,path:f.path,key,autoStart:false})),unknown='SyntheticUnknownNameNeverPublic!';
+ assert.equal(store.enqueue({code:'AUTH_POLICY_REJECTED',unknown_username:unknown,nas_ip:'2001:0db8::1',details:{source:'policy_backend',reason:'subscriber_unknown'}}),true);store.flush();
+ const d=new DatabaseSync(f.path,{readOnly:true});const row=d.prepare('SELECT * FROM radius_events').get();d.close();assert.equal(row.username,null);assert.match(row.username_fingerprint,/^[a-f0-9]{64}$/);assert.notEqual(row.username_fingerprint,createHash('sha256').update(unknown).digest('hex'));
+ assert.equal(readFileSync(f.path).includes(Buffer.from(unknown)),false);const json=JSON.stringify(store.query());for(const text of[unknown,row.username_fingerprint,'details_json',key])assert.equal(json.includes(text),false);assert.equal(store.query().items[0].nas_ip,'2001:db8::1');
+});
+
+test('bounded queue drops are explicit and repeated writes enforce the global row cap',t=>{
+ const{store}=fixture(t,{queueLimit:3,maxRows:2});for(let index=0;index<3;index++)assert.equal(store.enqueue({code:'SERVICE_STARTED'}),true);assert.equal(store.enqueue({code:'SERVICE_STARTED'}),false);assert.equal(store.coverage().queued_events,3);
+ assert.equal(store.flush(),true);assert.equal(store.query().total,2);assert.equal(store.coverage().dropped_events,1);assert.equal(store.coverage().pruned_events,1);
+ store.enqueue({code:'SERVICE_STOPPING'});store.flush();assert.equal(store.query().total,2);assert.equal(store.coverage().pruned_events,2);
+});
+
+test('late batch failures retain previous events and do not publish rolled-back prune/drop counters',t=>{
+ let fail=false;const{store,advance}=fixture(t,{writeBatch:()=>{if(fail)throw new Error('Sensitive injected storage failure');}});
+ store.enqueue({code:'SERVICE_STARTED'});store.flush();advance(8*86400000);store.enqueue({code:'SERVICE_STOPPING'});fail=true;
+ assert.equal(store.flush(),false);const coverage=store.coverage();assert.equal(coverage.stored_events,1);assert.equal(coverage.pruned_events,0);assert.equal(coverage.dropped_events,1);assert.equal(coverage.error_code,'WRITE_FAILED');assert.equal(JSON.stringify(coverage).includes('Sensitive'),false);
+});
+
+test('interim retention is24h while retained lifecycle evidence survives up to7days and queries never revive expired interims',t=>{
+ const{store,advance}=fixture(t);store.enqueue({code:'ACCT_INTERIM_ACCEPTED'});store.enqueue({code:'ACCT_START_ACCEPTED'});store.flush();advance(2*86400000);
+ const all=store.query({from:'2032-02-01T00:00:00.000Z'});assert.equal(all.items.length,1);assert.equal(all.items[0].code,'ACCT_START_ACCEPTED');assert.equal(store.prune(),1);advance(6*86400000);assert.equal(store.prune(),1);assert.equal(store.coverage().stored_events,0);
+});
+
+test('private sidecar reopens with stable evidence/counters and clean shutdown flushes all bounded queued entries',t=>{
+ const f=temporary(t);let store=createRadiusEvents({enabled:true,path:f.path,key,autoStart:false,queueLimit:2});store.enqueue({code:'SERVICE_STARTED'});store.enqueue({code:'SERVICE_STOPPING'});store.enqueue({code:'SERVICE_STARTED'});store.close();
+ store=f.track(createRadiusEvents({enabled:true,path:f.path,key,autoStart:false}));assert.equal(store.query().total,2);assert.equal(store.coverage().dropped_events,1);assert.equal(store.coverage().unclean_shutdowns,0);
+ if(process.platform!=='win32')for(const suffix of['','-wal','-shm']){const info=lstatSync(f.path+suffix);assert.equal(info.nlink,1);assert.equal(info.mode&0o777,0o600);assert.equal(info.uid,process.getuid());}
+});
+
+test('preexisting hard links and unsafe file modes are refused without touching the other file',t=>{
+ const f=temporary(t),target=join(f.directory,'unrelated.bin');writeFileSync(target,'Synthetic unrelated content',{mode:0o600});linkSync(target,f.path);
+ const store=f.track(createRadiusEvents({enabled:true,path:f.path,key,autoStart:false}));assert.equal(store.coverage().available,false);assert.equal(store.enqueue({code:'SERVICE_STARTED'}),false);assert.equal(readFileSync(target,'utf8'),'Synthetic unrelated content');unlinkSync(f.path);
+ if(process.platform!=='win32'){writeFileSync(f.path,'',{mode:0o644});const unsafe=f.track(createRadiusEvents({enabled:true,path:f.path,key,autoStart:false}));assert.equal(unsafe.coverage().available,false);chmodSync(f.path,0o600);}
+});
+
+test('dangling sidecar/WAL symlinks cannot redirect SQLite writes',t=>{
+ const f=temporary(t),target=join(f.directory,'must-not-be-created.sqlite');try{symlinkSync(target,f.path+'-wal','file');}catch{t.skip('File symlinks unavailable on this host');return;}
+ const store=f.track(createRadiusEvents({enabled:true,path:f.path,key,autoStart:false}));assert.equal(store.coverage().available,false);assert.equal(store.enqueue({code:'SERVICE_STARTED'}),false);assert.throws(()=>lstatSync(target),{code:'ENOENT'});
+});
+
+test('sidecar page limit remains bounded when a high-volume batch exhausts storage',t=>{
+ const f=temporary(t),store=f.track(createRadiusEvents({enabled:true,path:f.path,key,autoStart:false,maxBytes:65536,queueLimit:100}));
+ assert.equal(store.coverage().available,true);for(let round=0;round<10;round++){for(let index=0;index<100;index++)store.enqueue({code:'AUTH_POLICY_ALLOWED',user_id:'user-id',username:'u'.repeat(64),nas_id:'nas-id',nas_name:'n'.repeat(160),nas_ip:'192.0.2.1',details:{source:'policy_backend',http_status:200}});assert.doesNotThrow(()=>store.flush());}
+ assert.ok(lstatSync(f.path).size<=65536);assert.ok(store.coverage().dropped_events>0);assert.equal(JSON.stringify(store.coverage()).includes(f.path),false);
+});
+
+test('CoA outcome classifier accepts only authenticated result vocabulary and fixed transport codes',()=>{
+ assert.equal(coaEventCode(false,{ok:true,detail:'arbitrary sensitive text'}).code,'COA_ACK');assert.deepEqual(coaEventCode(true,{ok:false,detail:'Disconnect rejected (Error-Cause 503)'}),{code:'DISCONNECT_NAK',details:{error_cause:503}});
+ assert.equal(coaEventCode(false,{ok:false,detail:'No authenticated CoA response within 2000 ms'}).code,'COA_TIMEOUT');assert.deepEqual(coaEventCode(false,{ok:false,detail:'CoA transport error (ENETUNREACH)'}).details,{transport_error:'ENETUNREACH'});
+ const result=coaEventCode(false,{ok:false,detail:'User-Password=SensitiveSecret'});assert.equal(result.code,'COA_REQUEST_INVALID');assert.equal(JSON.stringify(result).includes('SensitiveSecret'),false);
+ for(const result of[{ok:true,detail:'CoA acknowledged'},{ok:false,detail:'CoA rejected (Error-Cause 503)'},{ok:false,detail:'No authenticated CoA response within 2000 ms'}])assert.equal(coaEventCode(false,result,{constructionFailure:true}).code,'COA_REQUEST_INVALID');
+});
+
+test('nonstandard or oversized preexisting sidecars fail closed before tuning or writing their data',t=>{
+ const f=temporary(t),other=new DatabaseSync(f.path);other.exec('PRAGMA page_size=8192; CREATE TABLE radius_events(id TEXT); CREATE TABLE radius_log_state(key TEXT,value TEXT); PRAGMA user_version=1');other.close();if(process.platform!=='win32')chmodSync(f.path,0o600);
+ const before=readFileSync(f.path),store=f.track(createRadiusEvents({enabled:true,path:f.path,key,autoStart:false}));assert.equal(store.coverage().available,false);assert.deepEqual(readFileSync(f.path),before);
+});
+
+test('a held WAL reader triggers honest pressure/backpressure and logging resumes after checkpoint becomes possible',t=>{
+ const f=temporary(t),store=f.track(createRadiusEvents({enabled:true,path:f.path,key,autoStart:false,queueLimit:100}));store.enqueue({code:'SERVICE_STARTED'});store.flush();
+ const reader=new DatabaseSync(f.path,{readOnly:true});
+ try{
+  reader.exec('BEGIN');reader.prepare('SELECT COUNT(*) n FROM radius_events').get();
+  for(let round=0;round<200&&store.coverage().error_code!=='WAL_BUSY';round++){
+   for(let index=0;index<100;index++)store.enqueue({code:'AUTH_POLICY_ALLOWED',user_id:'held-reader-user',username:'u'.repeat(64),nas_id:'held-reader-nas',nas_name:'n'.repeat(160),nas_ip:'192.0.2.1',details:{source:'policy_backend',http_status:200}});
+   store.flush();
+  }
+  const pressure=store.coverage();assert.equal(pressure.error_code,'WAL_BUSY');assert.ok(pressure.wal_bytes>pressure.wal_pressure_threshold_bytes);assert.equal(pressure.max_wal_bytes,undefined);
+  const before=pressure.stored_events;store.enqueue({code:'SERVICE_STOPPING'});assert.equal(store.flush(),false);assert.equal(store.coverage().stored_events,before);assert.ok(store.coverage().dropped_events>0);
+  reader.exec('ROLLBACK');store.enqueue({code:'SERVICE_STOPPING'});assert.equal(store.flush(),true);assert.equal(store.coverage().error_code,null);assert.ok(store.coverage().wal_bytes<store.coverage().wal_pressure_threshold_bytes);assert.ok(lstatSync(f.path).size<=67108864);
+ }finally{reader.close();}
+});

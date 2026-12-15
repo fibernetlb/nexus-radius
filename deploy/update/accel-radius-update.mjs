@@ -13,7 +13,7 @@ const TARGET = '/opt/accel-radius', STATE = '/var/lib/accel-radius-updates', BAC
 const NODE = '/usr/local/bin/accel-radius-node', LOCK = '/run/lock/accel-radius-update.lock';
 const TOKEN = '/etc/accel-radius/github-token';
 const SERVICES = ['nexus-freeradius', 'nexus-radius'];
-const LIBRARY_FILES = ['accel-radius-update.mjs', 'core.mjs', 'probe-release.mjs', 'update-broker.py', 'nas-sync.py', 'system-control.py'];
+const LIBRARY_FILES = ['accel-radius-update.mjs', 'core.mjs', 'probe-release.mjs', 'update-broker.py', 'nas-sync.py', 'system-control.py', 'radius-logs.py'];
 const UNIT_FILES = ['nexus-radius-update.service', 'nexus-radius-update.timer', 'nexus-radius-update-broker.service', 'nexus-radius-update-worker.service'];
 
 function command(executable, args, { cwd, timeout = 120000, quiet = false, env } = {}) {
@@ -121,7 +121,7 @@ function stageRelease(entries, tag) {
   const directory = mkdtempSync('/opt/.accel-radius-stage-'); chmodSync(directory, 0o755);
   try {
     extractArchive(entries, directory);
-    for (const path of ['src/server.mjs', 'src/db.mjs', 'public/app.js', 'scripts/check.mjs', 'scripts/backup.mjs', 'scripts/render-radius.mjs', 'package.json', ...LIBRARY_FILES.map(name => `deploy/update/${name}`), ...UNIT_FILES.map(name => `deploy/update/${name}`), 'deploy/accel-radius-sync', 'deploy/update/accel-radius-update', 'deploy/update/broker-contract.test.mjs', 'deploy/update/broker.test.py', 'deploy/update/system-control.test.py']) if (!existsSync(join(directory, path)) || !lstatSync(join(directory, path)).isFile()) throw new Error(`The update is missing ${path}.`);
+    for (const path of ['src/server.mjs', 'src/db.mjs', 'public/app.js', 'scripts/check.mjs', 'scripts/backup.mjs', 'scripts/render-radius.mjs', 'package.json', ...LIBRARY_FILES.map(name => `deploy/update/${name}`), ...UNIT_FILES.map(name => `deploy/update/${name}`), 'deploy/accel-radius-sync', 'deploy/update/accel-radius-update', 'deploy/update/broker-contract.test.mjs', 'deploy/update/broker.test.py', 'deploy/update/system-control.test.py', 'deploy/update/radius-logs.test.py']) if (!existsSync(join(directory, path)) || !lstatSync(join(directory, path)).isFile()) throw new Error(`The update is missing ${path}.`);
     for (const name of [...LIBRARY_FILES, ...UNIT_FILES, 'accel-radius-update']) {
       const info = lstatSync(join(directory, 'deploy/update', name));
       if (!info.isFile() || info.isSymbolicLink() || info.size === 0 || info.size > 2 * 1024 * 1024 || (info.mode & 0o444) !== 0o444) throw new Error(`The update helper ${name} is not a readable regular file of the expected size.`);

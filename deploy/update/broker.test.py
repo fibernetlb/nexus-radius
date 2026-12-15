@@ -16,6 +16,7 @@ import threading
 import time
 import unittest
 import uuid
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 if sys.platform == 'linux':
@@ -290,6 +291,43 @@ class BrokerIntegration(unittest.TestCase):
         result = subprocess.run([sys.executable, '-B', str(Path(__file__).with_name('system-control.test.py'))],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, (result.stderr or result.stdout)[-8000:])
+
+    def test_native_radius_reader_mock_suite_is_part_of_linux_broker_verification(self):
+        result = subprocess.run([sys.executable, '-B', str(Path(__file__).with_name('radius-logs.test.py'))],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, (result.stderr or result.stdout)[-8000:])
+
+    def test_radius_log_endpoint_has_no_mutations_queries_or_request_payloads(self):
+        value = {'supported': True, 'observed_at': broker.now(), 'events': [], 'coverage': {}}
+        with patch.object(self.control, 'radius_logs', return_value=value) as read:
+            with self.serving() as path:
+                status, response = self.request(path, endpoint='/radius/logs')
+                self.assertEqual(status, 200)
+                self.assertEqual(response, {'data': value})
+                self.assertEqual(self.request(path, endpoint='/radius/logs?path=/root/private')[0], 404)
+                self.assertEqual(self.request(path, method='POST', endpoint='/radius/logs', payload={'path': '/root/private'})[0], 404)
+                self.assertEqual(self.request(path, endpoint='/radius/logs', payload={'command': 'PRIVATE'})[0], 400)
+            self.assertEqual(read.call_count, 1)
+        self.assertEqual(self.starts, 0)
+
+    def test_radius_reader_uses_only_fixed_trusted_helper_and_short_lived_cache(self):
+        value = {'supported': True, 'observed_at': broker.now(), 'events': [], 'coverage': {}}
+        result = type('Result', (), {'returncode': 0, 'stdout': json.dumps(value).encode()})()
+        with patch.object(broker, 'trusted_helper') as trust, patch.object(broker.subprocess, 'run', return_value=result) as execute:
+            self.assertEqual(self.control.radius_logs(), value)
+            self.assertEqual(self.control.radius_logs(), value)
+            self.assertEqual(execute.call_count, 1)
+            trust.assert_called_once_with(broker.RADIUS_LOG_HELPER, self.control.owner)
+            args, kwargs = execute.call_args
+            self.assertEqual(args[0], ['/usr/bin/python3', '-B', '/usr/local/lib/accel-radius-updater/radius-logs.py'])
+            self.assertEqual(kwargs['timeout'], 2)
+            self.assertFalse(kwargs['shell'])
+            self.assertEqual(kwargs['stderr'], subprocess.DEVNULL)
+        self.control.radius_log_cache = None
+        with patch.object(broker, 'trusted_helper', side_effect=ValueError('PRIVATE')), patch.object(broker.subprocess, 'run') as execute:
+            with self.assertRaises(ValueError):
+                self.control.radius_logs()
+            execute.assert_not_called()
 
     def test_actual_worker_survives_broker_restart_pins_tag_and_exposes_no_diagnostic(self):
         fake = self.root / 'fake-cli'
