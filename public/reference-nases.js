@@ -173,7 +173,7 @@ export function createReferenceNases({api,actor={},toast}={}){
   function rowActions(row){
    const menu=el('div',{class:'rf-nas-menu',role:'menu',hidden:true});
    const trigger=action('Actions',()=>{const open=menu.hidden;closeMenu();if(open){menu.hidden=false;const rect=trigger.getBoundingClientRect(),width=menu.offsetWidth,height=menu.offsetHeight;menu.style.left=Math.max(8,Math.min(window.innerWidth-width-8,rect.right-width))+'px';menu.style.top=(rect.bottom+height+8>window.innerHeight?Math.max(8,rect.top-height-4):rect.bottom+4)+'px';trigger.setAttribute('aria-expanded','true');currentMenu={menu,trigger,host};menu.querySelector('button')?.focus();}},{variant:'quiet',className:'rf-nas-menu-trigger','aria-label':'Actions for '+row.name,'aria-haspopup':'menu','aria-expanded':'false',nasIcon:'more'});trigger.querySelector('span')?.remove();
-   menu.append(action('Edit',()=>{closeMenu();openEditor(row);},{variant:'quiet',role:'menuitem',nasIcon:'edit'}),action('Delete',()=>{closeMenu();openDelete(row);},{variant:'quiet',role:'menuitem',nasIcon:'trash',className:'rf-nas-delete-action',disabled:!row.can_delete,title:row.can_delete?'Delete unused NAS':'NAS accounting or authentication history must be retained'}));
+   menu.append(action('Edit',()=>{closeMenu();openEditor(row);},{variant:'quiet',role:'menuitem',nasIcon:'edit'}),action('Delete',()=>{closeMenu();openDelete(row);},{variant:'quiet',role:'menuitem',nasIcon:'trash',className:'rf-nas-delete-action',disabled:!row.can_delete,title:'Delete NAS and retain its history'}));
    const host=el('div',{class:'rf-nas-menu-host'},trigger,menu);return host;
   }
   function drawTable(){
@@ -199,7 +199,7 @@ export function createReferenceNases({api,actor={},toast}={}){
   async function load(){
    if(!active()||loading)return;loading=true;reload.disabled=true;main.setAttribute('aria-busy','true');
    try{const response=await request('/nases');if(!active())return;if(!response||!Array.isArray(response.items)||!response.summary)throw Error();data=response;rows=response.items;loadError.hidden=true;drawCards();drawTable();add.disabled=false;}
-   catch{if(active()){replace(loadError,el('p',{},'NAS records could not be loaded. Your settings have not been changed.'),action('Try again',()=>void load(),{variant:'quiet',icon:'refresh'}));loadError.hidden=false;}}
+   catch{if(active()){replace(loadError,el('p',{},'NAS records could not be loaded. Check your connection and refresh the list.'),action('Try again',()=>void load(),{variant:'quiet',icon:'refresh'}));loadError.hidden=false;}}
    finally{loading=false;if(active()){reload.disabled=false;main.removeAttribute('aria-busy');}}
   }
   function downloadCsv(){
@@ -282,18 +282,19 @@ export function createReferenceNases({api,actor={},toast}={}){
   }
   function openDelete(row){
    if(!active()||modal||!row.can_delete)return;
-   let deleting=false;const typed=el('input',{class:'rf-input',type:'text',autocomplete:'off','aria-label':'Type NAS name to delete'}),problem=el('p',{class:'rf-nas-form-error',role:'alert',hidden:true});
+   let deleting=false,needsReview=false;const typed=el('input',{class:'rf-input',type:'text',autocomplete:'off','aria-label':'Type NAS name to delete'}),problem=el('p',{class:'rf-nas-form-error',role:'alert',hidden:true});
    const proceed=action('Delete NAS',()=>void remove(),{variant:'danger',disabled:true}),cancel=action('Cancel',()=>target.close(),{variant:'quiet'});
-   const content=el('div',{class:'rf-nas-delete-confirm'},el('p',{},'Delete this unused NAS and apply the revised local RADIUS client list. NAS records with authentication or accounting history cannot be deleted.'),el('dl',{},el('dt',{},'NAS'),el('dd',{},row.name),el('dt',{},'Address'),el('dd',{},row.ip)),el('label',{},'Type '+row.name+' to confirm',typed),problem);
+   const content=el('div',{class:'rf-nas-delete-confirm'},el('p',{},'Delete this NAS from the active list and remove its RADIUS client configuration. Past accounting, authentication, usage and billing records are kept.'),el('dl',{},el('dt',{},'NAS'),el('dd',{},row.name),el('dt',{},'Address'),el('dd',{},row.ip)),el('label',{},'Type '+row.name+' to confirm',typed),problem);
+   if(row.online_sessions>0)content.prepend(el('p',{},row.online_sessions+' fresh accounting '+(row.online_sessions===1?'session is':'sessions are')+' associated with this NAS. Existing connections may remain connected. New authentication and accounting will stop after the RADIUS configuration is applied.'));
    const target=mountDialog('Delete NAS','The NAS device itself will not be changed.',content,[cancel,proceed]);if(!target)return;typed.focus();
    target.addEventListener('cancel',event=>{if(deleting)event.preventDefault();});
    target.addEventListener('click',event=>{if(deleting&&event.target===target){event.preventDefault();event.stopImmediatePropagation();}},true);
-   typed.addEventListener('input',()=>{proceed.disabled=typed.value!==row.name||deleting;});
+   typed.addEventListener('input',()=>{proceed.disabled=typed.value!==row.name||deleting||needsReview;});
    async function remove(){
-    if(!active()||modal!==target||deleting||typed.value!==row.name)return;deleting=true;proceed.disabled=true;cancel.disabled=true;problem.hidden=true;
+    if(!active()||modal!==target||deleting||needsReview||typed.value!==row.name)return;deleting=true;proceed.disabled=true;cancel.disabled=true;target.querySelector('[aria-label="Close dialog"]').disabled=true;problem.hidden=true;
     try{await request('/nases/'+encodeURIComponent(row.id),{method:'DELETE',body:{confirm_name:typed.value,revision:row.revision,metadata_revision:row.metadata_revision}});if(!active()||modal!==target)return;target.close();notice='NAS deleted.';await load();if(active())await applySettings(false,true);}
-    catch(failure){if(active()&&modal===target){problem.textContent=failure?.status===409?'This NAS changed or now has history. Close this dialog and refresh the list.':'The deletion result could not be confirmed. Close this dialog and check the NAS list.';problem.hidden=false;}}
-    finally{deleting=false;if(active()&&modal===target){cancel.disabled=false;proceed.disabled=true;}}
+    catch(failure){if(active()&&modal===target){needsReview=true;problem.textContent=[409,428].includes(failure?.status)?'The NAS settings changed. Check the NAS list before trying again.':'The deletion result could not be confirmed. Check the NAS list before trying again.';problem.append(' ',action('Check NAS list',()=>{target.close();void Promise.allSettled([load(),refreshStatus()]);},{variant:'quiet'}));problem.hidden=false;}}
+    finally{deleting=false;if(active()&&modal===target){cancel.disabled=false;target.querySelector('[aria-label="Close dialog"]').disabled=false;proceed.disabled=true;}}
    }
   }
   drawStatus();await Promise.allSettled([load(),refreshStatus()]);
