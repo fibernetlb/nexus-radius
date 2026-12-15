@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { REFERENCE_SYSTEM_SCHEMA, createReferenceSystem } from '../src/reference-system.mjs';
 
-function fixture(t,{memory=false,backupDir}={}){
+function fixture(t,{memory=false,backupDir,observeNetworkInterfaces,observeDnsServers}={}){
  const tempParent=realpathSync(tmpdir()),directory=mkdtempSync(join(tempParent,'nexus-reference-system-'));
  const dbPath=memory?':memory:':join(directory,'application.sqlite'),db=new DatabaseSync(dbPath);
  t.after(()=>{db.close();const target=realpathSync(directory);if(dirname(target)!==tempParent||!basename(target).startsWith('nexus-reference-system-')||target!==resolve(directory))throw new Error('Refusing unsafe test cleanup');rmSync(target,{recursive:true,force:true});});
@@ -24,7 +24,7 @@ function fixture(t,{memory=false,backupDir}={}){
  const state={failAudit:false},clock={now:Date.parse('2026-12-14T12:00:00Z')},admin={id:'admin',role:'admin'},reseller={id:'reseller',role:'reseller'};
  const fail=(status,message)=>{throw Object.assign(new Error(message),{status});};
  const ctx={db,dbPath,backupDir,version:'1.2.3',get:(sql,...args)=>db.prepare(sql).get(...args),all:(sql,...args)=>db.prepare(sql).all(...args),run:(sql,...args)=>db.prepare(sql).run(...args),tx:fn=>{db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result;}catch(error){db.exec('ROLLBACK');throw error;}},check:(actor,adminOnly)=>{if(!actor)fail(401,'Sign in');if(adminOnly&&actor.role!=='admin')fail(403,'Admin required');},audit:(actor,action,detail)=>{if(state.failAudit)throw new Error('Audit unavailable');db.prepare('INSERT INTO system_audit VALUES(?,?)').run(action,detail);},iso:()=>new Date(clock.now).toISOString(),fail};
- const system=createReferenceSystem(ctx);
+ Object.assign(ctx,{observeNetworkInterfaces,observeDnsServers});const system=createReferenceSystem(ctx);
  const request=(method,path,body={},actor=admin,query={})=>system.handle({method,path,body,actor,query});
  const call=async(...args)=>{const response=await request(...args);assert.ok(response,'Route must be handled');return response.data;};
  const create=requestId=>call('POST','/settings/backups/create',{request_id:requestId??randomUUID()});
@@ -225,9 +225,27 @@ test('admin gating, canonical UUIDs and in-memory capabilities prevent unintende
 test('network and process status report observed facts and expose no control actions',async t=>{
  const {call,reseller}=fixture(t),network=await call('GET','/settings/network'),services=await call('GET','/settings/services');
  assert.equal(network.read_only,true);assert.equal(network.configuration_available,false);assert.ok(Array.isArray(network.interfaces));assert.ok(Array.isArray(network.dns_servers));
+ assert.equal(typeof network.interfaces_available,'boolean');assert.equal(typeof network.dns_available,'boolean');assert.equal(network.interfaces_error,network.interfaces_available?null:'NETWORK_INTERFACES_UNAVAILABLE');assert.equal(network.dns_error,network.dns_available?null:'DNS_OBSERVATION_UNAVAILABLE');
  for(const item of network.interfaces)for(const address of item.addresses){assert.ok(['IPv4','IPv6'].includes(address.family));assert.equal(Object.hasOwn(address,'mac'),false);assert.equal(address.address.includes('%'),false);}
  assert.equal(services.application.version,'1.2.3');assert.equal(services.application.node_version,process.version);assert.ok(Math.abs(services.application.uptime_seconds-process.uptime())<2);assert.equal(services.radius.status,'not_observed');assert.equal(services.system_power_control,false);
  await assert.rejects(call('GET','/settings/network',{},reseller),{status:403});
  await assert.rejects(call('POST','/settings/network',{address:'192.0.2.1'}),{status:501});
  await assert.rejects(call('POST','/settings/services',{command:'shutdown'}),{status:501});
+});
+
+test('restricted interface observation returns honest unavailability while preserving independently observed DNS',async t=>{
+ let calls=0;const restricted=()=>{calls++;throw Object.assign(new Error('private system diagnostic from uv_interface_addresses'),{code:'ERR_SYSTEM_ERROR',syscall:'uv_interface_addresses',errno:97});};
+ const {call,db,reseller}=fixture(t,{observeNetworkInterfaces:restricted,observeDnsServers:()=>['192.0.2.53','2001:db8::53']}),before=db.prepare('SELECT * FROM system_audit').all(),result=await call('GET','/settings/network');
+ assert.equal(calls,1);assert.deepEqual(result.interfaces,[]);assert.equal(result.interfaces_available,false);assert.equal(result.interfaces_error,'NETWORK_INTERFACES_UNAVAILABLE');assert.equal(result.dns_available,true);assert.equal(result.dns_error,null);assert.deepEqual(result.dns_servers,['192.0.2.53','2001:db8::53']);assert.equal(result.read_only,true);assert.equal(result.configuration_available,false);assert.equal(result.interfaces_source,'node:os.networkInterfaces');assert.equal(result.dns_source,'node:dns.getServers');assert.equal(JSON.stringify(result).includes('uv_interface_addresses'),false);assert.equal(JSON.stringify(result).includes('private system diagnostic'),false);assert.deepEqual(db.prepare('SELECT * FROM system_audit').all(),before);
+ await assert.rejects(call('GET','/settings/network',{},reseller),{status:403});await assert.rejects(call('POST','/settings/network',{address:'192.0.2.10'}),{status:501});assert.equal(calls,1,'Unauthorized or mutation requests do not invoke observational hooks');
+});
+
+test('observed-empty network state differs from unavailable state and DNS failure does not discard valid interfaces',async t=>{
+ const empty=fixture(t,{observeNetworkInterfaces:()=>({}),observeDnsServers:()=>[]}),observed=await empty.call('GET','/settings/network');assert.deepEqual(observed.interfaces,[]);assert.deepEqual(observed.dns_servers,[]);assert.equal(observed.interfaces_available,true);assert.equal(observed.interfaces_error,null);assert.equal(observed.dns_available,true);assert.equal(observed.dns_error,null);
+ const partial=fixture(t,{observeNetworkInterfaces:()=>({'eth0\u0000private':[{address:'192.0.2.1',family:'IPv4',netmask:'255.255.255.0',cidr:'192.0.2.1/24',internal:false,mac:'PRIVATE-MAC'}]}),observeDnsServers:()=>{throw new Error('private resolver details');}}),result=await partial.call('GET','/settings/network');assert.equal(result.interfaces_available,true);assert.equal(result.interfaces_error,null);assert.deepEqual(result.interfaces,[{name:'eth0_private',addresses:[{address:'192.0.2.1',family:'IPv4',netmask:'255.255.255.0',cidr:'192.0.2.1/24',internal:false}]}]);assert.equal(result.dns_available,false);assert.equal(result.dns_error,'DNS_OBSERVATION_UNAVAILABLE');assert.deepEqual(result.dns_servers,[]);assert.equal(JSON.stringify(result).includes('PRIVATE-MAC'),false);assert.equal(JSON.stringify(result).includes('private resolver details'),false);
+});
+
+test('both failed observations are contained and later calls can report recovery without caching fabricated values',async t=>{
+ let blocked=true;const f=fixture(t,{observeNetworkInterfaces:()=>{if(blocked)throw new Error('interface unavailable');return{lo:[{address:'127.0.0.1',netmask:'255.0.0.0',cidr:'127.0.0.1/8',internal:true}]};},observeDnsServers:()=>{if(blocked)throw new Error('resolver unavailable');return['192.0.2.53'];}}),failed=await f.call('GET','/settings/network');assert.equal(failed.interfaces_available,false);assert.equal(failed.dns_available,false);assert.deepEqual(failed.interfaces,[]);assert.deepEqual(failed.dns_servers,[]);
+ blocked=false;const recovered=await f.call('GET','/settings/network');assert.equal(recovered.interfaces_available,true);assert.equal(recovered.dns_available,true);assert.equal(recovered.interfaces_error,null);assert.equal(recovered.dns_error,null);assert.equal(recovered.interfaces[0].addresses[0].address,'127.0.0.1');assert.deepEqual(recovered.dns_servers,['192.0.2.53']);
 });

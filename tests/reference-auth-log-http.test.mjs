@@ -5,7 +5,8 @@ import {createServer} from 'node:net';
 import dgram from 'node:dgram';
 import {createHash,createHmac,randomBytes} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {mkdirSync,mkdtempSync,realpathSync,rmSync,rmdirSync} from 'node:fs';
+import {mkdtempSync,realpathSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {basename,dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createService} from '../src/service.mjs';
@@ -20,8 +21,7 @@ async function freePort(udp=false){
 }
 
 async function isolated(t){
- const tempRoot=join(root,'.test-tmp');mkdirSync(tempRoot,{recursive:true,mode:0o700});
- const checkedRoot=realpathSync(tempRoot);assert.equal(dirname(checkedRoot),realpathSync(root));
+ const checkedRoot=realpathSync(tmpdir());
  const directory=mkdtempSync(join(checkedRoot,'reference-auth-log-http-')),dbPath=join(directory,'application.sqlite');
  let child,exited,inspection;
  t.after(async()=>{
@@ -34,7 +34,6 @@ async function isolated(t){
   const checked=realpathSync(directory);
   if(dirname(checked)!==checkedRoot||!basename(checked).startsWith('reference-auth-log-http-')||checked!==resolve(directory))throw new Error('Refusing unsafe authentication HTTP fixture cleanup');
   rmSync(checked,{recursive:true,force:true,maxRetries:3});
-  try{rmdirSync(checkedRoot);}catch(error){if(!['ENOTEMPTY','ENOENT','EEXIST'].includes(error.code))throw error;}
  });
  const encryptionKey=randomBytes(32).toString('hex'),radiusToken=randomBytes(32).toString('hex');
  const adminLogin='auth-log-http-admin',adminPassword=password(),resellerPassword=password(),readerPassword=password();

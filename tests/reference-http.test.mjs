@@ -5,7 +5,8 @@ import { createServer } from 'node:net';
 import dgram from 'node:dgram';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, rmdirSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createService } from '../src/service.mjs';
@@ -17,15 +18,14 @@ const password=()=>randomBytes(24).toString('base64url');
 async function port(udp=false){const socket=udp?dgram.createSocket('udp4'):createServer();await new Promise((resolveResult,reject)=>{socket.once('error',reject);udp?socket.bind(0,'127.0.0.1',resolveResult):socket.listen(0,'127.0.0.1',resolveResult);});const result=socket.address().port;await new Promise(resolveResult=>socket.close(resolveResult));return result;}
 
 async function isolated(t){
- const tempRoot=join(root,'.test-tmp');mkdirSync(tempRoot,{recursive:true,mode:0o700});const checkedRoot=realpathSync(tempRoot);
- assert.equal(dirname(checkedRoot),realpathSync(root),'Test temporary root must stay inside the checkout');
+ const checkedRoot=realpathSync(tmpdir());
  const directory=mkdtempSync(join(checkedRoot,'reference-http-')),dbPath=join(directory,'application.sqlite');
  let child,exited,inspection;
  t.after(async()=>{
   if(child){if(child.exitCode===null&&child.signalCode===null)child.kill('SIGTERM');await Promise.race([exited,pause(3000)]);if(child.exitCode===null&&child.signalCode===null){child.kill('SIGKILL');await exited;}}
   inspection?.close();
   const checked=realpathSync(directory);if(dirname(checked)!==checkedRoot||!basename(checked).startsWith('reference-http-')||checked!==resolve(directory))throw new Error('Refusing unsafe HTTP fixture cleanup');
-  rmSync(checked,{recursive:true,force:true,maxRetries:3});try{rmdirSync(checkedRoot);}catch(error){if(!['ENOTEMPTY','ENOENT','EEXIST'].includes(error.code))throw error;}
+  rmSync(checked,{recursive:true,force:true,maxRetries:3});
  });
  const adminLogin='reference-http-admin',adminPassword=password(),resellerPassword=password(),readerPassword=password(),encryptionKey=randomBytes(32).toString('hex');
  const seed=createService({dbPath,encryptionKey,timezone:'UTC',adminEmail:adminLogin,adminPassword});

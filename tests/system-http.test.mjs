@@ -6,7 +6,8 @@ import {createServer} from 'node:net';
 import dgram from 'node:dgram';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {mkdirSync,mkdtempSync,realpathSync,rmSync,rmdirSync} from 'node:fs';
+import {mkdtempSync,realpathSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {basename,dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createService} from '../src/service.mjs';
@@ -26,8 +27,7 @@ async function freePort(udp=false){
 }
 
 async function isolated(t){
- const tempRoot=join(root,'.test-tmp');mkdirSync(tempRoot,{recursive:true,mode:0o700});
- const checkedRoot=realpathSync(tempRoot);assert.equal(dirname(checkedRoot),realpathSync(root));
+ const checkedRoot=realpathSync(tmpdir());
  const directory=mkdtempSync(join(checkedRoot,'system-http-')),dbPath=join(directory,'application.sqlite');
  const socketPath=process.platform==='win32'?`\\\\.\\pipe\\nexus-system-http-${process.pid}-${randomUUID()}`:join(directory,'broker.sock');
  const broker={mode:'normal',requests:[],sockets:new Set()},ipc=http.createServer(async(req,res)=>{
@@ -57,7 +57,6 @@ async function isolated(t){
   const checked=realpathSync(directory);
   if(dirname(checked)!==checkedRoot||!basename(checked).startsWith('system-http-')||checked!==resolve(directory))throw new Error('Refusing unsafe system HTTP fixture cleanup');
   rmSync(checked,{recursive:true,force:true,maxRetries:3});
-  try{rmdirSync(checkedRoot);}catch(error){if(!['ENOTEMPTY','ENOENT','EEXIST'].includes(error.code))throw error;}
  });
  await new Promise((done,reject)=>{ipc.once('error',reject);ipc.listen(socketPath,done);});ipcListening=true;
  const encryptionKey=randomBytes(32).toString('hex'),adminLogin='system-http-admin',adminPassword=password(),resellerPassword=password(),readerPassword=password();
