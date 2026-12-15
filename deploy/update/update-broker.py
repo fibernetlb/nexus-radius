@@ -28,6 +28,7 @@ WORKER = 'nexus-radius-update-worker.service'
 CLI = '/usr/local/sbin/accel-radius-update'
 NAS_HELPER = '/usr/local/lib/accel-radius-updater/nas-sync.py'
 SYSTEM_HELPER = '/usr/local/lib/accel-radius-updater/system-control.py'
+RADIUS_LOG_HELPER = '/usr/local/lib/accel-radius-updater/radius-logs.py'
 SYSTEM_ACTIONS = ('restart-radius', 'reboot', 'shutdown')
 SYSTEM_STATES = ('active', 'inactive', 'failed', 'activating', 'deactivating', 'reloading', 'unknown')
 SYSTEM_PHASES = {
@@ -144,6 +145,29 @@ class Control:
         self.active = active or self.worker_active
         self.system_probe = system_probe or self.probe_system
         self.system_probe_override = system_probe is not None
+        self.radius_log_lock = threading.Lock()
+        self.radius_log_cache = None
+        self.radius_log_observed = 0
+
+    def radius_logs(self):
+        # The caller supplies no source, command, path or search expression.
+        # Cache bounds fixed journal-reader work even for repeated dashboard polls.
+        with self.radius_log_lock:
+            if self.radius_log_cache is not None and time.monotonic() - self.radius_log_observed < 10:
+                return self.radius_log_cache
+            trusted_helper(RADIUS_LOG_HELPER, self.owner)
+            result = subprocess.run(['/usr/bin/python3', '-B', RADIUS_LOG_HELPER],
+                                    env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8'},
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    timeout=2, check=False, shell=False, close_fds=True)
+            if result.returncode != 0 or len(result.stdout) > 65536:
+                raise ValueError('RADIUS log observation unavailable')
+            value = json.loads(result.stdout)
+            if not isinstance(value, dict) or set(value) != {'supported', 'observed_at', 'events', 'coverage'} or value['supported'] is not True or not isinstance(value['events'], list) or len(value['events']) > 100:
+                raise ValueError('Invalid RADIUS log observation')
+            self.radius_log_cache = value
+            self.radius_log_observed = time.monotonic()
+            return value
 
     def system_supported(self):
         if self.system_probe_override:
@@ -632,10 +656,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             if self.headers.get('Transfer-Encoding') or self.headers.get('Expect'):
                 raise PublicError('invalid_request', 'Invalid update request.')
-            if self.command == 'GET' and self.path in ('/status', '/nas/status', '/system/status'):
+            if self.command == 'GET' and self.path in ('/status', '/nas/status', '/system/status', '/radius/logs'):
                 if self.headers.get('Content-Length', '0') != '0':
                     raise PublicError('invalid_request', 'Invalid update request.')
-                result = self.server.control.system_status() if self.path == '/system/status' else self.server.control.nas_status() if self.path == '/nas/status' else self.server.control.status()
+                result = self.server.control.radius_logs() if self.path == '/radius/logs' else self.server.control.system_status() if self.path == '/system/status' else self.server.control.nas_status() if self.path == '/nas/status' else self.server.control.status()
                 return self.respond(200, {'data': result})
             if self.command != 'POST' or self.path not in ('/check', '/apply', '/nas/sync', '/system/run'):
                 raise PublicError('invalid_request', 'Unknown update operation.', 404)
