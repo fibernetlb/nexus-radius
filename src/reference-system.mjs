@@ -168,7 +168,22 @@ export function createReferenceSystem(ctx) {
   if(claimed.skip)return {ran:false,reason:claimed.skip};
   try{const created=await createSnapshot(claimed.actor,randomUUID(),time(at));const archived=tx(()=>{let count=0;const active=schedule();if(active.enabled&&active.retention_days>0){const cutoff=time(at-active.retention_days*86400000);count=Number(run("UPDATE reference_backups SET archived_at=?,revision=revision+1 WHERE state='ready' AND archived_at IS NULL AND created_at<?",time(at),cutoff).changes);}run('UPDATE reference_backup_schedule SET last_success_at=?,last_error=NULL WHERE id=1',time(at));if(count)audit(claimed.actor,'Old backups soft-archived',`Snapshots archived: ${count}; files retained`);return count;});return {ran:true,success:true,backup:created.data,archived};}catch{run("UPDATE reference_backup_schedule SET last_error='SNAPSHOT_FAILED' WHERE id=1");return {ran:true,success:false,error:'SNAPSHOT_FAILED'};}
  }
- function network(){const interfaces=[];for(const [rawName,addresses]of Object.entries(networkInterfaces()).slice(0,128)){const name=rawName.replace(/[^A-Za-z0-9_. :()-]/g,'_').slice(0,80),items=[];for(const entry of addresses??[]){const family=isIP(entry.address);if(!family||entry.address.includes('%')||items.length>=64)continue;const cidr=typeof entry.cidr==='string'&&entry.cidr.includes('/')&&isIP(entry.cidr.split('/')[0])===family&&Number(entry.cidr.split('/')[1])>=0&&Number(entry.cidr.split('/')[1])<=(family===4?32:128)?entry.cidr:null;items.push({address:entry.address,family:family===4?'IPv4':'IPv6',netmask:isIP(entry.netmask)===family?entry.netmask:null,cidr,internal:Boolean(entry.internal)});}if(items.length)interfaces.push({name,addresses:items});}const dns=getServers().filter(server=>isIP(server)||/^\[[0-9a-f:]+\]:\d{1,5}$/i.test(server)||/^\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}$/.test(server)).slice(0,32);return {interfaces,dns_servers:dns,read_only:true,configuration_available:false,observed_at:time(),dns_source:'node:dns.getServers'};}
+ function network(){
+  // These trusted context functions are test seams, never request fields. A
+  // hardened runtime may prohibit the OS interface query (e.g. AF_NETLINK).
+  let interfaces=[],dns=[],interfacesAvailable=true,dnsAvailable=true;
+  try{
+   const observed=(ctx.observeNetworkInterfaces??networkInterfaces)(),items=[];
+   for(const [rawName,addresses]of Object.entries(observed).slice(0,128)){
+    const name=rawName.replace(/[^A-Za-z0-9_. :()-]/g,'_').slice(0,80),values=[];
+    for(const entry of addresses??[]){const family=isIP(entry.address);if(!family||entry.address.includes('%')||values.length>=64)continue;const cidr=typeof entry.cidr==='string'&&entry.cidr.includes('/')&&isIP(entry.cidr.split('/')[0])===family&&Number(entry.cidr.split('/')[1])>=0&&Number(entry.cidr.split('/')[1])<=(family===4?32:128)?entry.cidr:null;values.push({address:entry.address,family:family===4?'IPv4':'IPv6',netmask:isIP(entry.netmask)===family?entry.netmask:null,cidr,internal:Boolean(entry.internal)});}
+    if(values.length)items.push({name,addresses:values});
+   }
+   interfaces=items;
+  }catch{interfacesAvailable=false;}
+  try{dns=(ctx.observeDnsServers??getServers)().filter(server=>typeof server==='string'&&(isIP(server)||/^\[[0-9a-f:]+\]:\d{1,5}$/i.test(server)||/^\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}$/.test(server))).slice(0,32);}catch{dnsAvailable=false;}
+  return {interfaces,dns_servers:dns,interfaces_available:interfacesAvailable,interfaces_error:interfacesAvailable?null:'NETWORK_INTERFACES_UNAVAILABLE',dns_available:dnsAvailable,dns_error:dnsAvailable?null:'DNS_OBSERVATION_UNAVAILABLE',read_only:true,configuration_available:false,observed_at:time(),interfaces_source:'node:os.networkInterfaces',dns_source:'node:dns.getServers'};
+ }
  return {
   tick,
   async handle({actor,method,path,body={},query={}}){
