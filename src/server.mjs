@@ -12,6 +12,8 @@ import { sendCoA } from './coa.mjs';
 import { requestUpdates, validateUpdateRequest, disabledUpdateStatus, UpdateClientError } from './update-client.mjs';
 import { requestNasControl, validateNasSyncRequest, disabledNasStatus, NasClientError } from './nas-client.mjs';
 import { requestSystemControl, validateSystemRunRequest, disabledSystemStatus, SystemClientError } from './system-client.mjs';
+import {requestRadiusLogs,RadiusLogClientError} from './radius-log-client.mjs';
+import {coaEventCode} from './radius-events.mjs';
 
 const {version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
 if(typeof version!=='string'||!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)||version.split('.').some(part=>!Number.isSafeInteger(Number(part))))throw new Error('package.json must contain a valid stable application version.');
@@ -32,7 +34,7 @@ if(demo && !['127.0.0.1','::1'].includes(bind)) throw new Error('Demo must bind 
 if(!['127.0.0.1','::1'].includes(internalBind)) throw new Error('Internal RADIUS HTTP must bind to loopback. Use a local FreeRADIUS instance.');
 if(!tls && !['127.0.0.1','::1'].includes(bind)) throw new Error('External HTTP requires TLS_CERT_PATH and TLS_KEY_PATH.');
 const service = createService({dbPath:env.DATABASE_PATH || resolve('data/nexus.sqlite'), encryptionKey:key,
-  timezone:env.TIMEZONE || 'Asia/Beirut', adminEmail:adminLogin, adminPassword:env.ADMIN_PASSWORD, demo,version,flowCollectorPort:flowPort});
+  timezone:env.TIMEZONE || 'Asia/Beirut', adminEmail:adminLogin, adminPassword:env.ADMIN_PASSWORD, demo,version,flowCollectorPort:flowPort,radiusLogging:true});
 const root = resolve(dirname(fileURLToPath(import.meta.url)),'../public');
 const attempts = new Map();
 const collector = {packets:0,decode_errors:0,ingest_errors:0,last_packet:null,last_error:null};
@@ -110,7 +112,13 @@ const webHandler=async(req,res)=>{
           return json(res,action==='status'?200:202,{data:status});
         }catch(error){if(error instanceof SystemClientError)return json(res,error.status,{error:error.message,code:error.code});throw error;}
       }
+      if(path==='/api/reference/radius-logs/native'){
+        admin();if(req.method!=='GET')throw fail(405,'Use GET for recent native RADIUS logs.');
+        if(url.searchParams.size||req.headers['transfer-encoding']||req.headers['content-length']&&req.headers['content-length']!=='0')throw fail(400,'Native RADIUS log reads do not accept settings or a body.');
+        try{return json(res,200,{data:await requestRadiusLogs({...(env.NEXUS_UPDATE_SOCKET?{socketPath:env.NEXUS_UPDATE_SOCKET}:{})})});}catch(error){if(error instanceof RadiusLogClientError)return json(res,error.status,{error:error.message,code:error.code});throw error;}
+      }
       if(path.startsWith('/api/reference/')){
+        if(['/api/reference/radius-logs','/api/reference/radius-logs/export'].includes(path)&&['GET','HEAD'].includes(req.method)&&(req.headers['transfer-encoding']||req.headers['content-length']&&req.headers['content-length']!=='0'))throw fail(400,'RADIUS log reads do not accept a body.');
         const documentUpload=/^\/api\/reference\/users\/[A-Za-z0-9_-]+\/documents\/(?:upload|[A-Za-z0-9_-]+\/content)$/.test(path);
         const limit=path==='/api/reference/settings/backups/validate-upload'?12582912:path==='/api/reference/users/bulk'||documentUpload?2097152:path==='/api/reference/nases'||path.startsWith('/api/reference/nases/')?16384:262144;
         const result=await service.referenceRequest({actor,method:req.method,path:path.slice('/api/reference'.length),body:['GET','HEAD'].includes(req.method)?{}:await body(req,limit),query:Object.fromEntries(url.searchParams)});
@@ -228,7 +236,7 @@ const webHandler=async(req,res)=>{
 const internal=http.createServer(async(req,res)=>{
   try{
     const auth=req.headers.authorization||'';
-    if(!constantEqual(auth,`Bearer ${radiusToken}`))throw fail(401,'Unauthorized.');
+    if(!constantEqual(auth,`Bearer ${radiusToken}`)){service.logRadiusOperationalEvent('RADIUS_HTTP_UNAUTHORIZED',{source:'node_service',http_status:401});throw fail(401,'Unauthorized.');}
     if(req.url==='/internal/radius/clients'){
       if(req.method!=='GET')throw fail(405,'Use GET for the client snapshot.');
       if(req.headers['transfer-encoding'] || req.headers['content-length'] && req.headers['content-length']!=='0')throw fail(400,'A body is not allowed.');
@@ -240,10 +248,10 @@ const internal=http.createServer(async(req,res)=>{
     if(req.url==='/internal/radius/authorize')return json(res,200,service.authorize(data));
     if(req.url==='/internal/radius/accounting'){service.accounting(data);res.writeHead(204);return res.end();}
     throw fail(404,'Endpoint not found.');
-  }catch(error){const status=error.status||500;if(status>=500)console.error('RADIUS policy request failed:',error.message);json(res,status,{error:status>=500?'Policy backend failed.':error.message});}
+  }catch(error){const status=error.status||500;if([400,404,405,413,415].includes(status))service.logRadiusOperationalEvent('RADIUS_HTTP_BAD_REQUEST',{source:'node_service',http_status:status});if(status>=500)console.error('RADIUS policy request failed:',error.message);json(res,status,{error:status>=500?'Policy backend failed.':error.message});}
 });
 const web=tls?https.createServer({cert:readFileSync(env.TLS_CERT_PATH),key:readFileSync(env.TLS_KEY_PATH),minVersion:'TLSv1.2'},webHandler):http.createServer(webHandler);
-for(const server of [web,internal]){server.requestTimeout=15000;server.headersTimeout=10000;server.maxHeadersCount=64;server.on('error',err=>{console.error('Listener failed:',err.message);process.exitCode=1;shutdown();});}
+for(const server of [web,internal]){server.requestTimeout=15000;server.headersTimeout=10000;server.maxHeadersCount=64;server.on('error',err=>{service.logRadiusOperationalEvent('LISTENER_FAILED',{source:'node_service'});console.error('Listener failed:',err.message);process.exitCode=1;shutdown();});}
 const udp=dgram.createSocket('udp4');
 udp.on('message',(packet,rinfo)=>{
   if(closing)return;
@@ -253,17 +261,17 @@ udp.on('message',(packet,rinfo)=>{
     const ip=normalizeIp(rinfo.address);
     // Check the configured exporter allowlist before allocating template state.
     const allowed=service.isExporterAllowed(ip);
-    if(!allowed)return;
+    if(!allowed){if(Date.now()-lastFlowLog>5000){service.logRadiusOperationalEvent('FLOW_EXPORTER_UNREGISTERED',{source:'netflow_collector'},ip);lastFlowLog=Date.now();}return;}
     batch=decoder.decode(packet,ip,rinfo.port);
-    if(batch.warnings?.length)collector.last_error=batch.warnings.join('; ').slice(0,300);
+    if(batch.warnings?.length){collector.last_error=batch.warnings.join('; ').slice(0,300);if(Date.now()-lastFlowLog>5000){service.logRadiusOperationalEvent('FLOW_PROTOCOL_WARNING',{source:'netflow_collector'},ip);lastFlowLog=Date.now();}}
     if(batch.records.length)service.ingestFlow({exporter_ip:ip,batch_id:batch.batch_id,records:batch.records});
   }catch(error){
     if(batch)collector.ingest_errors++;else collector.decode_errors++;
     collector.last_error=String(error.message).slice(0,300);
-    if(Date.now()-lastFlowLog>5000){console.warn('Flow datagram rejected:',collector.last_error);lastFlowLog=Date.now();}
+    if(Date.now()-lastFlowLog>5000){service.logRadiusOperationalEvent(batch?'FLOW_INGEST_FAILED':'FLOW_DECODE_FAILED',{source:'netflow_collector'},rinfo.address);console.warn('Flow datagram rejected:',collector.last_error);lastFlowLog=Date.now();}
   }
 });
-udp.on('error',error=>{collector.last_error=error.message;console.error('Flow socket failed:',error.message);process.exitCode=1;shutdown();});
+udp.on('error',error=>{service.logRadiusOperationalEvent('FLOW_SOCKET_FAILED',{source:'netflow_collector'});collector.last_error=error.message;console.error('Flow socket failed:',error.message);process.exitCode=1;shutdown();});
 let working=false;
 async function tick(){
   if(working||closing||demo)return;working=true;
@@ -273,14 +281,16 @@ async function tick(){
     // Bounded concurrency prevents one unreachable NAS from blocking all others.
     for(let i=0;i<actions.length;i+=8)await Promise.all(actions.slice(i,i+8).map(async action=>{
       if(!service.isActionActive(action.id))return;
-      let result;try{result=await sendCoA(action);}catch(error){result={ok:false,detail:error.message};}
+      service.logRadiusAction(action.id,action.disconnect?'DISCONNECT_ATTEMPT':'COA_ATTEMPT');
+      let result,constructionFailure=false;try{result=await sendCoA(action);}catch(error){result={ok:false,detail:error.message};constructionFailure=true;}
+      const event=coaEventCode(action.disconnect,result,{constructionFailure});service.logRadiusAction(action.id,event.code,event.details);
       if(!closing)service.completeAction(action.id,result.ok,result.detail);
     }));
-  }catch(error){console.error('Policy reconciliation failed:',error.message);}finally{working=false;}
+  }catch(error){service.logRadiusOperationalEvent('POLICY_RECONCILE_FAILED',{source:'node_service'});console.error('Policy reconciliation failed:',error.message);}finally{working=false;}
 }
 const timer=setInterval(tick,10000);timer.unref();
 function shutdown(){
-  if(closing)return;closing=true;clearInterval(timer);service.stopReferenceMaintenance();
+  if(closing)return;closing=true;service.logRadiusOperationalEvent('SERVICE_STOPPING',{source:'node_service'});clearInterval(timer);service.stopReferenceMaintenance();
   try{udp.close();}catch{}
   web.close();internal.close();
   const finish=async()=>{if(!working){await service.close();process.exit(process.exitCode||0);}else setTimeout(finish,100).unref();};
@@ -289,4 +299,4 @@ function shutdown(){
 process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);
 internal.listen(internalPort,internalBind,()=>console.log(`RADIUS policy backend on ${internalBind}:${internalPort}`));
 udp.bind(flowPort,env.NETFLOW_BIND_ADDRESS || '0.0.0.0',()=>console.log(`NetFlow/IPFIX collector on UDP ${flowPort}`));
-web.listen(port,bind,()=>{console.log(`Nexus RADIUS listening on ${tls?'https':'http'}://${bind}:${port}${demo?' (demonstration data)':''}`);service.startReferenceMaintenance();tick();});
+web.listen(port,bind,()=>{service.logRadiusOperationalEvent('SERVICE_STARTED',{source:'node_service'});console.log(`Nexus RADIUS listening on ${tls?'https':'http'}://${bind}:${port}${demo?' (demonstration data)':''}`);service.startReferenceMaintenance();tick();});
