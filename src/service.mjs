@@ -24,6 +24,7 @@ import { createReferenceReports } from './reference-reports.mjs';
 import { createReferenceTelemetry } from './reference-telemetry.mjs';
 import { createReferenceAuthLog } from './reference-auth-log.mjs';
 import { createReferencePurchases } from './reference-purchases.mjs';
+import { createReferenceNases } from './reference-nases.mjs';
 
 const iso = (value = Date.now()) => new Date(value).toISOString();
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
@@ -98,7 +99,7 @@ function serviceEditSummary(before,after) {
   return changed.join(', ').slice(0,380)||'Service settings';
 }
 
-export function createService({ dbPath = ':memory:', encryptionKey, timezone = 'Asia/Beirut', adminEmail, adminPassword, demo = false, version='development' }) {
+export function createService({ dbPath = ':memory:', encryptionKey, timezone = 'Asia/Beirut', adminEmail, adminPassword, demo = false, version='development', flowCollectorPort=2055 }) {
   const dayFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
   const dayOf = time => dayFormatter.format(new Date(time));
   const inCurrentMonth = (value, now) => {
@@ -114,7 +115,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   };
   const db = openDatabase(dbPath, { timezone }), box = secretBox(encryptionKey);
   const sentActions = new Map();
-  let commerce, policies, referenceSubscribers, referenceAuth, referenceAccess, referenceUserControls,referencePolicyObserver,referencePunishment,referenceTelemetry;
+  let commerce, policies, referenceSubscribers, referenceAuth, referenceAccess, referenceUserControls,referencePolicyObserver,referencePunishment,referenceTelemetry,referenceNases;
   const get = (sql, ...args) => plain(db.prepare(sql).get(...args));
   const all = (sql, ...args) => db.prepare(sql).all(...args).map(plain);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
@@ -662,6 +663,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       const bypasses = all('SELECT cidr FROM bypasses'), stats = { duplicate: false, accepted: 0, rejected: 0, unmapped: 0, ambiguous: 0 };
       tx(() => {
         run('INSERT INTO flow_batches VALUES(?,?,?)', exporterIp, batch_id, iso());
+        const countersEnabled=referenceNases.countersEnabled(nas.id);
         for (const record of records) {
           let src, dst, bytes, start, end;
           try {
@@ -678,8 +680,8 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
           if (!charges.size) { stats.unmapped++; continue; }
           for (const [subscriberId, { remote, direction }] of charges) {
             const owner=get('SELECT * FROM subscribers WHERE id=?',subscriberId), p = plan(owner.plan_id);
-            const bypass = bypasses.some(rule => matchesCidr(remote, rule.cidr)), day = planDay(p,end), existing = usage(subscriberId, day);
-            const classified = policies.onFlow({ sub: owner, plan: p, subscriber_id: subscriberId, remote_ip: remote, direction, bytes, base_bypass: bypass, started_at: iso(start), ended_at: iso(end), time: end, day });
+            const bypass = !countersEnabled || bypasses.some(rule => matchesCidr(remote, rule.cidr)), day = planDay(p,end), existing = usage(subscriberId, day);
+            const classified = policies.onFlow({ sub: owner, plan: p, subscriber_id: subscriberId, remote_ip: remote, direction, bytes, base_bypass: bypass, counters_enabled:countersEnabled, started_at: iso(start), ended_at: iso(end), time: end, day });
             const charged = classified.chargeable_bytes, excluded = classified.bypass_bytes;
             if (!Number.isSafeInteger(existing.chargeable_bytes + charged) || !Number.isSafeInteger(existing.bypass_bytes + excluded)) fail(400, 'Daily usage exceeds safe integer capacity');
             run('INSERT INTO daily_usage VALUES(?,?,?,?) ON CONFLICT(subscriber_id,day) DO UPDATE SET chargeable_bytes=chargeable_bytes+excluded.chargeable_bytes,bypass_bytes=bypass_bytes+excluded.bypass_bytes', subscriberId, day, charged, excluded);
@@ -734,7 +736,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   for (const name of ['listCounters','createCounter','updateCounter','deleteCounter','listTrafficQueues','createTrafficQueue','updateTrafficQueue','deleteTrafficQueue','listBandwidthRules','createBandwidthRule','updateBandwidthRule','deleteBandwidthRule','getPlanExtras','updatePlanExtras','listCounterUsage','listTrafficQueueUsage']) service[name] = (...args) => { const result = policies[name](...args); if (/^(create|update|delete)/.test(name)) service.reconcile(); return result; };
   let systemMaintenanceTimer=null,maintenanceJob=null;const systemJobs=new Set();
   let referencePurchases;
-  const referenceContext={db,get,all,run,tx,check,audit,service,box,iso,randomId,fail,dbPath,timezone,operationKey:encryptionKey,version,telemetryEnabled:true,timerInstalled:()=>systemMaintenanceTimer!==null,purchaseServiceInvoice:args=>referencePurchases.purchaseServiceInvoice(args),purchaseBulkUsers:args=>referencePurchases.bulkUsers(args)};
+  const referenceContext={db,get,all,run,tx,check,audit,service,box,iso,randomId,fail,dbPath,timezone,operationKey:encryptionKey,version,flowCollectorPort,telemetryEnabled:true,timerInstalled:()=>systemMaintenanceTimer!==null,purchaseServiceInvoice:args=>referencePurchases.purchaseServiceInvoice(args),purchaseBulkUsers:args=>referencePurchases.bulkUsers(args)};
   referenceSubscribers=createReferenceSubscribers(referenceContext);
   referencePurchases=createReferencePurchases({...referenceContext,payAssignedResellerInvoice:(actor,data)=>referenceSubscribers.payAssignedResellerInvoice(actor,data)});
   referencePolicyObserver=createReferencePolicyObserver({get,recordPolicyEvent:data=>referenceSubscribers.recordPolicyEvent(data),policyFields,plan,usage:(id,p)=>({...usage(id,planDay(p,Date.now())),day:planDay(p,Date.now())}),refillCredits:(id,p)=>policies.getRefillCredits(id,planDay(p,Date.now()),p.id),monthlyFupActive:args=>policies.monthlyFupActive(args),hash:tokenHash});
@@ -748,6 +750,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   const referenceReports=createReferenceReports(referenceContext);
   referenceTelemetry=createReferenceTelemetry(referenceContext);
   const referenceAuthLog=createReferenceAuthLog(referenceContext);
+  referenceNases=createReferenceNases(referenceContext);
   const referenceSystem=createReferenceSystem(referenceContext);
   function trackSystem(promise) {let tracked;tracked=Promise.resolve(promise).then(value=>{systemJobs.delete(tracked);return value;},error=>{systemJobs.delete(tracked);throw error;});systemJobs.add(tracked);return tracked;}
   service.startReferenceMaintenance=()=>{if(systemMaintenanceTimer)return;systemMaintenanceTimer=setInterval(()=>{try{referenceTelemetry.tick();}catch(error){console.error('Scheduled telemetry capture failed:',error.message);}try{referenceAuthLog.prune(10000);}catch(error){console.error('Scheduled authentication history cleanup failed:',error.message);}if(maintenanceJob)return;maintenanceJob=trackSystem(referenceSystem.tick()).catch(error=>console.error('Scheduled database snapshot failed:',error.message)).finally(()=>{maintenanceJob=null;});},60000);systemMaintenanceTimer.unref();};
@@ -764,7 +767,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       return {data:snapshot?{found:true,state:snapshot.state,action:'database-backup',created_at:snapshot.created_at,summary:{id:snapshot.id,error_code:snapshot.error_code}}:{found:false,state:'unknown'}};
     }
     if(request.path==='/settings/backups'||request.path.startsWith('/settings/backups/')||['/settings/network','/settings/services'].includes(request.path))return trackSystem(referenceSystem.handle(request));
-    const result=referenceAccess.handle(request)??referenceAuth.handle(request)??referenceUserControls.handle(request)??referenceDocuments.handle(request)??referenceDiagnostics.handle(request)??referenceRefillCancel.handle(request)??referenceRefunds.handle(request)??referencePunishment.handle(request)??referenceReports.handle(request)??referenceTelemetry.handle(request)??referenceAuthLog.handle(request)??referencePurchases.handle(request)??referenceSubscribers.handle(request)??referenceOperations.handle(request)??referenceInsights.handle(request);
+    const result=referenceNases.handle(request)??referenceAccess.handle(request)??referenceAuth.handle(request)??referenceUserControls.handle(request)??referenceDocuments.handle(request)??referenceDiagnostics.handle(request)??referenceRefillCancel.handle(request)??referenceRefunds.handle(request)??referencePunishment.handle(request)??referenceReports.handle(request)??referenceTelemetry.handle(request)??referenceAuthLog.handle(request)??referencePurchases.handle(request)??referenceSubscribers.handle(request)??referenceOperations.handle(request)??referenceInsights.handle(request);
     if(result&&typeof result.then==='function')return trackSystem(result);
     if(result&&request.method==='GET'&&/^\/users\/[^/]+$/.test(request.path)&&result.data.user){
       const controls=referenceUserControls.getUserControlState(request.actor,result.data.user.id),values={mac_binding_active:controls.mac_binding_active,mac_address:controls.mac_address||result.data.user.mac_address};

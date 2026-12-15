@@ -269,8 +269,11 @@ export function createServicePolicies(context) {
       if (!Number.isFinite(time)) fail('Flow end time is invalid');
       const bytes = numeric(input.bytes, 'Flow bytes', 0, 1000000000000000), direction = input.direction; if (!['download', 'upload'].includes(direction)) fail('Flow direction must be download or upload');
       const remote = normalizeIp(input.remote_ip), settings = getExtras(p.id).settings;
-      const counters = all('SELECT * FROM service_counters WHERE enabled=1 AND deleted_at IS NULL ORDER BY created_at,id').map(parseCounter).filter(c => (!c.plan_ids.length || c.plan_ids.includes(p.id)) && c.subnets.some(net => matchesCidr(remote, net)));
-      let chargePercent = input.base_bypass ? 0 : 100;
+      // The trusted per-NAS switch disables quota counters, including the raw
+      // byte thresholds used by daily address-list policies. Ordinary subnet
+      // bypass still records counter measurements when the switch is enabled.
+      const counters = input.counters_enabled===false?[]:all('SELECT * FROM service_counters WHERE enabled=1 AND deleted_at IS NULL ORDER BY created_at,id').map(parseCounter).filter(c => (!c.plan_ids.length || c.plan_ids.includes(p.id)) && c.subnets.some(net => matchesCidr(remote, net)));
+      let chargePercent = input.counters_enabled===false||input.base_bypass ? 0 : 100;
       for (const counter of counters) if (counter.action === 'bypass') chargePercent = Math.min(chargePercent, 100 - counter.free_percent);
       if (settings.free_time.enabled && scheduleActive(settings.free_time, time)) chargePercent = Math.min(chargePercent, settings.free_time[`${direction}_percent`]);
       const charged = Number((BigInt(bytes) * BigInt(chargePercent) + 99n) / 100n), excluded = bytes - charged;

@@ -32,7 +32,7 @@ if(demo && !['127.0.0.1','::1'].includes(bind)) throw new Error('Demo must bind 
 if(!['127.0.0.1','::1'].includes(internalBind)) throw new Error('Internal RADIUS HTTP must bind to loopback. Use a local FreeRADIUS instance.');
 if(!tls && !['127.0.0.1','::1'].includes(bind)) throw new Error('External HTTP requires TLS_CERT_PATH and TLS_KEY_PATH.');
 const service = createService({dbPath:env.DATABASE_PATH || resolve('data/nexus.sqlite'), encryptionKey:key,
-  timezone:env.TIMEZONE || 'Asia/Beirut', adminEmail:adminLogin, adminPassword:env.ADMIN_PASSWORD, demo,version});
+  timezone:env.TIMEZONE || 'Asia/Beirut', adminEmail:adminLogin, adminPassword:env.ADMIN_PASSWORD, demo,version,flowCollectorPort:flowPort});
 const root = resolve(dirname(fileURLToPath(import.meta.url)),'../public');
 const attempts = new Map();
 const collector = {packets:0,decode_errors:0,ingest_errors:0,last_packet:null,last_error:null};
@@ -55,7 +55,7 @@ function sessionToken(req){const match=(req.headers.cookie||'').match(/(?:^|;\s*
 async function body(req,maxBytes=262144){
   if(!String(req.headers['content-type']||'').startsWith('application/json'))throw fail(415,'Use application/json.');
   let length=0;const chunks=[];
-  for await(const chunk of req){length+=chunk.length;if(length>maxBytes)throw fail(413,maxBytes===2097152?'Bulk request body exceeds 2 MiB.':maxBytes===4096?'Authentication reply body exceeds 4 KiB.':maxBytes===2048?'Update request body exceeds 2 KiB.':'Request body exceeds 256 KiB.');chunks.push(chunk);}
+  for await(const chunk of req){length+=chunk.length;if(length>maxBytes)throw fail(413,maxBytes===2097152?'Bulk request body exceeds 2 MiB.':maxBytes===16384?'NAS request body exceeds 16 KiB.':maxBytes===4096?'Authentication reply body exceeds 4 KiB.':maxBytes===2048?'Update request body exceeds 2 KiB.':'Request body exceeds 256 KiB.');chunks.push(chunk);}
   try{const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!data || typeof data!=='object' || Array.isArray(data))throw 0;return data;}catch{throw fail(400,'A JSON object is required.');}
 }
 function protectMutation(req){
@@ -112,7 +112,7 @@ const webHandler=async(req,res)=>{
       }
       if(path.startsWith('/api/reference/')){
         const documentUpload=/^\/api\/reference\/users\/[A-Za-z0-9_-]+\/documents\/(?:upload|[A-Za-z0-9_-]+\/content)$/.test(path);
-        const limit=path==='/api/reference/settings/backups/validate-upload'?12582912:path==='/api/reference/users/bulk'||documentUpload?2097152:262144;
+        const limit=path==='/api/reference/settings/backups/validate-upload'?12582912:path==='/api/reference/users/bulk'||documentUpload?2097152:path==='/api/reference/nases'||path.startsWith('/api/reference/nases/')?16384:262144;
         const result=await service.referenceRequest({actor,method:req.method,path:path.slice('/api/reference'.length),body:['GET','HEAD'].includes(req.method)?{}:await body(req,limit),query:Object.fromEntries(url.searchParams)});
         if(result?.download){
           const file=result.download;
