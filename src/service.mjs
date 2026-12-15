@@ -21,7 +21,7 @@ import { createReferenceRefillCancel } from './reference-refill-cancel.mjs';
 import { createReferenceRefunds } from './reference-refunds.mjs';
 import { createReferencePunishment } from './reference-punishment.mjs';
 import { createReferenceReports } from './reference-reports.mjs';
-import { createReferenceTelemetry } from './reference-telemetry.mjs';
+import { createReferenceTelemetry,summarizeAccountingIntervals } from './reference-telemetry.mjs';
 import { createReferenceAuthLog } from './reference-auth-log.mjs';
 import { createReferencePurchases } from './reference-purchases.mjs';
 import { createReferenceNases } from './reference-nases.mjs';
@@ -450,8 +450,9 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     },
     listSubscribers(actor, now = Date.now(), subscriberId = null) {
       check(actor); const [where, args] = scoped(actor), today = planDay(null,now), target=subscriberId===null?null:text(subscriberId,'Subscriber ID',1,128);
+      const trafficSnapshot=referenceTelemetry.currentTraffic(actor,now,target);
       return all(`SELECT s.id,s.name,s.username,s.email,s.plan_id,s.reseller_id,s.status,s.valid_until,s.created_at,s.static_ip configured_framed_ip,s.framed_pool,p.name plan_name,p.daily_quota_bytes quota_bytes,p.down_kbps,p.up_kbps,p.fup_down_kbps,p.fup_up_kbps,p.international_kbps,p.fup_international_kbps,p.currency,r.name reseller_name,r.status reseller_status,COALESCE(u.chargeable_bytes,0) used_bytes,COALESCE(u.bypass_bytes,0) bypass_bytes FROM subscribers s JOIN plans p ON p.id=s.plan_id LEFT JOIN resellers r ON r.id=s.reseller_id LEFT JOIN daily_usage u ON u.subscriber_id=s.id AND u.day=? WHERE 1=1${where}${target===null?'':' AND s.id=?'} ORDER BY s.created_at DESC,s.name`, today, ...args, ...(target===null?[]:[target])).map(s => {
-        const onlineSession = get(`SELECT framed_ip FROM sessions WHERE subscriber_id=? AND ended_at IS NULL AND ${activeNasSession()} AND last_seen>? ORDER BY last_seen DESC LIMIT 1`, s.id, iso(now - 180000));
+        const onlineSession=trafficSnapshot.bySubscriber.get(s.id),measurement=onlineSession??summarizeAccountingIntervals([],now,{allowed:trafficSnapshot.allowed});
         const p=plan(s.plan_id);
         const current=usage(s.id,planDay(p,now));s.used_bytes=current.chargeable_bytes;s.bypass_bytes=current.bypass_bytes;
         const credit = policies.getRefillCredits(s.id, planDay(p, now), p.id), manualCredit=referenceUserControls?.extraDailyCredit(s.id,planDay(p,now),p.id)??0, effectiveUsed = Math.max(0, s.used_bytes - credit);
@@ -461,7 +462,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
         const expiry = Date.parse(s.valid_until);
         const active = s.status === 'active' && expiry > now && (!s.reseller_id || s.reseller_status === 'active');
         const leasedIp = commerce.activeLeaseAddress(s.id, now);
-        return { ...s, active, inactive: !active, expired: !s.valid_until || expiry <= now, stopped: s.status === 'suspended', expiring_soon: active && expiry <= now + 7 * 86400000, new_this_month: inCurrentMonth(s.created_at, now), refill_credit_bytes: credit-manualCredit, manual_credit_bytes:manualCredit, total_quota_credit_bytes:credit, effective_used_bytes: effectiveUsed, leased_framed_ip: leasedIp, monthly_fup: monthlyFup, fup: monthlyFup || (stage?stage.stage_level>0:s.quota_bytes > 0 && effectiveUsed >= s.quota_bytes), fup_level: monthlyFup ? 0 : stage?.stage_level??(s.quota_bytes > 0 && effectiveUsed >= s.quota_bytes?1:0), online: !!onlineSession, framed_ip: leasedIp ?? s.configured_framed_ip ?? onlineSession?.framed_ip ?? null };
+        return { ...s, active, inactive: !active, expired: !s.valid_until || expiry <= now, stopped: s.status === 'suspended', expiring_soon: active && expiry <= now + 7 * 86400000, new_this_month: inCurrentMonth(s.created_at, now), refill_credit_bytes: credit-manualCredit, manual_credit_bytes:manualCredit, total_quota_credit_bytes:credit, effective_used_bytes: effectiveUsed, leased_framed_ip: leasedIp, monthly_fup: monthlyFup, fup: monthlyFup || (stage?stage.stage_level>0:s.quota_bytes > 0 && effectiveUsed >= s.quota_bytes), fup_level: monthlyFup ? 0 : stage?.stage_level??(s.quota_bytes > 0 && effectiveUsed >= s.quota_bytes?1:0), online: !!onlineSession, framed_ip: leasedIp ?? s.configured_framed_ip ?? onlineSession?.framed_ip ?? null,download_bps:measurement.download_bps,upload_bps:measurement.upload_bps,traffic:measurement.traffic };
       });
     },
     createSubscriber(actor, data) {
@@ -761,7 +762,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   for (const name of ['listCounters','createCounter','updateCounter','deleteCounter','listTrafficQueues','createTrafficQueue','updateTrafficQueue','deleteTrafficQueue','listBandwidthRules','createBandwidthRule','updateBandwidthRule','deleteBandwidthRule','getPlanExtras','updatePlanExtras','listCounterUsage','listTrafficQueueUsage']) service[name] = (...args) => { const result = policies[name](...args); if (/^(create|update|delete)/.test(name)) service.reconcile(); return result; };
   let systemMaintenanceTimer=null,maintenanceJob=null;const systemJobs=new Set();
   let referencePurchases;
-  const referenceContext={db,get,all,run,tx,check,audit,service,box,iso,randomId,fail,dbPath,timezone,activeNasSession,operationKey:encryptionKey,version,flowCollectorPort,telemetryEnabled:true,timerInstalled:()=>systemMaintenanceTimer!==null,purchaseServiceInvoice:args=>referencePurchases.purchaseServiceInvoice(args),purchaseBulkUsers:args=>referencePurchases.bulkUsers(args)};
+  const referenceContext={db,get,all,run,tx,check,audit,service,box,iso,randomId,fail,dbPath,timezone,activeNasSession,trafficActor:actor=>referenceAccess.projectActor(actor),operationKey:encryptionKey,version,flowCollectorPort,telemetryEnabled:true,timerInstalled:()=>systemMaintenanceTimer!==null,purchaseServiceInvoice:args=>referencePurchases.purchaseServiceInvoice(args),purchaseBulkUsers:args=>referencePurchases.bulkUsers(args)};
   referenceSubscribers=createReferenceSubscribers(referenceContext);
   referencePurchases=createReferencePurchases({...referenceContext,payAssignedResellerInvoice:(actor,data)=>referenceSubscribers.payAssignedResellerInvoice(actor,data)});
   referencePolicyObserver=createReferencePolicyObserver({get,recordPolicyEvent:data=>referenceSubscribers.recordPolicyEvent(data),policyFields,plan,usage:(id,p)=>({...usage(id,planDay(p,Date.now())),day:planDay(p,Date.now())}),refillCredits:(id,p)=>policies.getRefillCredits(id,planDay(p,Date.now()),p.id),monthlyFupActive:args=>policies.monthlyFupActive(args),hash:tokenHash});

@@ -5,6 +5,7 @@ import {accountingChart} from './reference-traffic.js';
 import {renderReferenceSystemControls} from './reference-system.js';
 import {createReferenceNases} from './reference-nases.js';
 import {createRadiusLogs} from './radius-logs.js';
+import {createOnlineUsersPoller,trafficRateView,onlineTrafficStateLabel,ONLINE_TRAFFIC_HELP} from './online-traffic.js';
 
 const items = value => Array.isArray(value) ? value : value?.items || [];
 const replace=(node,...children)=>Element.prototype.replaceChildren.call(node,...children.flat().filter(value=>value!==null&&value!==undefined&&value!==false));
@@ -104,16 +105,29 @@ export function createReferencePages(ctx) {
   }
   async function userList(main,path,query) {
     const statusNames={'1':'online','3':'active','5':'stopped','6':'expiring_soon'},archived=path.endsWith('/archived'),status=archived?'archived':statusNames[query.get('status')]||query.get('status')||'all',line=query.get('line_type')||'all';
-    const data=await request('/users/export?'+new URLSearchParams({status,line_type:line})),rows=items(data),host=el('div'),selection=el('span',{'aria-live':'polite'},'No users selected');let selected=[];
+    const ticket=generation;let disposed=false,live=null,currentTable=null;
+    const active=()=>!disposed&&ticket===generation&&main.isConnected;
+    stopView=()=>{disposed=true;live?.stop();live=null;};
+    const endpoint='/users/export?'+new URLSearchParams({status,line_type:line}),data=await request(endpoint);if(!active())return;
+    let rows=items(data),selected=[];
+    const host=el('div'),selection=el('span',{'aria-live':'polite'},'No users selected'),liveState=el('span',{class:'rf-table-status',title:ONLINE_TRAFFIC_HELP,hidden:true});
     const statuses=['all','online','offline','active','inactive','stopped','expired','expiring_soon','pending_refill','no_pending_refill','has_freetime','has_static_ip','monthly_fup','overdue','owes_money','line_cancelled','top_daily','top_monthly'];
     const filters=form([select('status','Status',archived?[option('archived','Archived')]:statuses.map(v=>option(v,human(v))),{value:status}),select('line_type','Line type',['all','none','fiber','dsl'].map(v=>option(v,human(v))),{value:line})],{actions:[button('Filter',null,{type:'submit'})],onSubmit:values=>navigate(path+'?'+new URLSearchParams(values))});filters.classList.add('rf-user-filter-form');
     const definitions=[{key:'username',label:'User',filter:true,render:u=>el('a',{href:'#ref/users/edit/'+encodeURIComponent(u.id)},u.username)},{key:'name',label:'Customer',filter:true},{key:'mobile',label:'Mobile',filter:true},{key:'plan_name',label:'Service',filter:true},{key:'reseller_name',label:'Reseller',filter:true},{key:'online',label:'Online',filter:true,searchValue:u=>u.online?'Online':'Offline',render:u=>el('span',{class:`rf-status ${u.online?'is-success':''}`},u.online?'Online':'Offline')},{key:'valid_until',label:'Expiry date',filter:true,render:u=>date(u.valid_until)},'status','used_bytes','monthly_recorded_bytes','price_cents','framed_ip','mac_address','last_activity','uptime_seconds','created_at','address','building','switch_name','device','line_type','line_id','note'].map(c=>typeof c==='string'?{key:c,label:human(c.replace(/_cents$/,'')),filter:true,render:(u,v)=>/_bytes$/.test(c)?bytes(v):/_cents$/.test(c)?money(v,settings.billing_currency):/(_at|last_activity)$/.test(c)?date(v):shown(v)}:c);
+    if(!archived)definitions.splice(6,0,...['download','upload'].map(direction=>({key:direction+'_bps',label:direction==='download'?'Download':'Upload',filter:true,align:'right',value:u=>trafficRateView(u,direction).value,searchValue:u=>trafficRateView(u,direction).text,render:u=>{const value=trafficRateView(u,direction);return el('span',{title:value.title,'aria-label':value.title+' '+value.text,style:{whiteSpace:'nowrap',fontVariantNumeric:'tabular-nums'}},value.text);}})));
     const chosen=new Set(['username','name','mobile','plan_name','reseller_name','online','valid_until','status','used_bytes']);
+    if(status==='online'){chosen.add('download_bps');chosen.add('upload_bps');}
     const update=button('Edit selected',()=>{const batch=rows.filter(r=>selected.includes(r.id));if(batch.length>100){toast('Choose at most100 users for one batch.',true);return;}drafts.set('/users/update-bulk',{csv:[['id','revision','name','mobile','status'].join(','),...batch.map(r=>[r.id,r.revision,r.name,r.mobile,r.status].map(csvCell).join(','))].join('\r\n')});navigate('/users/update-bulk');},{disabled:true});
     const download=button('Download selected',()=>exportCsv(rows.filter(r=>selected.includes(r.id)),'selected-users'),{disabled:true});
-    const renderRows=()=>{selected=[];selection.textContent='No users selected';update.disabled=true;download.disabled=true;replace(host,recordTable(rows,[...definitions.filter(c=>chosen.has(c.key)),{key:'actions',label:'Actions',sortable:false,filter:false,render:u=>button('Actions',()=>userActions(u),{variant:'quiet'})}],{search:'Search users',selectable:!actor.read_only,onSelectionChange:ids=>{selected=ids;selection.textContent=`${ids.length} users selected`;update.disabled=download.disabled=!ids.length;},caption:'Subscribers'}));};
+    const selectionChanged=ids=>{selected=ids;selection.textContent=ids.length?`${ids.length} users selected`:'No users selected';update.disabled=download.disabled=!ids.length;};
+    const syncLive=()=>{
+      const enabled=!archived&&(status==='online'||chosen.has('download_bps')||chosen.has('upload_bps'));liveState.hidden=!enabled;
+      if(!enabled){live?.stop();live=null;return;}if(live)return;
+      live=createOnlineUsersPoller({initialRows:rows,loadTraffic:()=>request('/users/online-traffic',{timeoutMs:15000}),reloadRows:async()=>items(await request(endpoint,{timeoutMs:15000})),onRows:next=>{rows=next;const scroll=host.querySelector('.rf-table-scroll'),left=scroll?.scrollLeft??0;currentTable?.setRows(rows);selectionChanged(currentTable?.getSelected()??[]);if(scroll)scroll.scrollLeft=left;},onState:value=>{liveState.textContent=onlineTrafficStateLabel(value);},isActive:active,eligible:u=>!u.archived&&(line==='all'||u.line_type===line),onlineOnly:status==='online'});
+    };
+    const renderRows=()=>{selectionChanged([]);currentTable=recordTable(rows,[...definitions.filter(c=>chosen.has(c.key)),{key:'actions',label:'Actions',sortable:false,filter:false,render:u=>button('Actions',()=>userActions(u),{variant:'quiet'})}],{search:'Search users',selectable:!actor.read_only,onSelectionChange:selectionChanged,caption:'Subscribers'});replace(host,currentTable);syncLive();};
     const columns=el('details',{class:'rf-column-options'},el('summary',{},'Columns'),el('div',{class:'rf-column-options-list'},...definitions.map(c=>el('label',{},el('input',{type:'checkbox',checked:chosen.has(c.key),disabled:c.key==='username',onchange:event=>{event.target.checked?chosen.add(c.key):chosen.delete(c.key);renderRows();}}),c.label))));
-    replace(main,heading(archived?'Archived Users':'Users',[button('Download',()=>exportCsv(rows,'users')),!actor.read_only?button('Add User',()=>navigate('/users/add'),{variant:'primary'}):null]),panel('Filters',filters),columns,!actor.read_only?el('div',{class:'rf-selection-toolbar'},selection,update,download):null,panel('',host));renderRows();
+    replace(main,heading(archived?'Archived Users':status==='online'?'Online Users':'Users',[liveState,button('Download',()=>exportCsv(rows,'users')),!actor.read_only?button('Add User',()=>navigate('/users/add'),{variant:'primary'}):null]),panel('Filters',filters),columns,!actor.read_only?el('div',{class:'rf-selection-toolbar'},selection,update,download):null,panel('',host));renderRows();
   }
   async function userDetail(main,id,requestedTab) {
     const data=await request('/users/'+encodeURIComponent(id)),u=data.user;

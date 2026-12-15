@@ -1,0 +1,95 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {createService} from '../src/service.mjs';
+import {createReferenceTelemetry} from '../src/reference-telemetry.mjs';
+
+function fixture(t){
+ let time=Date.parse('2034-06-16T12:00:00.000Z');t.mock.method(Date,'now',()=>time);
+ const s=createService({encryptionKey:'a9'.repeat(32),timezone:'UTC',adminEmail:'traffic-fixture-admin',adminPassword:'SyntheticTrafficAdmin!123'});t.after(()=>s.close());
+ const admin=s.login('traffic-fixture-admin','SyntheticTrafficAdmin!123').actor,db=s.db;
+ const plan=s.createPlan(admin,{name:'Synthetic traffic service',price_cents:1000,currency:'USD',cycle_days:30,daily_quota_bytes:1000000,down_kbps:30000,up_kbps:10000,fup_down_kbps:4000,fup_up_kbps:2000});
+ const nas=s.createNas(admin,{name:'Synthetic traffic NAS',ip:'127.0.0.2',exporter_ip:'127.0.0.2',secret:'SyntheticTrafficRadius!123'});
+ let number=0;const user=(extra={})=>s.createSubscriber(admin,{name:'Synthetic traffic user '+(++number),username:'traffic-user-'+number,password:'SyntheticTrafficPPP!123',plan_id:plan.id,...extra});
+ const get=(sql,...args)=>db.prepare(sql).get(...args),run=(sql,...args)=>db.prepare(sql).run(...args);
+ const account=(sub,session,patch={},at=time,edge=nas)=>s.accounting({'User-Name':sub.username,'NAS-IP-Address':edge.ip,'Acct-Session-Id':session,'Acct-Status-Type':'Start','Acct-Session-Time':0,'Acct-Input-Octets':0,'Acct-Output-Octets':0,'Framed-IP-Address':'100.64.31.2','Event-Timestamp':new Date(at).toISOString(),...patch});
+ const measured=(sub,session,{up=6000,down=60000,elapsed=60,at=time,edge=nas}={})=>{account(sub,session,{},at-elapsed*1000,edge);account(sub,session,{'Acct-Status-Type':'Interim-Update','Acct-Session-Time':elapsed,'Acct-Input-Octets':up,'Acct-Output-Octets':down},at,edge);};
+ const ref=(path='/users/online-traffic',actor=admin,query={})=>s.referenceRequest({actor,method:'GET',path,query,body:{}}).data;
+ const write=(path,body)=>s.referenceRequest({actor:admin,method:'POST',path,query:{},body}).data;
+ const reseller=()=>{const row=s.createReseller(admin,{name:'Synthetic traffic partner '+(++number),email:'traffic-partner-'+number+'@example.test',password:'SyntheticTrafficPartner!123'});return s.login(row.email,'SyntheticTrafficPartner!123').actor;};
+ const readonly=(owner,permissions)=>{const group=write('/permissions/groups',{name:'Traffic views '+(++number),permissions}),profile=write('/readonly-users',{name:'Synthetic traffic viewer '+number,username:'traffic-viewer-'+number,disabled:false,reseller_ids:[owner.reseller_id],permission_group_ids:[group.id]});const login=write(`/readonly-users/${profile.id}/activate`,{revision:profile.revision,password:'SyntheticTrafficReadonly!123',reseller_id:owner.reseller_id});return{actor:s.login(login.username,'SyntheticTrafficReadonly!123').actor,group};};
+ return{s,db,admin,plan,nas,user,get,run,account,measured,ref,write,reseller,readonly,now:()=>time,advance:ms=>time+=ms};
+}
+function contents(db){const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');return Object.fromEntries(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(({name})=>[name,digest(db.prepare('SELECT * FROM "'+name+'"').all().map(row=>JSON.stringify(row)).sort())]));}
+function watchSql(db,work){const original=db.prepare,queries=[];db.prepare=function(sql){queries.push(sql);return original.call(db,sql);};try{return{result:work(),queries};}finally{db.prepare=original;}}
+
+test('actual accounting gives subscriber-perspective interval rates, first-sample unknown and measured idle zero',t=>{
+ const f=fixture(t),sub=f.user();f.account(sub,'first');let row=f.s.listSubscribers(f.admin)[0];assert.equal(row.online,true);assert.equal(row.download_bps,null);assert.equal(row.traffic.status,'unavailable');
+ f.advance(60000);f.account(sub,'first',{'Acct-Status-Type':'Interim-Update','Acct-Session-Time':60,'Acct-Input-Octets':6000,'Acct-Output-Octets':60000});
+ row=f.s.listSubscribers(f.admin)[0];assert.equal(row.upload_bps,800);assert.equal(row.download_bps,8000);assert.equal(row.traffic.status,'measured');assert.equal(row.traffic.complete,true);assert.equal(row.traffic.observed_at,new Date(f.now()).toISOString());assert.equal(row.traffic.interval_seconds_min,60);assert.equal(row.traffic.interval_seconds_max,60);
+ assert.deepEqual(f.ref().items[0].traffic,row.traffic);assert.equal(f.ref('/users/export').items[0].download_bps,8000);
+ f.advance(60000);f.account(sub,'first',{'Acct-Status-Type':'Interim-Update','Acct-Session-Time':120,'Acct-Input-Octets':6000,'Acct-Output-Octets':60000});row=f.ref().items[0];assert.equal(row.download_bps,0);assert.equal(row.upload_bps,0);assert.equal(row.traffic.status,'measured');assert.equal(f.get('SELECT COUNT(*) n FROM daily_usage').n,0,'Accounting rate reads and measurements never charge flow quota');
+});
+
+test('simultaneous-session totals require every active latest interval and never show a partial sum',t=>{
+ const f=fixture(t),sub=f.user();f.measured(sub,'one',{up:600,down:6000,elapsed:60,at:f.now()-20000});f.measured(sub,'two',{up:300,down:9000,elapsed:30,at:f.now()-10000});
+ let row=f.ref().items[0];assert.equal(row.download_bps,3200);assert.equal(row.upload_bps,160);assert.equal(row.traffic.active_sessions,2);assert.equal(row.traffic.measured_sessions,2);assert.equal(row.traffic.observed_at,new Date(f.now()-20000).toISOString());assert.equal(row.traffic.interval_seconds_min,30);assert.equal(row.traffic.interval_seconds_max,60);
+ f.account(sub,'waiting');row=f.ref().items[0];assert.equal(row.download_bps,null);assert.equal(row.upload_bps,null);assert.equal(row.traffic.status,'partial');assert.equal(row.traffic.complete,false);assert.equal(row.traffic.active_sessions,3);assert.equal(row.traffic.measured_sessions,2);
+ f.advance(1000);f.account(sub,'waiting',{'Acct-Status-Type':'Stop','Acct-Session-Time':1});assert.equal(f.ref().items[0].download_bps,3200);
+});
+
+test('stale, future, reset, missing and long latest samples stay unknown without older-good fallback',t=>{
+ const f=fixture(t),cases=[];
+ for(const[kind,elapsed,age]of[['stale',60,180000],['future',60,-1],['long',181,0],['boundary',180,0]]){const sub=f.user();f.measured(sub,kind,{elapsed,at:f.now()-age});cases.push([sub,kind]);}
+ for(const kind of['reset','missing','zero-interval']){const sub=f.user();f.measured(sub,kind,{at:f.now()-60000});f.account(sub,kind,{'Acct-Status-Type':'Interim-Update','Acct-Session-Time':120,'Acct-Input-Octets':12000,'Acct-Output-Octets':120000});const session=f.get('SELECT id FROM sessions WHERE acct_session_id=?',kind);
+  if(kind==='reset')f.run('UPDATE reference_accounting_samples SET counter_reset=1,upload_bps=NULL,download_bps=NULL WHERE id=(SELECT MAX(id) FROM reference_accounting_samples WHERE session_id=?)',session.id);
+  if(kind==='missing')f.run('DELETE FROM reference_accounting_samples WHERE session_id=?',session.id);
+  if(kind==='zero-interval')f.run('UPDATE reference_accounting_samples SET elapsed_seconds=0 WHERE id=(SELECT MAX(id) FROM reference_accounting_samples WHERE session_id=?)',session.id);cases.push([sub,kind]);
+ }
+ const result=f.ref();for(const[sub,kind]of cases){const row=result.items.find(row=>row.id===sub.id);assert.ok(row.online);assert.equal(row.traffic.status,kind==='boundary'?'measured':'unavailable',kind);assert.equal(row.traffic.complete,kind==='boundary',kind);if(kind!=='boundary'){assert.equal(row.download_bps,null,kind);assert.equal(row.upload_bps,null,kind);}}
+});
+
+test('ended sessions, retired NAS and exact stale/future session boundaries never contribute online membership or rates',t=>{
+ const f=fixture(t),active=f.user(),ended=f.user(),stale=f.user(),future=f.user(),retired=f.user();
+ const oldNas=f.s.createNas(f.admin,{name:'Synthetic retired traffic NAS',ip:'2001:db8::31',exporter_ip:'2001:db8::32',secret:'SyntheticOtherRadius!123'});
+ for(const[sub,name]of[[active,'active'],[ended,'ended'],[stale,'stale'],[future,'future']])f.measured(sub,name);
+ f.measured(retired,'retired',{edge:oldNas});const history={...f.get('SELECT * FROM sessions WHERE acct_session_id=?','retired')};
+ f.run('UPDATE sessions SET ended_at=? WHERE acct_session_id=?',new Date(f.now()).toISOString(),'ended');f.run('UPDATE sessions SET last_seen=? WHERE acct_session_id=?',new Date(f.now()-180000).toISOString(),'stale');f.run('UPDATE sessions SET last_seen=? WHERE acct_session_id=?',new Date(f.now()+1).toISOString(),'future');f.run('UPDATE nas SET deleted_at=? WHERE id=?',new Date(f.now()).toISOString(),oldNas.id);
+ assert.deepEqual(f.ref().items.map(row=>row.id),[active.id]);for(const sub of[ended,stale,future,retired]){const row=f.s.listSubscribers(f.admin,Date.now(),sub.id)[0];assert.equal(row.online,false);assert.equal(row.download_bps,null);assert.equal(row.traffic.status,'offline');}
+ const replacement=f.s.createNas(f.admin,{name:'Synthetic replacement traffic NAS',ip:oldNas.ip,exporter_ip:oldNas.exporter_ip,secret:'SyntheticReplacementRadius!123'});assert.notEqual(replacement.id,oldNas.id);f.account(retired,'retired',{},f.now(),replacement);
+ const fresh=f.ref().items.find(row=>row.id===retired.id);assert.equal(fresh.traffic.active_sessions,1);assert.equal(fresh.download_bps,null);assert.equal(fresh.traffic.status,'unavailable');assert.deepEqual({...f.get('SELECT * FROM sessions WHERE id=?',history.id)},history);
+});
+
+test('online membership preserves reseller scope, profile eligibility types and immutable business/history data',t=>{
+ const f=fixture(t),first=f.reseller(),second=f.reseller(),owned=f.user({reseller_id:first.reseller_id}),foreign=f.user({reseller_id:second.reseller_id}),direct=f.user();for(const[sub,name]of[[owned,'owned'],[foreign,'foreign'],[direct,'direct']])f.measured(sub,name);
+ f.run('INSERT INTO reference_subscriber_profiles(subscriber_id,settings_json,revision,created_at,updated_at,archived_at) VALUES(?,?,?,?,?,?)',owned.id,JSON.stringify({line_type:'fiber',note:'Synthetic metadata must not be projected'}),1,new Date(f.now()).toISOString(),new Date(f.now()).toISOString(),new Date(f.now()).toISOString());
+ const before=contents(f.db),schema=f.get('PRAGMA user_version').user_version;const own=f.ref('/users/online-traffic',first);assert.equal(own.total,1);assert.equal(own.items[0].id,owned.id);assert.equal(own.items[0].line_type,'fiber');assert.equal(own.items[0].archived,true);assert.equal(own.complete,true);assert.equal(own.truncated,false);assert.equal(own.membership,'fresh_active_sessions');assert.equal(own.poll_min_interval_seconds,10);
+ assert.deepEqual(Object.keys(own.items[0]).sort(),['archived','download_bps','id','line_type','online','traffic','upload_bps']);assert.equal(JSON.stringify(own).includes('Synthetic metadata'),false);assert.equal(JSON.stringify(own).includes(foreign.id),false);
+ assert.deepEqual(f.ref('/users/online-traffic',{...first,role:'admin',reseller_id:null}).items.map(row=>row.id),[owned.id]);assert.equal(f.ref().total,3);assert.ok(f.ref().items.filter(row=>row.id!==owned.id).every(row=>row.line_type==='none'&&row.archived===false));
+ f.s.listSubscribers(first);f.ref('/users/export',first);assert.deepEqual(contents(f.db),before);assert.equal(schema,21);assert.equal(f.get('PRAGMA user_version').user_version,21);
+});
+
+test('readonly graph visibility uses current stored grants and cannot be forged or retained after revocation',t=>{
+ const f=fixture(t),owner=f.reseller(),sub=f.user({reseller_id:owner.reseller_id});f.measured(sub,'readonly');const reader=f.readonly(owner,['view_users']);
+ let capture=watchSql(f.db,()=>f.ref('/users/online-traffic',{...reader.actor,permissions:['view_users','view_user_graph'],read_only:false}));let row=capture.result.items[0];assert.equal(row.online,true);assert.equal(row.traffic.status,'restricted');assert.equal(row.download_bps,null);assert.equal(row.upload_bps,null);assert.equal(row.traffic.observed_at,null);assert.equal(row.traffic.measured_sessions,null);assert.equal(row.traffic.interval_seconds_max,null);assert.ok(capture.queries.every(sql=>!sql.includes('reference_accounting_samples')));
+ assert.equal(f.s.listSubscribers(reader.actor)[0].traffic.status,'restricted');assert.equal(f.ref('/users/export',reader.actor).items[0].traffic.status,'restricted');
+ const payload=JSON.parse(f.get('SELECT payload_json FROM reference_resources WHERE id=?',reader.group.id).payload_json);payload.permissions.push('view_user_graph');f.run('UPDATE reference_resources SET payload_json=? WHERE id=?',JSON.stringify(payload),reader.group.id);assert.equal(f.ref('/users/online-traffic',reader.actor).items[0].download_bps,8000);
+ payload.permissions=['view_users'];f.run('UPDATE reference_resources SET payload_json=? WHERE id=?',JSON.stringify(payload),reader.group.id);assert.equal(f.ref('/users/online-traffic',{...reader.actor,permissions:['view_users','view_user_graph']}).items[0].traffic.status,'restricted');
+ const dashboard=f.readonly(owner,['view_dashboard_active']);assert.throws(()=>f.ref('/users/online-traffic',dashboard.actor),{status:403});assert.throws(()=>f.s.overview(dashboard.actor),{status:403},'Existing dashboard-only core view_users dependency remains unchanged');
+ assert.throws(()=>f.ref('/users/online-traffic',null),{status:401});
+});
+
+test('lightweight polls read one indexed latest-sample batch without financial work, including 2,000 active users',t=>{
+ const f=fixture(t),sub=f.user();f.measured(sub,'template');const original=f.get('SELECT * FROM subscribers WHERE id=?',sub.id),at=new Date(f.now()).toISOString();
+ const addSub=f.db.prepare('INSERT INTO subscribers(id,name,username,secret,plan_id,status,created_at) VALUES(?,?,?,?,?,?,?)'),addSession=f.db.prepare('INSERT INTO sessions(id,nas_id,acct_session_id,subscriber_id,started_at,last_seen,last_event) VALUES(?,?,?,?,?,?,?)'),addSample=f.db.prepare('INSERT INTO reference_accounting_samples(subscriber_id,session_id,observed_at,input_bytes,output_bytes,session_time,elapsed_seconds,upload_bps,download_bps,counter_reset) VALUES(?,?,?,?,?,?,?,?,?,?)');
+ f.db.exec('BEGIN');try{for(let number=1;number<2000;number++){const id='bulk-user-'+number,session='bulk-session-'+number;addSub.run(id,'Synthetic bulk user',id,original.secret,f.plan.id,'active',at);addSession.run(session,f.nas.id,session,id,at,at,at);addSample.run(id,session,at,6000,60000,60,60,800,8000,0);}f.db.exec('COMMIT');}catch(error){f.db.exec('ROLLBACK');throw error;}
+ const capture=watchSql(f.db,()=>f.ref());assert.equal(capture.result.total,2000);assert.ok(capture.result.items.every(row=>row.download_bps===8000&&row.upload_bps===800));
+ assert.equal(capture.queries.filter(sql=>sql.includes('FROM sessions t')).length,1);assert.equal(capture.queries.filter(sql=>sql.includes('reference_accounting_samples')).length,1);assert.ok(capture.queries.every(sql=>!/(?:FROM|JOIN) (?:invoices|payments|plans|daily_usage|reference_wallet_\w+)/i.test(sql)));
+ const query=capture.queries.find(sql=>sql.includes('FROM sessions t')),plan=f.db.prepare('EXPLAIN QUERY PLAN '+query).all(new Date(f.now()-180000).toISOString(),at);assert.ok(plan.some(row=>row.detail.includes('reference_accounting_samples_session')),'Latest sample uses the existing per-session index');
+});
+
+test('strict poll filters/methods and active-session bound fail closed instead of publishing incomplete membership',t=>{
+ const f=fixture(t);for(const query of[{ids:'arbitrary'},{line_type:'fiber'},{page:'1'}])assert.throws(()=>f.ref('/users/online-traffic',f.admin,query),{status:400});assert.throws(()=>f.s.referenceRequest({actor:f.admin,method:'POST',path:'/users/online-traffic',query:{},body:{}}),{status:405});
+ let sql;const telemetry=createReferenceTelemetry({db:f.db,service:f.s,trafficActor:()=>f.admin,all:query=>{sql=query;return Array(100001).fill({id:'synthetic-too-many'});}});assert.throws(()=>telemetry.currentTraffic(f.admin),{status:413});assert.match(sql,/LIMIT 100001$/);
+ const trusted=createReferenceTelemetry({db:f.db,service:f.s,trafficActor:()=>null});assert.doesNotThrow(()=>trusted.currentTraffic({id:'synthetic-internal-job',role:'admin',reseller_id:null}));
+});
