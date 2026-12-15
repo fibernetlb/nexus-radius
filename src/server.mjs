@@ -272,6 +272,7 @@ async function tick(){
     const actions=service.pendingActions().slice(0,100);
     // Bounded concurrency prevents one unreachable NAS from blocking all others.
     for(let i=0;i<actions.length;i+=8)await Promise.all(actions.slice(i,i+8).map(async action=>{
+      if(!service.isActionActive(action.id))return;
       let result;try{result=await sendCoA(action);}catch(error){result={ok:false,detail:error.message};}
       if(!closing)service.completeAction(action.id,result.ok,result.detail);
     }));

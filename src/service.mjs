@@ -119,6 +119,10 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   const get = (sql, ...args) => plain(db.prepare(sql).get(...args));
   const all = (sql, ...args) => db.prepare(sql).all(...args).map(plain);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
+  const activeNasSession=(alias='sessions')=>{
+    if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(alias))throw new TypeError('Invalid internal session alias');
+    return `${alias}.nas_id IN (SELECT id FROM nas WHERE deleted_at IS NULL)`;
+  };
   const billingSettings = () => { const { currency, quota_bytes_per_mb, daily_reset_timezone, revision, updated_at } = get('SELECT * FROM billing_settings WHERE id=1'); return { currency, quota_bytes_per_mb, daily_reset_timezone, revision, updated_at }; };
   const billingCurrency = () => billingSettings().currency;
   const quotaBytesPerMb = () => billingSettings().quota_bytes_per_mb;
@@ -173,8 +177,14 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     }
   }
   function checkNasAddresses(nasIp, exporterIp, excludeId = '') {
-    if (get('SELECT id FROM nas WHERE ip=? AND id<>?', nasIp, excludeId)) fail(409, 'This NAS IP address is already registered to another access server');
-    if (get('SELECT id FROM nas WHERE exporter_ip=? AND id<>?', exporterIp, excludeId)) fail(409, 'This flow exporter IP is already assigned to another access server');
+    if (get('SELECT id FROM nas WHERE ip=? AND id<>? AND deleted_at IS NULL', nasIp, excludeId)) fail(409, 'This NAS IP address is already registered to another access server');
+    if (get('SELECT id FROM nas WHERE exporter_ip=? AND id<>? AND deleted_at IS NULL', exporterIp, excludeId)) fail(409, 'This flow exporter IP is already assigned to another access server');
+  }
+  function nasReuseCutoff(nas) {
+    const previous=get('SELECT MAX(deleted_at) retired_at FROM nas WHERE deleted_at IS NOT NULL AND (ip=? OR exporter_ip=?)',nas.ip,nas.exporter_ip);
+    // RADIUS event timestamps have second precision. Apply the boundary only
+    // to reused addresses; initial onboarding retains its existing behavior.
+    return previous?.retired_at?Math.floor(Math.max(Date.parse(nas.created_at),Date.parse(previous.retired_at))/1000)*1000:null;
   }
   function usage(subscriberId, day = planDay(null, Date.now())) { return get('SELECT * FROM daily_usage WHERE subscriber_id=? AND day=?', subscriberId, day) ?? { chargeable_bytes: 0, bypass_bytes: 0 }; }
   function policyFor(sub, rateProfile = 'filter-id', now = Date.now()) {
@@ -190,7 +200,9 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     // A successful Disconnect closes this session; wait for Stop instead of
     // pretending a subsequent rate CoA can reactivate it before accounting ends.
     if (session.applied_policy === 'disconnect') return 'disconnect';
-    const desired = policyFor(sub, get('SELECT rate_profile FROM nas WHERE id=?', session.nas_id).rate_profile);
+    const nas=get('SELECT rate_profile FROM nas WHERE id=? AND deleted_at IS NULL',session.nas_id);
+    if(!nas)return 'disconnect';
+    const desired = policyFor(sub, nas.rate_profile);
     if (session.applied_policy && desired !== 'disconnect' && networkServicePolicyChanged(session.applied_policy, desired)) {
       run('UPDATE sessions SET force_disconnect=1 WHERE id=?', session.id);
       return 'disconnect';
@@ -258,7 +270,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       return { id, apply() {
         verifyRevision();
         run(`UPDATE plans SET ${fields.map(key => key + '=?').join(',')},service_settings_json=?,edit_revision=edit_revision+1,local_override=1 WHERE id=?`, ...fields.map(key => edited[key]), JSON.stringify(settings), id);
-        if (networkChanged) run('UPDATE sessions SET force_disconnect=1 WHERE ended_at IS NULL AND subscriber_id IN (SELECT id FROM subscribers WHERE plan_id=?)', id);
+        if (networkChanged) run(`UPDATE sessions SET force_disconnect=1 WHERE ended_at IS NULL AND ${activeNasSession()} AND subscriber_id IN (SELECT id FROM subscribers WHERE plan_id=?)`, id);
         audit(actor, 'Service settings updated', `${edited.name}: ${serviceEditSummary(before, edited)}`.slice(0, 550));
       } };
     }
@@ -379,7 +391,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
             const oldSettings=JSON.parse(existing.service_settings_json);
             const networkChanged=JSON.stringify(serviceNetworkSnapshot(oldSettings))!==JSON.stringify(serviceNetworkSnapshot(imported.service_settings));
             run(`UPDATE plans SET ${fields.map(key=>key+'=?').join(',')},service_settings_json=?,source_hash=?,edit_revision=edit_revision+1 WHERE id=?`,...values,JSON.stringify(imported.service_settings),imported.source_hash,existing.id);
-            if(networkChanged)run('UPDATE sessions SET force_disconnect=1 WHERE ended_at IS NULL AND subscriber_id IN (SELECT id FROM subscribers WHERE plan_id=?)',existing.id);
+            if(networkChanged)run(`UPDATE sessions SET force_disconnect=1 WHERE ended_at IS NULL AND ${activeNasSession()} AND subscriber_id IN (SELECT id FROM subscribers WHERE plan_id=?)`,existing.id);
             result.updated++;
           }else{
             run(`INSERT INTO plans(id,${fields.join(',')},created_at,service_settings_json,source_host,source_id,source_hash) VALUES(${Array(fields.length+6).fill('?').join(',')})`,randomId(),...values,iso(),JSON.stringify(imported.service_settings),imported.source_host,imported.source_id,imported.source_hash);result.created++;
@@ -434,7 +446,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     listSubscribers(actor, now = Date.now(), subscriberId = null) {
       check(actor); const [where, args] = scoped(actor), today = planDay(null,now), target=subscriberId===null?null:text(subscriberId,'Subscriber ID',1,128);
       return all(`SELECT s.id,s.name,s.username,s.email,s.plan_id,s.reseller_id,s.status,s.valid_until,s.created_at,s.static_ip configured_framed_ip,s.framed_pool,p.name plan_name,p.daily_quota_bytes quota_bytes,p.down_kbps,p.up_kbps,p.fup_down_kbps,p.fup_up_kbps,p.international_kbps,p.fup_international_kbps,p.currency,r.name reseller_name,r.status reseller_status,COALESCE(u.chargeable_bytes,0) used_bytes,COALESCE(u.bypass_bytes,0) bypass_bytes FROM subscribers s JOIN plans p ON p.id=s.plan_id LEFT JOIN resellers r ON r.id=s.reseller_id LEFT JOIN daily_usage u ON u.subscriber_id=s.id AND u.day=? WHERE 1=1${where}${target===null?'':' AND s.id=?'} ORDER BY s.created_at DESC,s.name`, today, ...args, ...(target===null?[]:[target])).map(s => {
-        const onlineSession = get('SELECT framed_ip FROM sessions WHERE subscriber_id=? AND ended_at IS NULL AND last_seen>? ORDER BY last_seen DESC LIMIT 1', s.id, iso(now - 180000));
+        const onlineSession = get(`SELECT framed_ip FROM sessions WHERE subscriber_id=? AND ended_at IS NULL AND ${activeNasSession()} AND last_seen>? ORDER BY last_seen DESC LIMIT 1`, s.id, iso(now - 180000));
         const p=plan(s.plan_id);
         const current=usage(s.id,planDay(p,now));s.used_bytes=current.chargeable_bytes;s.bypass_bytes=current.bypass_bytes;
         const credit = policies.getRefillCredits(s.id, planDay(p, now), p.id), manualCredit=referenceUserControls?.extraDailyCredit(s.id,planDay(p,now),p.id)??0, effectiveUsed = Math.max(0, s.used_bytes - credit);
@@ -483,7 +495,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
             audit(actor, 'Pending invoice repriced', `Renewal invoice for ${before.username}: ${selectedPlan.name}`, before.reseller_id);
           }
         }
-        if (address.staticIp !== before.static_ip || address.pool !== before.framed_pool) run('UPDATE sessions SET force_disconnect=1 WHERE subscriber_id=? AND ended_at IS NULL', id);
+        if (address.staticIp !== before.static_ip || address.pool !== before.framed_pool) run(`UPDATE sessions SET force_disconnect=1 WHERE subscriber_id=? AND ended_at IS NULL AND ${activeNasSession()}`, id);
         audit(actor, 'Subscriber updated', before.username, before.reseller_id);
       });
       service.reconcile(); return service.listSubscribers(actor,Date.now(),id)[0];
@@ -546,11 +558,11 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       check(actor, true); const row = get('SELECT * FROM bypasses WHERE id=?', id); if (!row) fail(404, 'Bypass rule not found');
       tx(() => { run('DELETE FROM bypasses WHERE id=?', id); audit(actor, 'Quota bypass removed', row.cidr); }); return { id };
     },
-    listNas(actor) { check(actor, true); return all('SELECT * FROM nas ORDER BY name').map(nasRow); },
-    nasConfigurationRevision() { return tokenHash(JSON.stringify(all('SELECT * FROM nas ORDER BY id').map(nasRow).sort((a,b)=>a.id.localeCompare(b.id)).map(row=>[row.id,row.revision]))); },
-    radiusClients() { return all('SELECT name,ip,exporter_ip,rate_profile,secret FROM nas ORDER BY name').map(n => ({ ...n, secret: box.decrypt(n.secret) })); },
-    knownExporterIps() { return all('SELECT exporter_ip FROM nas').map(n => n.exporter_ip); },
-    isExporterAllowed(address) { try { return !!get('SELECT id FROM nas WHERE exporter_ip=?', normalizeIp(address)); } catch { return false; } },
+    listNas(actor) { check(actor, true); return all('SELECT * FROM nas WHERE deleted_at IS NULL ORDER BY name').map(nasRow); },
+    nasConfigurationRevision() { return tokenHash(JSON.stringify(all('SELECT * FROM nas WHERE deleted_at IS NULL ORDER BY id').map(nasRow).sort((a,b)=>a.id.localeCompare(b.id)).map(row=>[row.id,row.revision]))); },
+    radiusClients() { return all('SELECT name,ip,exporter_ip,rate_profile,secret FROM nas WHERE deleted_at IS NULL ORDER BY name').map(n => ({ ...n, secret: box.decrypt(n.secret) })); },
+    knownExporterIps() { return all('SELECT exporter_ip FROM nas WHERE deleted_at IS NULL').map(n => n.exporter_ip); },
+    isExporterAllowed(address) { try { return !!get('SELECT id FROM nas WHERE exporter_ip=? AND deleted_at IS NULL', normalizeIp(address)); } catch { return false; } },
     createNas(actor, data) {
       check(actor, true); validateNasInput(data);
       const id = randomId(), name = text(data.name, 'Name'), nasIp = ip(data.ip), exporterIp = ip(data.exporter_ip, 'Flow exporter IP'), port = integer(data.coa_port ?? 3799, 'CoA port', 1, 65535), encrypted = box.encrypt(password(data.secret, 'RADIUS secret', 8));
@@ -561,7 +573,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     updateNas(actor, id, data) {
       check(actor, true); validateNasInput(data, { editing:true });
       return profileTx(() => {
-        const before = get('SELECT * FROM nas WHERE id=?', id); if (!before) fail(404, 'Access server not found');
+        const before = get('SELECT * FROM nas WHERE id=? AND deleted_at IS NULL', id); if (!before) fail(404, 'Access server not found');
         if (data.revision === undefined) fail(428, 'Reload the NAS settings before saving; a revision is required');
         if (typeof data.revision !== 'string' || !/^[a-f0-9]{64}$/.test(data.revision)) fail(400, 'The NAS settings revision is invalid; reload before saving');
         if (data.revision !== nasRevision(before)) fail(409, 'Reload the NAS settings before saving; another edit changed this access server');
@@ -577,7 +589,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     },
     listSessions(actor) {
       check(actor); const [where, args] = scoped(actor);
-      return all(`SELECT t.id,t.acct_session_id session_id,t.nas_id,t.framed_ip,t.started_at,t.ended_at,t.last_seen,t.input_bytes,t.output_bytes,t.applied_policy,t.session_time,s.username,s.name subscriber_name,s.reseller_id,n.name nas_name,n.ip nas_ip,a.attempts coa_attempts,a.last_error coa_error FROM sessions t JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id LEFT JOIN coa_actions a ON a.session_id=t.id WHERE 1=1${where} ORDER BY t.started_at DESC LIMIT 1000`, ...args).map(s => ({ ...s, online: !s.ended_at && Date.parse(s.last_seen) > Date.now() - 180000 }));
+      return all(`SELECT t.id,t.acct_session_id session_id,t.nas_id,t.framed_ip,t.started_at,t.ended_at,t.last_seen,t.input_bytes,t.output_bytes,t.applied_policy,t.session_time,s.username,s.name subscriber_name,s.reseller_id,n.name nas_name,n.ip nas_ip,n.deleted_at nas_deleted_at,a.attempts coa_attempts,a.last_error coa_error FROM sessions t JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id LEFT JOIN coa_actions a ON a.session_id=t.id WHERE 1=1${where} ORDER BY t.started_at DESC LIMIT 1000`, ...args).map(s => ({ ...s, online: !s.nas_deleted_at && !s.ended_at && Date.parse(s.last_seen) > Date.now() - 180000 }));
     },
     overview(actor) {
       check(actor); const now = Date.now(), generatedAt = iso(now), today = dayOf(now), trafficToday = planDay(null,now), month = today.slice(0, 7), monthStart = `${month}-01`;
@@ -601,7 +613,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     },
     authorize(attributes) {
       const name = radiusValue(attributes, 'User-Name'), nasIp = ip(radiusValue(attributes, 'NAS-IP-Address'));
-      const nas = get('SELECT id,rate_profile FROM nas WHERE ip=?', nasIp); if (!nas) fail(403, 'NAS is not registered');
+      const nas = get('SELECT id,rate_profile FROM nas WHERE ip=? AND deleted_at IS NULL', nasIp); if (!nas) fail(403, 'NAS is not registered');
       const stored = get('SELECT * FROM subscribers WHERE username=?', typeof name === 'string' ? name : ''); if (!stored) fail(404, 'Subscriber not found');
       const sub = commerce.authorizedSubscriber(stored), p = plan(sub.plan_id);
       referenceUserControls?.authorizeMac(attributes,sub);
@@ -626,10 +638,12 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       return { 'control:Cleartext-Password': attr(box.decrypt(sub.secret)), ...rates, 'reply:Acct-Interim-Interval': attr(60), 'reply:Session-Timeout': attr(Math.max(1, Math.min(86400, leaseSeconds ?? 86400, limits.session_timeout ?? 86400, Math.floor((Date.parse(sub.valid_until) - Date.now()) / 1000)))), ...(sub.static_ip ? { 'reply:Framed-IP-Address': attr(sub.static_ip) } : {}), ...(sub.framed_pool ? { 'reply:Framed-Pool': attr(sub.framed_pool) } : {}) };
     },
     accounting(attributes) {
-      const nasIp = ip(radiusValue(attributes, 'NAS-IP-Address')), nas = get('SELECT * FROM nas WHERE ip=?', nasIp); if (!nas) fail(403, 'NAS is not registered');
+      const nasIp = ip(radiusValue(attributes, 'NAS-IP-Address')), nas = get('SELECT * FROM nas WHERE ip=? AND deleted_at IS NULL', nasIp); if (!nas) fail(403, 'NAS is not registered');
       const rawStatus = radiusValue(attributes, 'Acct-Status-Type'), status = ({ 1: 'Start', 2: 'Stop', 3: 'Interim-Update', 7: 'Accounting-On', 8: 'Accounting-Off' })[rawStatus] ?? rawStatus;
       const event = timestamp(radiusValue(attributes, 'Event-Timestamp'));
       if (event > Date.now() + 300000 || event < Date.now() - 48 * 3600000) fail(400, 'Accounting timestamp is outside the accepted window');
+      const reuseCutoff=nasReuseCutoff(nas),explicitEvent=radiusValue(attributes,'Event-Timestamp');
+      if(reuseCutoff!==null&&explicitEvent!==undefined&&explicitEvent!==null&&explicitEvent!==''&&event<reuseCutoff)fail(400,'Accounting timestamp predates this NAS registration');
       if (['Accounting-On', 'Accounting-Off'].includes(status)) {
         run('UPDATE sessions SET ended_at=?,last_event=? WHERE nas_id=? AND ended_at IS NULL AND last_event<=?', iso(event), iso(event), nas.id, iso(event)); return;
       }
@@ -640,6 +654,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       function octets(base, giga) { const n = integer(Number(radiusValue(attributes, base, 0)), base, 0, 0xffffffff), g = integer(Number(radiusValue(attributes, giga, 0)), giga, 0, 0x1fffff); return integer(g * 4294967296 + n, base); }
       const input = octets('Acct-Input-Octets', 'Acct-Input-Gigawords'), output = octets('Acct-Output-Octets', 'Acct-Output-Gigawords'), startedAt = iso(event - uptime * 1000);
       tx(() => {
+        if(!get('SELECT id FROM nas WHERE id=? AND deleted_at IS NULL',nas.id))fail(403,'NAS is not registered');
         const previous = get('SELECT * FROM sessions WHERE nas_id=? AND acct_session_id=?', nas.id, sessionId);
         const persistedSessionId = previous?.id ?? randomId();
         if (previous) {
@@ -656,20 +671,22 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       service.reconcile();
     },
     ingestFlow({ exporter_ip, batch_id, records }) {
-      const exporterIp = ip(exporter_ip, 'Exporter IP'), nas = get('SELECT * FROM nas WHERE exporter_ip=?', exporterIp);
+      const exporterIp = ip(exporter_ip, 'Exporter IP'), nas = get('SELECT * FROM nas WHERE exporter_ip=? AND deleted_at IS NULL', exporterIp);
       if (!nas) { run('UPDATE collector_stats SET rejected_batches=rejected_batches+1 WHERE id=1'); fail(403, 'Flow exporter is not registered'); }
       text(batch_id, 'Flow batch ID', 8, 256); if (!Array.isArray(records) || records.length > 10000) fail(400, 'Flow batch must contain at most 10000 records');
       const previous = get('SELECT batch_id FROM flow_batches WHERE exporter_ip=? AND batch_id=?', exporterIp, batch_id); if (previous) return { duplicate: true, accepted: 0, rejected: 0, unmapped: 0, ambiguous: 0 };
       const bypasses = all('SELECT cidr FROM bypasses'), stats = { duplicate: false, accepted: 0, rejected: 0, unmapped: 0, ambiguous: 0 };
       tx(() => {
+        if(!get('SELECT id FROM nas WHERE id=? AND deleted_at IS NULL',nas.id))fail(403,'Flow exporter is not registered');
         run('INSERT INTO flow_batches VALUES(?,?,?)', exporterIp, batch_id, iso());
-        const countersEnabled=referenceNases.countersEnabled(nas.id);
+        const countersEnabled=referenceNases.countersEnabled(nas.id),reuseCutoff=nasReuseCutoff(nas);
         for (const record of records) {
           let src, dst, bytes, start, end;
           try {
             src = ip(record.src); dst = ip(record.dst); bytes = integer(record.bytes, 'Flow bytes', 0, 1000000000000000);
             start = Date.parse(record.started_at); end = Date.parse(record.ended_at);
             if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || end > Date.now() + 300000 || start < Date.now() - 48 * 3600000) throw new Error('Invalid flow time');
+            if(reuseCutoff!==null&&start<reuseCutoff)throw new Error('Flow predates this NAS registration');
           } catch { stats.rejected++; continue; }
           const resolve = address => all('SELECT DISTINCT subscriber_id FROM sessions WHERE nas_id=? AND framed_ip=? AND started_at<=? AND (ended_at>=? OR (ended_at IS NULL AND last_seen>=?))', nas.id, address, iso(start), iso(end), iso(end - 180000));
           const from = resolve(src), to = resolve(dst);
@@ -695,7 +712,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     },
     reconcile() {
       commerce.reconcile();
-      const active = all('SELECT * FROM sessions WHERE ended_at IS NULL AND last_seen>?', iso(Date.now() - 180000));
+      const active = all(`SELECT * FROM sessions WHERE ended_at IS NULL AND ${activeNasSession()} AND last_seen>?`, iso(Date.now() - 180000));
       tx(() => {
         for (const session of active) {
           const sub = get('SELECT * FROM subscribers WHERE id=?', session.subscriber_id), desired = sessionPolicy(sub, session), action = get('SELECT * FROM coa_actions WHERE session_id=?', session.id);
@@ -712,16 +729,17 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     pendingActions() {
       service.reconcile();
       for (const [id, sent] of sentActions) if (sent.sent_at < Date.now() - 600000) sentActions.delete(id);
-      return all('SELECT a.*,t.acct_session_id,t.framed_ip,t.subscriber_id,t.applied_policy previous_policy,s.username,n.ip,n.coa_port,n.secret,n.rate_profile FROM coa_actions a JOIN sessions t ON t.id=a.session_id JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id WHERE a.next_attempt<=? AND t.ended_at IS NULL AND t.last_seen>? ORDER BY a.created_at LIMIT 50', iso(), iso(Date.now() - 180000)).map(a => {
+      return all('SELECT a.*,t.acct_session_id,t.framed_ip,t.subscriber_id,t.applied_policy previous_policy,s.username,n.ip,n.coa_port,n.secret,n.rate_profile FROM coa_actions a JOIN sessions t ON t.id=a.session_id JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id WHERE n.deleted_at IS NULL AND a.next_attempt<=? AND t.ended_at IS NULL AND t.last_seen>? ORDER BY a.created_at LIMIT 50', iso(), iso(Date.now() - 180000)).map(a => {
         let snapshot;try{snapshot=referencePolicyObserver?.capture(a.subscriber_id,a.policy);}catch(error){console.error('FUP observation could not be captured:',error.message);}
         sentActions.set(a.id, { session_id: a.session_id, policy: a.policy,previous_policy:a.previous_policy,fup_snapshot:snapshot, sent_at: Date.now() });
         while (sentActions.size > 1000) sentActions.delete(sentActions.keys().next().value);
         return { id: a.id, host: a.ip, nas_ip: a.ip, framed_ip: a.framed_ip, port: a.coa_port, secret: box.decrypt(a.secret), username: a.username, session_id: a.acct_session_id, ...(a.policy === 'disconnect' ? { rate: null, rate_profile: a.rate_profile, international_kbps: null } : policyFields(a.policy)), disconnect: a.policy === 'disconnect' };
       });
     },
+    isActionActive(id) { return !!get('SELECT a.id FROM coa_actions a JOIN sessions s ON s.id=a.session_id JOIN nas n ON n.id=s.nas_id WHERE a.id=? AND n.deleted_at IS NULL AND s.ended_at IS NULL AND s.last_seen>?',id,iso(Date.now()-180000)); },
     completeAction(id, ok, detail) {
       const action = get('SELECT * FROM coa_actions WHERE id=?', id), sent = sentActions.get(id) ?? action;
-      sentActions.delete(id); if (!sent) return;
+      sentActions.delete(id); if (!sent||!get(`SELECT id FROM sessions WHERE id=? AND ${activeNasSession()}`,sent.session_id)) return;
       tx(() => {
         if (ok) { run('UPDATE sessions SET applied_policy=? WHERE id=?', sent.policy, sent.session_id); run('DELETE FROM coa_actions WHERE id=?', id);try{referencePolicyObserver?.acknowledge({action_id:id,session_id:sent.session_id,policy:sent.policy,previous_policy:sent.previous_policy,snapshot:sent.fup_snapshot});}catch(error){console.error('Acknowledged FUP policy could not be recorded:',error.message);} }
         else if (action) { const attempts = action.attempts + 1; run('UPDATE coa_actions SET attempts=?,next_attempt=?,last_error=? WHERE id=?', attempts, iso(Date.now() + Math.min(300, 2 ** Math.min(attempts, 8)) * 1000), String(detail ?? 'CoA request failed').slice(0, 500), id); }
@@ -730,13 +748,13 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     }
   };
   Object.assign(service, createUiPreferences({ db, check, tx }));
-  policies = createServicePolicies({ db, get, all, run, tx:profileTx, check, audit, subscriber, plan, timezone, billingCurrency, quotaBytesPerMb, dailyResetTimezone, now: () => Date.now(),manualDailyCredit:(...args)=>referenceUserControls?.extraDailyCredit(...args)??0,monthlyChargeable:(subscriberId,month,planId,measured)=>referenceUserControls?.monthlyChargeable(subscriberId,month,planId,measured)??measured });
-  commerce = createServiceCommerce({ db, check, audit, subscriber, plan, invoiceRow, invoiceFromQuote, timezone, tx:profileTx, billingCurrency, quotaBytesPerMb, dailyResetTimezone, validatePlanPolicies: p => policies.validatePlanPolicies(p), reconcile: () => service.reconcile(), listSubscribers: actor => service.listSubscribers(actor) });
+  policies = createServicePolicies({ db, get, all, run, tx:profileTx, check, audit, subscriber, plan, timezone, billingCurrency, quotaBytesPerMb, dailyResetTimezone, activeNasSession, now: () => Date.now(),manualDailyCredit:(...args)=>referenceUserControls?.extraDailyCredit(...args)??0,monthlyChargeable:(subscriberId,month,planId,measured)=>referenceUserControls?.monthlyChargeable(subscriberId,month,planId,measured)??measured });
+  commerce = createServiceCommerce({ db, check, audit, subscriber, plan, invoiceRow, invoiceFromQuote, timezone, tx:profileTx, billingCurrency, quotaBytesPerMb, dailyResetTimezone, activeNasSession, validatePlanPolicies: p => policies.validatePlanPolicies(p), reconcile: () => service.reconcile(), listSubscribers: actor => service.listSubscribers(actor) });
   for (const name of ['listResellerServices','createResellerService','updateResellerService','deleteResellerService','adjustResellerPrices','listStaticPrices','createStaticPrice','updateStaticPrice','deleteStaticPrice','listStaticIps','createStaticIp','createStaticSubnet','deleteStaticSubnet','updateStaticIp','deleteStaticIp','assignStaticIp','renewStaticIp','releaseStaticIp','serviceDistribution','createManagedService']) service[name] = commerce[name];
   for (const name of ['listCounters','createCounter','updateCounter','deleteCounter','listTrafficQueues','createTrafficQueue','updateTrafficQueue','deleteTrafficQueue','listBandwidthRules','createBandwidthRule','updateBandwidthRule','deleteBandwidthRule','getPlanExtras','updatePlanExtras','listCounterUsage','listTrafficQueueUsage']) service[name] = (...args) => { const result = policies[name](...args); if (/^(create|update|delete)/.test(name)) service.reconcile(); return result; };
   let systemMaintenanceTimer=null,maintenanceJob=null;const systemJobs=new Set();
   let referencePurchases;
-  const referenceContext={db,get,all,run,tx,check,audit,service,box,iso,randomId,fail,dbPath,timezone,operationKey:encryptionKey,version,flowCollectorPort,telemetryEnabled:true,timerInstalled:()=>systemMaintenanceTimer!==null,purchaseServiceInvoice:args=>referencePurchases.purchaseServiceInvoice(args),purchaseBulkUsers:args=>referencePurchases.bulkUsers(args)};
+  const referenceContext={db,get,all,run,tx,check,audit,service,box,iso,randomId,fail,dbPath,timezone,activeNasSession,operationKey:encryptionKey,version,flowCollectorPort,telemetryEnabled:true,timerInstalled:()=>systemMaintenanceTimer!==null,purchaseServiceInvoice:args=>referencePurchases.purchaseServiceInvoice(args),purchaseBulkUsers:args=>referencePurchases.bulkUsers(args)};
   referenceSubscribers=createReferenceSubscribers(referenceContext);
   referencePurchases=createReferencePurchases({...referenceContext,payAssignedResellerInvoice:(actor,data)=>referenceSubscribers.payAssignedResellerInvoice(actor,data)});
   referencePolicyObserver=createReferencePolicyObserver({get,recordPolicyEvent:data=>referenceSubscribers.recordPolicyEvent(data),policyFields,plan,usage:(id,p)=>({...usage(id,planDay(p,Date.now())),day:planDay(p,Date.now())}),refillCredits:(id,p)=>policies.getRefillCredits(id,planDay(p,Date.now()),p.id),monthlyFupActive:args=>policies.monthlyFupActive(args),hash:tokenHash});
@@ -806,7 +824,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     const international = data.international_kbps == null ? null : integer(data.international_kbps, 'International speed', 64, 1000000), fupInternational = data.fup_international_kbps == null ? null : integer(data.fup_international_kbps, 'FUP international speed', 64, 1000000);
     if ((fupInternational ?? data.fup_down_kbps) > (international ?? data.down_kbps)) fail(400, 'FUP international speed cannot exceed normal international speed');
     result.push(international, fupInternational);
-    if (get('SELECT id FROM nas WHERE rate_profile=\'dashboard-split\' LIMIT 1')) {
+    if (get('SELECT id FROM nas WHERE rate_profile=\'dashboard-split\' AND deleted_at IS NULL LIMIT 1')) {
       buildRatePolicy({ ...data, international_kbps: international, fup_international_kbps: fupInternational, daily_quota_bytes: 1 }, 0, 'dashboard-split');
       buildRatePolicy({ ...data, international_kbps: international, fup_international_kbps: fupInternational, daily_quota_bytes: 1 }, 1, 'dashboard-split');
     }

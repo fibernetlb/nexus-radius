@@ -128,7 +128,7 @@ export function createReferenceUserControls(ctx) {
     return body.reason.trim();
   }
   function queueReconnect(subscriberId) {
-    const count=run('UPDATE sessions SET force_disconnect=1 WHERE subscriber_id=? AND ended_at IS NULL AND last_seen>=?',subscriberId,iso(now()-180000)).changes;
+    const count=run(`UPDATE sessions SET force_disconnect=1 WHERE subscriber_id=? AND ended_at IS NULL AND ${ctx.activeNasSession?.('sessions')??'1=1'} AND last_seen>=?`,subscriberId,iso(now()-180000)).changes;
     service.reconcile();
     return Number(count);
   }
@@ -172,7 +172,7 @@ export function createReferenceUserControls(ctx) {
         return {subscriber_id:current.id,mac_address:binding,mac_binding_active:binding!==null,queued_sessions:queued,policy_delivery_confirmed:false};
       }
       if(name==='rename'){
-        if(get('SELECT id FROM sessions WHERE subscriber_id=? AND ended_at IS NULL AND last_seen>=? LIMIT 1',current.id,iso(now()-180000)))error(409,'Disconnect this user and wait until no fresh online session remains before renaming');
+        if(get(`SELECT id FROM sessions WHERE subscriber_id=? AND ended_at IS NULL AND ${ctx.activeNasSession?.('sessions')??'1=1'} AND last_seen>=? LIMIT 1`,current.id,iso(now()-180000)))error(409,'Disconnect this user and wait until no fresh online session remains before renaming');
         if(get('SELECT id FROM subscribers WHERE username=? AND id<>?',username,current.id))error(409,'This PPP username is already in use');
         run('UPDATE subscribers SET username=? WHERE id=?',username,current.id);
         service.reconcile();

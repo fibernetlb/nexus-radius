@@ -26,7 +26,7 @@ function boolean(value, fallback = false) { if (value === undefined) return fall
 function ipv4(value) { let result; try { result = normalizeIp(value); } catch { fail(400, 'Enter a valid IPv4 address'); } if (result.includes(':')) fail(400, 'Static IP inventory currently supports IPv4'); return result; }
 const clone = value => structuredClone(value);
 
-export function createServiceCommerce({ db, check, audit, subscriber, plan, invoiceRow, invoiceFromQuote, timezone, tx, reconcile, listSubscribers, billingCurrency = () => 'USD', quotaBytesPerMb = () => 1000000, dailyResetTimezone = () => timezone, validatePlanPolicies = () => {} }) {
+export function createServiceCommerce({ db, check, audit, subscriber, plan, invoiceRow, invoiceFromQuote, timezone, tx, reconcile, listSubscribers, billingCurrency = () => 'USD', quotaBytesPerMb = () => 1000000, dailyResetTimezone = () => timezone, validatePlanPolicies = () => {}, activeNasSession=()=> '1=1' }) {
   const get = (sql, ...args) => { const row = db.prepare(sql).get(...args); return row ? { ...row } : null; };
   const all = (sql, ...args) => db.prepare(sql).all(...args).map(row => ({ ...row }));
   const run = (sql, ...args) => db.prepare(sql).run(...args);
@@ -104,7 +104,7 @@ export function createServiceCommerce({ db, check, audit, subscriber, plan, invo
   }
   function clearLeaseAddress(lease, item) {
     const changed = run('UPDATE subscribers SET static_ip=NULL WHERE id=? AND static_ip=?', lease.subscriber_id, item.ip).changes;
-    if (changed) run('UPDATE sessions SET force_disconnect=1 WHERE subscriber_id=? AND ended_at IS NULL', lease.subscriber_id);
+    if (changed) run(`UPDATE sessions SET force_disconnect=1 WHERE subscriber_id=? AND ended_at IS NULL AND ${activeNasSession()}`, lease.subscriber_id);
   }
   function releaseRaw(actor, item) {
     const lease = scopedLease(actor, item);
@@ -242,7 +242,7 @@ export function createServiceCommerce({ db, check, audit, subscriber, plan, invo
       const expiry = extendServiceTerm(Math.max(Date.now(), Date.parse(lease.valid_until) || 0), { unit: 'month', count: integer(snapshot.months, 'Rental months', 1, 120), timezone: snapshot.timezone ?? timezone });
       const wasActive = Date.parse(lease.valid_until) > Date.now();
       run('UPDATE static_ip_leases SET valid_until=?,updated_at=? WHERE id=?', expiry, iso(), lease.id);
-      if (!wasActive) run('UPDATE sessions SET force_disconnect=1 WHERE subscriber_id=? AND ended_at IS NULL', sub.id);
+      if (!wasActive) run(`UPDATE sessions SET force_disconnect=1 WHERE subscriber_id=? AND ended_at IS NULL AND ${activeNasSession()}`, sub.id);
       audit(null, 'Static IP rental activated', `${item.ip} for ${sub.username}; independent expiry ${expiry}`, sub.reseller_id);
     },
     assertStaticAddressAvailable(address, subscriberId = null) {
