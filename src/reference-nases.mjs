@@ -83,14 +83,14 @@ export function createReferenceNases(ctx) {
       COALESCE(MAX(a.present),0) authentication_history
       FROM nas n LEFT JOIN sessions s ON s.nas_id=n.id
       LEFT JOIN (SELECT nas_id,1 present FROM reference_auth_reply_events GROUP BY nas_id) a ON a.nas_id=n.id
-      GROUP BY n.id`,threshold,threshold).map(row=>[row.id,row]));
+      WHERE n.deleted_at IS NULL GROUP BY n.id`,threshold,threshold).map(row=>[row.id,row]));
   }
   function safe(row,before,activity) {
     const history=activity||{online_sessions:0,online_users:0,last_accounting_at:null,accounting_records:0,authentication_history:0};
     return {...row,...before.values,metadata_revision:before.revision,metadata_updated_at:before.updated_at,
       has_secret:true,has_api_password:Boolean(before.secrets.api_password),accounting_method:'netflow',ping_via_api:false,
       online_sessions:history.online_sessions,online_users:history.online_users,last_accounting_at:history.last_accounting_at,
-      has_accounting_history:history.accounting_records>0,has_authentication_history:Boolean(history.authentication_history),can_delete:history.accounting_records===0&&!history.authentication_history};
+      has_accounting_history:history.accounting_records>0,has_authentication_history:Boolean(history.authentication_history),can_delete:true};
   }
   function detail(actor,id) {actor=admin(actor);id=identifier(id);return safe(native(actor,id),metadata(id),stats().get(id));}
   function list(actor,query={}) {
@@ -116,8 +116,7 @@ export function createReferenceNases(ctx) {
     object(data,['confirm_name','revision','metadata_revision']);id=identifier(id);
     return tx(()=>{actor=admin(actor);const row=native(actor,id),before=metadata(id);expect(data,before,row);
       if(typeof data.confirm_name!=='string'||data.confirm_name!==row.name)fail(400,'Enter the exact NAS name to confirm deletion');
-      if(get('SELECT id FROM sessions WHERE nas_id=? LIMIT 1',id)||get('SELECT id FROM reference_auth_reply_events WHERE nas_id=? LIMIT 1',id))fail(409,'This NAS has accounting or authentication history and must be retained');
-      run('DELETE FROM reference_settings WHERE section=?','nas:'+id);run('DELETE FROM nas WHERE id=?',id);audit(actor,'NAS removed',`${row.name} (${row.ip})`);return {id,sync_required:true};});
+      run('UPDATE nas SET deleted_at=? WHERE id=?',iso(),id);audit(actor,'NAS removed',`${row.name} (${row.ip}); history retained`);return {id,sync_required:true,history_retained:true};});
   }
   function reveal(actor,id,data) {
     object(data,['field']);id=identifier(id);

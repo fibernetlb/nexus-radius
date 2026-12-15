@@ -250,7 +250,7 @@ export function createServicePolicies(context) {
     updatePlanExtras(actor, planId, data) {
       check(actor, true); const p = plan(planId), before = getExtras(planId); if (data.revision === undefined) fail('Load the service extras before saving; a revision is required', 428); revision(data, before);
       const settings = normalizeExtras(p, data.settings, timezone, exists, billingCurrency(), quotaBytesPerMb()), changedNetwork = networkExtras(before.settings) !== networkExtras(settings); api.validatePlanPolicies(p, settings);
-      tx(() => { revision({ revision: before.revision }, get('SELECT revision FROM plan_policies WHERE plan_id=?', planId) ?? { revision: 0 }); run('INSERT INTO plan_policies VALUES(?,?,?,?) ON CONFLICT(plan_id) DO UPDATE SET revision=excluded.revision,settings_json=excluded.settings_json,updated_at=excluded.updated_at', planId, before.revision + 1, JSON.stringify(settings), iso()); if (changedNetwork) run('UPDATE sessions SET force_disconnect=1 WHERE ended_at IS NULL AND subscriber_id IN (SELECT id FROM subscribers WHERE plan_id=?)', planId); audit(actor, 'Service quota settings updated', p.name); }); return getExtras(planId);
+      tx(() => { revision({ revision: before.revision }, get('SELECT revision FROM plan_policies WHERE plan_id=?', planId) ?? { revision: 0 }); run('INSERT INTO plan_policies VALUES(?,?,?,?) ON CONFLICT(plan_id) DO UPDATE SET revision=excluded.revision,settings_json=excluded.settings_json,updated_at=excluded.updated_at', planId, before.revision + 1, JSON.stringify(settings), iso()); if (changedNetwork) run(`UPDATE sessions SET force_disconnect=1 WHERE ended_at IS NULL AND ${context.activeNasSession?.('sessions')??'1=1'} AND subscriber_id IN (SELECT id FROM subscribers WHERE plan_id=?)`, planId); audit(actor, 'Service quota settings updated', p.name); }); return getExtras(planId);
     },
     listCounterUsage(actor, query = {}) { return stats(actor, query, 'service_counter_usage', 'service_counters', 'counter_id'); },
     listTrafficQueueUsage(actor, query = {}) { return stats(actor, query, 'traffic_queue_usage', 'traffic_queues', 'queue_id'); },
@@ -315,7 +315,7 @@ export function createServicePolicies(context) {
     authorizeLimits({ sub, plan: p, now: time = now() }) {
       const quota = getExtras(p.id).settings.time_quota; if (quota.mode !== 'static' || !quota.daily_minutes) return { allowed: true };
       const day = policyDay(time, dailyZone(p)); let used = get('SELECT used_seconds FROM policy_daily_time WHERE subscriber_id=? AND day=?', sub.id, day)?.used_seconds ?? 0;
-      for (const session of all('SELECT last_event FROM sessions WHERE subscriber_id=? AND ended_at IS NULL AND last_seen>?', sub.id, iso(time - 180000))) {
+      for (const session of all(`SELECT last_event FROM sessions WHERE subscriber_id=? AND ended_at IS NULL AND ${context.activeNasSession?.('sessions')??'1=1'} AND last_seen>?`, sub.id, iso(time - 180000))) {
         const since = Date.parse(session.last_event); if (since > time) continue;
         // Count the unreported portion only in the current policy day.
         let start = since; if (policyDay(since, dailyZone(p)) !== day) { let low = since, high = time; while (high - low > 1000) { const mid = Math.floor((low + high) / 2); if (policyDay(mid, dailyZone(p)) === day) high = mid; else low = mid; } start = high; }

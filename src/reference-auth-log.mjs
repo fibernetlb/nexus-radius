@@ -48,7 +48,7 @@ export function createReferenceAuthLog(ctx){
   if(data.event_id!==undefined&&(typeof data.event_id!=='string'||!/^[-A-Za-z0-9._:]{1,128}$/.test(data.event_id)))fail(400,'The optional event ID must contain at most 128 safe characters');
   const {event_at:eventAt,cutoff}=window();
   return tx(()=>{
-   const nas=get('SELECT id FROM nas WHERE ip=?',nasIp);if(!nas)fail(403,'Authentication reply NAS is not registered');
+   const nas=get(`SELECT id FROM nas WHERE ip=? ${ctx.activeNasSession?'AND deleted_at IS NULL':''}`,nasIp);if(!nas)fail(403,'Authentication reply NAS is not registered');
    const dedupKey=data.event_id===undefined?null:fingerprint('nexus-reference-auth-reply-id-v1',[nas.id,data.event_id]);
    const payloadHmac=fingerprint('nexus-reference-auth-reply-payload-v1',[nas.id,nasIp,data.username,data.reply_code]);
    if(dedupKey){const previous=get('SELECT id,subscriber_id,reply_code,event_at,payload_hmac FROM reference_auth_reply_events WHERE dedup_key=?',dedupKey);if(previous&&previous.event_at>=cutoff){if(previous.payload_hmac!==payloadHmac)fail(409,'This authentication reply event ID was already used for a different event');return{recorded:false,deduplicated:true,id:previous.id,subscriber_id:previous.subscriber_id,reply_code:previous.reply_code,event_at:previous.event_at};}if(previous)run('DELETE FROM reference_auth_reply_events WHERE id=?',previous.id);}

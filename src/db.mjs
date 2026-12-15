@@ -17,12 +17,49 @@ import { REFERENCE_PUNISHMENT_SCHEMA } from './reference-punishment.mjs';
 import { REFERENCE_TELEMETRY_SCHEMA } from './reference-telemetry.mjs';
 import { REFERENCE_AUTH_LOG_SCHEMA } from './reference-auth-log.mjs';
 
+function migrateNasRetirement(db) {
+  const expected=['id','name','ip','coa_port','secret','exporter_ip','created_at','rate_profile'];
+  // Rebuilding a table must not silently discard an operator's custom index or
+  // trigger. This migration understands exactly the native schema20 NAS table.
+  function preflight() {
+    const columns=db.prepare('PRAGMA table_xinfo(nas)').all(),objects=db.prepare("SELECT type,name,sql FROM sqlite_master WHERE tbl_name='nas' ORDER BY name").all(),indexes=db.prepare('PRAGMA index_list(nas)').all();
+    const canonical="CREATE TABLE nas(id TEXT PRIMARY KEY,name TEXT NOT NULL,ip TEXT NOT NULL UNIQUE,coa_port INTEGER NOT NULL,secret TEXT NOT NULL,exporter_ip TEXT NOT NULL UNIQUE,created_at TEXT NOT NULL, rate_profile TEXT NOT NULL DEFAULT 'filter-id')";
+    const metadata=expected.map((name,cid)=>[cid,name,name==='coa_port'?'INTEGER':'TEXT',name==='id'?0:1,name==='rate_profile'?"'filter-id'":null,name==='id'?1:0,0]);
+    if(objects.find(row=>row.type==='table')?.sql?.replace(/\s+/g,' ').trim()!==canonical||db.prepare('PRAGMA foreign_key_list(nas)').all().length||
+     JSON.stringify(columns.map(row=>[row.cid,row.name,row.type,row.notnull,row.dflt_value,row.pk,row.hidden]))!==JSON.stringify(metadata)||
+     objects.some(row=>row.type!=='table'&&(row.type!=='index'||row.sql!==null))||indexes.length!==3||
+     ![['id','pk'],['ip','u'],['exporter_ip','u']].every(([column,origin])=>indexes.some(row=>row.unique===1&&row.origin===origin&&row.partial===0&&JSON.stringify(db.prepare(`PRAGMA index_info("${row.name.replaceAll('"','""')}")`).all().map(item=>item.name))===JSON.stringify([column])))||
+     db.prepare("SELECT 1 FROM sqlite_master WHERE name IN ('nas_schema21','nas_active_ip','nas_active_exporter_ip')").get())throw new Error('NAS schema contains unsupported custom definitions; review them before migration');
+  }
+  if(db.isTransaction)throw new Error('NAS migration requires its own database transaction');
+  db.exec('PRAGMA foreign_keys=OFF');
+  try {
+    if(db.prepare('PRAGMA foreign_keys').get().foreign_keys!==0)throw new Error('NAS migration could not control foreign key enforcement');
+    db.exec('BEGIN IMMEDIATE');
+    preflight();
+    db.exec(`
+      CREATE TABLE nas_schema21(id TEXT PRIMARY KEY,name TEXT NOT NULL,ip TEXT NOT NULL,coa_port INTEGER NOT NULL,secret TEXT NOT NULL,exporter_ip TEXT NOT NULL,created_at TEXT NOT NULL,rate_profile TEXT NOT NULL DEFAULT 'filter-id',deleted_at TEXT);
+      INSERT INTO nas_schema21(id,name,ip,coa_port,secret,exporter_ip,created_at,rate_profile) SELECT id,name,ip,coa_port,secret,exporter_ip,created_at,rate_profile FROM nas;`);
+    const projection=expected.join(',');
+    if(db.prepare(`SELECT COUNT(*) n FROM (SELECT ${projection} FROM nas EXCEPT SELECT ${projection} FROM nas_schema21)`).get().n||
+       db.prepare(`SELECT COUNT(*) n FROM (SELECT ${projection} FROM nas_schema21 EXCEPT SELECT ${projection} FROM nas)`).get().n||
+       db.prepare('SELECT COUNT(*) n FROM nas').get().n!==db.prepare('SELECT COUNT(*) n FROM nas_schema21').get().n)throw new Error('NAS migration did not preserve the original records');
+    db.exec(`DROP TABLE nas; ALTER TABLE nas_schema21 RENAME TO nas;
+      CREATE UNIQUE INDEX nas_active_ip ON nas(ip) WHERE deleted_at IS NULL;
+      CREATE UNIQUE INDEX nas_active_exporter_ip ON nas(exporter_ip) WHERE deleted_at IS NULL;`);
+    if(db.prepare('PRAGMA foreign_key_check').all().length)throw new Error('NAS migration failed its foreign key check');
+    db.exec('PRAGMA user_version=21; COMMIT');
+  } catch(error) { if(db.isTransaction)db.exec('ROLLBACK');throw error; }
+  finally { db.exec('PRAGMA foreign_keys=ON'); }
+  if(db.prepare('PRAGMA foreign_keys').get().foreign_keys!==1)throw new Error('Database foreign key enforcement could not be restored');
+}
+
 export function openDatabase(path, { timezone = 'UTC' } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;');
   const version = db.prepare('PRAGMA user_version').get().user_version;
-  if (version > 20) { db.close(); throw new Error('Database schema is newer than this application'); }
+  if (version > 21) { db.close(); throw new Error('Database schema is newer than this application'); }
   if (version === 0) db.exec(`BEGIN IMMEDIATE;
     CREATE TABLE resellers(id TEXT PRIMARY KEY,name TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'active',created_at TEXT NOT NULL);
     CREATE TABLE operators(id TEXT PRIMARY KEY,role TEXT NOT NULL CHECK(role IN ('admin','reseller')),reseller_id TEXT REFERENCES resellers(id),email TEXT NOT NULL UNIQUE COLLATE NOCASE,name TEXT NOT NULL,password_hash TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'active',created_at TEXT NOT NULL);
@@ -113,6 +150,7 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
   if (version <= 17) db.exec(`BEGIN IMMEDIATE; ${REFERENCE_PUNISHMENT_SCHEMA} PRAGMA user_version=18; COMMIT;`);
   if (version <= 18) db.exec(`BEGIN IMMEDIATE; ${REFERENCE_TELEMETRY_SCHEMA} PRAGMA user_version=19; COMMIT;`);
   if (version <= 19) db.exec(`BEGIN IMMEDIATE; ${REFERENCE_AUTH_LOG_SCHEMA} PRAGMA user_version=20; COMMIT;`);
+  if (version <= 20) { try { migrateNasRetirement(db); } catch(error) { db.close();throw error; } }
   if (path !== ':memory:') { try { chmodSync(path, 0o600); } catch {} }
   return db;
 }

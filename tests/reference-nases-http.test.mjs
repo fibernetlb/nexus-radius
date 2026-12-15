@@ -235,16 +235,16 @@ test('Reference Nases HTTP routes enforce permissions, secret privacy, revisions
   const historyBefore=f.history();
   for(const seeded of[f.sessionNas,f.authNas]){
    const detail=await api(itemPath(seeded.id),{cookie:admin.cookie});assert.equal(detail.status,200);
-   assert.equal((await api(itemPath(seeded.id),{method:'DELETE',cookie:admin.cookie,body:{...revisions(detail.payload.data),confirm_name:seeded.name}})).status,409);
-   assert.equal((await api(itemPath(seeded.id),{cookie:admin.cookie})).status,200);
+   const deleted=await api(itemPath(seeded.id),{method:'DELETE',cookie:admin.cookie,body:{...revisions(detail.payload.data),confirm_name:seeded.name}});assert.equal(deleted.status,200);assert.equal(deleted.payload.data.history_retained,true);
+   assert.equal((await api(itemPath(seeded.id),{cookie:admin.cookie})).status,404);
   }
   assert.deepEqual(f.history(),historyBefore);
   assert.equal((await api(itemPath(row.id),{method:'DELETE',cookie:admin.cookie,csrf:false,body:{...revisions(row),confirm_name:row.name}})).status,403);
   assert.equal((await api(itemPath(row.id),{method:'DELETE',cookie:admin.cookie,body:{...revisions(row),confirm_name:'Wrong confirmation'}})).status,400);
   const removed=await api(itemPath(row.id),{method:'DELETE',cookie:admin.cookie,body:{...revisions(row),confirm_name:row.name}});
-  assert.equal(removed.status,200);assert.deepEqual(removed.payload.data,{id:row.id,sync_required:true});
+  assert.equal(removed.status,200);assert.deepEqual(removed.payload.data,{id:row.id,sync_required:true,history_retained:true});
   assert.equal((await api(itemPath(row.id),{cookie:admin.cookie})).status,404);
-  const listed=await api(collection,{cookie:admin.cookie});assert.equal(listed.status,200);assert.equal(listed.payload.data.items.length,2);f.assertPublic(listed.payload);
+  const listed=await api(collection,{cookie:admin.cookie});assert.equal(listed.status,200);assert.equal(listed.payload.data.items.length,0);f.assertPublic(listed.payload);
   assert.deepEqual(f.history(),historyBefore);
  });
 });

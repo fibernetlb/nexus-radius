@@ -81,7 +81,7 @@ export function createReferenceDiagnostics(ctx) {
   function targetFor(actor, subscriberId, at) {
     const sub = get('SELECT id,reseller_id FROM subscribers WHERE id=?', subscriberId);
     if (!sub || actor.role !== 'admin' && sub.reseller_id !== actor.reseller_id) error(404, 'User not found');
-    const session = get('SELECT id,framed_ip,last_seen FROM sessions WHERE subscriber_id=? AND ended_at IS NULL AND framed_ip IS NOT NULL AND last_seen>? AND last_seen<=? ORDER BY last_seen DESC,id DESC LIMIT 1', sub.id, new Date(at - FRESH_MS).toISOString(), new Date(at + 5000).toISOString());
+    const session = get(`SELECT id,framed_ip,last_seen FROM sessions WHERE subscriber_id=? AND ended_at IS NULL AND ${ctx.activeNasSession?.('sessions')??'1=1'} AND framed_ip IS NOT NULL AND last_seen>? AND last_seen<=? ORDER BY last_seen DESC,id DESC LIMIT 1`, sub.id, new Date(at - FRESH_MS).toISOString(), new Date(at + 5000).toISOString());
     if (!session) error(409, 'This user has no fresh active accounting session with an IP address to probe');
     return { sub, session, target: normalizePingTarget(session.framed_ip) };
   }

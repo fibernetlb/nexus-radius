@@ -90,7 +90,7 @@ test('schema v4 migration adds edit metadata without changing imported services 
   const path=join(folder,'test.sqlite');const {service:s,actor,plan,paid}=fixture(t,path);
   removeReferenceExtensions(s.db);s.db.exec('DROP TABLE operator_preferences; DROP TABLE billing_settings; ALTER TABLE plans DROP COLUMN edit_revision; ALTER TABLE plans DROP COLUMN local_override; PRAGMA user_version=4;');s.close();
   const reopened=createService({dbPath:path,encryptionKey:key,adminEmail:'admin',adminPassword,timezone:'UTC'});
-  try{const migrated=reopened.listPlans(actor).find(p=>p.id===plan.id);assert.equal(migrated.edit_revision,0);assert.equal(migrated.local_override,false);assert.equal(migrated.source_hash,plan.source_hash);assert.deepEqual(migrated.service_settings,plan.service_settings);assert.equal(reopened.listInvoices(actor).find(i=>i.id===paid.id).status,'paid');assert.equal(reopened.db.prepare('PRAGMA user_version').get().user_version,20);}finally{reopened.close();}
+  try{const migrated=reopened.listPlans(actor).find(p=>p.id===plan.id);assert.equal(migrated.edit_revision,0);assert.equal(migrated.local_override,false);assert.equal(migrated.source_hash,plan.source_hash);assert.deepEqual(migrated.service_settings,plan.service_settings);assert.equal(reopened.listInvoices(actor).find(i=>i.id===paid.id).status,'paid');assert.equal(reopened.db.prepare('PRAGMA user_version').get().user_version,21);}finally{reopened.close();}
 });
 
 test('schema v4 migration recognizes previous local billing or name overrides without marking untouched imports',t=>{

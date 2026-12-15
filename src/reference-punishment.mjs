@@ -97,7 +97,7 @@ export function createReferencePunishment(ctx) {
     const result='imported:'+JSON.stringify({...original,radius_attributes:shaped,reply_attributes:replies});validateWire(result,rateProfile);return result;
   }
   function profiles(p) {
-    const rows=all('SELECT DISTINCT rate_profile FROM nas ORDER BY rate_profile');
+    const rows=all(`SELECT DISTINCT rate_profile FROM nas ${ctx.activeNasSession?'WHERE deleted_at IS NULL':''} ORDER BY rate_profile`);
     return rows.length?rows.map(row=>validateRateProfile(row.rate_profile)):[p.service_settings?'dashboard-split':'filter-id'];
   }
   function representativePolicies(p,rateProfile) {
@@ -151,7 +151,7 @@ export function createReferencePunishment(ctx) {
       const changed=before.active!==active||before.profile_plan_id!==templateId;
       run('INSERT INTO reference_punishment_state VALUES(?,?,?,?,?,?,?) ON CONFLICT(subscriber_id) DO UPDATE SET active=excluded.active,profile_plan_id=excluded.profile_plan_id,reason=excluded.reason,revision=excluded.revision,changed_by=excluded.changed_by,changed_at=excluded.changed_at',id,active?1:0,templateId,reason,before.revision+1,actor.id,time);
       let queued=0;
-      if(changed&&service?.reconcile){service.reconcile();queued=get('SELECT COUNT(*) n FROM coa_actions a JOIN sessions s ON s.id=a.session_id WHERE s.subscriber_id=? AND s.ended_at IS NULL',id).n;}
+      if(changed&&service?.reconcile){service.reconcile();queued=get(`SELECT COUNT(*) n FROM coa_actions a JOIN sessions s ON s.id=a.session_id WHERE s.subscriber_id=? AND s.ended_at IS NULL AND ${ctx.activeNasSession?.('s')??'1=1'}`,id).n;}
       audit(actor,active?'Restricted rate profile applied':'Restricted rate profile removed',`${id}: ${active?templateId:'original service rates'}; ${reason}`,sub.reseller_id);
       const result={...state(id),changed,queued_sessions:queued,policy_delivery_confirmed:false,application:'restricted_rate_template',billing_unchanged:true,measured_usage_unchanged:true};
       run('INSERT INTO reference_punishment_operations VALUES(?,?,?,?,?,?,?)',actor.id,requestId,id,name,hmac,JSON.stringify(result),time);return result;
