@@ -14,7 +14,7 @@ export const REFERENCE_NAVIGATION = [
   ] },
   { label: 'NETWORK', items: [
     GROUP('Services', 'layers', [['Add Service', '/services/add'], ['List Services', '/services'], ['Service Reseller', '/services/reseller'], ['Static IP', '/services/static-ip'], ['Static Price', '/services/static-price'], ['Service Distribution', '/services/distribution'], ['List Counters', '/services/counters'], ['List Adjust Bandwidth', '/services/adjust-bandwidth/list'], ['Traffic Queues', '/services/traffic-queues']]),
-    NAV('Nases', '/nases', 'network'), GROUP('CPE Management', 'router', [['CPE Devices', '/cpe/list'], ['Firmware', '/cpe/firmware']]), NAV('LB Detection', '/load-balance/list-reports', 'activity')
+    NAV('Nases', '/nases', 'network'), {...NAV('RADIUS Logs', '/radius-logs', 'activity'),adminOnly:true}, GROUP('CPE Management', 'router', [['CPE Devices', '/cpe/list'], ['Firmware', '/cpe/firmware']]), NAV('LB Detection', '/load-balance/list-reports', 'activity')
   ] },
   { label: 'ENGAGE', items: [
     GROUP('Tickets', 'ticket', [['Dashboard', '/tickets/dashboard'], ['Board', '/tickets/board']]),
@@ -77,7 +77,8 @@ const flatNavigation = () => REFERENCE_NAVIGATION.flatMap(section => section.ite
 function focusable(root) { return [...root.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex="0"]')].filter(node => !node.hidden && node.getClientRects().length); }
 
 export function createReferenceShell({ actor = {}, version = '', route = '/', theme, wallet, onNavigate, onStyleChange, onThemeChange, onAccountAction, onSignOut } = {}) {
-  const handlers = [], links = new Map(), groups = [], allRoutes = flatNavigation();
+  const administrator=actor.role==='admin'&&!actor.read_only;
+  const handlers = [], links = new Map(), groups = [], allRoutes = flatNavigation().filter(item=>!item.adminOnly||administrator);
   const listen = (target, event, fn) => { target.addEventListener(event, fn); handlers.push(() => target.removeEventListener(event, fn)); };
   let currentRoute = routePath(route), drawerOpen = false, previousFocus, collapsed = false, destroyed = false;
   let currentTheme = theme || document.documentElement.dataset.referenceTheme || 'light';
@@ -94,6 +95,7 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
     const block = el('div', { class: 'rf-nav-section' });
     if (section.label) block.append(el('div', { class: 'rf-nav-section-label' }, section.label));
     for (const item of section.items) {
+      if(item.adminOnly&&!administrator)continue;
       if (item.children) {
         const id = `rf-nav-${++sequence}`;
         const trigger = el('button', { type: 'button', class: 'rf-nav-link rf-nav-group', 'aria-expanded': 'false', 'aria-controls': id, title: item.label }, referenceIcon(item.icon), el('span', { class: 'rf-nav-text' }, item.label), referenceIcon('chevron', 'rf-nav-chevron'));
