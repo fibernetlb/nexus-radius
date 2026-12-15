@@ -28,7 +28,7 @@ const history=f=>Object.fromEntries(['invoices','payments','daily_usage','policy
 
 test('Reference NAS reads are seed-free, preserve the schema and expose unknown existing types without credentials',t=>{
   const f=fixture(t),before=f.all('SELECT * FROM nas'),audits=f.get('SELECT COUNT(*) n FROM audit').n;
-  assert.equal(f.get('PRAGMA user_version').user_version,20);
+  assert.equal(f.get('PRAGMA user_version').user_version,21);
   const list=f.request('/nases').data,row=list.items[0];
   assert.deepEqual(list.summary,{nases:1,online_sessions:0,mikrotik:0,linux:0,unknown:1,counters_on:1});
   assert.equal(row.type,null);assert.equal(row.metadata_revision,0);assert.equal(row.counters_enabled,true);assert.equal(row.has_secret,true);assert.equal(row.has_api_password,false);assert.equal(row.can_delete,true);
@@ -97,7 +97,7 @@ test('exact per-NAS session totals remain uncapped and distinguish sessions, sub
   assert.equal(f.s.listSessions(f.actor).length,1000);
   const result=f.request('/nases').data;
   assert.equal(result.summary.online_sessions,1007);assert.equal(result.items.find(row=>row.id===second.id).online_sessions,1005);
-  const first=result.items.find(row=>row.id===f.nas.id);assert.equal(first.online_sessions,2);assert.equal(first.online_users,1);assert.equal(first.last_accounting_at,fresh);assert.equal(first.has_accounting_history,true);assert.equal(first.can_delete,false);
+  const first=result.items.find(row=>row.id===f.nas.id);assert.equal(first.online_sessions,2);assert.equal(first.online_users,1);assert.equal(first.last_accounting_at,fresh);assert.equal(first.has_accounting_history,true);assert.equal(first.can_delete,true);
   f.advance(180000);assert.equal(f.request('/nases').data.summary.online_sessions,0);
 });
 
@@ -144,15 +144,15 @@ test('counter settings stay local to the registered NAS and never grant unmapped
   assert.deepEqual(f.get('SELECT chargeable_bytes,bypass_bytes FROM daily_usage'),{chargeable_bytes:700,bypass_bytes:400});
 });
 
-test('guarded deletion removes only unused NAS/private metadata and rolls both back on a late failure',t=>{
+test('guarded deletion retains NAS/private metadata and rolls the tombstone back on a late failure',t=>{
   const f=fixture(t),created=f.request('/nases','POST',{name:'Unused synthetic NAS',ip:'192.0.2.206',exporter_ip:'192.0.2.206',secret:'SyntheticUnusedSecret!',type:'linux',api_password:'SyntheticUnusedAPI'}).data.nas;
   f.s.db.prepare('INSERT INTO reference_settings VALUES(?,?,?,?,?)').run('nas:unrelated-private-section','{}','{}',1,new Date(f.now()).toISOString());
   const before={nas:f.all('SELECT * FROM nas'),settings:f.all('SELECT * FROM reference_settings ORDER BY section'),audit:f.all('SELECT * FROM audit')};
-  f.s.db.exec("CREATE TRIGGER synthetic_nas_delete_failure BEFORE DELETE ON nas BEGIN SELECT RAISE(ABORT,'Synthetic NAS delete failure'); END");
+  f.s.db.exec("CREATE TRIGGER synthetic_nas_delete_failure BEFORE UPDATE OF deleted_at ON nas BEGIN SELECT RAISE(ABORT,'Synthetic NAS delete failure'); END");
   assert.throws(()=>f.request('/nases/'+created.id,'DELETE',{confirm_name:created.name,...revisions(created)}),/Synthetic NAS delete failure/);
   assert.deepEqual({nas:f.all('SELECT * FROM nas'),settings:f.all('SELECT * FROM reference_settings ORDER BY section'),audit:f.all('SELECT * FROM audit')},before);f.s.db.exec('DROP TRIGGER synthetic_nas_delete_failure');
-  assert.deepEqual(f.request('/nases/'+created.id,'DELETE',{confirm_name:created.name,...revisions(created)}).data,{id:created.id,sync_required:true});
-  assert.equal(f.get('SELECT * FROM reference_settings WHERE section=?','nas:'+created.id),undefined);assert.ok(f.get("SELECT * FROM reference_settings WHERE section='nas:unrelated-private-section'"));assert.deepEqual(f.s.listNas(f.actor),[f.nas]);
+  assert.deepEqual(f.request('/nases/'+created.id,'DELETE',{confirm_name:created.name,...revisions(created)}).data,{id:created.id,sync_required:true,history_retained:true});
+  assert.ok(f.get('SELECT deleted_at FROM nas WHERE id=?',created.id).deleted_at);assert.deepEqual(f.all('SELECT * FROM reference_settings ORDER BY section'),before.settings);assert.ok(f.get("SELECT * FROM reference_settings WHERE section='nas:unrelated-private-section'"));assert.deepEqual(f.s.listNas(f.actor),[f.nas]);
 });
 
 test('stored operator identity blocks role forgery and disabled administrators before credential disclosure or mutation',t=>{

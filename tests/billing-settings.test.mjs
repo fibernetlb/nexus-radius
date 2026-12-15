@@ -28,7 +28,7 @@ test('global settings migrate schema6 without rewriting records and survive reop
   const path=join(folder,'test.sqlite'),f=fixture(t,path),plan=f.manual(),subscriber=f.sub(plan),before=snapshot(f.service,['plans','invoices','subscribers']);
   removeReferenceExtensions(f.service.db);f.service.db.exec('DROP TABLE operator_preferences; DROP TABLE billing_settings; PRAGMA user_version=6;');f.service.close();
   const reopened=createService({...options,dbPath:path});
-  assert.equal(reopened.db.prepare('PRAGMA user_version').get().user_version,20);
+  assert.equal(reopened.db.prepare('PRAGMA user_version').get().user_version,21);
   assert.deepEqual(snapshot(reopened,['plans','invoices','subscribers']),before);
   const defaults=reopened.getBillingSettings(f.actor);assert.equal(defaults.currency,'USD');assert.equal(defaults.quota_bytes_per_mb,1000000);assert.equal(defaults.revision,0);
   reopened.updateBillingSettings(f.actor,{currency:'EUR',quota_bytes_per_mb:1048576,revision:0});reopened.close();
