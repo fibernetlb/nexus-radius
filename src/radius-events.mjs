@@ -3,9 +3,10 @@ import {createHmac,randomUUID} from 'node:crypto';
 import {constants,openSync,closeSync,lstatSync,fstatSync,realpathSync,existsSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
 import {normalizeIp} from './ip.mjs';
+import {validRadiusUsername,normalizeRadiusMac} from './radius-identity.mjs';
 
 const DAY=86400000,MAX_BYTES=64*1024*1024,MAX_WAL=4*1024*1024;
-const REASONS=new Set(['nas_unregistered','subscriber_unknown','inactive_or_unpaid','mac_binding','time_quota','invalid_request','policy_rejected','backend_error','out_of_order','nas_deleted']);
+const REASONS=new Set(['nas_unregistered','subscriber_unknown','inactive_or_unpaid','mac_binding','time_quota','invalid_request','policy_rejected','backend_error','out_of_order','nas_deleted','credential_mismatch']);
 const SOURCES=new Set(['policy_backend','freeradius_post_auth','accounting_backend','coa_sender','node_service','netflow_collector']);
 const TRANSPORT=new Set(['ETIMEDOUT','ENETUNREACH','EHOSTUNREACH','ECONNREFUSED','EACCES','EPERM','EADDRINUSE','ERR_SOCKET_BAD_PORT','UNKNOWN']);
 const PACKETS=new Set(['Start','Interim-Update','Stop','Accounting-On','Accounting-Off','unknown']);
@@ -18,6 +19,7 @@ add('AUTH_POLICY_ALLOWED','authentication','policy','info','accepted','Subscribe
 add('AUTH_POLICY_REJECTED','authentication','policy','warning','rejected','Subscriber policy lookup rejected access.');
 add('AUTH_POLICY_ERROR','authentication','policy','error','failed','Subscriber policy lookup could not be completed.');
 for(const [name,outcome,severity]of[['ACCEPT','accepted','info'],['REJECT','rejected','warning'],['CHALLENGE','challenge','info']])add('AUTH_ACCESS_'+name,'authentication','reply',severity,outcome,'FreeRADIUS reported Access-'+name[0]+name.slice(1).toLowerCase()+'.');
+add('AUTH_ACCESS_REJECT_CREDENTIAL_MISMATCH','authentication','reply','warning','rejected','Authentication rejected: password verification failed.');
 for(const [type,label]of[['start','Start'],['interim','Interim-Update'],['stop','Stop'],['on','Accounting-On'],['off','Accounting-Off']])add('ACCT_'+type.toUpperCase()+'_ACCEPTED','accounting',type,'info','accepted','Accounting '+label+' was accepted.');
 add('ACCT_REPLAY_IGNORED','accounting','state','info','ignored','Out-of-order or already ended accounting state was ignored.');
 add('ACCT_REJECTED','accounting','service','warning','rejected','Accounting request was rejected.');
@@ -50,6 +52,7 @@ function details(input={}){
   else if(key==='source'&&SOURCES.has(value)||key==='reason'&&REASONS.has(value)||key==='transport_error'&&TRANSPORT.has(value)||key==='packet_type'&&PACKETS.has(value)||key==='auth_method'&&METHODS.has(value))out[key]=value;
   else if(['duplicate','applied','nas_deleted'].includes(key)&&typeof value==='boolean')out[key]=value;
   else if(['session_id','action_id'].includes(key)&&typeof value==='string'&&ID.test(value))out[key]=value;
+  else if(key==='mac_address'&&typeof value==='string'&&/^(?:[A-F0-9]{2}:){5}[A-F0-9]{2}$/.test(value)&&normalizeRadiusMac(value)===value)out[key]=value;
   else if(key==='reported_at'&&typeof value==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value)out[key]=value;
   else throw new TypeError('Unsupported event detail');
  }
@@ -98,7 +101,7 @@ export function createRadiusEvents({enabled=false,path=':memory:',key,now=()=>Da
    const event={id:randomUUID(),event_at:stamp(),received_at:stamp(),...codes[input.code],code:input.code,user_id:null,username:null,username_fingerprint:null,nas_id:null,nas_name:null,nas_ip:null,details:details(input.details)};
    for(const name of['user_id','nas_id'])if(input[name]!==undefined&&input[name]!==null){if(typeof input[name]!=='string'||!ID.test(input[name]))return invalid();event[name]=input[name];}
    if(input.username!==undefined&&input.username!==null){if(!event.user_id||!safeText(input.username,64))return invalid();event.username=input.username;}
-   if(input.unknown_username!==undefined&&input.unknown_username!==null){if(event.user_id||!safeText(input.unknown_username,253)||Buffer.byteLength(input.unknown_username)>253)return invalid();event.username_fingerprint=createHmac('sha256',Buffer.from(key,'hex')).update('radius-operational-unknown-name-v1\0').update(input.unknown_username).digest('hex');}
+   if(input.unknown_username!==undefined&&input.unknown_username!==null){if(event.user_id||!validRadiusUsername(input.unknown_username))return invalid();event.username=input.unknown_username;event.username_fingerprint=createHmac('sha256',Buffer.from(key,'hex')).update('radius-operational-unknown-name-v1\0').update(input.unknown_username).digest('hex');}
    if(input.nas_name!==undefined&&input.nas_name!==null){if(!event.nas_id||!safeText(input.nas_name,160))return invalid();event.nas_name=input.nas_name;}
    if(input.nas_ip!==undefined&&input.nas_ip!==null)event.nas_ip=normalizeIp(input.nas_ip);
    if(Buffer.byteLength(JSON.stringify(event))>2048||!available||queue.length>=queueLimit)return invalid();
@@ -148,10 +151,10 @@ export function createRadiusEvents({enabled=false,path=':memory:',key,now=()=>Da
   const snapshot=filters.snapshot??db.prepare('SELECT COALESCE(MAX(seq),0) n FROM radius_events').get().n,clauses=['seq<=?','event_at>=?','event_at<=?',"NOT(category='accounting' AND type='interim' AND event_at<?)"],args=[snapshot,from,to,new Date(now()-DAY).toISOString()];
   for(const name of['category','outcome','severity','nas_id'])if(filters[name]&&filters[name]!=='all'){clauses.push(name+'=?');args.push(filters[name]);}
   if(filters.user){clauses.push('(user_id=? OR username=?)');args.push(filters.user,filters.user);}
-  if(filters.q){const pattern='%'+filters.q.replace(/[\\%_]/g,character=>'\\'+character)+'%',matched=Object.entries(codes).filter(([code,value])=>[code,value.type,value.message].some(text=>text.toLowerCase().includes(filters.q.toLowerCase()))).map(([code])=>code);clauses.push("(username LIKE ? ESCAPE '\\' OR nas_name LIKE ? ESCAPE '\\' OR nas_ip LIKE ? ESCAPE '\\' OR code LIKE ? ESCAPE '\\'"+(matched.length?' OR code IN('+matched.map(()=>'?').join(',')+')':'')+')');args.push(pattern,pattern,pattern,pattern,...matched);}
+  if(filters.q){const pattern='%'+filters.q.replace(/[\\%_]/g,character=>'\\'+character)+'%',matched=Object.entries(codes).filter(([code,value])=>[code,value.type,value.message].some(text=>text.toLowerCase().includes(filters.q.toLowerCase()))).map(([code])=>code);clauses.push("(username LIKE ? ESCAPE '\\' OR nas_name LIKE ? ESCAPE '\\' OR nas_ip LIKE ? ESCAPE '\\' OR code LIKE ? ESCAPE '\\' OR json_extract(details_json,'$.mac_address') LIKE ? ESCAPE '\\'"+(matched.length?' OR code IN('+matched.map(()=>'?').join(',')+')':'')+')');args.push(pattern,pattern,pattern,pattern,pattern,...matched);}
   const where=clauses.join(' AND '),total=db.prepare('SELECT COUNT(*) n FROM radius_events WHERE '+where).get(...args).n;
   const rows=db.prepare('SELECT * FROM radius_events WHERE '+where+' ORDER BY seq DESC LIMIT ? OFFSET ?').all(...args,limit,exporting?0:(page-1)*limit);
-  const items=rows.map(row=>{const fixed=codes[row.code];if(!fixed||['category','type','severity','outcome'].some(key=>row[key]!==fixed[key])||!ID.test(row.id)||!safeText(row.username??'',64)||!safeText(row.nas_name??'',160)||row.nas_ip!==null&&normalizeIp(row.nas_ip)!==row.nas_ip)throw new Error('Operational event data is invalid');return{id:row.id,event_at:row.event_at,received_at:row.received_at,category:fixed.category,type:fixed.type,code:row.code,message:fixed.message,severity:fixed.severity,outcome:fixed.outcome,user_id:row.user_id,username:row.username,nas_id:row.nas_id,nas_name:row.nas_name,nas_ip:row.nas_ip,details:details(JSON.parse(row.details_json))};});
+  const items=rows.map(row=>{const fixed=codes[row.code];if(!fixed||['category','type','severity','outcome'].some(key=>row[key]!==fixed[key])||!ID.test(row.id)||!(row.username===null||(row.user_id?safeText(row.username,64):validRadiusUsername(row.username)))||!safeText(row.nas_name??'',160)||row.nas_ip!==null&&normalizeIp(row.nas_ip)!==row.nas_ip)throw new Error('Operational event data is invalid');const typed=details(JSON.parse(row.details_json));return{id:row.id,event_at:row.event_at,received_at:row.received_at,category:fixed.category,type:fixed.type,code:row.code,message:fixed.message,severity:fixed.severity,outcome:fixed.outcome,user_id:row.user_id,username:row.username,nas_id:row.nas_id,nas_name:row.nas_name,nas_ip:row.nas_ip,mac_address:typed.mac_address??null,details:typed};});
   const options=db.prepare('SELECT nas_id id,MAX(nas_name) name,MAX(nas_ip) ip FROM radius_events WHERE nas_id IS NOT NULL GROUP BY nas_id ORDER BY name LIMIT 1000').all().map(row=>({...row}));
   return{items,total,page,page_size:limit,snapshot,from,to,generated_at:at,coverage:cov,nas_options:options,truncated:exporting&&total>limit,limit};
  }

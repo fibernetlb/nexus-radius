@@ -57,6 +57,8 @@
 .radius-logs .rl-table td>strong,.radius-logs .rl-table td>small{display:block}
 .radius-logs .rl-table td>strong{font-weight:600}
 .radius-logs .rl-table td>small{font-size:10px;color:var(--secondary);line-height:17px}
+.radius-logs .rl-attempted-username{display:block;unicode-bidi:isolate;overflow-wrap:anywhere}
+.radius-logs .rl-client-mac{white-space:nowrap}
 .radius-logs .rl-badge{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:5px;font-size:10px;font-weight:600;line-height:17px;background:var(--soft);color:var(--secondary);white-space:nowrap}
 .radius-logs .rl-badge--success{background:var(--success-soft);color:var(--success)}
 .radius-logs .rl-badge--warning{background:var(--warn-soft);color:var(--warn)}

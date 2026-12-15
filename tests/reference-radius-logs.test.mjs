@@ -25,7 +25,59 @@ test('actual policy lookups and validated terminal replies are distinct facts an
  assert.throws(()=>f.s.authorize({...f.attributes,'User-Name':'SyntheticUnknownNeverPublic'}),{status:404});f.flush();
  const rows=f.read().items;assert.equal(rows.filter(row=>row.code==='AUTH_POLICY_ALLOWED').length,1);assert.equal(rows.filter(row=>row.code==='AUTH_ACCESS_REJECT').length,1);assert.equal(rows.filter(row=>row.code==='AUTH_ACCESS_ACCEPT').length,0);
  assert.equal(rows.find(row=>row.code==='AUTH_POLICY_REJECTED').details.reason,'subscriber_unknown');assert.equal(rows.find(row=>row.code==='AUTH_POLICY_ALLOWED').details.auth_method,'PAP');
- const publicJson=JSON.stringify(f.read());for(const value of['SyntheticPPPSecret!','SyntheticRadiusSharedSecret!','SyntheticUnknownNeverPublic',key,'Cleartext-Password','User-Password','username_fingerprint'])assert.equal(publicJson.includes(value),false);
+ const publicJson=JSON.stringify(f.read());assert.equal(rows.find(row=>row.code==='AUTH_POLICY_REJECTED').username,'SyntheticUnknownNeverPublic');for(const value of['SyntheticPPPSecret!','SyntheticRadiusSharedSecret!',key,'Cleartext-Password','User-Password','username_fingerprint'])assert.equal(publicJson.includes(value),false);
+});
+
+test('actual attempted names and NAS-supplied MACs survive REST and hex post-auth without subscriber-device fallback',t=>{
+ const f=fixture(t),unknown='محاولة_%! '+('x'.repeat(130)),hex=value=>Buffer.from(value).toString('hex');
+ assert.throws(()=>f.s.authorize({'NAS-IP-Address':f.nas.ip,'User-Name':{value:[unknown]},'User-Password':{value:['SensitiveAttemptCredential!']},'Calling-Station-Id':{value:['aabb.ccdd.eeff']}}),{status:404});
+ f.s.recordRadiusPostAuth({nas_ip:f.nas.ip,username_hex:hex(unknown),reply_code:'Access-Reject',calling_station_id_hex:hex('aa-bb-cc-dd-ee-ff')});
+ for(const value of['','not a MAC','aa:bb:cc:dd:ee','\ufffd'])f.s.recordRadiusPostAuth({nas_ip:f.nas.ip,username_hex:hex(f.user.username),reply_code:'Access-Reject',calling_station_id_hex:hex(value)});
+ f.s.recordRadiusPostAuth({nas_ip:f.nas.ip,username_hex:hex(f.user.username),reply_code:'Access-Reject',calling_station_id_hex:'ff'});
+ f.s.recordRadiusPostAuth({nas_ip:f.nas.ip,username_hex:hex(f.user.username),reply_code:'Access-Reject'});
+ f.s.authorize({...f.attributes,'Calling-Station-Id':'aabbccddeeff'});f.s.authorize(f.attributes);
+ f.s.referenceRequest({actor:f.actor,method:'POST',path:`/users/${f.user.id}/actions/bind-mac`,body:{request_id:randomUUID(),mac_address:'12:34:56:78:9A:BC'}});
+ f.s.recordRadiusPostAuth({nas_ip:f.nas.ip,username_hex:hex(f.user.username),reply_code:'Access-Reject'});f.flush();
+ const attempted=f.read({user:unknown});assert.equal(attempted.total,2);assert.ok(attempted.items.every(row=>row.user_id===null&&row.username===unknown&&row.mac_address==='AA:BB:CC:DD:EE:FF'));
+ assert.equal(attempted.items.find(row=>row.type==='policy').details.auth_method,'PAP');assert.equal(f.read({q:'AA:BB:CC:DD:EE:FF'}).total,3);
+ const known=f.read({user:f.user.username}).items;assert.equal(known.filter(row=>row.mac_address===null).length,8);assert.ok(known.filter(row=>row.mac_address===null).every(row=>row.details.mac_address===undefined));assert.equal(JSON.stringify(known).includes('12:34:56:78:9A:BC'),false);
+ const exported=f.read({user:unknown},f.actor,'/radius-logs/export');assert.deepEqual(exported.items,attempted.items);for(const secret of['SensitiveAttemptCredential!','SyntheticPPPSecret!','SyntheticRadiusSharedSecret!',key,'username_fingerprint','calling_station_id_hex'])assert.equal(JSON.stringify(exported).includes(secret),false);
+});
+
+test('malformed MAC transport and forbidden post-auth fields cannot invent terminal facts',t=>{
+ const f=fixture(t),base={nas_ip:f.nas.ip,username_hex:Buffer.from(f.user.username).toString('hex'),reply_code:'Access-Accept'};
+ for(const calling_station_id_hex of['z1','a','00'.repeat(254),null,123])assert.throws(()=>f.s.recordRadiusPostAuth({...base,calling_station_id_hex}),{status:400});
+ for(const field of['password','User-Password','raw','attributes'])assert.throws(()=>f.s.recordRadiusPostAuth({...base,calling_station_id_hex:'', [field]:'SensitiveForbiddenCallback!'}),{status:400});
+ assert.throws(()=>f.s.recordRadiusPostAuth(Object.assign(Object.create({}),base,{calling_station_id_hex:''})),{status:400});
+ f.flush();assert.equal(f.read().items.filter(row=>row.type==='reply').length,0);assert.equal(f.read().items.filter(row=>row.code==='POST_AUTH_CAPTURE_FAILED').length,10);assert.equal(JSON.stringify(f.read()).includes('SensitiveForbiddenCallback!'),false);
+});
+
+test('only an explicit confirmed reject classification gets the fixed password-verification result',t=>{
+ const f=fixture(t),base={nas_ip:f.nas.ip,username_hex:Buffer.from(f.user.username).toString('hex'),reply_code:'Access-Reject'};
+ f.s.recordRadiusPostAuth(base);f.s.recordRadiusPostAuth({...base,auth_failure:'unclassified'});
+ const confirmed={...base,auth_failure:'credential_mismatch',event_id:'confirmed-password-result'};f.s.recordRadiusPostAuth(confirmed);f.s.recordRadiusPostAuth(confirmed);
+ for(const reply_code of['Access-Accept','Access-Challenge'])f.s.recordRadiusPostAuth({...base,reply_code,auth_failure:'unclassified'});
+ f.flush();const rows=f.read({category:'authentication'}).items;
+ const failures=rows.filter(row=>row.code==='AUTH_ACCESS_REJECT_CREDENTIAL_MISMATCH');assert.equal(failures.length,1);assert.equal(failures[0].message,'Authentication rejected: password verification failed.');assert.equal(failures[0].outcome,'rejected');assert.equal(failures[0].details.reason,'credential_mismatch');
+ const generic=rows.filter(row=>row.code==='AUTH_ACCESS_REJECT');assert.equal(generic.length,2);assert.ok(generic.every(row=>row.details.reason===undefined));assert.equal(rows.length,5);assert.equal(f.read({q:'password verification failed'}).total,1);
+ assert.equal(f.s.db.prepare('SELECT COUNT(*) n FROM reference_auth_reply_events').get().n,5);assert.equal(JSON.stringify(rows).includes('Module-Failure-Message'),false);
+});
+
+test('failure enums, contradictory replies and non-plain original callback objects fail before metadata stripping',t=>{
+ const f=fixture(t),base={nas_ip:f.nas.ip,username_hex:Buffer.from(f.user.username).toString('hex'),reply_code:'Access-Reject',calling_station_id_hex:''};
+ for(const auth_failure of['password','CREDENTIAL_MISMATCH','',null,undefined,123,true,{}])assert.throws(()=>f.s.recordRadiusPostAuth({...base,auth_failure}),{status:400});
+ for(const reply_code of['Access-Accept','Access-Challenge','invented'])assert.throws(()=>f.s.recordRadiusPostAuth({...base,reply_code,auth_failure:'credential_mismatch'}),{status:400});
+ const array=Object.assign([],base),instance=Object.assign(new class Callback {},base);let accessed=false;
+ for(const value of[array,instance]){Object.defineProperty(value,'auth_failure',{enumerable:true,get(){accessed=true;throw new Error('Sensitive callback getter must not run');}});assert.throws(()=>f.s.recordRadiusPostAuth(value),{status:400});}
+ assert.equal(accessed,false);f.flush();assert.equal(f.read().items.filter(row=>row.type==='reply').length,0);assert.equal(f.s.db.prepare('SELECT COUNT(*) n FROM reference_auth_reply_events').get().n,0);assert.equal(JSON.stringify(f.read()).includes('Sensitive callback getter'),false);
+ const valid=Object.assign(Object.create(null),base,{auth_failure:'unclassified'});assert.doesNotThrow(()=>f.s.recordRadiusPostAuth(valid));
+});
+
+test('legacy-valid nondisplay usernames still produce global terminal facts with no reconstructed name',t=>{
+ const f=fixture(t),name='legacy\u0085subscriber';
+ const result=f.s.recordRadiusPostAuth({nas_ip:f.nas.ip,username_hex:Buffer.from(name).toString('hex'),reply_code:'Access-Reject',auth_failure:'unclassified',calling_station_id_hex:Buffer.from('aa-bb-cc-dd-ee-ff').toString('hex')});assert.equal(result.recorded,true);f.flush();
+ const rows=f.read({category:'authentication'}).items;assert.equal(rows.length,1);assert.equal(rows[0].code,'AUTH_ACCESS_REJECT');assert.equal(rows[0].username,null);assert.equal(rows[0].user_id,null);assert.equal(rows[0].mac_address,'AA:BB:CC:DD:EE:FF');assert.equal(rows[0].nas_id,f.nas.id);assert.equal(JSON.stringify(rows).includes(name),false);
+ const legacy=f.s.db.prepare('SELECT username,username_fingerprint FROM reference_auth_reply_events').get();assert.equal(legacy.username,null);assert.match(legacy.username_fingerprint,/^[a-f0-9]{64}$/);
 });
 
 test('invalid or conflicting post-auth callbacks never invent terminal facts; valid explicit event replay deduplicates',t=>{
@@ -56,7 +108,7 @@ test('actual queued action identities support safe CoA attempt/result evidence w
 test('all log sources require the current stored administrator and support strict bounded literal filters',t=>{
  const f=fixture(t),partner=f.s.createReseller(f.actor,{name:'Log reader denied',email:'radius-logs-reseller@example.test',password:'SyntheticReseller!123'}),scoped=f.s.login(partner.email,'SyntheticReseller!123').actor;
  for(const who of[scoped,{...scoped,role:'admin',reseller_id:null}])assert.throws(()=>f.read({},who),{status:403});
- for(const query of[{path:'/etc/passwd'},{category:'debug'},{severity:'trace'},{outcome:'anything'},{q:'x'.repeat(121)},{q:'\n'},{page:0},{page_size:101},{snapshot:-1},{from:'2033-02-30'},{from:'2033-03-20',to:'2033-03-01'}])assert.throws(()=>f.read(query),{status:400});
+ for(const query of[{path:'/etc/passwd'},{category:'debug'},{severity:'trace'},{outcome:'anything'},{q:'x'.repeat(121)},{q:'\n'},{user:'x'.repeat(254)},{user:'é'.repeat(127)},{user:'bad\ud800name'},{page:0},{page_size:101},{snapshot:-1},{from:'2033-02-30'},{from:'2033-03-20',to:'2033-03-01'}])assert.throws(()=>f.read(query),{status:400});
  f.s.authorize(f.attributes);f.flush();assert.equal(f.read({q:'policy lookup allowed'}).total,1);assert.equal(f.read({q:'policy'}).total,1);assert.equal(f.read({q:'%'}).total,0);assert.equal(f.read({q:'_'}).total,1,'Literal underscore matches the fixed event code');assert.equal(f.read({user:f.user.id,nas_id:f.nas.id,severity:'info'}).total,1);
  f.s.db.prepare("UPDATE operators SET status='suspended' WHERE id=?").run(f.actor.id);assert.throws(()=>f.read(),{status:401});
 });

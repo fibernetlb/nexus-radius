@@ -14,8 +14,8 @@ test('RADIUS log CSV exports fixed safe columns and excludes credentials and pac
 });
 
 test('CSV spreadsheet formulas are neutralized even after whitespace and quoting is preserved',()=>{
- const csv=radiusLogCsv([event({username:' \t=SUM(1,2)',nas_name:'+cmd',message:'He said "hello", safely.'})]);
- assert.ok(csv.includes('"\' \t=SUM(1,2)"'));
+ const csv=radiusLogCsv([event({username:'  =SUM(1,2)',nas_name:'+cmd',message:'He said "hello", safely.'})]);
+ assert.ok(csv.includes('"\'  =SUM(1,2)"'));
  assert.ok(csv.includes('"\'+cmd"'));
  assert.ok(csv.includes('"He said ""hello"", safely."'));
 });
@@ -31,4 +31,47 @@ test('Unknown event envelopes fail closed instead of exporting unreviewed fields
  assert.throws(()=>radiusLogCsv([event({category:'raw_packet'})]));
  assert.throws(()=>radiusLogCsv([event({severity:'debug'})]));
  assert.throws(()=>radiusLogCsv([event({event_at:'not-a-timestamp'})]));
+});
+
+test('attempted usernames and NAS-reported MACs have separate fixed CSV columns',()=>{
+ const csv=radiusLogCsv([event({user_id:null,username:'unknown-subscriber',mac_address:'AA:BB:CC:DD:EE:FF',details:{source:'policy_backend',mac_address:'AA:BB:CC:DD:EE:FF'}})]);
+ assert.ok(csv.includes('"username","mac_address","nas_name"'));
+ assert.ok(csv.includes('"unknown-subscriber","AA:BB:CC:DD:EE:FF","Core NAS"'));
+ assert.equal(csv.split('\r\n').length,2);
+});
+
+test('full 253-byte attempted usernames are preserved without the former 160-character truncation',()=>{
+ for(const username of['u'.repeat(253),'漢'.repeat(84)+'a']){
+  assert.equal(new TextEncoder().encode(username).length,253);
+  assert.ok(radiusLogCsv([event({user_id:null,username,mac_address:null})]).includes('"'+username+'",""'));
+ }
+ assert.throws(()=>radiusLogCsv([event({username:'u'.repeat(254)})]));
+ assert.throws(()=>radiusLogCsv([event({username:'漢'.repeat(85)})]));
+ assert.throws(()=>radiusLogCsv([event({username:String.fromCharCode(0xd800)})]));
+});
+
+test('legacy unknown usernames and missing MACs remain empty instead of inventing identity',()=>{
+ const legacy=radiusLogCsv([event({username:null,mac_address:undefined,user_id:null})]);
+ assert.ok(legacy.includes('"accepted","","","Core NAS"'));
+ assert.ok(!legacy.includes('Not recorded'));
+ assert.ok(!legacy.includes('Not reported'));
+});
+
+test('unknown attempted username formulas stay neutralized and arbitrary MAC strings cannot be exported',()=>{
+ const csv=radiusLogCsv([event({user_id:null,username:'=1+1',mac_address:'00:11:22:33:44:55'})]);
+ assert.ok(csv.includes('"\'=1+1","00:11:22:33:44:55"'));
+ for(const mac_address of['not-a-mac','=1+1','aa:bb:cc:dd:ee:ff','AA-BB-CC-DD-EE-FF','AA:BB:CC:DD:EE:FF extra',{'Calling-Station-Id':'AA:BB:CC:DD:EE:FF'}]){
+  assert.throws(()=>radiusLogCsv([event({mac_address})]));
+ }
+});
+
+
+test('attempted username control characters fail closed without silently changing identity',()=>{
+ for(const username of['','user\nname','user\tname','user'+String.fromCharCode(0x85)+'name'])assert.throws(()=>radiusLogCsv([event({username})]));
+});
+
+test('confirmed credential mismatch keeps its fixed diagnostic message in CSV',()=>{
+ const csv=radiusLogCsv([event({type:'reply',code:'AUTH_ACCESS_REJECT_CREDENTIAL_MISMATCH',severity:'warning',outcome:'rejected',message:'Authentication rejected: password verification failed.',details:{source:'freeradius_post_auth',reason:'credential_mismatch'}})]);
+ assert.ok(csv.includes('Authentication rejected: password verification failed.'));
+ assert.ok(csv.includes('AUTH_ACCESS_REJECT_CREDENTIAL_MISMATCH'));
 });

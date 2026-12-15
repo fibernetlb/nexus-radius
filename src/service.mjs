@@ -27,6 +27,7 @@ import { createReferencePurchases } from './reference-purchases.mjs';
 import { createReferenceNases } from './reference-nases.mjs';
 import { createRadiusEvents } from './radius-events.mjs';
 import { createReferenceRadiusLogs } from './reference-radius-logs.mjs';
+import { validRadiusUsername,decodeRadiusUsernameHex,normalizeRadiusMac } from './radius-identity.mjs';
 import {dirname,resolve} from 'node:path';
 
 const iso = (value = Date.now()) => new Date(value).toISOString();
@@ -824,27 +825,43 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   const radiusContext=attributes=>{
     const context={};try{
       const rawName=radiusValue(attributes,'User-Name');
-      if(typeof rawName==='string'&&Buffer.byteLength(rawName)<=253){const user=get('SELECT id,username FROM subscribers WHERE username=?',rawName);if(user){context.user_id=user.id;context.username=user.username;}else context.unknown_username=rawName;}
+      if(typeof rawName==='string'&&Buffer.byteLength(rawName)<=253){const user=get('SELECT id,username FROM subscribers WHERE username=?',rawName);if(user){context.user_id=user.id;context.username=user.username;}else if(validRadiusUsername(rawName))context.unknown_username=rawName;}
+      const mac=normalizeRadiusMac(radiusValue(attributes,'Calling-Station-Id'));if(mac)context.mac_address=mac;
       const rawIp=radiusValue(attributes,'NAS-IP-Address');if(typeof rawIp==='string'){
         context.nas_ip=normalizeIp(rawIp);const nas=get('SELECT id,name,deleted_at FROM nas WHERE ip=? ORDER BY (deleted_at IS NULL) DESC,created_at DESC LIMIT 1',context.nas_ip);if(nas){context.nas_id=nas.id;context.nas_name=nas.name;if(nas.deleted_at)context.nas_deleted=true;}
       }
     }catch{}return context;
   };
   function radiusCapture(code,attributes,detail={}){
-    if(!radiusLogging)return;try{const {nas_deleted,...context}=radiusContext(attributes);radiusEvents.enqueue({code,...context,details:{...detail,...(nas_deleted?{nas_deleted:true}:{})}});}catch{}
+    if(!radiusLogging)return;try{const {nas_deleted,mac_address,...context}=radiusContext(attributes);radiusEvents.enqueue({code,...context,details:{...detail,...(mac_address?{mac_address}:{}),...(nas_deleted?{nas_deleted:true}:{})}});}catch{}
   }
   const statusFor=error=>Number.isInteger(error?.status)&&error.status>=400&&error.status<=599?error.status:500;
   const reasonFor=error=>['nas_unregistered','subscriber_unknown','inactive_or_unpaid','mac_binding','time_quota','policy_rejected'].includes(error?.radius_code)?error.radius_code:statusFor(error)>=500?'backend_error':statusFor(error)===400?'invalid_request':'policy_rejected';
   const rawAuthorize=service.authorize;
-  service.authorize=attributes=>{const start=Date.now();try{const result=rawAuthorize(attributes);try{radiusCapture('AUTH_POLICY_ALLOWED',attributes,{source:'policy_backend',http_status:200,duration_ms:Math.max(0,Math.min(60000,Date.now()-start)),auth_method:attributes?.['CHAP-Password']?'CHAP':attributes?.['MS-CHAP2-Response']||attributes?.['MS-CHAP-Response']?'MS-CHAP':attributes?.['EAP-Message']?'EAP':attributes?.['User-Password']?'PAP':'unknown'});}catch{}return result;}catch(error){try{radiusCapture(statusFor(error)>=500?'AUTH_POLICY_ERROR':'AUTH_POLICY_REJECTED',attributes,{source:'policy_backend',http_status:statusFor(error),reason:reasonFor(error),duration_ms:Math.max(0,Math.min(60000,Date.now()-start))});}catch{}throw error;}};
+  const radiusMethod=attributes=>{const present=name=>attributes!=null&&Object.hasOwn(attributes,name);return present('CHAP-Password')?'CHAP':present('MS-CHAP2-Response')||present('MS-CHAP-Response')?'MS-CHAP':present('EAP-Message')?'EAP':present('User-Password')?'PAP':'unknown';};
+  service.authorize=attributes=>{const start=Date.now();try{const result=rawAuthorize(attributes);try{radiusCapture('AUTH_POLICY_ALLOWED',attributes,{source:'policy_backend',http_status:200,duration_ms:Math.max(0,Math.min(60000,Date.now()-start)),auth_method:radiusMethod(attributes)});}catch{}return result;}catch(error){try{radiusCapture(statusFor(error)>=500?'AUTH_POLICY_ERROR':'AUTH_POLICY_REJECTED',attributes,{source:'policy_backend',http_status:statusFor(error),reason:reasonFor(error),auth_method:radiusMethod(attributes),duration_ms:Math.max(0,Math.min(60000,Date.now()-start))});}catch{}throw error;}};
   const rawAccounting=service.accounting;
   service.accounting=attributes=>{const packet=({1:'Start',2:'Stop',3:'Interim-Update',7:'Accounting-On',8:'Accounting-Off'})[radiusValue(attributes,'Acct-Status-Type')]??radiusValue(attributes,'Acct-Status-Type'),kind=({'Start':'START','Interim-Update':'INTERIM','Stop':'STOP','Accounting-On':'ON','Accounting-Off':'OFF'})[packet];
     try{const result=rawAccounting(attributes),detail={source:'accounting_backend',http_status:204,packet_type:kind?packet:'unknown',...(result?.session_id?{session_id:result.session_id}:{})};if(result?.ignored)detail.reason='out_of_order';radiusCapture(result?.ignored?'ACCT_REPLAY_IGNORED':'ACCT_'+kind+'_ACCEPTED',attributes,detail);return result;}
     catch(error){try{radiusCapture(statusFor(error)>=500?'ACCT_ERROR':'ACCT_REJECTED',attributes,{source:'accounting_backend',http_status:statusFor(error),packet_type:kind?packet:'unknown',reason:reasonFor(error)});}catch{}throw error;}
   };
   service.recordRadiusPostAuth=data=>{
-    let attributes=null,code=null;try{if(typeof data?.username_hex==='string'&&/^(?:[a-f0-9]{2}){1,253}$/i.test(data.username_hex)&&['Access-Accept','Access-Reject','Access-Challenge'].includes(data.reply_code)){const name=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.from(data.username_hex,'hex'));attributes={'NAS-IP-Address':data.nas_ip,'User-Name':name};code='AUTH_ACCESS_'+data.reply_code.slice(7).toUpperCase();}}catch{}
-    try{const result=referenceAuthLog.recordPostAuth(data);if(code&&!result.deduplicated)radiusCapture(code,attributes,{source:'freeradius_post_auth'});return result;}
+    let attributes=null;
+    try{
+      if(!data||typeof data!=='object'||Array.isArray(data)||![Object.prototype,null].includes(Object.getPrototypeOf(data))||Object.keys(data).some(name=>!['nas_ip','username_hex','reply_code','event_id','calling_station_id_hex','auth_failure'].includes(name)))fail(400,'Unsupported post-authentication transport field');
+      const failure=Object.hasOwn(data,'auth_failure')?data.auth_failure:'unclassified';
+      if(!['unclassified','credential_mismatch'].includes(failure))fail(400,'Choose a supported authentication failure classification');
+      if(failure==='credential_mismatch'&&data.reply_code!=='Access-Reject')fail(400,'Password verification failure requires an Access-Reject reply');
+      const displayName=decodeRadiusUsernameHex(data.username_hex);attributes={'NAS-IP-Address':data.nas_ip,...(validRadiusUsername(displayName)?{'User-Name':displayName}:{})};
+      if(Object.hasOwn(data,'calling_station_id_hex')){
+        if(typeof data.calling_station_id_hex!=='string'||!/^(?:[a-f0-9]{2}){0,253}$/i.test(data.calling_station_id_hex))fail(400,'A bounded hexadecimal calling-station identity is required');
+        let mac=null;try{mac=normalizeRadiusMac(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(Buffer.from(data.calling_station_id_hex,'hex')));}catch{}if(mac)attributes['Calling-Station-Id']=mac;
+      }
+      const {calling_station_id_hex,auth_failure,...legacy}=data;
+      const result=referenceAuthLog.recordPostAuth(legacy);
+      if(!result.deduplicated){const code=failure==='credential_mismatch'?'AUTH_ACCESS_REJECT_CREDENTIAL_MISMATCH':'AUTH_ACCESS_'+data.reply_code.slice(7).toUpperCase();radiusCapture(code,attributes,{source:'freeradius_post_auth',...(failure==='credential_mismatch'?{reason:'credential_mismatch'}:{})});}
+      return result;
+    }
     catch(error){try{radiusCapture('POST_AUTH_CAPTURE_FAILED',attributes??{},{source:'freeradius_post_auth',reason:reasonFor(error)});}catch{}throw error;}
   };
   service.logRadiusOperationalEvent=(code,details={},nasIp=null)=>radiusCapture(code,nasIp?{'NAS-IP-Address':nasIp}:{},details);

@@ -1,4 +1,5 @@
 import {RADIUS_LOG_FILTERS} from './radius-events.mjs';
+import {validRadiusUsername} from './radius-identity.mjs';
 
 const failDefault=(status,message)=>{throw Object.assign(new Error(message),{status});};
 const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value)&&[Object.prototype,null].includes(Object.getPrototypeOf(value));
@@ -20,8 +21,8 @@ export function createReferenceRadiusLogs({db,store,fail=failDefault,now=()=>Dat
   const result={category:query.category??'all',page:integer(query.page??1,'Page',1,1000000),page_size:integer(query.page_size??50,'Page size',1,100)};
   if(!RADIUS_LOG_FILTERS.categories.includes(result.category))fail(400,'Choose a supported RADIUS log category');
   for(const[name,choices]of[['outcome',RADIUS_LOG_FILTERS.outcomes],['severity',RADIUS_LOG_FILTERS.severities]])if(query[name]!==undefined&&query[name]!==''){if(!choices.includes(query[name]))fail(400,'Choose a supported '+name);result[name]=query[name];}
-  for(const[name,max]of[['q',120],['user',128],['nas_id',128]])if(query[name]!==undefined&&query[name]!==''){
-   if(typeof query[name]!=='string'||query[name].length>max||/[\u0000-\u001f\u007f]/.test(query[name])||name==='nas_id'&&!/^[A-Za-z0-9_-]+$/.test(query[name]))fail(400,'Invalid '+name+' filter');result[name]=query[name];
+  for(const[name,max]of[['q',120],['user',253],['nas_id',128]])if(query[name]!==undefined&&query[name]!==''){
+   if(typeof query[name]!=='string'||query[name].length>max||/[\u0000-\u001f\u007f]/.test(query[name])||name==='user'&&!validRadiusUsername(query[name])||name==='nas_id'&&!/^[A-Za-z0-9_-]+$/.test(query[name]))fail(400,'Invalid '+name+' filter');result[name]=query[name];
   }
   const clock=now(),cutoff=new Date(clock-7*86400000).toISOString();
   const from=query.from!==undefined&&query.from!==''?date(query.from):new Date(clock-86400000).toISOString(),to=query.to!==undefined&&query.to!==''?date(query.to,true):new Date(clock).toISOString();

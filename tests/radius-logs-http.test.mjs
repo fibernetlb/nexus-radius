@@ -10,6 +10,7 @@ import {tmpdir} from 'node:os';
 import {join,dirname,basename} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createService} from '../src/service.mjs';
+import {DatabaseSync} from 'node:sqlite';
 
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms)),root=fileURLToPath(new URL('..',import.meta.url));
 async function freePort(udp=false){const socket=udp?dgram.createSocket('udp4'):net.createServer();await new Promise((resolve,reject)=>{socket.once('error',reject);udp?socket.bind(0,'127.0.0.1',resolve):socket.listen(0,'127.0.0.1',resolve);});const port=socket.address().port;await new Promise(resolve=>socket.close(resolve));return port;}
@@ -38,18 +39,38 @@ test('HTTP RADIUS logs capture actual internal outcomes, reject forbidden reads 
   const native=await call('/api/reference/radius-logs/native',{cookie:login.cookie});assert.equal(native.status,200);assert.deepEqual(brokerCalls,[{method:'GET',path:'/radius/logs'}]);assert.equal(native.data.data.coverage.hidden_lines,2);assert.equal(native.headers.get('cache-control'),'no-store');
  });
  await t.test('real internal policy/reply/accounting and bad-request outcomes become bounded typed events without credentials',async()=>{
-  const attributes={'NAS-IP-Address':nas.ip,'User-Name':user.username,'User-Password':ppp};
+  const attributes={'NAS-IP-Address':nas.ip,'User-Name':user.username,'User-Password':ppp,'Calling-Station-Id':'aabb.ccdd.eeff'};
   assert.equal((await call('/internal/radius/authorize',{origin:policy,method:'POST',body:attributes,bearer:token})).status,200);
   assert.equal((await call('/internal/radius/authorize',{origin:policy,method:'POST',body:{...attributes,'User-Name':'SyntheticUnknownHttpNeverPublic'},bearer:token})).status,404);
-  assert.equal((await call('/internal/radius/post-auth',{origin:policy,method:'POST',body:{nas_ip:nas.ip,username_hex:Buffer.from(user.username).toString('hex'),reply_code:'Access-Reject'},bearer:token})).status,204);
+  assert.equal((await call('/internal/radius/post-auth',{origin:policy,method:'POST',body:{nas_ip:nas.ip,username_hex:Buffer.from(user.username).toString('hex'),calling_station_id_hex:Buffer.from('aa-bb-cc-dd-ee-ff').toString('hex'),reply_code:'Access-Reject'},bearer:token})).status,204);
   for(const status of['Start','Interim-Update','Stop'])assert.equal((await call('/internal/radius/accounting',{origin:policy,method:'POST',bearer:token,body:{...attributes,'Acct-Status-Type':status,'Acct-Session-Id':'synthetic-http-log-session','Framed-IP-Address':'100.64.243.2','Acct-Session-Time':0}})).status,204);
   assert.equal((await call('/internal/radius/authorize',{origin:policy,method:'POST',body:attributes,bearer:'SensitiveWrongBearer!'})).status,401);
   assert.equal((await call('/internal/radius/authorize',{origin:policy,method:'POST',raw:'{"User-Password":"SyntheticBadJson',bearer:token})).status,400);
   let data;for(let attempt=0;attempt<40;attempt++){const result=await list();assert.equal(result.status,200);data=result.data.data;if(data.items.some(row=>row.code==='RADIUS_HTTP_BAD_REQUEST')&&data.items.some(row=>row.code==='RADIUS_HTTP_UNAUTHORIZED'))break;await pause(50);}
   for(const code of['AUTH_POLICY_ALLOWED','AUTH_POLICY_REJECTED','AUTH_ACCESS_REJECT','ACCT_START_ACCEPTED','ACCT_INTERIM_ACCEPTED','ACCT_STOP_ACCEPTED','RADIUS_HTTP_UNAUTHORIZED','RADIUS_HTTP_BAD_REQUEST'])assert.ok(data.items.some(row=>row.code===code),code);
-  const serialized=JSON.stringify(data);for(const secret of[ppp,radiusSecret,token,key,adminPassword,'SyntheticUnknownHttpNeverPublic','SensitiveWrongBearer!','SyntheticBadJson','User-Password','Cleartext-Password'])assert.equal(serialized.includes(secret),false);
+  const attempted=data.items.find(row=>row.code==='AUTH_POLICY_REJECTED');assert.equal(attempted.username,'SyntheticUnknownHttpNeverPublic');assert.equal(attempted.mac_address,'AA:BB:CC:DD:EE:FF');assert.equal(attempted.details.auth_method,'PAP');assert.equal(data.items.find(row=>row.code==='AUTH_ACCESS_REJECT').mac_address,'AA:BB:CC:DD:EE:FF');
+  const serialized=JSON.stringify(data);for(const secret of[ppp,radiusSecret,token,key,adminPassword,'SensitiveWrongBearer!','SyntheticBadJson','User-Password','Cleartext-Password'])assert.equal(serialized.includes(secret),false);
   for(const row of data.items){assert.equal(typeof row.code,'string');assert.equal(typeof row.message,'string');assert.equal(row.attributes,undefined);assert.equal(row.raw,undefined);assert.equal(row.details?.password,undefined);}
   assert.equal(data.coverage.available,true);assert.equal(data.coverage.partial,true);assert.equal(data.coverage.max_database_bytes,67108864);assert.equal(data.coverage.max_wal_bytes,undefined);assert.equal(data.coverage.wal_pressure_threshold_bytes,4194304);
+ });
+ await t.test('unknown attempted identities are byte-bounded, admin-only searchable/exportable and no credentials enter the sidecar',async()=>{
+  const attempted='é'.repeat(126)+'x',mac='AA:BB:CC:DD:EE:FF',body={nas_ip:nas.ip,username_hex:Buffer.from(attempted).toString('hex'),calling_station_id_hex:Buffer.from('aabbccddeeff').toString('hex'),reply_code:'Access-Reject'};
+  assert.equal(Buffer.byteLength(attempted),253);assert.equal((await call('/internal/radius/post-auth',{origin:policy,method:'POST',body,bearer:token})).status,204);
+  assert.equal((await call('/internal/radius/post-auth',{origin:policy,method:'POST',body:{...body,username_hex:Buffer.from('é'.repeat(127)).toString('hex')},bearer:token})).status,400);
+  assert.equal((await call('/internal/radius/post-auth',{origin:policy,method:'POST',body:{...body,password:'SyntheticForbiddenPassword!'},bearer:token})).status,400);
+  const path='/api/reference/radius-logs?category=authentication&user='+encodeURIComponent(attempted);assert.equal((await call(path,{cookie:reseller.cookie})).status,403);
+  let result;for(let attempt=0;attempt<40;attempt++){result=await call(path,{cookie:login.cookie});if(result.data.data.total)break;await pause(50);}assert.equal(result.status,200);assert.equal(result.data.data.total,1);assert.equal(result.data.data.items[0].username,attempted);assert.equal(result.data.data.items[0].mac_address,mac);
+  const searched=await call('/api/reference/radius-logs?q='+encodeURIComponent(mac),{cookie:login.cookie});assert.ok(searched.data.data.items.some(row=>row.username===attempted));
+  const exported=await call('/api/reference/radius-logs/export?category=authentication&user='+encodeURIComponent(attempted),{cookie:login.cookie});assert.equal(exported.data.data.items.length,1);assert.equal(exported.data.data.items[0].mac_address,mac);
+  assert.equal((await call('/api/reference/radius-logs?user='+encodeURIComponent('é'.repeat(127)),{cookie:login.cookie})).status,400);
+  const stored=new DatabaseSync(join(directory,'radius-events.sqlite'),{readOnly:true});try{assert.equal(stored.prepare('PRAGMA user_version').get().user_version,1);const rows=JSON.stringify(stored.prepare('SELECT * FROM radius_events').all());for(const secret of[ppp,radiusSecret,token,key,adminPassword,'SyntheticForbiddenPassword!','SensitiveWrongBearer!','SyntheticBadJson','User-Password','Cleartext-Password'])assert.equal(rows.includes(secret),false);}finally{stored.close();}
+ });
+ await t.test('confirmed password failures are distinct from generic rejections and contradictory classifications are rejected',async()=>{
+  const body={nas_ip:nas.ip,username_hex:Buffer.from(user.username).toString('hex'),reply_code:'Access-Reject',auth_failure:'credential_mismatch',calling_station_id_hex:Buffer.from('12:34:56:78:9a:bc').toString('hex')};
+  assert.equal((await call('/internal/radius/post-auth',{origin:policy,method:'POST',body,bearer:token})).status,204);
+  for(const extra of[{auth_failure:'wrong password details'},{reply_code:'Access-Accept'},{reply_code:'Access-Challenge'},{'Module-Failure-Message':'Sensitive native error'}])assert.equal((await call('/internal/radius/post-auth',{origin:policy,method:'POST',body:{...body,...extra},bearer:token})).status,400);
+  let result;for(let attempt=0;attempt<40;attempt++){result=await call('/api/reference/radius-logs?q='+encodeURIComponent('password verification failed'),{cookie:login.cookie});if(result.data.data.total)break;await pause(50);}
+  assert.equal(result.data.data.total,1);const row=result.data.data.items[0];assert.equal(row.code,'AUTH_ACCESS_REJECT_CREDENTIAL_MISMATCH');assert.equal(row.details.reason,'credential_mismatch');assert.equal(row.message,'Authentication rejected: password verification failed.');assert.equal(row.mac_address,'12:34:56:78:9A:BC');assert.equal(row.username,user.username);assert.equal(JSON.stringify(result).includes('Sensitive native error'),false);
  });
  await t.test('filters, export and method boundaries retain only sanitized selected recorded events',async()=>{
   const filtered=await call('/api/reference/radius-logs?category=accounting&user='+encodeURIComponent(user.username),{cookie:login.cookie});assert.equal(filtered.status,200);assert.equal(filtered.data.data.total,3);assert.ok(filtered.data.data.items.every(row=>row.category==='accounting'&&row.user_id===user.id));

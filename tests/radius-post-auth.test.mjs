@@ -13,14 +13,38 @@ const root=fileURLToPath(new URL('..',import.meta.url));
 test('post-auth renderer allows only safe bounded connection settings and explicit credential-free request fields',()=>{
  for(const port of[0,65536,-1,1.2,'8081',NaN])assert.throws(()=>renderPostAuthModule(port));
  const module=renderPostAuthModule(18081),body=module.match(/data = '([^\r\n]*)'/)[1];assert.match(module,/uri = "http:\/\/127\.0\.0\.1:18081\/internal\/radius\/post-auth"/);assert.match(module,/force_to = 'none'/);assert.match(module,/timeout = 0\.25/);assert.match(module,/connect_timeout = 0\.2/);assert.doesNotMatch(module,/connect_uri\s*=/);assert.doesNotMatch(module,/User-Password|Cleartext-Password|CHAP-Password|MS-CHAP|Module-Failure|request\[\*\]|json_encode/);
- const unsafe='test"\\%{User-Password}é',filled=body.replace('%{%{Packet-Src-IP-Address}:-%{Packet-Src-IPv6-Address}}','2001:db8::1').replace('%{hex:&request:User-Name}',Buffer.from(unsafe).toString('hex')).replace('%{reply:Packet-Type}','Access-Reject'),parsed=JSON.parse(filled);assert.deepEqual(Object.keys(parsed).sort(),['nas_ip','reply_code','username_hex']);assert.equal(Buffer.from(parsed.username_hex,'hex').toString(),unsafe);assert.equal(parsed.nas_ip,'2001:db8::1');assert.equal(parsed.reply_code,'Access-Reject');
+ const unsafe='test"\\%{User-Password}é';
+ for(const station of['','aa-bb-cc-dd-ee-11','aabb.ccdd.ee22','station"\\\n%{User-Password}é','x'.repeat(253)])for(const reason of['unclassified','credential_mismatch']){
+  const filled=body.replace('%{%{Packet-Src-IP-Address}:-%{Packet-Src-IPv6-Address}}','2001:db8::1').replace('%{hex:&request:User-Name}',Buffer.from(unsafe).toString('hex')).replace('%{hex:&request:Calling-Station-Id}',Buffer.from(station).toString('hex')).replace('%{reply:Packet-Type}','Access-Reject').replace('%{control:Tmp-String-9}',reason),parsed=JSON.parse(filled);
+  assert.deepEqual(Object.keys(parsed).sort(),['auth_failure','calling_station_id_hex','nas_ip','reply_code','username_hex']);assert.equal(Buffer.from(parsed.username_hex,'hex').toString(),unsafe);assert.equal(Buffer.from(parsed.calling_station_id_hex,'hex').toString(),station);assert.match(parsed.calling_station_id_hex,/^(?:[a-f0-9]{2}){0,253}$/);assert.equal(parsed.nas_ip,'2001:db8::1');assert.equal(parsed.reply_code,'Access-Reject');assert.equal(parsed.auth_failure,reason);
+  assert.doesNotMatch(filled,/User-Password|CHAP-Password|MS-CHAP|[\r\n]/);
+ }
+ assert.deepEqual([...body.matchAll(/hex:&request:([A-Za-z-]+)/g)].map(match=>match[1]),['User-Name','Calling-Station-Id'],'Only the two identity attributes may be selected from the request');
 });
 
 test('all final post-auth paths explicitly override inherited failures and return ok before a conditional can propagate failure',()=>{
  const token='ab'.repeat(32),section=renderPostAuthSection(token);for(const invalid of['','x'.repeat(64),'a'.repeat(63),token+'\n',{},null])assert.throws(()=>renderPostAuthSection(invalid));
  const calls=[...section.matchAll(/-nexus_auth_reply \{([^}]+)\}\s+ok \{\s+ok = return\s+\}\s+\}/g)];assert.equal(calls.length,3,'Accept, Reject and Challenge each require a successful return inside their logger conditional');
  const rcodes=['reject','fail','ok','handled','invalid','userlock','notfound','noop','updated'];for(const call of calls){const entries=Object.fromEntries([...call[1].matchAll(/([a-z]+)\s*=\s*(\d+)/g)].map(match=>[match[1],Number(match[2])]));assert.deepEqual(entries,Object.fromEntries(rcodes.map(name=>[name,1])),'default cannot override inherited fail=return in FreeRADIUS3.2.5');}
- assert.equal((section.match(/ok = return/g)??[]).length,6,'Missing-username and normal logger paths both have explicit successful terminal actions');assert.equal((section.match(/REST-HTTP-Header := "Authorization: Bearer/g)??[]).length,3);assert.match(section,/Post-Auth-Type REJECT/);assert.match(section,/Post-Auth-Type Challenge/);assert.doesNotMatch(section,/default\s*=|Auth-Type\s*[:=]|Packet-Type\s*[:=]|update reply/);
+ assert.equal((section.match(/ok = return/g)??[]).length,6,'Missing-username and normal logger paths both have explicit successful terminal actions');assert.equal((section.match(/REST-HTTP-Header := "Authorization: Bearer/g)??[]).length,3);assert.match(section,/Post-Auth-Type REJECT/);assert.match(section,/Post-Auth-Type Challenge/);assert.doesNotMatch(section,/default\s*=|Auth-Type\s*(?::=|=(?!=))|Packet-Type\s*(?::=|=(?!=))|update reply/);
+});
+
+test('failure classification resets a private fixed enum and requires exact comparison evidence on final rejects only',()=>{
+ const section=renderPostAuthSection('ab'.repeat(32));
+ const classifier=`update control {
+    Tmp-String-9 := "unclassified"
+   }
+   if ("%{reply:Packet-Type}" == "Access-Reject") {
+    if ((&control:Auth-Type == PAP && &request:Module-Failure-Message == 'pap: Cleartext password does not match "known good" password') || (&control:Auth-Type == CHAP && &request:Module-Failure-Message == 'chap: Password comparison failed: password is incorrect')) {
+     update control {
+      Tmp-String-9 := "credential_mismatch"
+     }
+    }
+   }`;
+ assert.equal(section.split(classifier).length-1,3,'Each terminal path resets the scratch value before its closed classifier');
+ assert.deepEqual([...section.matchAll(/Tmp-String-9\s*:=\s*"([^"]*)"/g)].map(match=>match[1]),['unclassified','credential_mismatch','unclassified','credential_mismatch','unclassified','credential_mismatch']);
+ assert.doesNotMatch(section,/%\{[^}\r\n]*(?:Module-Failure-Message|Password)|Tmp-String-9\s*:=\s*&|=~|auth_badpass|auth_goodpass|debug_level/,'Failure text and credentials must never be expanded, copied, regex-captured or enabled for logging');
+ assert.deepEqual([...section.matchAll(/update (\S+) \{/g)].map(match=>match[1]),Array(9).fill('control'),'Classification and callback setup may modify only control attributes');
 });
 
 test('actual renderer writes private post-auth module without changing business rows or exposing credentials',t=>{

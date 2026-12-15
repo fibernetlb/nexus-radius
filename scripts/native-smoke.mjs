@@ -25,7 +25,7 @@ const temporary = mkdtempSync(join(tmpdir(), 'accel-radius-smoke-'));
 chmodSync(temporary, 0o755);
 const processes = [], sockets = [], credentials = [];
 const secret = randomBytes(24).toString('hex'), adminPassword = randomBytes(24).toString('base64url'), pppPassword = randomBytes(12).toString('base64url');
-credentials.push(secret, adminPassword, pppPassword);
+credentials.push(secret, adminPassword, pppPassword, 'incorrect-test-password');
 const env = { ...process.env, NODE_ENV: 'test', DEMO: '0', DATABASE_PATH: join(temporary, 'test.sqlite'), ENCRYPTION_KEY: randomBytes(32).toString('hex'), RADIUS_API_TOKEN: randomBytes(32).toString('hex'), ADMIN_USERNAME: '', ADMIN_EMAIL: 'native-smoke@example.test', ADMIN_PASSWORD: adminPassword, TIMEZONE: 'UTC', BIND_ADDRESS: '127.0.0.1', INTERNAL_BIND_ADDRESS: '127.0.0.1', NETFLOW_BIND_ADDRESS: '127.0.0.1', LOCAL_RADIUS_SECRET: '', TLS_CERT_PATH: '', TLS_KEY_PATH: '', PUBLIC_ORIGIN: '' };
 if (catalogue?.quota_timezone) env.TIMEZONE = catalogue.quota_timezone;
 credentials.push(env.ENCRYPTION_KEY, env.RADIUS_API_TOKEN);
@@ -102,7 +102,7 @@ function attributeValues(packet) {
   }
   return result;
 }
-async function rawChapAccessRequest(port, username, password, radiusSecret) {
+async function rawChapAccessRequest(port, username, password, radiusSecret, callingStationId) {
   const attribute = (type, value) => {
     const bytes = Buffer.isBuffer(value) ? value : Buffer.from(value, 'utf8');
     if (bytes.length > 253) throw new Error('Native CHAP attribute is too large');
@@ -110,7 +110,7 @@ async function rawChapAccessRequest(port, username, password, radiusSecret) {
   };
   const authenticator = randomBytes(16), challenge = randomBytes(16), chapId = randomBytes(1);
   const digest = createHash('md5').update(chapId).update(password).update(challenge).digest();
-  const attrs = [attribute(1, username), attribute(4, Buffer.from([127, 0, 0, 1])), attribute(3, Buffer.concat([chapId, digest])), attribute(60, challenge), attribute(80, Buffer.alloc(16))];
+  const attrs = [attribute(1, username), attribute(4, Buffer.from([127, 0, 0, 1])), attribute(3, Buffer.concat([chapId, digest])), attribute(60, challenge), ...(callingStationId === undefined ? [] : [attribute(31, callingStationId)]), attribute(80, Buffer.alloc(16))];
   const header = Buffer.alloc(20); header[0] = 1; header[1] = randomBytes(1)[0];
   header.writeUInt16BE(20 + attrs.reduce((n, item) => n + item.length, 0), 2); authenticator.copy(header, 4);
   const request = Buffer.concat([header, ...attrs]);
@@ -174,6 +174,9 @@ try {
   service.createNas(actor, { name: 'Isolated loopback test', ip: '127.0.0.1', exporter_ip: '127.0.0.1', coa_port: mockPort, secret, rate_profile: 'dashboard-split' });
   const subscriber = service.createSubscriber(actor, { name: 'Native smoke test', username: 'native-smoke', password: pppPassword, plan_id: plan.id, framed_ip: '100.64.253.2' });
   const invoice = service.listInvoices(actor)[0]; service.recordPayment(actor, invoice.id, { amount_cents: invoice.amount_cents, reference: 'NATIVE-SMOKE-ONLY' });
+  const suspended = service.createSubscriber(actor, { name: 'Native policy rejection test', username: 'native-suspended', password: pppPassword, plan_id: plan.id });
+  const suspendedInvoice = service.listInvoices(actor).find(row=>row.subscriber_id===suspended.id&&row.status==='pending');
+  service.recordPayment(actor,suspendedInvoice.id,{amount_cents:suspendedInvoice.amount_cents,reference:'NATIVE-SUSPENDED-ONLY'});service.updateSubscriber(actor,suspended.id,{status:'suspended'});
   service.createBypass(actor, { name: 'Test bypass subnet', cidr: '198.18.0.0/15' });
   const importedCases = [];
   if (catalogue) {
@@ -197,13 +200,14 @@ try {
   command(process.execPath, [join(project, 'scripts/render-radius.mjs'), config]);
   // The private callback proxy is a synthetic loopback failure seam. It never
   // receives authorize bodies, PPP passwords or shared NAS secrets.
-  let historyMode='healthy';
+  let historyMode='healthy',identityCallbackViolations=0;const identityCallbacks=[];
   historyProxy=http.createServer(async(req,res)=>{
     try{
       if(req.method!=='POST'||req.url!=='/internal/radius/post-auth'||req.headers.authorization!==`Bearer ${env.RADIUS_API_TOKEN}`){res.writeHead(403);return res.end();}
       let length=0;const chunks=[];for await(const chunk of req){length+=chunk.length;if(length>4096){res.writeHead(413);return res.end();}chunks.push(chunk);}
       const body=Buffer.concat(chunks).toString('utf8'),data=JSON.parse(body);
-      if(Object.keys(data).some(name=>!['nas_ip','username_hex','reply_code'].includes(name))){res.writeHead(400);return res.end();}
+      if(Object.keys(data).sort().join(',')!=='auth_failure,calling_station_id_hex,nas_ip,reply_code,username_hex'||data.nas_ip!=='127.0.0.1'||typeof data.username_hex!=='string'||!/^(?:[a-f0-9]{2}){1,253}$/i.test(data.username_hex)||typeof data.calling_station_id_hex!=='string'||!/^(?:[a-f0-9]{2}){0,253}$/i.test(data.calling_station_id_hex)||!['Access-Accept','Access-Reject','Access-Challenge'].includes(data.reply_code)||!['unclassified','credential_mismatch'].includes(data.auth_failure)||(data.auth_failure==='credential_mismatch'&&data.reply_code!=='Access-Reject')||credentials.some(value=>body.includes(value))){identityCallbackViolations++;res.writeHead(400);return res.end();}
+      identityCallbacks.push(data);if(identityCallbacks.length>1000)identityCallbacks.shift();
       if(historyMode==='error'){res.writeHead(500);return res.end();}
       if(historyMode==='timeout'){await delay(1000);res.writeHead(503);return res.end();}
       if(historyMode==='attributes'){res.writeHead(200,{'content-type':'application/json'});return res.end(JSON.stringify({'reply:Filter-Id':{op:':=',value:['injected-history-rate']}}));}
@@ -241,24 +245,50 @@ try {
   };
   const radiusRequest = (kind, pairs, expectedCodes = [0]) => asyncCommand(radclient, ['-x', '-S', secretFile, '-r', '1', '-t', '3', `127.0.0.1:${kind === 'auth' ? authPort : acctPort}`, kind], `${pairs.join('\n')}\n\n`, expectedCodes);
   const common = ['User-Name = "native-smoke"', 'NAS-IP-Address = 127.0.0.1', 'Message-Authenticator = 0x00000000000000000000000000000000'];
-  const pap = password => radiusRequest('auth', [...common, `User-Password = "${password}"`], [0, 1]);
+  const pap = (password,{username='native-smoke',station='aa-bb-cc-dd-ee-11'}={}) => radiusRequest('auth', [...common.map(pair=>pair.startsWith('User-Name = ')?`User-Name = "${username}"`:pair),...(station===null?[]:[`Calling-Station-Id = "${station}"`]), `User-Password = "${password}"`], [0, 1]);
   const expectedNormal = rateAttributes({ rate_profile: 'dashboard-split', rate: '30000/10000', international_kbps: 12000 });
   const accepted = await pap(pppPassword); assert.match(accepted, /Received Access-Accept/);
   assert.ok(accepted.includes(expectedNormal['Mikrotik-Rate-Limit'])); assert.ok(accepted.includes(expectedNormal['Cisco-AVPair'])); assert.ok(!/Filter-Id\s*=/.test(accepted));
   console.log('PASS: actual FreeRADIUS PAP Access-Accept returns both installed-profile VSAs and all nine QoS groups.');
   assert.match(await pap('incorrect-test-password'), /Received Access-Reject/);
   console.log('PASS: actual FreeRADIUS rejects an incorrect PPP password.');
-  const chap = await rawChapAccessRequest(authPort, 'native-smoke', pppPassword, secret);
+  const chap = await rawChapAccessRequest(authPort, 'native-smoke', pppPassword, secret, 'aabb.ccdd.ee22');
   assert.equal(chap, 2, 'Actual FreeRADIUS must accept the correctly encoded raw CHAP-MD5 request');
   console.log('PASS: actual FreeRADIUS CHAP-MD5 Access-Accept with authenticated raw UDP packets.');
+  assert.equal(await rawChapAccessRequest(authPort,'native-smoke','incorrect-test-password',secret,'aabb.ccdd.ee22'),3,'Actual FreeRADIUS must reject a correctly encoded CHAP request with an incorrect password');
   const replyHistory=await api(`reference/users/${subscriber.id}/logs/authentication-replies`);
-  assert.equal(replyHistory.total,3);assert.equal(replyHistory.items.filter(row=>row.reply_code==='Access-Accept').length,2);assert.equal(replyHistory.items.filter(row=>row.reply_code==='Access-Reject').length,1);assert.equal(replyHistory.items.every(row=>row.nas_ip==='127.0.0.1'&&row.username==='native-smoke'),true);assert.equal(replyHistory.retention_days,30);
+  assert.equal(replyHistory.total,4);assert.equal(replyHistory.items.filter(row=>row.reply_code==='Access-Accept').length,2);assert.equal(replyHistory.items.filter(row=>row.reply_code==='Access-Reject').length,2);assert.equal(replyHistory.items.every(row=>row.nas_ip==='127.0.0.1'&&row.username==='native-smoke'),true);assert.equal(replyHistory.retention_days,30);
   console.log('PASS: actual terminal FreeRADIUS post-auth callback records exact PAP/CHAP Accept and Reject facts without inferring PPP sessions.');
+  assert.equal(identityCallbackViolations,0);assert.equal(identityCallbacks.length,4);
+  assert.deepEqual(identityCallbacks.map(row=>Buffer.from(row.calling_station_id_hex,'hex').toString()),['aa-bb-cc-dd-ee-11','aa-bb-cc-dd-ee-11','aabb.ccdd.ee22','aabb.ccdd.ee22']);
+  assert.deepEqual(identityCallbacks.map(row=>row.auth_failure),['unclassified','credential_mismatch','unclassified','credential_mismatch'],'Only actual module password comparison failures may receive the fixed mismatch reason');
+  let identityLog;
+  await waitUntil(async()=>{identityLog=await api('reference/radius-logs?category=authentication&user=native-smoke&page_size=100');return identityLog.items.filter(row=>row.type==='reply').length===4;},'Actual authentication identity observations did not reach the operational log');
+  assert.deepEqual(identityLog.items.filter(row=>row.type==='reply').map(row=>row.mac_address).sort(),['AA:BB:CC:DD:EE:11','AA:BB:CC:DD:EE:11','AA:BB:CC:DD:EE:22','AA:BB:CC:DD:EE:22']);
+  assert.equal(identityLog.items.filter(row=>row.type==='reply').every(row=>row.username==='native-smoke'),true);
+  const mismatches=identityLog.items.filter(row=>row.type==='reply'&&row.code==='AUTH_ACCESS_REJECT_CREDENTIAL_MISMATCH');assert.equal(mismatches.length,2);assert.equal(mismatches.every(row=>row.details?.reason==='credential_mismatch'&&row.outcome==='rejected'),true);
+  assert.equal(identityLog.items.filter(row=>row.type==='reply'&&row.code==='AUTH_ACCESS_ACCEPT').every(row=>row.details?.reason!=='credential_mismatch'),true);
+  console.log('PASS: actual PAP/CHAP terminal callbacks select only username and NAS-reported MAC identity fields, with normalized MACs in the admin log.');
+  console.log('PASS: actual PAP and CHAP wrong-password rejections produce a fixed password-verification reason without transporting failure text or credentials.');
   for(const mode of['error','timeout','attributes']){
     historyMode=mode;const healthy=await pap(pppPassword);assert.match(healthy,/Received Access-Accept/,`Logger ${mode} must preserve valid PAP Access-Accept`);assert.ok(healthy.includes(expectedNormal['Mikrotik-Rate-Limit']));assert.ok(!healthy.includes('injected-history-rate'));assert.match(await pap('incorrect-test-password'),/Received Access-Reject/,`Logger ${mode} must preserve invalid PAP Access-Reject`);
   }
-  assert.equal((await api(`reference/users/${subscriber.id}/logs/authentication-replies`)).total,3);historyMode='healthy';
+  assert.equal((await api(`reference/users/${subscriber.id}/logs/authentication-replies`)).total,4);historyMode='healthy';
   console.log('PASS: post-auth HTTP500, timeout and unexpected response attributes cannot reject valid PPP, accept invalid PPP or alter the policy reply.');
+  assert.match(await pap(pppPassword,{station:null}),/Received Access-Accept/);
+  assert.equal(await rawChapAccessRequest(authPort,'native-smoke',pppPassword,secret,'not-a-mac'),2);
+  await waitUntil(async()=>{identityLog=await api('reference/radius-logs?category=authentication&user=native-smoke&page_size=100');return identityLog.items.filter(row=>row.type==='reply').length===6;},'Missing or invalid station identifiers lost a valid terminal authentication observation');
+  assert.equal(identityLog.items.filter(row=>row.type==='reply'&&row.mac_address===null).length,2);
+  assert.equal(identityCallbacks.slice(-2).every(row=>row.reply_code==='Access-Accept'&&row.auth_failure==='unclassified'),true);
+  const unknownAttempt='native-unknown-'+randomBytes(6).toString('hex');
+  assert.match(await pap(pppPassword,{username:unknownAttempt,station:'aa-bb-cc-dd-ee-33'}),/Received Access-Reject/);
+  await waitUntil(async()=>{identityLog=await api('reference/radius-logs?category=authentication&user='+encodeURIComponent(unknownAttempt)+'&page_size=100');return identityLog.items.some(row=>row.type==='reply');},'An actual unknown username rejection did not reach the operational log');
+  const unknownReply=identityLog.items.find(row=>row.type==='reply');assert.equal(unknownReply.username,unknownAttempt);assert.equal(unknownReply.user_id,null);assert.equal(unknownReply.code,'AUTH_ACCESS_REJECT');assert.notEqual(unknownReply.details?.reason,'credential_mismatch');assert.equal(unknownReply.mac_address,'AA:BB:CC:DD:EE:33');assert.equal(identityCallbacks.at(-1).auth_failure,'unclassified');
+  assert.match(await pap(pppPassword,{username:'native-suspended',station:'aa-bb-cc-dd-ee-44'}),/Received Access-Reject/);
+  await waitUntil(async()=>{identityLog=await api('reference/radius-logs?category=authentication&user=native-suspended&page_size=100');return identityLog.items.some(row=>row.type==='reply');},'An actual suspended-user policy rejection did not reach the operational log');
+  const policyReply=identityLog.items.find(row=>row.type==='reply');assert.equal(policyReply.code,'AUTH_ACCESS_REJECT');assert.notEqual(policyReply.details?.reason,'credential_mismatch');assert.equal(identityCallbacks.at(-1).auth_failure,'unclassified');assert.equal(identityCallbackViolations,0);
+  console.log('PASS: actual unknown-user rejection records the attempted name and supplied MAC; missing or non-MAC station values remain empty without changing authentication.');
+  console.log('PASS: actual unknown-user and suspended-user policy rejections remain unclassified rather than being labeled password failures.');
   const now = Math.floor(Date.now() / 1000);
   const accounting = (id, status, elapsed, event, extra = []) => radiusRequest('acct', [...common, `Acct-Session-Id = "${id}"`, `Acct-Status-Type = ${status}`, 'Framed-IP-Address = 100.64.253.2', `Acct-Session-Time = ${elapsed}`, `Event-Timestamp = ${event}`, ...extra]);
   for (const [status, elapsed, event, extra] of [['Start', 0, now - 120, []], ['Interim-Update', 60, now - 60, ['Acct-Input-Octets = 91', 'Acct-Input-Gigawords = 1', 'Acct-Output-Octets = 123', 'Acct-Output-Gigawords = 2']], ['Stop', 90, now - 30, ['Acct-Input-Octets = 102', 'Acct-Input-Gigawords = 1', 'Acct-Output-Octets = 135', 'Acct-Output-Gigawords = 2']]]) assert.match(await accounting('native-accounting-test', status, elapsed, event, extra), /Received Accounting-Response/);
