@@ -6,6 +6,7 @@ import {mkdtempSync,realpathSync,rmSync,readFileSync,lstatSync,writeFileSync,lin
 import {tmpdir} from 'node:os';
 import {join,dirname,basename} from 'node:path';
 import {createRadiusEvents,coaEventCode} from '../src/radius-events.mjs';
+import {validRadiusUsername,decodeRadiusUsernameHex,normalizeRadiusMac} from '../src/radius-identity.mjs';
 
 const key='b6'.repeat(32);
 function temporary(t){const parent=realpathSync(tmpdir()),directory=mkdtempSync(join(parent,'radius-events-')),connections=[];t.after(()=>{for(const store of connections)store.close();const checked=realpathSync(directory);assert.equal(dirname(checked),parent);assert.ok(basename(checked).startsWith('radius-events-'));rmSync(checked,{recursive:true,force:true,maxRetries:3});});return{directory,path:join(directory,'radius-events.sqlite'),track:store=>{connections.push(store);return store;}};}
@@ -18,11 +19,29 @@ test('event allowlists reject raw packets, messages, attributes, secrets and unb
  const result=store.query();assert.equal(result.total,1);assert.equal(result.coverage.dropped_events,8);assert.equal(result.items[0].message,'RADIUS application listener started.');assert.equal(JSON.stringify(result).includes('secret'),false);
 });
 
-test('unknown names are keyed fingerprints only and DTOs never expose plaintext, digest or raw storage fields',t=>{
- const f=temporary(t),store=f.track(createRadiusEvents({enabled:true,path:f.path,key,autoStart:false})),unknown='SyntheticUnknownNameNeverPublic!';
- assert.equal(store.enqueue({code:'AUTH_POLICY_REJECTED',unknown_username:unknown,nas_ip:'2001:0db8::1',details:{source:'policy_backend',reason:'subscriber_unknown'}}),true);store.flush();
- const d=new DatabaseSync(f.path,{readOnly:true});const row=d.prepare('SELECT * FROM radius_events').get();d.close();assert.equal(row.username,null);assert.match(row.username_fingerprint,/^[a-f0-9]{64}$/);assert.notEqual(row.username_fingerprint,createHash('sha256').update(unknown).digest('hex'));
- assert.equal(readFileSync(f.path).includes(Buffer.from(unknown)),false);const json=JSON.stringify(store.query());for(const text of[unknown,row.username_fingerprint,'details_json',key])assert.equal(json.includes(text),false);assert.equal(store.query().items[0].nas_ip,'2001:db8::1');
+test('new attempted names and canonical MACs are visible while old unknown fingerprints remain unrecoverable',t=>{
+ const f=temporary(t),store=f.track(createRadiusEvents({enabled:true,path:f.path,key,autoStart:false})),unknown='Synthetic unknown / العميل_%!';
+ assert.equal(store.enqueue({code:'AUTH_POLICY_REJECTED',unknown_username:unknown,nas_ip:'2001:0db8::1',details:{source:'policy_backend',reason:'subscriber_unknown',mac_address:'AA:BB:CC:DD:EE:FF'}}),true);store.flush();
+ const d=new DatabaseSync(f.path);const row=d.prepare('SELECT * FROM radius_events').get();assert.equal(row.username,unknown);assert.match(row.username_fingerprint,/^[a-f0-9]{64}$/);assert.notEqual(row.username_fingerprint,createHash('sha256').update(unknown).digest('hex'));
+ const result=store.query({user:unknown});assert.equal(result.total,1);assert.equal(result.items[0].username,unknown);assert.equal(result.items[0].mac_address,'AA:BB:CC:DD:EE:FF');assert.equal(result.items[0].details.mac_address,'AA:BB:CC:DD:EE:FF');
+ assert.equal(store.query({q:'AA:BB:CC:DD:EE:FF'}).total,1);assert.equal(store.query({q:"%' OR 1=1 --"}).total,0);const json=JSON.stringify(result);for(const text of[row.username_fingerprint,'details_json',key])assert.equal(json.includes(text),false);assert.equal(result.items[0].nas_ip,'2001:db8::1');
+ // This is the exact old representation: no attempted name was retained.
+ d.prepare('UPDATE radius_events SET username=NULL').run();assert.equal(d.prepare('PRAGMA user_version').get().user_version,1);d.close();assert.equal(store.query().items[0].username,null);assert.equal(store.query({user:unknown}).total,0);
+});
+
+test('identity metadata is byte-bounded UTF-8 and only complete six-octet NAS MACs normalize',t=>{
+ const{store}=fixture(t),name='é'.repeat(126)+'x';assert.equal(Buffer.byteLength(name),253);assert.equal(validRadiusUsername(name),true);assert.equal(decodeRadiusUsernameHex(Buffer.from(name).toString('hex')),name);
+ for(const bad of['','x'.repeat(254),'é'.repeat(127),'bad\nname','bad\u0085name','bad\ud800name']){assert.equal(validRadiusUsername(bad),false);assert.equal(store.enqueue({code:'AUTH_POLICY_REJECTED',unknown_username:bad}),false);}
+ for(const raw of['aa:bb:cc:dd:ee:ff','aa-bb-cc-dd-ee-ff','aabbccddeeff','aabb.ccdd.eeff'])assert.equal(normalizeRadiusMac(raw),'AA:BB:CC:DD:EE:FF');
+ for(const raw of[undefined,null,123,'','aa:bb:cc:dd:ee','aa:bb-cc:dd:ee:ff','gg:bb:cc:dd:ee:ff','aa:bb:cc:dd:ee:ff:00','MAC aa:bb:cc:dd:ee:ff','x'.repeat(254)])assert.equal(normalizeRadiusMac(raw),null);
+ assert.equal(decodeRadiusUsernameHex('ff'),null);assert.equal(decodeRadiusUsernameHex('a'),null);assert.equal(store.enqueue({code:'AUTH_POLICY_REJECTED',unknown_username:name,details:{mac_address:'aa:bb:cc:dd:ee:ff'}}),false);
+ assert.equal(store.enqueue({code:'AUTH_POLICY_REJECTED',unknown_username:name}),true);store.flush();assert.equal(store.query({user:name}).items[0].username,name);assert.equal(store.query().items[0].mac_address,null);
+});
+
+test('confirmed password-failure records use fixed messages and searchable typed reason only',t=>{
+ const{store}=fixture(t);assert.equal(store.enqueue({code:'AUTH_ACCESS_REJECT_CREDENTIAL_MISMATCH',unknown_username:'Synthetic attempted user',details:{source:'freeradius_post_auth',reason:'credential_mismatch'}}),true);store.flush();
+ const row=store.query({q:'password verification failed'}).items[0];assert.equal(row.code,'AUTH_ACCESS_REJECT_CREDENTIAL_MISMATCH');assert.equal(row.message,'Authentication rejected: password verification failed.');assert.equal(row.details.reason,'credential_mismatch');assert.equal(row.outcome,'rejected');
+ assert.equal(store.enqueue({code:'AUTH_ACCESS_REJECT_CREDENTIAL_MISMATCH',details:{'Module-Failure-Message':'Sensitive raw error'}}),false);
 });
 
 test('bounded queue drops are explicit and repeated writes enforce the global row cap',t=>{
