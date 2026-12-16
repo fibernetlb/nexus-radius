@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {formatTrafficRate,trafficRateView,validateOnlineTrafficSnapshot,mergeOnlineTraffic,createOnlineUsersPoller,onlineUsersStyleRoute} from '../public/online-traffic.js';
+import {formatTrafficRate,trafficRateView,unavailableOnlineTraffic,expireNasPresence,validateOnlineTrafficSnapshot,mergeOnlineTraffic,createOnlineUsersPoller,onlineUsersStyleRoute,onlineTrafficStateLabel,createTrafficCellBindings,retainTrafficRows} from '../public/online-traffic.js';
 
 const now=Date.parse('2026-12-16T12:00:00.000Z');
 const row=(id='one',extra={})=>({id,username:'user-'+id,online:true,line_type:'fiber',archived:false,download_bps:12e6,upload_bps:2e6,traffic:{source:'radius_accounting_interval',status:'measured',complete:true,observed_at:new Date(now-10000).toISOString(),active_sessions:1,measured_sessions:1,interval_seconds_min:60,interval_seconds_max:60,freshness_seconds:180},...extra});
 const snapshot=items=>({items,total:items.length,complete:true,truncated:false,observed_at:new Date(now).toISOString()});
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
-function scheduling(){let next=0;const tasks=new Map();return{tasks,schedule(fn,delay){assert.equal(delay,10000);tasks.set(++next,fn);return next;},cancel(id){tasks.delete(id);},async run(){const[id,fn]=tasks.entries().next().value??[];assert.ok(fn);tasks.delete(id);fn();await settle();}};}
+function scheduling(){let next=0;const tasks=new Map(),delays=[];return{tasks,delays,schedule(fn,delay){assert.ok(Number.isFinite(delay)&&delay>=1&&delay<=180000);delays.push(delay);tasks.set(++next,fn);return next;},cancel(id){tasks.delete(id);},async run(){const[id,fn]=tasks.entries().next().value??[];assert.ok(fn);tasks.delete(id);fn();await settle();}};}
 class Page extends EventTarget{hidden=false;change(hidden){this.hidden=hidden;this.dispatchEvent(new Event('visibilitychange'));}}
 function poll(options={}){const scheduler=scheduling(),documentRef=new Page(),updates=[],states=[];const controller=createOnlineUsersPoller({initialRows:[row()],loadTraffic:async()=>snapshot([row()]),reloadRows:async()=>[row()],onRows:(rows,value)=>updates.push({rows,value}),onState:state=>states.push(state),documentRef,schedule:scheduler.schedule,cancel:scheduler.cancel,...options});return{controller,scheduler,documentRef,updates,states};}
 
@@ -18,7 +18,7 @@ test('rate formatting keeps a measured zero distinct from missing values and use
 });
 
 test('stale, future, partial, restricted, offline and incomplete intervals never appear as live numbers',()=>{
- const measured=row();assert.equal(trafficRateView(measured,'download',{now}).text,'12 Mbit/s');assert.match(trafficRateView(measured,'upload',{now}).title,/Average over 60 seconds/);
+ const measured=row();assert.equal(trafficRateView(measured,'download',{now}).text,'12 Mbit/s');assert.match(trafficRateView(measured,'upload',{now}).title,/RADIUS accounting average over 60 seconds/);
  for(const traffic of[{...measured.traffic,observed_at:new Date(now-180000).toISOString()},{...measured.traffic,observed_at:new Date(now+1).toISOString()},{...measured.traffic,complete:false},{...measured.traffic,interval_seconds_max:181},{...measured.traffic,status:'partial'},{...measured.traffic,status:'unavailable'},{...measured.traffic,status:'restricted'}])assert.equal(trafficRateView({...measured,traffic},'download',{now}).text,'—');
  assert.match(trafficRateView({...measured,traffic:{...measured.traffic,status:'restricted'}},'download',{now}).title,/permission/);
  assert.equal(trafficRateView({...measured,online:false},'upload',{now}).text,'—');assert.equal(trafficRateView({...measured,upload_bps:null},'download',{now}).text,'—');
@@ -79,4 +79,88 @@ test('Online Users keeps its filter when switching dashboard styles without chan
  assert.equal(onlineUsersStyleRoute('#subscribers?filter=online','reference'),'#ref/users?status=online');
  for(const status of['1','online'])assert.equal(onlineUsersStyleRoute('#ref/users?status='+status+'&usersFilter=all','clearline'),'#subscribers?filter=online');
  for(const hash of['#subscribers?filter=offline','#ref/users?status=3','#ref/users/archived?status=online','#ref/services'])assert.equal(onlineUsersStyleRoute(hash,'clearline'),null);
+});
+
+const counterRow=(id='one',extra={})=>row(id,{traffic:{...row().traffic,source:'nas_interface_counters',observed_at:new Date(now-1000).toISOString(),interval_seconds_min:1,interval_seconds_max:1,freshness_seconds:4},...extra});
+
+test('PPP interface-counter measurements expire at four seconds and retain their explicit source',()=>{
+ const current=counterRow();assert.equal(trafficRateView(current,'download',{now}).text,'12 Mbit/s');assert.match(trafficRateView(current,'upload',{now}).title,/PPP interface byte counters measured over 1 second/);
+ assert.equal(trafficRateView(current,'download',{now:now+2999}).available,true);assert.equal(trafficRateView(current,'download',{now:now+3000}).available,false);
+ assert.equal(trafficRateView({...current,traffic:{...current.traffic,status:'disabled'}},'download',{now}).text,'—');assert.match(trafficRateView({...current,traffic:{...current.traffic,status:'disabled'}},'download',{now}).title,/disabled/);
+ assert.equal(trafficRateView({...current,traffic:{...current.traffic,interval_seconds_max:5}},'download',{now}).available,false);
+});
+
+test('endpoint cadence controls refresh independently of accounting measurement source',async()=>{
+ const states=[];const p=poll({initialRows:[counterRow()],loadTraffic:async()=>({...snapshot([counterRow()]),poll_min_interval_seconds:1,reader_status:'live'}),onState:(state,context)=>states.push({state,context})});
+ await p.controller.refresh();assert.equal(p.scheduler.delays.at(-1),1000);assert.equal(onlineTrafficStateLabel(states.at(-1).state,states.at(-1).context),'Live · every 1 second');p.controller.stop();
+ const q=poll({loadTraffic:async()=>({...snapshot([row()]),poll_min_interval_seconds:1,reader_status:'live'})});await q.controller.refresh();assert.equal(q.scheduler.delays.at(-1),1000);assert.equal(onlineTrafficStateLabel('live',{source:'radius_accounting_interval',poll_interval_seconds:1,reader_status:'live'}),'Accounting · refresh every 1 second');q.controller.stop();
+ const r=poll({loadTraffic:async()=>({...snapshot([row()]),reader_status:'not_configured'})});await r.controller.refresh();assert.equal(r.scheduler.delays.at(-1),10000);assert.equal(onlineTrafficStateLabel('live',{source:'radius_accounting_interval',poll_interval_seconds:10,reader_status:'not_configured'}),'Accounting · every 10 seconds');r.controller.stop();
+});
+
+test('a configured disabled or empty reader still polls status once per second without inventing rates',async()=>{
+ for(const items of[[],[counterRow('one',{download_bps:null,upload_bps:null,traffic:{...counterRow().traffic,status:'disabled',complete:false}})]]){
+  const p=poll({initialRows:items,loadTraffic:async()=>({...snapshot(items),poll_min_interval_seconds:1}),reloadRows:async()=>items});await p.controller.refresh();assert.equal(p.scheduler.delays.at(-1),1000);if(items.length)assert.equal(p.updates.at(-1).rows[0].download_bps,null);p.controller.stop();
+ }
+});
+
+test('new counter IDs cannot force a full directory read every second while membership is unresolved',async()=>{
+ let clock=now,reloads=0;const sample=()=>({...snapshot([counterRow('joined')]),poll_min_interval_seconds:1});const p=poll({initialRows:[],onlineOnly:true,loadTraffic:async()=>sample(),reloadRows:async()=>++reloads===1?[]:[counterRow('joined')],clock:()=>clock});
+ await p.controller.refresh();assert.equal(reloads,1);assert.equal(p.states.at(-1),'list_pending');
+ for(let n=0;n<9;n++){clock+=1000;await p.controller.refresh();}assert.equal(reloads,1);clock+=1000;await p.controller.refresh();assert.equal(reloads,2);assert.equal(p.updates.at(-1).rows[0].id,'joined');p.controller.stop();
+});
+
+test('stable cell updates retain the existing node and row references for focused table controls',()=>{
+ const created=[],element=()=>{const node={isConnected:true,textContent:'',title:'',attributes:{},setAttribute(name,value){this.attributes[name]=value;}};created.push(node);return node;};
+ const bindings=createTrafficCellBindings(element,{clock:()=>now}),original=counterRow(),cell=bindings.render(original,'download'),next=retainTrafficRows([original],[counterRow('one',{download_bps:2e6})]);
+ assert.equal(next[0],original);bindings.update(next);assert.equal(created.length,1);assert.equal(cell.textContent,'2 Mbit/s');cell.isConnected=false;bindings.update([counterRow('one',{download_bps:3e6})]);assert.equal(cell.textContent,'2 Mbit/s');bindings.clear();
+});
+
+
+
+const presenceRow=(extra={})=>counterRow('one',{presence_source:'nas_api',presence_observed_at:new Date(now-1000).toISOString(),last_accounting_at:new Date(now-6*3600000).toISOString(),accounting_fresh:false,...extra});
+test('NAS presence metadata survives scoped snapshots and merge, including graph-restricted unknown rates',()=>{
+ const current=presenceRow(),validated=validateOnlineTrafficSnapshot({...snapshot([current]),poll_min_interval_seconds:1}).items[0];
+ for(const key of['presence_source','presence_observed_at','last_accounting_at','accounting_fresh'])assert.equal(validated[key],current[key]);
+ const merged=mergeOnlineTraffic([row()],[validated],{now})[0];assert.equal(merged.online,true);assert.equal(merged.accounting_fresh,false);assert.match(trafficRateView(merged,'download',{now}).title,/Presence verified by NAS API.*Last accounting:.*stale/);
+ const restricted=presenceRow({download_bps:null,upload_bps:null,traffic:{...counterRow().traffic,status:'restricted',complete:false,observed_at:null,measured_sessions:null,interval_seconds_min:null,interval_seconds_max:null}});
+ assert.equal(mergeOnlineTraffic([row()],[restricted],{now})[0].online,true);assert.match(trafficRateView(restricted,'download',{now}).title,/permission.*Presence verified by NAS API/);
+ for(const extra of[{presence_source:'other'},{presence_observed_at:undefined},{last_accounting_at:'invalid'},{accounting_fresh:'true'}])assert.throws(()=>validateOnlineTrafficSnapshot(snapshot([presenceRow(extra)])));
+ const accounting=mergeOnlineTraffic([current],[counterRow()],{now})[0];assert.equal(accounting.presence_source,undefined);assert.equal(unavailableOnlineTraffic([accounting],{now})[0].online,true);
+});
+test('NAS-only presence withdraws on expiry, hidden/error, and expired accounting cannot provide fallback',()=>{
+ const current=presenceRow();assert.equal(expireNasPresence([current],{now:now+2999})[0].online,true);
+ const expired=expireNasPresence([current],{now:now+3000})[0];assert.equal(expired.online,false);assert.equal(expired.download_bps,null);assert.match(trafficRateView(expired,'download',{now:now+3000}).title,/NAS presence is not currently verified/);
+ assert.equal(unavailableOnlineTraffic([current],{now})[0].online,false);
+ const fresh=presenceRow({accounting_fresh:true,last_accounting_at:new Date(now-60000).toISOString()});assert.equal(unavailableOnlineTraffic([fresh],{now})[0].online,true);assert.equal(unavailableOnlineTraffic([fresh],{now})[0].presence_observed_at,null);
+ for(const at of[now-180000,now+1])assert.equal(unavailableOnlineTraffic([presenceRow({accounting_fresh:true,last_accounting_at:new Date(at).toISOString()})],{now})[0].online,false);
+});
+test('NAS-only presence expires independently while a one-second poll is pending, then fresh membership restores it',async()=>{
+ let clock=now,finish;const p=poll({initialRows:[presenceRow()],clock:()=>clock,loadTraffic:()=>new Promise(resolve=>{finish=resolve;})});
+ const pending=p.controller.refresh();clock+=3000;await p.scheduler.run();assert.equal(p.controller.busy,true);assert.equal(p.updates.at(-1).rows[0].online,false);assert.equal(p.updates.at(-1).rows[0].download_bps,null);
+ finish({...snapshot([presenceRow({presence_observed_at:new Date(clock-100).toISOString()})]),poll_min_interval_seconds:1});await pending;assert.equal(p.updates.at(-1).rows[0].online,true);
+ p.documentRef.change(true);assert.equal(p.updates.at(-1).rows[0].online,false);assert.equal(p.scheduler.tasks.size,0);p.controller.stop();assert.equal(p.scheduler.tasks.size,0);
+});
+
+
+test('mixed NAS and accounting rows keep one-second polling and renew NAS-only presence without directory reloads',async()=>{
+ let clock=now,next=0,calls=0,reloads=0;const tasks=new Map(),updates=[],states=[],documentRef=new Page();
+ const nas=()=>presenceRow({presence_observed_at:new Date(clock-100).toISOString(),traffic:{...counterRow().traffic,observed_at:new Date(clock-100).toISOString()}}),accounting=()=>row('accounting');
+ const controller=createOnlineUsersPoller({initialRows:[nas(),accounting()],clock:()=>clock,documentRef,loadTraffic:async()=>{calls++;return{...snapshot([nas(),accounting()]),observed_at:new Date(clock).toISOString(),poll_min_interval_seconds:1,reader_status:'live'};},reloadRows:async()=>{reloads++;return[nas(),accounting()];},schedule:(fn,delay)=>{const id=++next;tasks.set(id,{fn,due:clock+delay});return id;},cancel:id=>tasks.delete(id),onRows:rows=>updates.push(rows),onState:(state,context)=>states.push({state,context})});
+ await controller.refresh();
+ for(let tick=0;tick<6;tick++){clock+=1000;for(const[id,task]of[...tasks].filter(([,task])=>task.due<=clock).sort((a,b)=>a[1].due-b[1].due)){if(!tasks.has(id))continue;tasks.delete(id);task.fn();await settle();}assert.equal(updates.at(-1).find(row=>row.id==='one').online,true);}
+ assert.equal(calls,7);assert.equal(reloads,0);assert.equal(states.at(-1).context.poll_interval_seconds,1);assert.equal(states.at(-1).context.source,'mixed');assert.match(onlineTrafficStateLabel(states.at(-1).state,states.at(-1).context),/^Live \+ accounting.*1 second/);
+ assert.match(trafficRateView(updates.at(-1)[0],'download',{now:clock}).title,/PPP interface byte counters/);assert.match(trafficRateView(updates.at(-1)[1],'download',{now:clock}).title,/RADIUS accounting average over 60 seconds/);controller.stop();assert.equal(tasks.size,0);
+});
+
+test('only the fixed reader status enum is accepted and empty unavailable readers never claim live measurements',()=>{
+ const allowed=['not_configured','credentials_required','disabled','connecting','live','stale','nas_disabled','unreachable','authentication_failed','protocol_error','configuration_error'];
+ for(const reader_status of allowed)assert.equal(validateOnlineTrafficSnapshot({...snapshot([]),reader_status}).reader_status,reader_status);
+ for(const reader_status of['raw server error',null,{},'live\n'])assert.throws(()=>validateOnlineTrafficSnapshot({...snapshot([]),reader_status}));
+ for(const reader_status of['disabled','nas_disabled','unreachable','authentication_failed','protocol_error','configuration_error','credentials_required','connecting','stale'])assert.doesNotMatch(onlineTrafficStateLabel('live',{source:'none',reader_status,poll_interval_seconds:1}),/^Live/);
+ for(const context of[{source:'none',reader_status:'live'},{source:'nas_interface_counters'},{source:'mixed'}])assert.match(onlineTrafficStateLabel('live',{...context,poll_interval_seconds:1}),/^Rates · refresh every 1 second$/);
+});
+
+test('omitted reader status clears a prior status without changing one-second cadence or leaking it in a restricted header',async()=>{
+ let turn=0;const states=[];const p=poll({initialRows:[],loadTraffic:async()=>({...snapshot([]),poll_min_interval_seconds:1,...(++turn===1?{reader_status:'authentication_failed'}:{})}),onState:(state,context)=>states.push({state,context})});
+ await p.controller.refresh();assert.match(onlineTrafficStateLabel(states.at(-1).state,states.at(-1).context),/authentication failed/);await p.controller.refresh();assert.equal(p.scheduler.delays.at(-1),1000);assert.equal(states.at(-1).context.reader_status,undefined);assert.equal(onlineTrafficStateLabel(states.at(-1).state,states.at(-1).context),'Rates · refresh every 1 second');p.controller.stop();
 });
