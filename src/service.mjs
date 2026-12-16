@@ -29,6 +29,7 @@ import { createRadiusEvents } from './radius-events.mjs';
 import { createReferenceRadiusLogs } from './reference-radius-logs.mjs';
 import { validRadiusUsername,decodeRadiusUsernameHex,normalizeRadiusMac } from './radius-identity.mjs';
 import {dirname,resolve} from 'node:path';
+import {createReferenceLiveTraffic} from './reference-live-traffic.mjs';
 
 const iso = (value = Date.now()) => new Date(value).toISOString();
 const fail = (status, message, radius_code) => { throw Object.assign(new Error(message), { status,...(radius_code?{radius_code}:{}) }); };
@@ -103,7 +104,7 @@ function serviceEditSummary(before,after) {
   return changed.join(', ').slice(0,380)||'Service settings';
 }
 
-export function createService({ dbPath = ':memory:', encryptionKey, timezone = 'Asia/Beirut', adminEmail, adminPassword, demo = false, version='development', flowCollectorPort=2055, radiusLogging=false, radiusLogPath } = {}) {
+export function createService({ dbPath = ':memory:', encryptionKey, timezone = 'Asia/Beirut', adminEmail, adminPassword, demo = false, version='development', flowCollectorPort=2055, radiusLogging=false, radiusLogPath, liveTrafficClient=null } = {}) {
   const dayFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
   const dayOf = time => dayFormatter.format(new Date(time));
   const inCurrentMonth = (value, now) => {
@@ -762,7 +763,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   for (const name of ['listCounters','createCounter','updateCounter','deleteCounter','listTrafficQueues','createTrafficQueue','updateTrafficQueue','deleteTrafficQueue','listBandwidthRules','createBandwidthRule','updateBandwidthRule','deleteBandwidthRule','getPlanExtras','updatePlanExtras','listCounterUsage','listTrafficQueueUsage']) service[name] = (...args) => { const result = policies[name](...args); if (/^(create|update|delete)/.test(name)) service.reconcile(); return result; };
   let systemMaintenanceTimer=null,maintenanceJob=null;const systemJobs=new Set();
   let referencePurchases;
-  const referenceContext={db,get,all,run,tx,check,audit,service,box,iso,randomId,fail,dbPath,timezone,activeNasSession,trafficActor:actor=>referenceAccess.projectActor(actor),operationKey:encryptionKey,version,flowCollectorPort,telemetryEnabled:true,timerInstalled:()=>systemMaintenanceTimer!==null,purchaseServiceInvoice:args=>referencePurchases.purchaseServiceInvoice(args),purchaseBulkUsers:args=>referencePurchases.bulkUsers(args)};
+  const referenceContext={db,get,all,run,tx,check,audit,service,box,iso,randomId,fail,dbPath,timezone,activeNasSession,liveTrafficClient,nasApiChanged:()=>liveTrafficClient?.invalidate(),trafficActor:actor=>referenceAccess.projectActor(actor),operationKey:encryptionKey,version,flowCollectorPort,telemetryEnabled:true,timerInstalled:()=>systemMaintenanceTimer!==null,purchaseServiceInvoice:args=>referencePurchases.purchaseServiceInvoice(args),purchaseBulkUsers:args=>referencePurchases.bulkUsers(args)};
   referenceSubscribers=createReferenceSubscribers(referenceContext);
   referencePurchases=createReferencePurchases({...referenceContext,payAssignedResellerInvoice:(actor,data)=>referenceSubscribers.payAssignedResellerInvoice(actor,data)});
   referencePolicyObserver=createReferencePolicyObserver({get,recordPolicyEvent:data=>referenceSubscribers.recordPolicyEvent(data),policyFields,plan,usage:(id,p)=>({...usage(id,planDay(p,Date.now())),day:planDay(p,Date.now())}),refillCredits:(id,p)=>policies.getRefillCredits(id,planDay(p,Date.now()),p.id),monthlyFupActive:args=>policies.monthlyFupActive(args),hash:tokenHash});
@@ -778,6 +779,17 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   const referenceAuthLog=createReferenceAuthLog(referenceContext);
   const referenceRadiusLogs=createReferenceRadiusLogs({...referenceContext,store:radiusEvents});
   referenceNases=createReferenceNases(referenceContext);
+  const referenceLiveTraffic=createReferenceLiveTraffic(referenceContext);
+  // Internal startup seam only; no HTTP route exposes decrypted API credentials.
+  service.liveTrafficConnection=host=>referenceNases.trafficConnection(host);
+  // Display-only NAS presence never changes the shared accounting freshness
+  // contract used by AAA, billing and quota callers of listSubscribers.
+  service.displaySubscribers=(actor,at=Date.now(),subscriberId=null)=>{
+    const rows=service.listSubscribers(actor,at,subscriberId);
+    if(liveTrafficClient?.snapshot().status!=='live')return rows;
+    const current=referenceTelemetry.currentTraffic(actor,at,subscriberId,{includeNasPresence:true});
+    return rows.map(row=>{const found=current.bySubscriber.get(row.id);return found?{...row,online:true,download_bps:found.download_bps,upload_bps:found.upload_bps,traffic:found.traffic,...(found.presence_source?{presence_source:found.presence_source,presence_observed_at:found.presence_observed_at,last_accounting_at:found.last_accounting_at,accounting_fresh:found.accounting_fresh}:{})}:row;});
+  };
   const referenceSystem=createReferenceSystem(referenceContext);
   function trackSystem(promise) {let tracked;tracked=Promise.resolve(promise).then(value=>{systemJobs.delete(tracked);return value;},error=>{systemJobs.delete(tracked);throw error;});systemJobs.add(tracked);return tracked;}
   service.startReferenceMaintenance=()=>{if(systemMaintenanceTimer)return;systemMaintenanceTimer=setInterval(()=>{try{referenceTelemetry.tick();}catch(error){console.error('Scheduled telemetry capture failed:',error.message);}try{referenceAuthLog.prune(10000);}catch(error){console.error('Scheduled authentication history cleanup failed:',error.message);}if(maintenanceJob)return;maintenanceJob=trackSystem(referenceSystem.tick()).catch(error=>console.error('Scheduled database snapshot failed:',error.message)).finally(()=>{maintenanceJob=null;});},60000);systemMaintenanceTimer.unref();};
@@ -794,7 +806,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       return {data:snapshot?{found:true,state:snapshot.state,action:'database-backup',created_at:snapshot.created_at,summary:{id:snapshot.id,error_code:snapshot.error_code}}:{found:false,state:'unknown'}};
     }
     if(request.path==='/settings/backups'||request.path.startsWith('/settings/backups/')||['/settings/network','/settings/services'].includes(request.path))return trackSystem(referenceSystem.handle(request));
-    const result=referenceRadiusLogs.handle(request)??referenceNases.handle(request)??referenceAccess.handle(request)??referenceAuth.handle(request)??referenceUserControls.handle(request)??referenceDocuments.handle(request)??referenceDiagnostics.handle(request)??referenceRefillCancel.handle(request)??referenceRefunds.handle(request)??referencePunishment.handle(request)??referenceReports.handle(request)??referenceTelemetry.handle(request)??referenceAuthLog.handle(request)??referencePurchases.handle(request)??referenceSubscribers.handle(request)??referenceOperations.handle(request)??referenceInsights.handle(request);
+    const result=referenceLiveTraffic.handle(request)??referenceRadiusLogs.handle(request)??referenceNases.handle(request)??referenceAccess.handle(request)??referenceAuth.handle(request)??referenceUserControls.handle(request)??referenceDocuments.handle(request)??referenceDiagnostics.handle(request)??referenceRefillCancel.handle(request)??referenceRefunds.handle(request)??referencePunishment.handle(request)??referenceReports.handle(request)??referenceTelemetry.handle(request)??referenceAuthLog.handle(request)??referencePurchases.handle(request)??referenceSubscribers.handle(request)??referenceOperations.handle(request)??referenceInsights.handle(request);
     if(result&&typeof result.then==='function')return trackSystem(result);
     if(result&&request.method==='GET'&&/^\/users\/[^/]+$/.test(request.path)&&result.data.user){
       const controls=referenceUserControls.getUserControlState(request.actor,result.data.user.id),values={mac_binding_active:controls.mac_binding_active,mac_address:controls.mac_address||result.data.user.mac_address};

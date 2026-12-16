@@ -14,6 +14,7 @@ import { requestNasControl, validateNasSyncRequest, disabledNasStatus, NasClient
 import { requestSystemControl, validateSystemRunRequest, disabledSystemStatus, SystemClientError } from './system-client.mjs';
 import {requestRadiusLogs,RadiusLogClientError} from './radius-log-client.mjs';
 import {coaEventCode} from './radius-events.mjs';
+import {createLiveTrafficClient} from './live-traffic-client.mjs';
 
 const {version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
 if(typeof version!=='string'||!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)||version.split('.').some(part=>!Number.isSafeInteger(Number(part))))throw new Error('package.json must contain a valid stable application version.');
@@ -33,8 +34,10 @@ if(!adminLogin || !env.ADMIN_PASSWORD || env.ADMIN_PASSWORD.length < 8) throw ne
 if(demo && !['127.0.0.1','::1'].includes(bind)) throw new Error('Demo must bind to loopback.');
 if(!['127.0.0.1','::1'].includes(internalBind)) throw new Error('Internal RADIUS HTTP must bind to loopback. Use a local FreeRADIUS instance.');
 if(!tls && !['127.0.0.1','::1'].includes(bind)) throw new Error('External HTTP requires TLS_CERT_PATH and TLS_KEY_PATH.');
+const liveTrafficClient=demo?null:createLiveTrafficClient();
 const service = createService({dbPath:env.DATABASE_PATH || resolve('data/nexus.sqlite'), encryptionKey:key,
-  timezone:env.TIMEZONE || 'Asia/Beirut', adminEmail:adminLogin, adminPassword:env.ADMIN_PASSWORD, demo,version,flowCollectorPort:flowPort,radiusLogging:true});
+  timezone:env.TIMEZONE || 'Asia/Beirut', adminEmail:adminLogin, adminPassword:env.ADMIN_PASSWORD, demo,version,flowCollectorPort:flowPort,radiusLogging:true,liveTrafficClient});
+liveTrafficClient?.start(host=>service.liveTrafficConnection(host));
 const root = resolve(dirname(fileURLToPath(import.meta.url)),'../public');
 const attempts = new Map();
 const collector = {packets:0,decode_errors:0,ingest_errors:0,last_packet:null,last_error:null};
@@ -118,7 +121,7 @@ const webHandler=async(req,res)=>{
         try{return json(res,200,{data:await requestRadiusLogs({...(env.NEXUS_UPDATE_SOCKET?{socketPath:env.NEXUS_UPDATE_SOCKET}:{})})});}catch(error){if(error instanceof RadiusLogClientError)return json(res,error.status,{error:error.message,code:error.code});throw error;}
       }
       if(path.startsWith('/api/reference/')){
-        if(['/api/reference/radius-logs','/api/reference/radius-logs/export'].includes(path)&&['GET','HEAD'].includes(req.method)&&(req.headers['transfer-encoding']||req.headers['content-length']&&req.headers['content-length']!=='0'))throw fail(400,'RADIUS log reads do not accept a body.');
+        if(['/api/reference/radius-logs','/api/reference/radius-logs/export','/api/reference/settings/live-traffic','/api/reference/users/online-traffic'].includes(path)&&['GET','HEAD'].includes(req.method)&&(req.headers['transfer-encoding']||req.headers['content-length']&&req.headers['content-length']!=='0'))throw fail(400,'This read does not accept a request body.');
         const documentUpload=/^\/api\/reference\/users\/[A-Za-z0-9_-]+\/documents\/(?:upload|[A-Za-z0-9_-]+\/content)$/.test(path);
         const limit=path==='/api/reference/settings/backups/validate-upload'?12582912:path==='/api/reference/users/bulk'||documentUpload?2097152:path==='/api/reference/nases'||path.startsWith('/api/reference/nases/')?16384:262144;
         const result=await service.referenceRequest({actor,method:req.method,path:path.slice('/api/reference'.length),body:['GET','HEAD'].includes(req.method)?{}:await body(req,limit),query:Object.fromEntries(url.searchParams)});
@@ -200,7 +203,7 @@ const webHandler=async(req,res)=>{
       extra=path.match(/^\/api\/plans\/([^/]+)\/extras$/);
       if(extra && req.method==='GET')return json(res,200,{data:service.getPlanExtras(actor,decodeURIComponent(extra[1]))});
       if(extra && req.method==='PATCH')return json(res,200,{data:service.updatePlanExtras(actor,decodeURIComponent(extra[1]),await body(req))});
-      const lists={'/api/subscribers':'listSubscribers','/api/plans':'listPlans','/api/resellers':'listResellers','/api/invoices':'listInvoices','/api/bypasses':'listBypasses','/api/sessions':'listSessions','/api/nas':'listNas'};
+      const lists={'/api/subscribers':'displaySubscribers','/api/plans':'listPlans','/api/resellers':'listResellers','/api/invoices':'listInvoices','/api/bypasses':'listBypasses','/api/sessions':'listSessions','/api/nas':'listNas'};
       if(lists[path] && req.method==='GET'){if(['/api/nas','/api/resellers'].includes(path))admin();return json(res,200,{data:service[lists[path]](actor)});}
       const creates={'/api/subscribers':'createSubscriber','/api/plans':'createPlan','/api/resellers':'createReseller','/api/invoices':'createInvoice','/api/bypasses':'createBypass','/api/nas':'createNas'};
       if(creates[path] && req.method==='POST')return json(res,201,{data:service[creates[path]](actor,await body(req))});
@@ -291,6 +294,7 @@ async function tick(){
 const timer=setInterval(tick,10000);timer.unref();
 function shutdown(){
   if(closing)return;closing=true;service.logRadiusOperationalEvent('SERVICE_STOPPING',{source:'node_service'});clearInterval(timer);service.stopReferenceMaintenance();
+  liveTrafficClient?.close();
   try{udp.close();}catch{}
   web.close();internal.close();
   const finish=async()=>{if(!working){await service.close();process.exit(process.exitCode||0);}else setTimeout(finish,100).unref();};
