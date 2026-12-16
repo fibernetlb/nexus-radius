@@ -1,0 +1,36 @@
+[Unit]
+Description=Restricted NAS API settings and subscriber diagnostics
+Requires=nas-api-agent.socket
+After=nas-api-agent.socket
+
+[Service]
+Type=simple
+User=root
+Group=isp-config
+ExecStart=/opt/isp-dashboard/isp-dashboard --nexus-api-agent
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=8
+UMask=0077
+StateDirectory=isp-nexus-api
+StateDirectoryMode=0750
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+ReadWritePaths=/var/lib/isp-nexus-api
+InaccessiblePaths=-/var/lib/isp-dashboard-config -/run/isp-dashboard-config -/etc/accel-ppp
+MemoryMax=128M
+CPUQuota=50%
+LimitNOFILE=128
+
+[Install]
+WantedBy=multi-user.target

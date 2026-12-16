@@ -1,10 +1,9 @@
-// Reference appearance metadata shares the existing private settings store. It
-// never configures, probes or logs into an access server.
+// API connection credentials share the existing encrypted private settings store.
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const NATIVE = ['name','ip','exporter_ip','coa_port','rate_profile','secret'];
 const META = ['type','api_user','api_password','api_port','counters_enabled','accounting_method','ping_via_api'];
-const DEFAULTS = Object.freeze({type:null,api_user:'',api_port:8728,counters_enabled:true});
+const DEFAULTS = Object.freeze({type:null,api_user:'',api_port:8728,counters_enabled:true,ping_via_api:false});
 const CAPABILITIES = Object.freeze({nas_settings:true,secret_reveal:true,safe_delete:true,netflow:true,ip_accounting:false,remote_api:false,ping_via_api:false,device_telemetry:false,counters_toggle:true});
 const failDefault = (status,message) => { throw Object.assign(new Error(message),{status}); };
 
@@ -35,7 +34,7 @@ export function createReferenceNases(ctx) {
       if(data.accounting_method==='ip-accounting')fail(501,'IP Accounting is not supported; the installed collector accepts NetFlow v5, v9 and IPFIX');
       fail(400,'Choose NetFlow accounting');
     }
-    if(data.ping_via_api!==undefined){if(typeof data.ping_via_api!=='boolean')fail(400,'Ping through API must be a boolean');if(data.ping_via_api)fail(501,'Ping through API is unavailable; no remote API connection was made');}
+    if(data.ping_via_api!==undefined){if(typeof data.ping_via_api!=='boolean')fail(400,'Ping through API must be a boolean');if(data.ping_via_api&&!ctx.liveTrafficClient?.snapshot().configured)fail(501,'Ping through API requires the installed NAS API connector');}
   }
   function metadata(id) {
     const row=get('SELECT * FROM reference_settings WHERE section=?','nas:'+identifier(id));
@@ -44,7 +43,7 @@ export function createReferenceNases(ctx) {
     try{values=JSON.parse(row.payload_json);secrets=JSON.parse(row.secrets_json);}catch{fail(500,'The saved NAS metadata could not be read');}
     if(!values||Array.isArray(values)||Object.keys(values).some(key=>!Object.hasOwn(DEFAULTS,key))||!secrets||Array.isArray(secrets)||Object.keys(secrets).some(key=>key!=='api_password')||
        ![null,'mikrotik','linux'].includes(values.type??null)||typeof values.api_user!=='string'||values.api_user.length>120||/[\u0000-\u001f\u007f]/.test(values.api_user)||
-       !Number.isSafeInteger(values.api_port)||values.api_port<1||values.api_port>65535||typeof values.counters_enabled!=='boolean'||
+       !Number.isSafeInteger(values.api_port)||values.api_port<1||values.api_port>65535||typeof values.counters_enabled!=='boolean'||values.ping_via_api!==undefined&&typeof values.ping_via_api!=='boolean'||
        !Number.isSafeInteger(row.revision)||row.revision<1||secrets.api_password!==undefined&&(typeof secrets.api_password!=='string'||secrets.api_password.length>2048))fail(500,'The saved NAS metadata is invalid');
     return {values:{...DEFAULTS,...values},secrets,revision:row.revision,updated_at:row.updated_at};
   }
@@ -56,6 +55,7 @@ export function createReferenceNases(ctx) {
     if(data.api_user!==undefined)values.api_user=printable(data.api_user,'API user');
     if(data.api_port!==undefined)values.api_port=integer(data.api_port,'API port',1,65535);
     if(data.counters_enabled!==undefined){if(typeof data.counters_enabled!=='boolean')fail(400,'Counters must be enabled or disabled');values.counters_enabled=data.counters_enabled;}
+    if(data.ping_via_api!==undefined)values.ping_via_api=data.ping_via_api;
     if(data.api_password!==undefined){
       if(typeof data.api_password!=='string'||data.api_password.length>256||/[\u0000-\u001f\u007f]/.test(data.api_password))fail(400,'API password must contain at most 256 printable characters');
       if(data.api_password!=='')secrets.api_password=box.encrypt(data.api_password);
@@ -72,6 +72,7 @@ export function createReferenceNases(ctx) {
     run('INSERT INTO reference_settings(section,payload_json,secrets_json,revision,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(section) DO UPDATE SET payload_json=excluded.payload_json,secrets_json=excluded.secrets_json,revision=excluded.revision,updated_at=excluded.updated_at',
       'nas:'+id,JSON.stringify(next.values),JSON.stringify(next.secrets),before.revision+1,iso());
     audit(actor,'Reference NAS settings updated',id);
+    ctx.nasApiChanged?.(id);
   }
   function native(actor,id) {const row=service.listNas(actor).find(row=>row.id===id);if(!row)fail(404,'Access server not found');return row;}
   function stats() {
@@ -88,7 +89,7 @@ export function createReferenceNases(ctx) {
   function safe(row,before,activity) {
     const history=activity||{online_sessions:0,online_users:0,last_accounting_at:null,accounting_records:0,authentication_history:0};
     return {...row,...before.values,metadata_revision:before.revision,metadata_updated_at:before.updated_at,
-      has_secret:true,has_api_password:Boolean(before.secrets.api_password),accounting_method:'netflow',ping_via_api:false,
+      has_secret:true,has_api_password:Boolean(before.secrets.api_password),accounting_method:'netflow',ping_via_api:before.values.ping_via_api===true,
       online_sessions:history.online_sessions,online_users:history.online_users,last_accounting_at:history.last_accounting_at,
       has_accounting_history:history.accounting_records>0,has_authentication_history:Boolean(history.authentication_history),can_delete:true};
   }
@@ -98,8 +99,8 @@ export function createReferenceNases(ctx) {
     const activity=stats(),items=service.listNas(actor).map(row=>safe(row,metadata(row.id),activity.get(row.id)));
     if(items.length>10000)fail(409,'The NAS directory exceeds the supported display bound');
     return {items,summary:{nases:items.length,online_sessions:items.reduce((sum,row)=>sum+row.online_sessions,0),mikrotik:items.filter(row=>row.type==='mikrotik').length,linux:items.filter(row=>row.type==='linux').length,unknown:items.filter(row=>row.type===null).length,counters_on:items.filter(row=>row.counters_enabled).length},
-      generated_at:iso(),definitions:{online_freshness_seconds:180,online_sessions:'Unended RADIUS accounting sessions received within the last 180 seconds; a subscriber can have multiple sessions.',counters:'When disabled, future attributed flows are measured as quota bypass and service counters pause. Queue and hourly measurements continue; existing usage is retained.',type:'Operator-specified device category; it does not select or change a shaper profile.',api:'Saved encrypted connection metadata only. No remote API action or probe is performed.'},
-      capabilities:{...CAPABILITIES},collector:{transport:'udp',port:collectorPort,versions:[5,9,'IPFIX'],target:null,help:'Use the address of this RADIUS server reachable from the exporter. Configure the exporter on the NAS separately.'}};
+      generated_at:iso(),definitions:{online_freshness_seconds:180,online_sessions:'Unended RADIUS accounting sessions received within the last 180 seconds; a subscriber can have multiple sessions.',counters:'When disabled, future attributed flows are measured as quota bypass and service counters pause. Queue and hourly measurements continue; existing usage is retained.',type:'Operator-specified device category; it does not select or change a shaper profile.',api:ctx.liveTrafficClient?.snapshot().configured?'API user, encrypted password and port are used by the restricted NAS connection for live counters and scoped diagnostics.':'API credentials are encrypted. Install the restricted NAS connector before using remote operations.'},
+      capabilities:{...CAPABILITIES,...(ctx.liveTrafficClient?.snapshot().configured?{remote_api:true,ping_via_api:true,device_telemetry:true}:{})},collector:{transport:'udp',port:collectorPort,versions:[5,9,'IPFIX'],target:null,help:'Use the address of this RADIUS server reachable from the exporter. Configure the exporter on the NAS separately.'}};
   }
   function create(actor,data) {
     object(data,[...NATIVE,...META]);
@@ -116,7 +117,7 @@ export function createReferenceNases(ctx) {
     object(data,['confirm_name','revision','metadata_revision']);id=identifier(id);
     return tx(()=>{actor=admin(actor);const row=native(actor,id),before=metadata(id);expect(data,before,row);
       if(typeof data.confirm_name!=='string'||data.confirm_name!==row.name)fail(400,'Enter the exact NAS name to confirm deletion');
-      run('UPDATE nas SET deleted_at=? WHERE id=?',iso(),id);audit(actor,'NAS removed',`${row.name} (${row.ip}); history retained`);return {id,sync_required:true,history_retained:true};});
+      run('UPDATE nas SET deleted_at=? WHERE id=?',iso(),id);ctx.nasApiChanged?.(id);audit(actor,'NAS removed',`${row.name} (${row.ip}); history retained`);return {id,sync_required:true,history_retained:true};});
   }
   function reveal(actor,id,data) {
     object(data,['field']);id=identifier(id);
@@ -127,6 +128,15 @@ export function createReferenceNases(ctx) {
   }
   return {
     list,detail,create,update,remove,reveal,
+    trafficConnection(host){
+      const rows=all('SELECT id,ip FROM nas WHERE ip=? AND deleted_at IS NULL',host);
+      if(rows.length!==1)return null;
+      const row=rows[0],saved=metadata(row.id);
+      if(saved.values.type!=='linux'||!saved.values.api_user||!saved.secrets.api_password)return null;
+      const password=box.decrypt(saved.secrets.api_password);
+      if(typeof password!=='string'||!password||password.length>256)return null;
+      return{username:saved.values.api_user,password,port:saved.values.api_port,revision:row.id+':'+saved.revision};
+    },
     countersEnabled:id=>metadata(id).values.counters_enabled,
     handle({actor,method,path,body={},query={}}) {
       if(path!=='/nases'&&!path.startsWith('/nases/'))return undefined;

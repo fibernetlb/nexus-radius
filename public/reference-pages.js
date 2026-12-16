@@ -5,7 +5,9 @@ import {accountingChart} from './reference-traffic.js';
 import {renderReferenceSystemControls} from './reference-system.js';
 import {createReferenceNases} from './reference-nases.js';
 import {createRadiusLogs} from './radius-logs.js';
-import {createOnlineUsersPoller,trafficRateView,onlineTrafficStateLabel,ONLINE_TRAFFIC_HELP} from './online-traffic.js';
+import {createOnlineUsersPoller,trafficRateView,formatTrafficRate,onlineTrafficStateLabel,createTrafficCellBindings,retainTrafficRows,sameTrafficDirectory,ONLINE_TRAFFIC_HELP} from './online-traffic.js';
+import {createLiveTrafficSettings} from './live-traffic-settings.js';
+import {canRunUserDiagnostics,pingSourceHelp,TORCH_HELP,createTorchController} from './user-diagnostics.js';
 
 const items = value => Array.isArray(value) ? value : value?.items || [];
 const replace=(node,...children)=>Element.prototype.replaceChildren.call(node,...children.flat().filter(value=>value!==null&&value!==undefined&&value!==false));
@@ -110,11 +112,12 @@ export function createReferencePages(ctx) {
     stopView=()=>{disposed=true;live?.stop();live=null;};
     const endpoint='/users/export?'+new URLSearchParams({status,line_type:line}),data=await request(endpoint);if(!active())return;
     let rows=items(data),selected=[];
+    const rateCells=createTrafficCellBindings(el);let repaintPending=false;
     const host=el('div'),selection=el('span',{'aria-live':'polite'},'No users selected'),liveState=el('span',{class:'rf-table-status',title:ONLINE_TRAFFIC_HELP,hidden:true});
     const statuses=['all','online','offline','active','inactive','stopped','expired','expiring_soon','pending_refill','no_pending_refill','has_freetime','has_static_ip','monthly_fup','overdue','owes_money','line_cancelled','top_daily','top_monthly'];
     const filters=form([select('status','Status',archived?[option('archived','Archived')]:statuses.map(v=>option(v,human(v))),{value:status}),select('line_type','Line type',['all','none','fiber','dsl'].map(v=>option(v,human(v))),{value:line})],{actions:[button('Filter',null,{type:'submit'})],onSubmit:values=>navigate(path+'?'+new URLSearchParams(values))});filters.classList.add('rf-user-filter-form');
     const definitions=[{key:'username',label:'User',filter:true,render:u=>el('a',{href:'#ref/users/edit/'+encodeURIComponent(u.id)},u.username)},{key:'name',label:'Customer',filter:true},{key:'mobile',label:'Mobile',filter:true},{key:'plan_name',label:'Service',filter:true},{key:'reseller_name',label:'Reseller',filter:true},{key:'online',label:'Online',filter:true,searchValue:u=>u.online?'Online':'Offline',render:u=>el('span',{class:`rf-status ${u.online?'is-success':''}`},u.online?'Online':'Offline')},{key:'valid_until',label:'Expiry date',filter:true,render:u=>date(u.valid_until)},'status','used_bytes','monthly_recorded_bytes','price_cents','framed_ip','mac_address','last_activity','uptime_seconds','created_at','address','building','switch_name','device','line_type','line_id','note'].map(c=>typeof c==='string'?{key:c,label:human(c.replace(/_cents$/,'')),filter:true,render:(u,v)=>/_bytes$/.test(c)?bytes(v):/_cents$/.test(c)?money(v,settings.billing_currency):/(_at|last_activity)$/.test(c)?date(v):shown(v)}:c);
-    if(!archived)definitions.splice(6,0,...['download','upload'].map(direction=>({key:direction+'_bps',label:direction==='download'?'Download':'Upload',filter:true,align:'right',value:u=>trafficRateView(u,direction).value,searchValue:u=>trafficRateView(u,direction).text,render:u=>{const value=trafficRateView(u,direction);return el('span',{title:value.title,'aria-label':value.title+' '+value.text,style:{whiteSpace:'nowrap',fontVariantNumeric:'tabular-nums'}},value.text);}})));
+    if(!archived)definitions.splice(6,0,...['download','upload'].map(direction=>({key:direction+'_bps',label:direction==='download'?'Download':'Upload',filter:true,align:'right',value:u=>trafficRateView(u,direction).value,searchValue:u=>trafficRateView(u,direction).text,render:u=>rateCells.render(u,direction)})));
     const chosen=new Set(['username','name','mobile','plan_name','reseller_name','online','valid_until','status','used_bytes']);
     if(status==='online'){chosen.add('download_bps');chosen.add('upload_bps');}
     const update=button('Edit selected',()=>{const batch=rows.filter(r=>selected.includes(r.id));if(batch.length>100){toast('Choose at most100 users for one batch.',true);return;}drafts.set('/users/update-bulk',{csv:[['id','revision','name','mobile','status'].join(','),...batch.map(r=>[r.id,r.revision,r.name,r.mobile,r.status].map(csvCell).join(','))].join('\r\n')});navigate('/users/update-bulk');},{disabled:true});
@@ -123,7 +126,15 @@ export function createReferencePages(ctx) {
     const syncLive=()=>{
       const enabled=!archived&&(status==='online'||chosen.has('download_bps')||chosen.has('upload_bps'));liveState.hidden=!enabled;
       if(!enabled){live?.stop();live=null;return;}if(live)return;
-      live=createOnlineUsersPoller({initialRows:rows,loadTraffic:()=>request('/users/online-traffic',{timeoutMs:15000}),reloadRows:async()=>items(await request(endpoint,{timeoutMs:15000})),onRows:next=>{rows=next;const scroll=host.querySelector('.rf-table-scroll'),left=scroll?.scrollLeft??0;currentTable?.setRows(rows);selectionChanged(currentTable?.getSelected()??[]);if(scroll)scroll.scrollLeft=left;},onState:value=>{liveState.textContent=onlineTrafficStateLabel(value);},isActive:active,eligible:u=>!u.archived&&(line==='all'||u.line_type===line),onlineOnly:status==='online'});
+      live=createOnlineUsersPoller({initialRows:rows,startImmediately:true,loadTraffic:()=>request('/users/online-traffic',{timeoutMs:3000}),reloadRows:async()=>items(await request(endpoint,{timeoutMs:3000})),onRows:next=>{
+        const stable=sameTrafficDirectory(rows,next),sortsRates=[...host.querySelectorAll('th[aria-sort]')].some(th=>th.getAttribute('aria-sort')!=='none'&&['Download','Upload'].includes(th.textContent.trim())),filtersRates=[...host.querySelectorAll('input[aria-label="Filter Download"],input[aria-label="Filter Upload"],input[aria-label="Search users"]')].some(input=>input.value.trim());
+        rows=retainTrafficRows(rows,next);rateCells.update(rows);
+        if(stable&&!sortsRates&&!filtersRates&&!repaintPending)return;
+        const focus=document.activeElement;if(stable&&focus?.closest('.rf-pagination')&&currentTable?.contains(focus)){repaintPending=true;return;}
+        const scroll=host.querySelector('.rf-table-scroll'),left=scroll?.scrollLeft??0,focusLabel=currentTable?.contains(focus)?focus?.getAttribute('aria-label'):null,focusHref=currentTable?.contains(focus)?focus?.closest('tr')?.querySelector('a[href]')?.getAttribute('href'):null,focusText=focus?.tagName==='BUTTON'?focus.textContent:null;
+        currentTable?.setRows(rows);repaintPending=false;selectionChanged(currentTable?.getSelected()??[]);if(scroll)scroll.scrollLeft=left;
+        const replacement=focusLabel?[...host.querySelectorAll('input,button,a')].find(node=>node.getAttribute('aria-label')===focusLabel):focusHref&&focusText?[...host.querySelectorAll('a[href]')].find(node=>node.getAttribute('href')===focusHref)?.closest('tr')?.querySelector('button'):null;if(replacement)replacement.focus({preventScroll:true});
+      },onState:(value,context)=>{liveState.textContent=onlineTrafficStateLabel(value,context);},isActive:active,eligible:u=>!u.archived&&(line==='all'||u.line_type===line),onlineOnly:status==='online'});
     };
     const renderRows=()=>{selectionChanged([]);currentTable=recordTable(rows,[...definitions.filter(c=>chosen.has(c.key)),{key:'actions',label:'Actions',sortable:false,filter:false,render:u=>button('Actions',()=>userActions(u),{variant:'quiet'})}],{search:'Search users',selectable:!actor.read_only,onSelectionChange:selectionChanged,caption:'Subscribers'});replace(host,currentTable);syncLive();};
     const columns=el('details',{class:'rf-column-options'},el('summary',{},'Columns'),el('div',{class:'rf-column-options-list'},...definitions.map(c=>el('label',{},el('input',{type:'checkbox',checked:chosen.has(c.key),disabled:c.key==='username',onchange:event=>{event.target.checked?chosen.add(c.key):chosen.delete(c.key);renderRows();}}),c.label))));
@@ -191,7 +202,7 @@ export function createReferencePages(ctx) {
         add('Add On',()=>navigate('/addons/users?subscriber_id='+encodeURIComponent(user.id)));add('Rent Static',()=>navigate('/services/static-ip'));
         add('Stop Connection',async()=>{await request(base,{method:'PATCH',body:{revision:data.revision,status:'suspended'}});refresh();});
         add(user.archived_at?'Restore':'Delete',()=>user.archived_at?request(base+'/restore',{method:'POST',body:{revision:data.revision}}).then(refresh):modalEditor('Archive user',[text('reason','Reason',{required:true,help:'Billing history is kept. Restore the user from Archived Users.'})],{save:values=>request(base+'/archive',{method:'POST',body:{...values,revision:data.revision}}),afterSave:()=>navigate('/users/archived')}));
-        add('Ping',()=>pingPanel(base,user));
+        if(canRunUserDiagnostics(actor)){add('Ping',()=>pingPanel(base,user));add('Torch',()=>torchPanel(user));}
         add('Punish',async()=>{const plans=await api('/plans');modalEditor('Restrict user speed',[select('profile_plan_id','Rate template',plans.map(p=>option(p.id,p.name)),{required:true,help:'Uses the selected service’s compatible rate profile. Billing, address assignment and measured usage are preserved.'}),text('reason','Reason',{required:true,type:'textarea',props:{minlength:3}})],{key:base+'/punish',save:values=>request(base+'/actions/punish',{method:'POST',body:{...values,request_id:crypto.randomUUID()}})});},{disabled:actor.role!=='admin',reason:'An administrator must select a compatible rate template.'});
         add('Unpunish',()=>modalEditor('Restore normal speed',[text('reason','Reason',{required:true,type:'textarea',props:{minlength:3}})],{key:base+'/unpunish',save:values=>request(base+'/actions/unpunish',{method:'POST',body:{...values,request_id:crypto.randomUUID()}})}),{disabled:actor.role!=='admin'||!data.punishment?.active,reason:data.punishment?.active?'Administrator access required.':'This user has no active speed restriction.'});
         add('Refund',()=>refundPanel(user,data),{disabled:actor.role!=='admin',reason:'Only an administrator can record a refund.'});
@@ -212,9 +223,27 @@ export function createReferencePages(ctx) {
     });
   }
   function pingPanel(base,user) {
-    const host=el('div',{},message('Sending three probes to the user’s current accounting address…'));let d;
+    const host=el('div',{},message('Probing the user’s current connection from the configured diagnostic source…'));let d;
     d=dialog('Ping '+user.username,host,{actions:[button('Close',()=>d.close())],onClose:()=>d.remove()});document.body.append(d);d.showModal();
-    request(base+'/actions/ping',{method:'POST',body:{}}).then(value=>{if(!host.isConnected)return;replace(host,message(value.reachable===true?'Replies received':value.reachable===false?'No replies received':'Reachability could not be determined'),details({target:value.target,observed_at:value.observed_at,packets:value.packets,rtt_ms:value.rtt_ms}),el('pre',{class:'rf-probe-output'},value.raw||''));}).catch(error=>{if(host.isConnected)replace(host,message(error.message,'error'));});
+    request(base+'/actions/ping',{method:'POST',body:{}}).then(value=>{if(!host.isConnected)return;replace(host,message(value.reachable===true?'Replies received':value.reachable===false?'No replies received':'Reachability could not be determined'),message(pingSourceHelp(value)),details({target:value.target,observed_at:value.observed_at,packets:value.packets,rtt_ms:value.rtt_ms}),value.source!=='nas_api'&&value.raw?el('pre',{class:'rf-probe-output'},value.raw):null);}).catch(error=>{if(host.isConnected)replace(host,message(error.message,'error'));});
+  }
+  function torchPanel(user) {
+    const host=el('div'),result=el('div'),status=el('p',{class:'rf-chart-status',role:'status'});let d,controller;
+    const run=button('Run Torch',()=>void controller.run(),{variant:'primary'});
+    controller=createTorchController({request,subscriberId:user.id,allowed:canRunUserDiagnostics(actor),isActive:()=>host.isConnected,onChange:model=>{
+      run.disabled=model.busy;run.textContent=model.busy?'Sampling…':'Run Torch';host.setAttribute('aria-busy',String(model.busy));
+      status.textContent=model.busy?'Collecting one bounded sample from the NAS…':model.result?'Sample complete. Run Torch again only when you need another sample.':'Run Torch to collect one short sample. Nothing runs automatically.';
+      const value=model.result;
+      replace(result,model.error?message(model.error,'error'):null,value?el('p',{class:'rf-chart-status'},`NAS API · ${value.target} · ${date(value.at)}`):null,value?el('p',{class:'rf-chart-status'},`${value.packets.toLocaleString()} packets · ${value.sample_seconds.toLocaleString(undefined,{maximumFractionDigits:3})} seconds · ${value.packet_limit}-packet limit${value.limited?' reached':''}.`):null,value?recordTable(value.flows,[
+        {key:'src',label:'Source',filter:false},{key:'dst',label:'Destination',filter:false},{key:'protocol',label:'Protocol',filter:false},
+        {key:'ports',label:'Ports (src / dst)',filter:false,sortable:false,render:row=>`${row.src_port??'—'} / ${row.dst_port??'—'}`},
+        {key:'upload_bps',label:'Upload',filter:false,align:'right',render:row=>formatTrafficRate(row.upload_bps)},
+        {key:'download_bps',label:'Download',filter:false,align:'right',render:row=>formatTrafficRate(row.download_bps)},
+        {key:'packets',label:'Packets',filter:false,align:'right'}
+      ],{search:false,pagination:false,caption:'Sampled traffic flows',emptyText:'No packet headers were observed during this sample.'}):null);
+    }});
+    host.append(message(TORCH_HELP),status,result);status.textContent='Run Torch to collect one short sample. Nothing runs automatically.';
+    d=dialog('Torch '+user.username,host,{actions:[button('Close',()=>d.close()),run],onClose:()=>{controller.destroy();d.remove();}});d.style.width='min(1100px, calc(100vw - 32px))';document.body.append(d);d.showModal();
   }
   function refundPanel(user,data) {
     const paid=items(data.tabs.invoices).filter(i=>i.status==='paid'&&i.amount_cents>0),base='/users/'+encodeURIComponent(user.id);
@@ -323,7 +352,7 @@ export function createReferencePages(ctx) {
     if(path==='/users/cancel-line')return cancellationPage(main);
     if(path.startsWith('/tickets/')||path.startsWith('/helpdesk/'))return ticketPage(main,path);
     if(path==='/notifications')return notificationPage(main);
-    if(path==='/settings/preferences')return preferencePage(main);
+    if(path==='/settings/preferences')return preferencePage(main,query);
     if(path==='/settings/two-factor-auth')return securityPage(main);
     if(path==='/settings/backups')return backupsPage(main);
     if(path==='/settings/network'){
@@ -366,9 +395,14 @@ export function createReferencePages(ctx) {
       return text(name,label,{type:spec.type==='text'||spec.type==='ip_list'?'textarea':spec.type==='secret'?'password':spec.type==='datetime'?'datetime-local':spec.type==='time'?'time':spec.type==='https_url'?'url':'text',wide:['text','ip_list'].includes(spec.type),props:spec.max?{maxlength:spec.max}:{},...common});
     }));
   }
-  async function preferencePage(main) {
-    const data=await request('/settings/preferences'),content=el('div');let preferenceTurn=0;
-    const show=async slug=>{const turn=++preferenceTurn;try{const row=data.sections.find(s=>s.section===slug),schema=data.schema[slug],fields=await schemaFields(schema.fields);if(turn!==preferenceTurn)return;
+  async function preferencePage(main,query=new URLSearchParams()) {
+    const ticket=generation;let preferenceTurn=0,disposed=false,liveSettings=null;
+    stopView=()=>{disposed=true;preferenceTurn++;liveSettings?.destroy();};
+    const data=await request('/settings/preferences'),content=el('div');if(disposed||ticket!==generation)return;
+    const canManageLive=actor.role==='admin'&&!actor.read_only;
+    const show=async slug=>{const turn=++preferenceTurn;liveSettings?.destroy();liveSettings=null;try{
+      if(slug==='live-traffic'&&canManageLive){liveSettings=createLiveTrafficSettings({request:api,element:el,button:(label,action)=>button(label,action,{variant:'quiet'}),panel,noteClass:'rf-chart-status',isActive:()=>!disposed&&turn===preferenceTurn&&ticket===generation&&main.isConnected});replace(content,liveSettings.element);await liveSettings.load();return;}
+      const row=data.sections.find(s=>s.section===slug),schema=data.schema[slug],fields=await schemaFields(schema.fields);if(turn!==preferenceTurn)return;
       const activeCurrency=row.application==='billing_currency_only';
       const description=activeCurrency?'System currency applies to future billing. Existing invoices and payments retain their recorded currency. Exchange-rate and portal fields are saved configuration drafts.':row.application==='local_daily_snapshots'?'Records one daily observation at the configured local time. Missing days are not reconstructed. Retention is capped at366 days, including when0 is selected.':row.application==='local_ticket_cap_only'?'The open-ticket limit is enforced for local helpdesk tickets.':'These reference preferences are configuration drafts. They take effect only when their corresponding integration is available.';
       replace(content,message(description),editor(row.title,fields,{values:row.values,key:'preference/'+slug,submitLabel:activeCurrency||['local_ticket_cap_only','local_daily_snapshots'].includes(row.application)?'Save changes':'Save configuration draft',save:values=>request('/settings/preferences/'+slug,{method:'PATCH',body:{revision:row.revision,values:normalizeSchemaValues(values,schema.fields),...(activeCurrency?{billing_revision:row.billing_revision}:{})}})}));
@@ -378,7 +412,8 @@ export function createReferencePages(ctx) {
         content.append(editor(slug==='currency'?'Quota units':'Daily quota reset',fields,{values:billing,key:'global-billing/'+slug,save:values=>api('/billing-settings',{method:'PATCH',body:{revision:billing.revision,currency:billing.currency,quota_bytes_per_mb:values.quota_bytes_per_mb==null?billing.quota_bytes_per_mb:Number(values.quota_bytes_per_mb),daily_reset_timezone:values.daily_reset_timezone||billing.daily_reset_timezone}})}));
       }
     }catch(error){if(turn===preferenceTurn)replace(content,message(error.message,'error'));}};
-    replace(main,heading('Preferences'),tabs(data.sections.map(s=>({label:s.title,value:s.section})),show,{label:'Preference sections'}),content);await show(data.sections[0].section);
+    const initial=canManageLive&&query.get('tab')==='live-traffic'?'live-traffic':data.sections[0].section;
+    replace(main,heading('Preferences'),tabs([...data.sections.map(s=>({label:s.title,value:s.section})),...(canManageLive?[{label:'Live Traffic',value:'live-traffic'}]:[])],show,{label:'Preference sections',value:initial}),content);await show(initial);
   }
   async function systemPage(main,path) {
     const data=await request(path),titles={'/settings/network':'Network','/settings/backups':'Database Backups','/settings/two-factor-auth':'Two Factor Authentication','/settings/license':'License','/settings/ssl':'SSL Certificates'};

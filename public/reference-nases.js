@@ -229,9 +229,9 @@ export function createReferenceNases({api,actor={},toast}={}){
    const typeButtons=new Map(),typeBar=el('div',{class:'rf-nas-segments',role:'tablist','aria-label':'NAS type'});
    const typeSection=el('div',{class:'rf-nas-field rf-nas-field--wide'},el('span',{class:'rf-nas-field-label'},'NAS type'),typeBar);
    for(const [value,label,shape]of [['mikrotik','Mikrotik','router'],['linux','Linux','cpu']]){const control=action(label,()=>{type=value;drawType();},{variant:'quiet',role:'tab','aria-selected':String(type===value)});control.prepend(icon(shape));typeButtons.set(value,control);typeBar.append(control);}
-   const apiInfo=el('div',{class:'rf-nas-field-label rf-nas-api-label'},'Management API',help('Management API','These credentials are stored encrypted. Remote API operations and ping through API are disabled; no NAS device is contacted.'));
+   const apiInfo=el('div',{class:'rf-nas-field-label rf-nas-api-label'},'Management API',help('Management API','These credentials are stored encrypted and connect this RADIUS server to the NAS restricted API for live traffic and supported diagnostics. Use the dedicated API login configured on the NAS.'));
    const apiUser=field('api_user','API user',{value:row?.api_user||'',maxlength:160}),apiPassword=field('api_password','API password',{type:'password',value:'',maxlength:2048,autocomplete:'new-password',placeholder:row?.has_api_password?'Leave blank to keep the stored password':''},'Leave blank to keep an existing API password.');
-   const apiPort=field('api_port','API port',{type:'number',value:row?.api_port??8728,min:1,max:65535,step:1,required:true},'Mikrotik API commonly uses 8728. API operations remain disabled.');
+   const apiPort=field('api_port','API port',{type:'number',value:row?.api_port??(type==='linux'?8443:8728),min:1,max:65535,step:1,required:true},'For the Linux NAS restricted API, use its existing HTTPS dashboard port, commonly 8443. The connection uses the configured NAS API login.');
    const coaPort=field('coa_port','CoA port',{type:'number',value:row?.coa_port??3799,min:1,max:65535,step:1,required:true},'Used to change speed or disconnect a session. It must match the port already configured on the NAS.');
    editor.append(typeSection,el('div',{class:'rf-nas-field--wide'},apiInfo),apiUser,apiPassword,apiPort,coaPort);
    const accountingBar=el('div',{class:'rf-nas-segments',role:'tablist','aria-label':'Accounting'}),accountingButtons=new Map();
@@ -245,7 +245,8 @@ export function createReferenceNases({api,actor={},toast}={}){
     return el('label',{class:'rf-nas-switch-field',for:input.id},el('span',{},el('strong',{},label),el('small',{},description)),el('span',{class:'rf-nas-switch-control'},input,el('span',{'aria-hidden':'true'})));
    };
    const counters=switchField('counters_enabled','Counters enabled',row?.counters_enabled!==false,'Off excludes new traffic from quota and pauses service counters. Daily, queue and hourly measurements continue.');
-   const ping=switchField('ping_via_api','Ping through API',false,'Remote API operations are disabled.',true);
+   const canPing=data.capabilities?.ping_via_api===true;
+   const ping=switchField('ping_via_api','Ping through API',row?.ping_via_api===true,canPing?'Use the configured restricted NAS API for supported subscriber ping diagnostics.':'Install the restricted NAS API connector to enable this option.',!canPing);
    const advanced=el('details',{class:'rf-nas-advanced rf-nas-field--wide'},el('summary',{},'RADIUS compatibility'));
    const exporter=field('exporter_ip','Flow exporter source IP',{value:row?.exporter_ip||'',maxlength:45,placeholder:'Same as NAS address'},'The source address of flow packets. Each exporter must map to one NAS.');
    const profile=el('select',{class:'rf-input',name:'rate_profile',id:'rf-nas-profile-'+(++sequence)},el('option',{value:'filter-id'},'Standard accel-ppp · Filter-Id'),el('option',{value:'dashboard-split'},'Installed dashboard split shaper'));profile.value=row?.rate_profile||'filter-id';controls.rate_profile=profile;
@@ -267,7 +268,7 @@ export function createReferenceNases({api,actor={},toast}={}){
     if(!active()||modal!==target||saving||uncertain||accounting!=='netflow')return;
     if(!editor.reportValidity())return;
     if(!row&&!type){problem.textContent='Choose Mikrotik or Linux for this NAS.';problem.hidden=false;typeButtons.get('mikrotik').focus();return;}
-    const payload={name:controls.name.value,ip:controls.ip.value,exporter_ip:controls.exporter_ip.value.trim()||controls.ip.value,coa_port:Number(controls.coa_port.value),rate_profile:controls.rate_profile.value,type,api_user:controls.api_user.value,api_port:Number(controls.api_port.value),counters_enabled:controls.counters_enabled.checked,accounting_method:'netflow',ping_via_api:false};
+    const payload={name:controls.name.value,ip:controls.ip.value,exporter_ip:controls.exporter_ip.value.trim()||controls.ip.value,coa_port:Number(controls.coa_port.value),rate_profile:controls.rate_profile.value,type,api_user:controls.api_user.value,api_port:Number(controls.api_port.value),counters_enabled:controls.counters_enabled.checked,accounting_method:'netflow',ping_via_api:canPing&&controls.ping_via_api.checked};
     if(!row||controls.secret.value!=='')payload.secret=controls.secret.value;
     if(controls.api_password.value!=='')payload.api_password=controls.api_password.value;
     if(row){payload.revision=row.revision;payload.metadata_revision=row.metadata_revision;}

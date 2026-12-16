@@ -6,7 +6,8 @@ import { fetchJsonWithTimeout } from './api-request.js';
 import { createReferenceShell } from './reference-layout.js';
 import { createReferencePages } from './reference-pages.js';
 import { createRadiusLogs } from './radius-logs.js';
-import { createOnlineUsersPoller, trafficRateView, onlineTrafficStateLabel, onlineUsersStyleRoute, ONLINE_TRAFFIC_HELP } from './online-traffic.js';
+import { createOnlineUsersPoller, onlineTrafficStateLabel, onlineUsersStyleRoute, createTrafficCellBindings, retainTrafficRows, sameTrafficDirectory, ONLINE_TRAFFIC_HELP } from './online-traffic.js';
+import { createLiveTrafficSettings } from './live-traffic-settings.js';
 
 const $ = (selector, base = document) => base.querySelector(selector);
 const app = $('#app');
@@ -16,6 +17,8 @@ let updatesView = null, updateIntent = null, navigationView = null, nasView = nu
 let referenceShell=null, referencePages=null;
 let radiusLogsView=null;
 let onlineUsersView=null;
+let liveTrafficSettingsView=null;
+const onlineTrafficCells=createTrafficCellBindings(e);
 state.appearance={dashboard_style:'clearline',reference_theme:'light'};
 const referencePaths={overview:'/',subscribers:'/users',services:'/services','service-add':'/services/add','service-resellers':'/services/reseller','static-ips':'/services/static-ip','static-prices':'/services/static-price','service-distribution':'/services/distribution','service-counters':'/services/counters','bandwidth-rules':'/services/adjust-bandwidth/list','traffic-queues':'/services/traffic-queues',plans:'/services/table',resellers:'/resellers/list',invoices:'/billing',nas:'/nases','radius-logs':'/radius-logs',settings:'/settings/preferences',updates:'/updates',sessions:'/reports/ip-audit',bypasses:'/services/counters'};
 function referencePathForLegacy(page,query='') {if(page==='service-edit'){const p=new URLSearchParams(query);return '/services/edit/'+encodeURIComponent(p.get('id')||'');}return(referencePaths[page]||'/')+(query?'?'+query:'');}
@@ -290,6 +293,7 @@ function mountNavigation(shellNode, sidebar, workspace, trigger, close, overlay)
 }
 function renderLogin(errorMessage = '') {
   stopOnlineUsersView();
+  liveTrafficSettingsView?.destroy();liveTrafficSettingsView=null;
   radiusLogsView?.destroy();radiusLogsView=null;
   referenceShell?.destroy();referenceShell=null;referencePages?.dispose();referencePages=null;document.documentElement.dataset.dashboardStyle='clearline';delete document.documentElement.dataset.referenceTheme;
   navigationView?.dispose(); navigationView = null;
@@ -364,6 +368,7 @@ function focusMainAfterNavigation(main, requested) { if (requested && main.isCon
 async function loadPage({ focusMain = false } = {}) {
   if (!state.actor) return;
   stopOnlineUsersView();
+  liveTrafficSettingsView?.destroy();liveTrafficSettingsView=null;
   radiusLogsView?.destroy();radiusLogsView=null;referencePages?.stopLiveView();
   stopUpdatesView();
   stopNasView();
@@ -442,7 +447,7 @@ function renderPage(main = $('#main')) {
   const pageActions = a && editable ? [button(a[0], a[1], 'primary', 'plus')] : [];
   main.append(heading(pageActions));
   if (state.page === 'overview') return renderOverview(main);
-  if (state.page === 'settings') return renderBillingSettings(main);
+  if (state.page === 'settings') return renderSettings(main);
   if (state.page === 'nas') mountNasStatus(main);
   const editorHost = e('div', { id: 'editor-host' }), records = listPanel();
   state.planPageTabs = null;
@@ -454,14 +459,14 @@ function renderPage(main = $('#main')) {
   }
 }
 function stopNasView() { nasView?.dispose(); nasView = null; }
-function stopOnlineUsersView(){onlineUsersView?.poller.stop();onlineUsersView=null;}
-function onlineRateCell(row,direction){const value=trafficRateView(row,direction);return e('span',{title:value.title,'aria-label':value.title+' '+value.text,style:{whiteSpace:'nowrap',fontVariantNumeric:'tabular-nums'}},value.text);}
+function stopOnlineUsersView(){if(onlineUsersView)onlineTrafficCells.clear();onlineUsersView?.poller.stop();onlineUsersView=null;}
+function onlineRateCell(row,direction){return onlineTrafficCells.render(row,direction);}
 function syncOnlineUsersView(panel){
   const indicator=$('.online-traffic-state',panel),enabled=state.page==='subscribers'&&state.filter==='online';
   if(indicator)indicator.hidden=!enabled;
   if(!enabled){stopOnlineUsersView();return;}if(onlineUsersView?.panel===panel)return;
   stopOnlineUsersView();const actorId=state.actor?.id;
-  const poller=createOnlineUsersPoller({initialRows:state.data.subscribers||[],loadTraffic:()=>api('/reference/users/online-traffic',{timeoutMs:15000}),reloadRows:()=>api('/subscribers',{timeoutMs:15000}),requireCompleteMembership:true,onRows:rows=>{state.data.subscribers=rows;renderTable($('#table-content',panel));},onState:value=>{if(indicator)indicator.textContent=onlineTrafficStateLabel(value);},isActive:()=>state.actor?.id===actorId&&state.page==='subscribers'&&state.filter==='online'&&panel.isConnected&&!location.hash.startsWith('#ref/')});
+  const poller=createOnlineUsersPoller({initialRows:state.data.subscribers||[],startImmediately:true,loadTraffic:()=>api('/reference/users/online-traffic',{timeoutMs:3000}),reloadRows:()=>api('/subscribers',{timeoutMs:3000}),requireCompleteMembership:true,onRows:rows=>{const stable=sameTrafficDirectory(state.data.subscribers||[],rows);state.data.subscribers=retainTrafficRows(state.data.subscribers||[],rows);onlineTrafficCells.update(state.data.subscribers);if(!stable||state.query)renderTable($('#table-content',panel));},onState:(value,context)=>{if(indicator)indicator.textContent=onlineTrafficStateLabel(value,context);},isActive:()=>state.actor?.id===actorId&&state.page==='subscribers'&&state.filter==='online'&&panel.isConnected&&!location.hash.startsWith('#ref/')});
   onlineUsersView={panel,poller};
 }
 function nasJobBusy(value) { return Boolean(value?.busy || updateJobBusy(value?.job)); }
@@ -703,6 +708,15 @@ function renderUpdates(main) {
   }
   paint(); schedule();
 }
+function renderSettings(main){
+  if(!isAdmin()||state.actor.read_only)return renderBillingSettings(main);
+  const actorId=state.actor.id,billing=e('div'),live=e('div');let viewTabs;
+  renderBillingSettings(billing);
+  const widget=createLiveTrafficSettings({request:api,element:e,button:(label,action)=>button(label,action,'small'),panel:(title,...contents)=>e('section',{class:'panel'},e('div',{class:'panel-head'},e('h2',{class:'heading-6'},title)),e('div',{class:'panel-body'},...contents)),noteClass:'caption-2 muted',isActive:()=>state.actor?.id===actorId&&state.page==='settings'&&main.isConnected&&viewTabs?.active==='live-traffic'});
+  live.append(widget.element);liveTrafficSettingsView=widget;
+  const initial=new URLSearchParams(location.hash.split('?')[1]||'').get('tab')==='live-traffic'?'live-traffic':'billing';
+  viewTabs=settingsTabs('Settings sections',[{key:'billing',label:'Billing & quota',content:billing},{key:'live-traffic',label:'Live Traffic',content:live}],{active:initial,onChange:key=>{if(key==='live-traffic')void widget.load();}});main.append(viewTabs.element);if(initial==='live-traffic')void widget.load();
+}
 function renderBillingSettings(main) {
   const saved = state.data.billingSettings, actor = state.actor?.id;
   const currencyNames = new Intl.DisplayNames([navigator.language || 'en'], { type: 'currency' });
@@ -822,12 +836,13 @@ function listPanel() {
   else toolbar.append(e('span', { class: 'caption-5 muted' }, plural(rows.length, 'record')));
   const tableContent = e('div', { id: 'table-content' });
   const panel = e('section', { class: 'panel', 'aria-label': pages[page].nav }, toolbar, tableContent, e('div', { class: 'panel-footer' }, e('span', { id: 'result-count' }, plural(rows.length, 'record')), page === 'subscribers' ? e('span', {}, `Daily usage · ${dailyResetTimezone()}`) : help('Values reflect the last refresh.', 'Record freshness')));
-  if(page==='subscribers')$('.panel-footer',panel).append(e('span',{class:'online-traffic-state',title:ONLINE_TRAFFIC_HELP,hidden:state.filter!=='online'},'Live · every 10 seconds'));
+  if(page==='subscribers')$('.panel-footer',panel).append(e('span',{class:'online-traffic-state',title:ONLINE_TRAFFIC_HELP,hidden:state.filter!=='online'},'Checking rates…'));
   renderTable(tableContent); return panel;
 }
 function renderTable(host) {
   if (!host) return;
   const scrollLeft=$('.table-wrap',host)?.scrollLeft??0;
+  const focused=state.page==='subscribers'&&state.filter==='online'&&host.contains(document.activeElement)?document.activeElement:null,focusedRow=focused?.closest('tr[data-traffic-id]'),focusedId=focusedRow?.dataset.trafficId,focusedButton=focusedRow?[...focusedRow.querySelectorAll('button')].indexOf(focused):-1,focusedWrap=focused?.classList.contains('table-wrap');
   const page = state.page; let rows = state.data[page] || [];
   rows = rows.filter(r => !state.query || (Object.values(r).filter(v => typeof v !== 'object').join(' ') + ' ' + (state.matrixDrafts.get(r.id)?.draft.fields.name || '')).toLowerCase().includes(state.query));
   if (page === 'subscribers' && state.filter !== 'all') rows = rows.filter(r => state.filter === 'expired' ? expired(r) : state.filter === 'suspended' ? r.status === 'suspended' : state.filter === 'offline' ? !r.online : Boolean(r[state.filter]));
@@ -848,9 +863,11 @@ function renderTable(host) {
     nas: [['Access server', r => cell(r.name, r.ip)], ['Flow exporter', r => e('span', { class: 'mono' }, r.exporter_ip)], ['Shaper profile', r => badge(r.rate_profile === 'dashboard-split' ? 'Dashboard split' : 'Standard Filter-Id')], ['CoA port', r => String(r.coa_port)], ['Added', r => date(r.created_at)], ['', r => rowActions(planAction('Settings', `Settings for ${r.name}`, () => editNas(r), 'sliders'))]],
   };
   const columns = definitions[page];
-  const table = e('table', { class: 'data-table', 'data-page': page }, e('caption', { class: 'sr-only' }, pages[page].nav), e('thead', {}, e('tr', {}, columns.map(([label]) => e('th', { scope: 'col' }, label || e('span', { class: 'sr-only' }, 'Actions'))))), e('tbody', {}, rows.map(row => e('tr', {}, columns.map(([, render]) => e('td', {}, render(row)))))));
+  const table = e('table', { class: 'data-table', 'data-page': page }, e('caption', { class: 'sr-only' }, pages[page].nav), e('thead', {}, e('tr', {}, columns.map(([label]) => e('th', { scope: 'col' }, label || e('span', { class: 'sr-only' }, 'Actions'))))), e('tbody', {}, rows.map(row => e('tr', page==='subscribers'&&state.filter==='online'?{'data-traffic-id':row.id}:{}, columns.map(([, render]) => e('td', {}, render(row)))))));
   host.replaceChildren(e('div', { class: 'table-wrap', role: 'region', tabindex: '0', 'aria-label': `${pages[page].nav} table; scroll horizontally for more columns` }, table));
-  $('.table-wrap',host).scrollLeft=scrollLeft;
+  const wrap=$('.table-wrap',host);wrap.scrollLeft=scrollLeft;
+  if(focusedId&&focusedButton>=0)[...table.querySelectorAll('tr[data-traffic-id]')].find(row=>row.dataset.trafficId===focusedId)?.querySelectorAll('button')[focusedButton]?.focus({preventScroll:true});
+  else if(focusedWrap)wrap.focus({preventScroll:true});
 }
 function serviceMatrixEntry(row) {
   let entry = state.matrixDrafts.get(row.id);
