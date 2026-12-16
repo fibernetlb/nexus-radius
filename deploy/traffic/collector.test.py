@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Synthetic collector tests. No NAS, application database or real credentials."""
+import copy
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import socket
+import ssl
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+HERE=Path(__file__).resolve().parent
+spec=importlib.util.spec_from_file_location('nexus_traffic_collector',HERE/'collector.py')
+c=importlib.util.module_from_spec(spec);spec.loader.exec_module(c)
+SECRET='SyntheticDedicatedAPIPassword!123'
+CONFIG={'schema':1,'host':'192.0.2.20','port':8443,'tls_server_name':'localhost','certificate_sha256':hashlib.sha256(b'synthetic public certificate').hexdigest()}
+CREDS={'username':'nexus-test-reader','password':SECRET,'port':8443,'revision':'synthetic-profile:1'}
+
+def snapshot(sequence=1,ns=1_000_000_000,rx=9007199254740993,tx=9007199254741993,index=42,epoch='12345678-1234-1234-1234-123456789abc',age_ns=0):
+ entries=[{'instance':number,'status':'ok','sample_ns':str(ns),'span_ns':'1000000','error_code':None,'sessions':[]} for number in range(1,39)]
+ entries[12]['sessions']=[{'ifname':'ppp42','ifindex':index,'sid':'aabb00112233','username':'synthetic-user','ip':'100.64.1.2','rx_bytes':str(rx),'tx_bytes':str(tx)}]
+ return {'schema':1,'epoch':epoch,'sequence':sequence,'enabled':True,'frame_age_ns':str(age_ns),'instances':entries}
+
+class Flag:
+ def __init__(self,enabled=True):self.enabled=enabled;self.writes=[]
+ def read(self):return self.enabled
+ def write(self,value):self.enabled=value;self.writes.append(value)
+
+class Remote:
+ def __init__(self):self.enabled=True;self.value=snapshot();self.calls=[];self.error=None
+ def request(self,method,path,credentials,body=None,diagnostic=False):
+  self.calls.append((method,path,copy.deepcopy(body)))
+  if self.error:raise c.CollectorError(self.error)
+  if path.endswith('/settings'):self.enabled=body['enabled']
+  if path.endswith('/status') or path.endswith('/settings'):return {'enabled':self.enabled,'interval_seconds':1,'health':{}}
+  if path.endswith('/counters'):return copy.deepcopy(self.value)
+  return {'at':'2035-01-01T00:00:00.000Z','reachable':True,'rtt_ms':1.2,'bytes':64,'ttl':64}
+ def close(self):pass
+
+class Tests(unittest.TestCase):
+ def setUp(self):self.clock=100.0
+ def cache(self):return c.CounterCache(lambda:self.clock,lambda:'2035-01-01T00:00:00.000Z')
+ def collector(self):
+  remote=Remote();value=c.Collector(CONFIG,Flag(),remote,lambda:self.clock);value.set_credentials(dict(CREDS));return value,remote
+
+ def test_uint64_delta_direction_first_and_idle(self):
+  cache=self.cache();cache.consume(snapshot());self.assertIsNone(cache.snapshot()[0]['items'][0]['download_bps'])
+  self.clock+=1;cache.consume(snapshot(2,2_000_000_000,9007199254741093,9007199254742993));row=cache.snapshot()[0]['items'][0]
+  self.assertEqual((row['upload_bps'],row['download_bps'],row['interval_seconds']),(800,8000,1))
+  self.clock+=1;cache.consume(snapshot(3,3_000_000_000,9007199254741093,9007199254742993));self.assertEqual(cache.snapshot()[0]['items'][0]['download_bps'],0)
+
+ def test_repeat_does_not_renew_freshness_exact_boundary(self):
+  cache=self.cache();cache.consume(snapshot());self.clock+=1;cache.consume(snapshot(2,2_000_000_000));observed=cache.observed
+  self.clock+=3;cache.consume(snapshot(2,2_000_000_000));self.assertEqual(cache.observed,observed)
+  self.assertTrue(cache.snapshot()[1]);self.clock+=1;self.assertFalse(cache.snapshot()[1]);self.assertIsNone(cache.snapshot()[0]['items'][0]['upload_bps'])
+
+ def test_source_age_and_full_round_trip_reduce_freshness_and_observed_time(self):
+  cache=self.cache();cache.consume(snapshot(age_ns=2_000_000_000),0.5)
+  self.assertEqual(cache.received,97.5);self.assertEqual(cache.observed,'2034-12-31T23:59:57.500Z')
+  self.clock+=1.499;self.assertTrue(cache.snapshot()[1]);self.clock+=0.001;self.assertFalse(cache.snapshot()[1])
+  before=(cache.received,cache.observed);cache.consume(snapshot(age_ns=3_000_000_000),0.5);self.assertEqual((cache.received,cache.observed),before)
+  for age,rtt in ((3_000_000_000,1),(0,4)):
+   with self.assertRaises(c.CollectorError):cache.consume(snapshot(2,age_ns=age),rtt)
+
+ def test_frame_validation_or_lock_delay_does_not_renew_receipt_origin(self):
+  cache=self.cache();original=c.frame
+  def delayed(value):self.clock+=5;return original(value)
+  with patch.object(c,'frame',side_effect=delayed):cache.consume(snapshot(age_ns=500_000_000),0.25)
+  self.assertEqual(cache.received,99.25);self.assertEqual(cache.observed,'2034-12-31T23:59:59.250Z');self.assertFalse(cache.snapshot()[1])
+  receipt=(self.clock,'2035-01-01T00:00:01.000Z');self.clock+=5;cache.consume(snapshot(2,2_000_000_000),0.5,receipt);self.assertEqual(cache.received,104.5);self.assertFalse(cache.snapshot()[1])
+
+ def test_poll_round_trip_is_measured_for_counter_request_only(self):
+  value,remote=self.collector();value.snapshot();original=remote.request
+  def request(method,path,*args,**kwargs):
+   self.clock+=1 if path.endswith('/status') else 0.25
+   result=original(method,path,*args,**kwargs)
+   if path.endswith('/counters'):result['frame_age_ns']='500000000'
+   return result
+  remote.request=request;value.poll_once();self.assertEqual(value.cache.received,100.5)
+  self.clock=104.499;self.assertTrue(value.cache.snapshot()[1]);self.clock=104.5;self.assertFalse(value.cache.snapshot()[1])
+
+ def test_local_clock_rollback_or_forward_jump_cannot_publish_future_or_old_measurements(self):
+  wall=['2035-01-01T00:00:10.000Z'];cache=c.CounterCache(lambda:self.clock,lambda:wall[0]);cache.consume(snapshot());self.clock+=1;cache.consume(snapshot(2,2_000_000_000));self.assertTrue(cache.snapshot()[1])
+  wall[0]='2035-01-01T00:00:09.999Z';self.assertFalse(cache.snapshot()[1]);self.assertIsNone(cache.snapshot()[0]['items'][0]['download_bps'])
+  cache.consume(snapshot(2,2_000_000_000));self.assertFalse(cache.snapshot()[1])
+  wall[0]='2035-01-01T00:00:14.000Z';self.assertFalse(cache.snapshot()[1])
+  wall[0]='2035-01-01T00:00:15.000Z';self.clock+=1;cache.consume(snapshot(3,3_000_000_000));self.assertTrue(cache.snapshot()[1]);self.assertEqual(cache.observed,wall[0])
+
+ def test_reset_reuse_epoch_and_long_interval_reset_baselines(self):
+  cache=self.cache();cache.consume(snapshot());cache.consume(snapshot(2,2_000_000_000,1,2));self.assertIsNone(cache.items[0]['upload_bps'])
+  cache.consume(snapshot(3,3_000_000_000,101,102,index=99));self.assertIsNone(cache.items[0]['upload_bps'])
+  cache.consume(snapshot(4,8_000_000_000,201,202,index=99));self.assertIsNone(cache.items[0]['upload_bps'])
+  cache.consume(snapshot(1,1_000_000_000,301,302,index=99,epoch='abcdef12-1234-1234-1234-123456789abc'));self.assertIsNone(cache.items[0]['upload_bps'])
+
+ def test_failed_instance_cannot_preserve_old_baseline(self):
+  cache=self.cache();cache.consume(snapshot());missing=snapshot(2,2_000_000_000);missing['instances'][12].update(status='unavailable',error_code='CLI_TIMEOUT',sessions=[]);cache.consume(missing)
+  self.assertEqual(cache.items,[]);cache.consume(snapshot(3,3_000_000_000));self.assertIsNone(cache.items[0]['upload_bps'])
+
+ def test_strict_protocol_rejects_extra_fields_duplicates_bad_identity_and_counter(self):
+  invalid=[]
+  for field,value in [('password',SECRET),('schema',True),('sequence',-1),('epoch','not-an-epoch')]:item=snapshot();item[field]=value;invalid.append(item)
+  for age in ('-1','01','4000000000',1,None):item=snapshot();item['frame_age_ns']=age;invalid.append(item)
+  missing=snapshot();missing.pop('frame_age_ns');invalid.append(missing)
+  for field,value in [('ifname','../../etc/passwd'),('ifindex',True),('sid','x|bad'),('username','bad\nname'),('rx_bytes','01'),('tx_bytes',str(2**64)),('ip','not-an-ip')]:item=snapshot();item['instances'][12]['sessions'][0][field]=value;invalid.append(item)
+  duplicate=snapshot();duplicate['instances'][13]['sessions']=copy.deepcopy(duplicate['instances'][12]['sessions']);invalid.append(duplicate)
+  for value in invalid:
+   with self.assertRaises((c.CollectorError,UnicodeError)):c.frame(value)
+  with self.assertRaises(c.CollectorError):c.decode(b'{"schema":1,"schema":1}')
+
+ def test_credentials_only_ram_change_clear_and_dynamic_port(self):
+  value,remote=self.collector();self.assertTrue(value.status()['has_credentials']);self.assertNotIn(SECRET,json.dumps(value.status()))
+  alternate=dict(CREDS,port=9443,revision='profile:2');value.set_credentials(alternate);self.assertEqual(value.status()['port'],9443)
+  with self.assertRaises(c.CollectorError):value.set_credentials(dict(alternate,port=False))
+  self.assertFalse(value.status()['has_credentials']);value.set_credentials(CREDS)
+  with self.assertRaises(c.CollectorError):value.set_credentials(dict(CREDS,host='attacker.test'))
+  self.assertFalse(value.status()['has_credentials']);self.assertEqual(remote.calls,[])
+
+ def test_idle_status_does_not_poll_counters_snapshot_demand_wakes(self):
+  value,remote=self.collector();value.wake.clear();value.poll_once();self.assertEqual([path for _,path,_ in remote.calls],['/nexus-api/v1/status'])
+  value.snapshot();self.assertTrue(value.wake.is_set());value.poll_once();self.assertTrue(any(path.endswith('/counters') for _,path,_ in remote.calls));self.assertEqual(value.status()['status'],'live');self.assertIsNone(value.snapshot()['items'][0]['download_bps'])
+  remote.calls=[];self.clock+=4.01;value.poll_once();self.assertEqual([path for _,path,_ in remote.calls],['/nexus-api/v1/status']);self.assertEqual(value.snapshot()['items'],[])
+
+ def test_unreachable_or_bad_auth_never_reports_stored_nas_enabled_as_current(self):
+  value,remote=self.collector();value.snapshot();value.poll_once();self.assertTrue(value.status()['nas_enabled'])
+  remote.error='authentication_failed';value.poll_once();self.assertIsNone(value.status()['nas_enabled']);self.assertFalse(value.status()['nas_reachable']);self.assertEqual(value.status()['status'],'authentication_failed');self.assertEqual(value.snapshot()['items'],[])
+
+ def test_radius_disable_keeps_controls_and_nas_disable_is_independent(self):
+  value,remote=self.collector();value.set_radius(False);value.poll_once();self.assertEqual(value.status()['status'],'disabled');self.assertTrue(value.status()['nas_enabled']);self.assertFalse(any(path.endswith('/counters') for _,path,_ in remote.calls))
+  result=value.remote_operation('enabled',{'enabled':False});self.assertFalse(result['nas_enabled']);self.assertFalse(result['radius_enabled']);self.assertEqual(value.flag.writes,[False]);self.assertNotIn(SECRET,json.dumps(result))
+
+ def test_cold_counter_not_ready_retains_authentic_nas_status(self):
+  value,remote=self.collector();value.snapshot()
+  original=remote.request
+  def request(method,path,*args,**kwargs):
+   if path.endswith('/counters'):raise c.CollectorError('counters_unavailable')
+   return original(method,path,*args,**kwargs)
+  remote.request=request;value.poll_once();self.assertTrue(value.status()['nas_reachable']);self.assertTrue(value.status()['nas_enabled']);self.assertEqual(value.snapshot()['items'],[])
+
+ def test_diagnostics_fixed_identity_no_arbitrary_targets_or_capture_fields(self):
+  value,remote=self.collector();result=value.remote_operation('ping',{'instance':13,'sid':'test-sid','username':'synthetic-user'});self.assertTrue(result['reachable']);self.assertNotIn('raw',result)
+  for extra in [{'ip':'198.51.100.2'},{'interface':'eth0'},{'filter':'tcp'},{'command':'terminate'}]:
+   with self.assertRaises(c.CollectorError):value.remote_operation('torch',{'instance':13,'sid':'test-sid','username':'synthetic-user',**extra})
+  with self.assertRaises(c.CollectorError):c.diagnostic_result('ping',dict(result,password=SECRET))
+
+ def test_tls_verification_and_pin_happen_before_authorization(self):
+  class Context:check_hostname=False;verify_mode=None
+  class Response:
+   status=200
+   def read(self,_):return b'{"enabled":true,"interval_seconds":1,"health":{}}'
+   def getheader(self,*_):return 'application/json'
+  class Connection:
+   def __init__(self,*args,**kwargs):self.sock=None;self.requests=[]
+   def connect(self):self.sock=type('Socket',(),{'getpeercert':lambda _self,**_:b'synthetic public certificate'})()
+   def request(self,*args,**kwargs):self.requests.append((args,kwargs))
+   def getresponse(self):return Response()
+   def close(self):self.sock=None
+  made=[]
+  def connection(*args,**kwargs):item=Connection(*args,**kwargs);made.append(item);return item
+  with patch.object(c.ssl,'create_default_context',return_value=Context()),patch.object(c,'NamedHTTPSConnection',side_effect=connection):
+   client=c.NASHTTP(CONFIG);self.assertTrue(client.context.check_hostname);self.assertEqual(client.context.verify_mode,ssl.CERT_REQUIRED)
+   client.request('GET','/nexus-api/v1/status',CREDS);self.assertTrue(made[0].requests[0][1]['headers']['Authorization'].startswith('Basic '))
+   bad=c.NASHTTP(dict(CONFIG,certificate_sha256='0'*64))
+   with self.assertRaises(c.CollectorError):bad.request('GET','/nexus-api/v1/status',CREDS)
+   self.assertEqual(made[-1].requests,[])
+
+ def test_tls_server_name_is_root_identity_not_tcp_destination(self):
+  wrapped=[]
+  class Context:
+   def wrap_socket(self,sock,server_hostname):wrapped.append(server_hostname);return sock
+  connection=c.NamedHTTPSConnection('192.0.2.20',8443,'localhost',context=ssl.create_default_context());connection._context=Context();connection._create_connection=lambda address,*_:(wrapped.append(address) or object());connection.connect()
+  self.assertEqual(wrapped,[('192.0.2.20',8443),'localhost'])
+
+ def test_diagnostic_connection_does_not_block_or_retime_shared_sampler(self):
+  entered,release=threading.Event(),threading.Event();made=[];errors=[]
+  class Context:check_hostname=False;verify_mode=None
+  class Response:
+   status=200
+   def read(self,_):return b'{"enabled":true,"interval_seconds":1,"health":{}}'
+   def getheader(self,*_):return 'application/json'
+  class Connection:
+   def __init__(self,*args,**kwargs):self.sock=None;self.timeout=kwargs['timeout'];self.path=None;self.closed=False;made.append(self)
+   def connect(self):self.sock=type('Socket',(),{'getpeercert':lambda _self,**_:b'synthetic public certificate'})()
+   def request(self,method,path,**kwargs):self.path=path
+   def getresponse(self):
+    if self.path.endswith('/torch'):entered.set();release.wait(2)
+    return Response()
+   def close(self):self.sock=None;self.closed=True
+  with patch.object(c.ssl,'create_default_context',return_value=Context()),patch.object(c,'NamedHTTPSConnection',side_effect=Connection):
+   client=c.NASHTTP(CONFIG)
+   def probe():
+    try:client.request('POST','/nexus-api/v1/torch',CREDS,{},diagnostic=True)
+    except Exception as error:errors.append(type(error).__name__)
+   thread=threading.Thread(target=probe);thread.start()
+   try:
+    self.assertTrue(entered.wait(1));client.request('GET','/nexus-api/v1/status',CREDS)
+    self.assertEqual([item.timeout for item in made],[6,1.5]);self.assertFalse(made[1].closed)
+   finally:release.set();thread.join(2)
+   self.assertFalse(thread.is_alive());self.assertEqual(errors,[]);self.assertTrue(made[0].closed);self.assertIs(client.connection,made[1])
+
+ @unittest.skipUnless(os.name=='posix','POSIX private-file and kernel peer checks run on Linux')
+ def test_flag_persists_only_boolean_and_rejects_symlink_and_hardlink(self):
+  with tempfile.TemporaryDirectory(prefix='nexus-collector-test-') as folder:
+   parent=Path(folder);parent.chmod(0o700);path=parent/'state.json';flag=c.RadiusFlag(path);self.assertFalse(flag.read());flag.write(True);self.assertEqual(json.loads(path.read_text()),{'schema':1,'radius_enabled':True});self.assertEqual(path.stat().st_mode&0o777,0o600)
+   other=parent/'other';os.link(path,other)
+   with self.assertRaises(c.CollectorError):flag.read()
+   other.unlink();path.unlink();path.symlink_to(other)
+   with self.assertRaises((c.CollectorError,FileNotFoundError)):flag.write(False)
+
+ @unittest.skipUnless(hasattr(socket,'SO_PEERCRED'),'SO_PEERCRED is required in production Linux')
+ def test_peer_group_membership_does_not_replace_exact_app_uid(self):
+  left,right=socket.socketpair(socket.AF_UNIX,socket.SOCK_STREAM)
+  try:
+   server=object.__new__(c.Server);server.app_uid=os.getuid();self.assertTrue(server.verify_request(left,None));server.app_uid=os.getuid()+1;self.assertFalse(server.verify_request(left,None))
+  finally:left.close();right.close()
+
+
+if __name__=='__main__':unittest.main(verbosity=1)

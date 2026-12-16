@@ -1,0 +1,38 @@
+[Unit]
+Description=Unprivileged pinned HTTPS NAS traffic collector
+Requires=nexus-radius-traffic.socket
+After=nexus-radius-traffic.socket network-online.target
+Wants=network-online.target
+PartOf=nexus-radius.service
+
+[Service]
+Type=simple
+User=accel-radius-traffic
+Group=accel-radius-traffic
+ExecStart=/usr/bin/python3 -I /opt/accel-radius/deploy/traffic/collector.py
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+UMask=0077
+StateDirectory=accel-radius-traffic
+StateDirectoryMode=0700
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/accel-radius-traffic
+InaccessiblePaths=-/var/lib/accel-radius -/etc/accel-radius -/var/backups/accel-radius
+MemoryMax=128M
+CPUQuota=50%
+LimitNOFILE=256
+
+[Install]
+WantedBy=multi-user.target
