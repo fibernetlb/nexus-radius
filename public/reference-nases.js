@@ -33,7 +33,7 @@ function help(label,text){
  const trigger=el('button',{type:'button',class:'rf-nas-help','aria-label':'Help: '+label,'aria-describedby':id,onmouseenter:place,onfocus:place},icon('info'));
  return el('span',{class:'rf-nas-help-wrap'},trigger,tip);
 }
-const errorText=failure=>failure?.status===403?'Your account cannot manage NAS settings.':failure?.status===409||failure?.status===428?'This NAS changed while you were editing. Your entries are kept here. Close this form and reload the NAS before trying again.':failure?.status===400?'Check the NAS address, required fields, ports and shared secret, then try again.':failure?.status===501?'That operation is not available on this installation.':'The result could not be confirmed. Close this form and check the NAS list before trying again.';
+const errorText=failure=>failure?.status===403?'Your account cannot manage NAS settings.':failure?.status===409||failure?.status===428?'This NAS changed while you were editing. Your entries are kept here. Close this form and reload the NAS before trying again.':failure?.status===400?'Check the NAS address, expired subscriber subnet, required fields, ports and shared secret.':failure?.status===501?'That operation is not available on this installation.':'The result could not be confirmed. Close this form and check the NAS list before trying again.';
 
 function checkedStatus(value){
  const timestamp=input=>input===null||typeof input==='string'&&input.length<=64&&Number.isFinite(Date.parse(input));
@@ -247,11 +247,14 @@ export function createReferenceNases({api,actor={},toast}={}){
    const counters=switchField('counters_enabled','Counters enabled',row?.counters_enabled!==false,'Off excludes new traffic from quota and pauses service counters. Daily, queue and hourly measurements continue.');
    const canPing=data.capabilities?.ping_via_api===true;
    const ping=switchField('ping_via_api','Ping through API',row?.ping_via_api===true,canPing?'Use the configured restricted NAS API for supported subscriber ping diagnostics.':'Install the restricted NAS API connector to enable this option.',!canPing);
+   const expiredPool=field('expired_pool_cidr','Expired subscriber subnet',{
+    value:row?.expired_pool_cidr??'',maxlength:18,placeholder:'192.0.2.0/24',wide:true
+   },'Enter the IPv4 subnet dedicated to the NAS pool named expired. Nexus sends Framed-Pool = expired when an eligible expired subscriber signs in. Leave blank to disable.');
    const advanced=el('details',{class:'rf-nas-advanced rf-nas-field--wide'},el('summary',{},'RADIUS compatibility'));
    const exporter=field('exporter_ip','Flow exporter source IP',{value:row?.exporter_ip||'',maxlength:45,placeholder:'Same as NAS address'},'The source address of flow packets. Each exporter must map to one NAS.');
    const profile=el('select',{class:'rf-input',name:'rate_profile',id:'rf-nas-profile-'+(++sequence)},el('option',{value:'filter-id'},'Standard accel-ppp · Filter-Id'),el('option',{value:'dashboard-split'},'Installed dashboard split shaper'));profile.value=row?.rate_profile||'filter-id';controls.rate_profile=profile;
    advanced.append(el('div',{class:'rf-nas-advanced-fields'},exporter,el('div',{class:'rf-nas-field'},el('label',{for:profile.id},'Shaper profile',help('Shaper profile','Use the profile installed on the NAS. Changing the NAS type above never changes shaping compatibility.')),profile)));
-   editor.append(el('div',{class:'rf-nas-field rf-nas-field--wide'},el('span',{class:'rf-nas-field-label'},'Accounting'),accountingBar),unavailable,netflowContent,counters,ping,advanced,problem);
+   editor.append(el('div',{class:'rf-nas-field rf-nas-field--wide'},el('span',{class:'rf-nas-field-label'},'Accounting'),accountingBar),unavailable,netflowContent,counters,ping,expiredPool,advanced,problem);
    problem.classList.add('rf-nas-field--wide');
    const cancel=action('Cancel',()=>target.close(),{variant:'quiet',className:'rf-nas-cancel'});
    const save=action(row?'Save changes':'Add NAS',()=>void submit(),{variant:'primary',className:'rf-nas-save'});
@@ -269,6 +272,7 @@ export function createReferenceNases({api,actor={},toast}={}){
     if(!editor.reportValidity())return;
     if(!row&&!type){problem.textContent='Choose Mikrotik or Linux for this NAS.';problem.hidden=false;typeButtons.get('mikrotik').focus();return;}
     const payload={name:controls.name.value,ip:controls.ip.value,exporter_ip:controls.exporter_ip.value.trim()||controls.ip.value,coa_port:Number(controls.coa_port.value),rate_profile:controls.rate_profile.value,type,api_user:controls.api_user.value,api_port:Number(controls.api_port.value),counters_enabled:controls.counters_enabled.checked,accounting_method:'netflow',ping_via_api:canPing&&controls.ping_via_api.checked};
+    payload.expired_pool_cidr=controls.expired_pool_cidr.value.trim();
     if(!row||controls.secret.value!=='')payload.secret=controls.secret.value;
     if(controls.api_password.value!=='')payload.api_password=controls.api_password.value;
     if(row){payload.revision=row.revision;payload.metadata_revision=row.metadata_revision;}
