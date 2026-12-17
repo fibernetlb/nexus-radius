@@ -17,12 +17,27 @@ export function normalizeLiveTrafficSnapshot(value){
  if(!(value.observed_at===null||stamp(value.observed_at))||!Array.isArray(value.items)||value.items.length>10000)throw new LiveTrafficError();
  const identities=new Set(),items=value.items.map(row=>{
   if(!plain(row)||!Number.isSafeInteger(row.instance)||row.instance<1||row.instance>38||!printable(row.sid,128)||!printable(row.username,253)||typeof row.ifname!=='string'||!/^ppp[0-9]{1,12}$/.test(row.ifname)||!Number.isSafeInteger(row.ifindex)||row.ifindex<1||!stamp(row.observed_at))throw new LiveTrafficError();
+  if(row.ip!==undefined&&(typeof row.ip!=='string'||!isIP(row.ip)))throw new LiveTrafficError();
   const unknown=row.download_bps===null&&row.upload_bps===null;
   if(!unknown&&![row.download_bps,row.upload_bps].every(n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=Number.MAX_SAFE_INTEGER)||!(row.interval_seconds===null||typeof row.interval_seconds==='number'&&Number.isFinite(row.interval_seconds)&&row.interval_seconds>0&&row.interval_seconds<=4)||!unknown&&row.interval_seconds===null)throw new LiveTrafficError();
   const identity=JSON.stringify([row.instance,row.sid,row.username,row.ifname,row.ifindex]);if(identities.has(identity))throw new LiveTrafficError();identities.add(identity);
-  return{instance:row.instance,sid:row.sid,username:row.username,ifname:row.ifname,ifindex:row.ifindex,download_bps:row.download_bps,upload_bps:row.upload_bps,interval_seconds:row.interval_seconds,observed_at:row.observed_at};
+  return{instance:row.instance,sid:row.sid,username:row.username,ifname:row.ifname,ifindex:row.ifindex,ip:row.ip??null,download_bps:row.download_bps,upload_bps:row.upload_bps,interval_seconds:row.interval_seconds,observed_at:row.observed_at};
  });
- return{...status,observed_at:value.observed_at,items};
+ if(value.instances_ok!==undefined&&(!Number.isInteger(value.instances_ok)||value.instances_ok<0||value.instances_ok>38))throw new LiveTrafficError();
+ return{...status,observed_at:value.observed_at,items,instances_ok:value.instances_ok??null};
+}
+export function normalizeTrafficSources(value){
+ if(!plain(value)||!Array.isArray(value.instances)||value.instances.length!==38)throw new LiveTrafficError();
+ let count=0;
+ return value.instances.map((instance,i)=>{
+  if(!plain(instance)||instance.instance!==i+1||typeof instance.local_known!=='boolean'||!Array.isArray(instance.local)||instance.local.length>5000||(!instance.local_known&&instance.local.length)||!(instance.target===null||typeof instance.target==='string'&&isIP(instance.target)))throw new LiveTrafficError();
+  const local=new Map();
+  for(const row of instance.local){
+   if(++count>10000||!plain(row)||!printable(row.sid,128)||!printable(row.username,253)||local.has(row.sid))throw new LiveTrafficError();
+   local.set(row.sid,row.username);
+  }
+  return{target:instance.target,localKnown:instance.local_known,local};
+ });
 }
 export function normalizeNasDiagnostic(action,value){
  if(!plain(value)||!stamp(value.at))throw new LiveTrafficError();
@@ -37,7 +52,7 @@ export function normalizeNasDiagnostic(action,value){
  });return{at:value.at,flows,packets:value.packets,sample_seconds:value.sample_seconds,packet_limit:512,limited:value.limited};
 }
 export function requestLiveTraffic(path,{method='GET',body,socketPath=LIVE_TRAFFIC_SOCKET,timeoutMs=2000,maximumBytes=4194304}={}){
- if(!['/status','/snapshot','/credentials','/radius/enabled','/nas/enabled','/ping','/torch'].includes(path)||!['GET','POST','DELETE'].includes(method)||typeof socketPath!=='string'||!socketPath||socketPath.length>512)throw new LiveTrafficError();
+ if(!['/status','/snapshot','/sources','/credentials','/radius/enabled','/nas/enabled','/ping','/torch'].includes(path)||!['GET','POST','DELETE'].includes(method)||typeof socketPath!=='string'||!socketPath||socketPath.length>512)throw new LiveTrafficError();
  return new Promise((resolve,reject)=>{
   let done=false,timer;const finish=(error,value)=>{if(done)return;done=true;clearTimeout(timer);error?reject(error):resolve(value);};
   const encoded=body===undefined?null:Buffer.from(JSON.stringify(body));
@@ -51,12 +66,23 @@ export function requestLiveTraffic(path,{method='GET',body,socketPath=LIVE_TRAFF
  });
 }
 export function createLiveTrafficClient({request=requestLiveTraffic,now=Date.now,setTimer=setTimeout,clearTimer=clearTimeout}={}){
- let cached={configured:false,items:[]},timer=null,closed=false,pending=null,provider=null,credentialDigest=null,generation=0,demandUntil=0,refreshAgain=false;
+ let cached={configured:false,items:[]},timer=null,closed=false,pending=null,provider=null,credentialDigest=null,generation=0,demandUntil=0,refreshAgain=false,lastRead=-Infinity;
  const unknown=()=>{cached=cached.configured?{...cached,nas_reachable:false,nas_enabled:null,status:'unreachable',observed_at:null,items:[]}:cached;};
- function snapshot(){if(cached.configured&&cached.observed_at!==null&&now()-Date.parse(cached.observed_at)>4000)return{...cached,status:cached.radius_enabled?'stale':'disabled',items:[]};return cached;}
+ function snapshot(){if(cached.configured&&cached.observed_at!==null&&now()-Date.parse(cached.observed_at)>=4000)return{...cached,status:cached.radius_enabled?'stale':'disabled',items:[]};return cached;}
+ // Consult the shared local collector if delivery would use up most of the
+ // next display interval. Never start a per-browser NAS sampling loop.
+ async function currentSnapshot(){
+  const at=now(),age=at-Date.parse(cached.observed_at);
+  if(!closed&&at<demandUntil&&(!Number.isFinite(age)||age<0||age>=1450||cached.status!=='live')){
+   if(pending)await pending;
+   else if(at-lastRead>=600||at<lastRead)await refresh();
+  }
+  return snapshot();
+ }
  async function refresh(){
   if(closed||pending)return pending;
-  const epoch=generation;
+  clearTimer(timer);timer=null;
+  const epoch=generation,started=now();
   pending=(async()=>{try{
    const status=normalizeLiveTrafficStatus(await request('/status'));
    if(closed||epoch!==generation)return;
@@ -68,13 +94,21 @@ export function createLiveTrafficClient({request=requestLiveTraffic,now=Date.now
     else await request('/credentials',{method:'DELETE'});
     if(closed||epoch!==generation)return;credentialDigest=digest;
    }
-   if(now()<demandUntil){const value=normalizeLiveTrafficSnapshot(await request('/snapshot'));if(closed||epoch!==generation)return;
+   if(now()<demandUntil){lastRead=now();const value=normalizeLiveTrafficSnapshot(await request('/snapshot'));if(closed||epoch!==generation)return;
     if(value.host!==status.host)throw new LiveTrafficError();cached=value;}
-  }catch{if(!closed&&epoch===generation)unknown();}})().finally(()=>{pending=null;if(!closed&&refreshAgain){refreshAgain=false;void refresh();}else if(!closed&&provider)timer=setTimer(()=>{timer=null;void refresh();},now()<demandUntil?1000:10000);});
+  }catch{if(!closed&&epoch===generation)unknown();}})().finally(()=>{
+   pending=null;
+   if(!closed&&refreshAgain){refreshAgain=false;void refresh();}
+   else if(!closed&&provider){
+    const at=now(),delay=at<demandUntil?Math.max(500,1000-Math.max(0,at-started)):10000;
+    timer=setTimer(()=>{timer=null;void refresh();},delay);
+   }
+  });
   return pending;
  }
  return{
-  snapshot,refresh,
+  snapshot,currentSnapshot,refresh,
+  async sources(){const epoch=generation;const value=await request('/sources',{timeoutMs:3500});if(closed||generation!==epoch)throw new LiveTrafficError();return normalizeTrafficSources(value);},
   demand(){if(closed)return;const active=now()<demandUntil;demandUntil=now()+4000;if(!active){clearTimer(timer);timer=null;void refresh();}},
   start(connectionProvider){if(provider||closed)return;provider=connectionProvider;void refresh();},
   invalidate(){if(closed)return;generation++;credentialDigest=null;cached=cached.configured?{...cached,status:'connecting',observed_at:null,items:[]}:cached;clearTimer(timer);timer=null;if(pending)refreshAgain=true;else void refresh();},

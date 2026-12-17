@@ -31,7 +31,7 @@ export function createReferenceNases(ctx) {
   function printable(value,label,max=120) {if(typeof value!=='string'||value.length>max||/[\u0000-\u001f\u007f]/.test(value))fail(400,`${label} must contain at most ${max} printable characters`);return value.trim();}
   function unsupported(data) {
     if(data.accounting_method!==undefined&&data.accounting_method!=='netflow'){
-      if(data.accounting_method==='ip-accounting')fail(501,'IP Accounting is not supported; the installed collector accepts NetFlow v5, v9 and IPFIX');
+      if(data.accounting_method==='ip-accounting')fail(501,'IP Accounting is not supported; the installed collector accepts NetFlow v5, v7, v9 and IPFIX');
       fail(400,'Choose NetFlow accounting');
     }
     if(data.ping_via_api!==undefined){if(typeof data.ping_via_api!=='boolean')fail(400,'Ping through API must be a boolean');if(data.ping_via_api&&!ctx.liveTrafficClient?.snapshot().configured)fail(501,'Ping through API requires the installed NAS API connector');}
@@ -99,8 +99,8 @@ export function createReferenceNases(ctx) {
     const activity=stats(),items=service.listNas(actor).map(row=>safe(row,metadata(row.id),activity.get(row.id)));
     if(items.length>10000)fail(409,'The NAS directory exceeds the supported display bound');
     return {items,summary:{nases:items.length,online_sessions:items.reduce((sum,row)=>sum+row.online_sessions,0),mikrotik:items.filter(row=>row.type==='mikrotik').length,linux:items.filter(row=>row.type==='linux').length,unknown:items.filter(row=>row.type===null).length,counters_on:items.filter(row=>row.counters_enabled).length},
-      generated_at:iso(),definitions:{online_freshness_seconds:180,online_sessions:'Unended RADIUS accounting sessions received within the last 180 seconds; a subscriber can have multiple sessions.',counters:'When disabled, future attributed flows are measured as quota bypass and service counters pause. Queue and hourly measurements continue; existing usage is retained.',type:'Operator-specified device category; it does not select or change a shaper profile.',api:ctx.liveTrafficClient?.snapshot().configured?'API user, encrypted password and port are used by the restricted NAS connection for live counters and scoped diagnostics.':'API credentials are encrypted. Install the restricted NAS connector before using remote operations.'},
-      capabilities:{...CAPABILITIES,...(ctx.liveTrafficClient?.snapshot().configured?{remote_api:true,ping_via_api:true,device_telemetry:true}:{})},collector:{transport:'udp',port:collectorPort,versions:[5,9,'IPFIX'],target:null,help:'Use the address of this RADIUS server reachable from the exporter. Configure the exporter on the NAS separately.'}};
+      generated_at:iso(),definitions:{online_freshness_seconds:180,online_sessions:'Unended RADIUS accounting sessions with an event within the last 180 seconds; a subscriber can have multiple sessions.',counters:'When disabled, future attributed flows are measured as quota bypass and service counters pause. Queue and hourly measurements continue; existing usage is retained.',type:'Operator-specified device category; it does not select or change a shaper profile.',api:ctx.liveTrafficClient?.snapshot().configured?'API user, encrypted password and port are used by the restricted NAS connection for live counters and scoped diagnostics.':'API credentials are encrypted. Install the restricted NAS connector before using remote operations.'},
+      capabilities:{...CAPABILITIES,...(ctx.liveTrafficClient?.snapshot().configured?{remote_api:true,ping_via_api:true,device_telemetry:true}:{})},collector:{transport:'udp',port:collectorPort,versions:[5,7,9,'IPFIX'],target:null,help:'Use the address of this RADIUS server reachable from the exporter. Configure the exporter on the NAS separately.'}};
   }
   function create(actor,data) {
     object(data,[...NATIVE,...META]);

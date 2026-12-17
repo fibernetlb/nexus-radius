@@ -1,4 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
+import { directionSchema } from './flow-directions.mjs';
+import { migrateBilling } from './reseller-credit.mjs';
+import { AUTO_RECHARGE_SCHEMA } from './auto-recharge.mjs';
+import { PLAN_CHANGE_SCHEMA } from './plan-change.mjs';
+import { TRANSFER_SETTLEMENTS_SCHEMA } from './transfer-settlements.mjs';
+import { COMMISSION_SCHEMA } from './commissions.mjs';
+import { RETAIL_SCHEMA } from './retail-invoices.mjs';
 import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { SERVICE_COMMERCE_SCHEMA } from './service-commerce.mjs';
@@ -16,6 +23,7 @@ import { REFERENCE_REFUNDS_SCHEMA } from './reference-refunds.mjs';
 import { REFERENCE_PUNISHMENT_SCHEMA } from './reference-punishment.mjs';
 import { REFERENCE_TELEMETRY_SCHEMA } from './reference-telemetry.mjs';
 import { REFERENCE_AUTH_LOG_SCHEMA } from './reference-auth-log.mjs';
+import { migrateRecovery } from './accounting-recovery.mjs';
 
 function migrateNasRetirement(db) {
   const expected=['id','name','ip','coa_port','secret','exporter_ip','created_at','rate_profile'];
@@ -59,7 +67,7 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;');
   const version = db.prepare('PRAGMA user_version').get().user_version;
-  if (version > 21) { db.close(); throw new Error('Database schema is newer than this application'); }
+  if (version > 25) { db.close(); throw new Error('Database schema is newer than this application'); }
   if (version === 0) db.exec(`BEGIN IMMEDIATE;
     CREATE TABLE resellers(id TEXT PRIMARY KEY,name TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'active',created_at TEXT NOT NULL);
     CREATE TABLE operators(id TEXT PRIMARY KEY,role TEXT NOT NULL CHECK(role IN ('admin','reseller')),reseller_id TEXT REFERENCES resellers(id),email TEXT NOT NULL UNIQUE COLLATE NOCASE,name TEXT NOT NULL,password_hash TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'active',created_at TEXT NOT NULL);
@@ -151,6 +159,41 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
   if (version <= 18) db.exec(`BEGIN IMMEDIATE; ${REFERENCE_TELEMETRY_SCHEMA} PRAGMA user_version=19; COMMIT;`);
   if (version <= 19) db.exec(`BEGIN IMMEDIATE; ${REFERENCE_AUTH_LOG_SCHEMA} PRAGMA user_version=20; COMMIT;`);
   if (version <= 20) { try { migrateNasRetirement(db); } catch(error) { db.close();throw error; } }
+  if (version <= 21) {
+    try {
+      db.exec(`BEGIN IMMEDIATE;
+        ${directionSchema('daily_usage')}
+        ${directionSchema('policy_monthly_usage')}
+        ${directionSchema('reference_hourly_usage')}
+        ALTER TABLE service_counter_usage ADD COLUMN peak_quota_bytes INTEGER CHECK(peak_quota_bytes BETWEEN 0 AND chargeable_bytes);
+        PRAGMA user_version=22; COMMIT;`);
+    } catch (error) { db.close(); throw error; }
+  }
+  if (version <= 22) {
+    try { migrateBilling(db,RETAIL_SCHEMA); } catch(error) { db.close();throw error; }
+  }
+  if(version<=23){
+    try {
+      transaction(db,()=>{
+        db.exec(AUTO_RECHARGE_SCHEMA + PLAN_CHANGE_SCHEMA + TRANSFER_SETTLEMENTS_SCHEMA + COMMISSION_SCHEMA);
+        if(db.prepare('PRAGMA foreign_key_check').get())throw new Error('Invalid billing references');
+        db.exec('PRAGMA user_version=24');
+      });
+    }catch(error){db.close();throw error;}
+  }
+  // Older dispatchers must not open a database with protected sessions.
+  if(version<=24){
+    try {
+      transaction(db,()=>{
+        migrateRecovery(db);
+        db.exec('PRAGMA user_version=25');
+      });
+    }catch(error){db.close();throw error;}
+  }
+  // Expiry and delivery queries must stay bounded as the 72h flow history
+  // and the midnight policy queue grow. Both indexes are additive.
+  db.exec(`CREATE INDEX IF NOT EXISTS flow_batches_received ON flow_batches(received_at);
+           CREATE INDEX IF NOT EXISTS coa_actions_due ON coa_actions(next_attempt,created_at,id);`);
   if (path !== ':memory:') { try { chmodSync(path, 0o600); } catch {} }
   return db;
 }

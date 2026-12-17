@@ -2,6 +2,7 @@ import os from 'node:os';
 import { statfsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { hashPassword, verifyPassword } from './security.mjs';
+import { normalizeIp } from './ip.mjs';
 
 export function createReferenceInsights({get,all,run,tx,check,audit,service,fail,dbPath}) {
   const cpuTotals=()=>os.cpus().reduce((sum,cpu)=>({idle:sum.idle+cpu.times.idle,total:sum.total+Object.values(cpu.times).reduce((a,b)=>a+b,0)}),{idle:0,total:0});
@@ -10,10 +11,81 @@ export function createReferenceInsights({get,all,run,tx,check,audit,service,fail
   const clean = value => value == null ? '' : String(value);
   const day = value => clean(value).slice(0,10);
   const scope = actor => actor.role === 'admin' ? ['',[]] : [' AND reseller_id=?',[actor.reseller_id]];
-  function dates(query) {
+  function dateBounds(query) {
     const start=query.start||query.from||'0000-01-01',end=query.end||query.to||'9999-12-31';
     if(!/^\d{4}-\d{2}-\d{2}$/.test(start)||!/^\d{4}-\d{2}-\d{2}$/.test(end)||start>end)fail(400,'Choose a valid start and end date');
+    return {start,end};
+  }
+  function dates(query) {
+    const {start,end}=dateBounds(query);
     return value=>day(value)>=start&&day(value)<=end;
+  }
+  function transactions(actor,query) {
+    const identifiers=['reseller_id','service_id','subscriber_id'];
+    for(const [key,value] of Object.entries(query)){
+      if(typeof value!=='string'||value.length>128)fail(400,'Invalid transaction filter value');
+      if(identifiers.includes(key)){
+        if(!/^[A-Za-z0-9_-]+$/.test(value))fail(400,'Invalid transaction filter identifier');
+      } else if(['from','to','start','end'].includes(key)){
+        const time=Date.parse(value+'T00:00:00Z');
+        if(!Number.isFinite(time)||new Date(time).toISOString().slice(0,10)!==value)fail(400,'Invalid transaction date');
+      } else if(key==='status'){
+        if(!['all','pending','paid','cancelled'].includes(value))fail(400,'Invalid invoice status');
+      } else fail(400,'Unsupported transaction filter');
+    }
+    if((query.start&&query.from)||(query.end&&query.to))fail(400,'Specify each transaction date only once');
+    if(actor.role!=='admin'&&query.reseller_id&&query.reseller_id!==actor.reseller_id)fail(404,'Reseller not found');
+    const within=dates(query);
+    const items=service.listInvoices(actor,Date.now(),query.subscriber_id??null).filter(x=>within(x.created_at)
+      &&(!query.reseller_id||x.reseller_id===query.reseller_id)
+      &&(!query.status||query.status==='all'||x.status===query.status)
+      &&(!query.service_id||x.plan_id===query.service_id))
+      .map(x=>({...x,type:x.kind}));
+    return {data:{items,total:items.length,basis:'Invoices by UTC issue date and the service recorded on each invoice.'}};
+  }
+  function ipAudit(actor,query) {
+    for(const [key,value] of Object.entries(query)){
+      if(!['start','end','from','to','service_id','reseller_id','ip'].includes(key)||typeof value!=='string'||value.length>128)
+        fail(400,'Invalid IP audit filter');
+    }
+    const {start,end}=dateBounds(query);
+    for(const value of [start,end]){
+      const parsed=Date.parse(value+'T00:00:00.000Z');
+      if(!Number.isFinite(parsed)||day(new Date(parsed).toISOString())!==value)fail(400,'Choose valid UTC calendar dates');
+    }
+    const now=Date.now(),threshold=new Date(now-180000).toISOString();
+    const online='n.deleted_at IS NULL AND t.ended_at IS NULL AND t.last_seen>?';
+    const conditions=['t.framed_ip IS NOT NULL','t.started_at<=?'];
+    const args=[end+'T23:59:59.999Z'];
+    // An unclosed session provides evidence up to its last accounting event.
+    // Only a fresh session on an active NAS can extend the interval through now.
+    const lower=start+'T00:00:00.000Z';
+    if(lower<=new Date(now).toISOString()){
+      conditions.push(`(COALESCE(t.ended_at,t.last_event)>=? OR (${online}))`);
+      args.push(lower,threshold);
+    }else{
+      conditions.push('COALESCE(t.ended_at,t.last_event)>=?');
+      args.push(lower);
+    }
+    if(actor.role!=='admin'){conditions.push('s.reseller_id=?');args.push(actor.reseller_id);}
+    if(query.reseller_id){conditions.push('s.reseller_id=?');args.push(query.reseller_id);}
+    if(query.service_id){conditions.push('s.plan_id=?');args.push(query.service_id);}
+    if(query.ip){
+      let address;
+      try{address=normalizeIp(query.ip.trim());}catch{fail(400,'Enter an IPv4 or IPv6 address');}
+      conditions.push('t.framed_ip=?');args.push(address);
+    }
+    const rows=all(`SELECT t.id,t.acct_session_id session_id,t.framed_ip,s.username,s.name subscriber_name,
+      t.started_at,t.ended_at,t.last_event,t.last_seen,t.session_time,t.input_bytes,t.output_bytes,
+      n.name nas_name,n.ip nas_ip,t.nas_id,s.reseller_id,n.deleted_at nas_deleted_at,
+      (${online}) online,COUNT(*) OVER () match_count
+      FROM sessions t JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id
+      WHERE ${conditions.join(' AND ')} ORDER BY t.started_at DESC,t.id DESC LIMIT 1000`,threshold,...args);
+    const total=rows[0]?.match_count??0,truncated=total>rows.length;
+    const items=rows.map(({match_count,online,...row})=>({...row,online:Boolean(online)}));
+    const basis='Retained RADIUS address assignments overlapping the selected UTC dates. Stale sessions without a stop end at the last accounting event.'+
+      (truncated?` Showing the latest ${items.length} of ${total} matches. Narrow the filters to see older sessions.`:'');
+    return {data:{items,total,truncated,basis}};
   }
   function handle({actor,method,path,body={},query={}}) {
     if(path==='/account' && method==='GET') {check(actor);return {data:{id:actor.id,name:actor.name,email:actor.email,role:actor.role}};}
@@ -33,13 +105,15 @@ export function createReferenceInsights({get,all,run,tx,check,audit,service,fail
       return {data:{changed:true,sign_in_required:true}};
     }
     if(method!=='GET'||(!path.startsWith('/reports/')&&!['/overview','/audit','/transactions','/report'].includes(path)))return undefined;
-    check(actor);const within=dates(query),users=service.listSubscribers(actor),invoices=service.listInvoices(actor),sessions=service.listSessions(actor);
+    check(actor);
+    if(path==='/reports/ip-audit')return ipAudit(actor,query);
+    if(path==='/transactions')return transactions(actor,query);
+    const within=dates(query),users=service.listSubscribers(actor);
     const selectedUsers=users.filter(u=>(!query.service_id||u.plan_id===query.service_id)&&(!query.reseller_id||u.reseller_id===query.reseller_id));
-    const ids=new Set(selectedUsers.map(u=>u.id)),usernames=new Set(selectedUsers.map(u=>u.username)),userById=new Map(users.map(u=>[u.id,u]));
+    const ids=new Set(selectedUsers.map(u=>u.id));
     const auditRows=()=>{const [where,args]=scope(actor);return all(`SELECT a.*,o.name operator_name FROM audit a LEFT JOIN operators o ON o.id=a.operator_id WHERE 1=1${where.replace('reseller_id','a.reseller_id')} ORDER BY a.created_at DESC LIMIT 10000`,...args).filter(x=>within(x.created_at));};
     const result=(items,extra={})=>({data:{items,total:items.length,...extra}});
     if(path==='/audit')return result(auditRows());
-    if(path==='/transactions')return result(invoices.filter(x=>within(x.created_at)).map(x=>({...x,type:x.kind,username:userById.get(x.subscriber_id)?.username})));
     if(path==='/overview') {
       const overview=service.overview(actor),groups=new Map();
       for(const u of users) {const key=u.plan_id;if(!groups.has(key))groups.set(key,{id:key,name:u.plan_name,users:0,fup:0});const g=groups.get(key);g.users++;if(u.fup)g.fup++;}
@@ -47,7 +121,6 @@ export function createReferenceInsights({get,all,run,tx,check,audit,service,fail
       let disk=null;try{if(dbPath!==':memory:'){const stat=statfsSync(dirname(dbPath));disk=100*(1-stat.bavail/stat.blocks);}}catch{}
       return {data:{...overview,updated_at:overview.generated_at,currency:overview.metrics.income_currency,growth:months.map(month=>({month,new:users.filter(u=>clean(u.created_at).startsWith(month)).length,expired:users.filter(u=>clean(u.valid_until).startsWith(month)&&Date.parse(u.valid_until)<=Date.now()).length})),growth_basis:'Current subscriber creation and current expiry dates; earlier renewal expiry dates are not retained.',top_services:[...groups.values()].sort((a,b)=>b.users-a.users).slice(0,5),fup:{users:overview.metrics.fup,active:overview.metrics.active,by_service:[...groups.values()].map(g=>({name:g.name,users:g.fup}))},server:actor.role==='admin'?{uptime_seconds:os.uptime(),cpu_percent:cpuPercent(),memory_percent:100*(1-os.freemem()/os.totalmem()),disk_percent:disk}:{}}};
     }
-    if(path==='/reports/ip-audit')return result(sessions.filter(s=>(!query.ip||s.framed_ip===query.ip)&&within(s.started_at)&&usernames.has(s.username)),{basis:'RADIUS accounting sessions retained by this server.'});
     if(path==='/reports/heavy-users') {
       const above=Number(query.above_percent??0);if(!Number.isFinite(above)||above<0||above>10000)fail(400,'Above percentage must be0–10000');
       return result(selectedUsers.filter(u=>!above||u.quota_bytes>0&&u.used_bytes/u.quota_bytes*100>=above).map(u=>({...u,used_gb:u.used_bytes/1e9,today_percent:u.quota_bytes?100*u.used_bytes/u.quota_bytes:null})),{basis:'Current policy-day accepted flow usage; historical peak and billing-cycle percentages are unavailable.'});
@@ -64,7 +137,7 @@ export function createReferenceInsights({get,all,run,tx,check,audit,service,fail
       const groups=new Map();for(const u of selectedUsers){const key=u.plan_id;if(!groups.has(key))groups.set(key,{service_id:key,service:u.plan_name,total:0,online:0,active:0,used_bytes:0});const g=groups.get(key);g.total++;if(u.online)g.online++;if(u.active)g.active++;g.used_bytes+=u.used_bytes||0;}
       return result([...groups.values()],{basis:'Current snapshot. Historical online/active snapshots were not recorded before this feature was installed.'});
     }
-    if(path==='/report')return result(invoices.filter(x=>within(x.created_at)&&ids.has(x.subscriber_id)),{basis:'Issued prepaid invoices, including recorded manual payment time. Wallet transfers are available in Wallet Transactions.'});
+    if(path==='/report')return result(service.listInvoices(actor).filter(x=>within(x.created_at)&&ids.has(x.subscriber_id)),{basis:'Issued prepaid invoices, including recorded payment time. Wallet transfers are available in Wallet Transactions.'});
     return undefined;
   }
   return {handle};

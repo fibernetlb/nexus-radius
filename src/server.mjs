@@ -1,4 +1,6 @@
 import http from 'node:http';
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import https from 'node:https';
 import dgram from 'node:dgram';
 import { readFileSync, existsSync, statSync } from 'node:fs';
@@ -8,12 +10,11 @@ import { timingSafeEqual } from 'node:crypto';
 import { createService } from './service.mjs';
 import { NetflowDecoder } from './netflow.mjs';
 import { normalizeIp } from './ip.mjs';
-import { sendCoA } from './coa.mjs';
+import { createPolicyDispatcher, DISPATCH_INTERVAL_MS } from './policy-dispatch.mjs';
 import { requestUpdates, validateUpdateRequest, disabledUpdateStatus, UpdateClientError } from './update-client.mjs';
 import { requestNasControl, validateNasSyncRequest, disabledNasStatus, NasClientError } from './nas-client.mjs';
 import { requestSystemControl, validateSystemRunRequest, disabledSystemStatus, SystemClientError } from './system-client.mjs';
 import {requestRadiusLogs,RadiusLogClientError} from './radius-log-client.mjs';
-import {coaEventCode} from './radius-events.mjs';
 import {createLiveTrafficClient} from './live-traffic-client.mjs';
 
 const {version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
@@ -56,6 +57,22 @@ function headers(res){
   if(tls)res.setHeader('Strict-Transport-Security','max-age=31536000');
 }
 function json(res,status,data){headers(res);res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(data));}
+const gzipAsync=promisify(gzip);
+// Only authenticated, read-only directory projections. Do not compress
+// sign-in, password, diagnostic, or mutation responses.
+async function directoryJson(req,res,data){
+  const payload=JSON.stringify({data});
+  const accepts=(req.headers['accept-encoding']||'').split(',').some(item=>
+    /^gzip(?:\s*;\s*q=(?:1(?:\.0{0,3})?|0\.(?!0{1,3}$)\d{1,3}))?$/i.test(item.trim()));
+  const compress=accepts&&payload.length>=4096;
+  const body=compress?await gzipAsync(payload,{level:1}):payload;
+  if(res.destroyed)return;
+  headers(res);
+  res.setHeader('Vary','Accept-Encoding');
+  if(compress)res.setHeader('Content-Encoding','gzip');
+  res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Content-Length':Buffer.byteLength(body)});
+  res.end(body);
+}
 function sessionToken(req){const match=(req.headers.cookie||'').match(/(?:^|;\s*)ar_session=([A-Za-z0-9_-]+)/);return match?.[1]||'';}
 async function body(req,maxBytes=262144){
   if(!String(req.headers['content-type']||'').startsWith('application/json'))throw fail(415,'Use application/json.');
@@ -133,6 +150,8 @@ const webHandler=async(req,res)=>{
           file.stream.once('error',()=>{if(!res.destroyed)res.destroy();});
           headers(res);res.writeHead(200,{'Content-Type':'application/vnd.sqlite3','Content-Disposition':`attachment; filename="${file.filename}"`,'Content-Length':file.size,'X-Content-SHA256':file.sha256});file.stream.pipe(res);return;
         }
+        if(result&&req.method==='GET'&&['/api/reference/users/directory','/api/reference/users/export','/api/reference/users/online-traffic','/api/reference/pppoe-clients'].includes(path))
+          return await directoryJson(req,res,result.data);
         if(result)return json(res,result.status||200,{data:result.data});
         throw fail(404,'Reference API route not found.');
       }
@@ -204,6 +223,7 @@ const webHandler=async(req,res)=>{
       if(extra && req.method==='GET')return json(res,200,{data:service.getPlanExtras(actor,decodeURIComponent(extra[1]))});
       if(extra && req.method==='PATCH')return json(res,200,{data:service.updatePlanExtras(actor,decodeURIComponent(extra[1]),await body(req))});
       const lists={'/api/subscribers':'displaySubscribers','/api/plans':'listPlans','/api/resellers':'listResellers','/api/invoices':'listInvoices','/api/bypasses':'listBypasses','/api/sessions':'listSessions','/api/nas':'listNas'};
+      if(path==='/api/subscribers'&&req.method==='GET')return await directoryJson(req,res,service.displaySubscribers(actor));
       if(lists[path] && req.method==='GET'){if(['/api/nas','/api/resellers'].includes(path))admin();return json(res,200,{data:service[lists[path]](actor)});}
       const creates={'/api/subscribers':'createSubscriber','/api/plans':'createPlan','/api/resellers':'createReseller','/api/invoices':'createInvoice','/api/bypasses':'createBypass','/api/nas':'createNas'};
       if(creates[path] && req.method==='POST')return json(res,201,{data:service[creates[path]](actor,await body(req))});
@@ -275,29 +295,18 @@ udp.on('message',(packet,rinfo)=>{
   }
 });
 udp.on('error',error=>{service.logRadiusOperationalEvent('FLOW_SOCKET_FAILED',{source:'netflow_collector'});collector.last_error=error.message;console.error('Flow socket failed:',error.message);process.exitCode=1;shutdown();});
-let working=false;
-async function tick(){
-  if(working||closing||demo)return;working=true;
-  try{
-    service.reconcile();
-    const actions=service.pendingActions().slice(0,100);
-    // Bounded concurrency prevents one unreachable NAS from blocking all others.
-    for(let i=0;i<actions.length;i+=8)await Promise.all(actions.slice(i,i+8).map(async action=>{
-      if(!service.isActionActive(action.id))return;
-      service.logRadiusAction(action.id,action.disconnect?'DISCONNECT_ATTEMPT':'COA_ATTEMPT');
-      let result,constructionFailure=false;try{result=await sendCoA(action);}catch(error){result={ok:false,detail:error.message};constructionFailure=true;}
-      const event=coaEventCode(action.disconnect,result,{constructionFailure});service.logRadiusAction(action.id,event.code,event.details);
-      if(!closing)service.completeAction(action.id,result.ok,result.detail);
-    }));
-  }catch(error){service.logRadiusOperationalEvent('POLICY_RECONCILE_FAILED',{source:'node_service'});console.error('Policy reconciliation failed:',error.message);}finally{working=false;}
-}
-const timer=setInterval(tick,10000);timer.unref();
+const dispatcher=createPolicyDispatcher(service,{stopped:()=>closing||demo});
+const tick=()=>dispatcher.tick().catch(error=>{
+  if(!closing)service.logRadiusOperationalEvent('POLICY_RECONCILE_FAILED',{source:'node_service'});
+  console.error('Policy reconciliation failed:',error.message);
+});
+const timer=setInterval(tick,DISPATCH_INTERVAL_MS);timer.unref();
 function shutdown(){
   if(closing)return;closing=true;service.logRadiusOperationalEvent('SERVICE_STOPPING',{source:'node_service'});clearInterval(timer);service.stopReferenceMaintenance();
   liveTrafficClient?.close();
   try{udp.close();}catch{}
   web.close();internal.close();
-  const finish=async()=>{if(!working){await service.close();process.exit(process.exitCode||0);}else setTimeout(finish,100).unref();};
+  const finish=async()=>{if(!dispatcher.busy){await service.close();process.exit(process.exitCode||0);}else setTimeout(finish,100).unref();};
   setTimeout(finish,100).unref();setTimeout(()=>process.exit(process.exitCode||0),8000).unref();
 }
 process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);

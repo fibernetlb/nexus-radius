@@ -1,9 +1,15 @@
-// Invoice terms are snapshots. Imported calendar months deliberately retain the
-// source's anchor/proration fields as metadata; they do not invent that behavior.
+// Invoice terms are immutable snapshots. A monthly calendar applies only to
+// newly issued imported service invoices when the operator enables it.
 const fail = message => { throw Object.assign(new Error(message), {status:400}); };
+// Each DST resolution examines several instants in one zone. Share the
+// formatter across those probes and across a batch of service invoices.
+let lastZone, formatter;
 function partsAt(time, timezone) {
-  const format = new Intl.DateTimeFormat('en-GB', {timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
-  const fields = Object.fromEntries(format.formatToParts(new Date(time)).filter(p=>p.type!=='literal').map(p=>[p.type,Number(p.value)]));
+  if (!formatter || lastZone !== timezone) {
+    formatter = new Intl.DateTimeFormat('en-GB', {timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+    lastZone = timezone;
+  }
+  const fields = Object.fromEntries(formatter.formatToParts(new Date(time)).filter(p=>p.type!=='literal').map(p=>[p.type,Number(p.value)]));
   return {year:fields.year,month:fields.month,day:fields.day,hour:fields.hour,minute:fields.minute,second:fields.second,millisecond:((time%1000)+1000)%1000};
 }
 const wall = p => Date.UTC(p.year,p.month-1,p.day,p.hour,p.minute,p.second,p.millisecond);
@@ -17,15 +23,61 @@ function localToInstant(target, timezone) {
   if(after.length)return after[0].time; // Shift a nonexistent wall time through its DST gap.
   fail('The service expiry cannot be resolved in its billing timezone.');
 }
-export function snapshotBillingTerms(plan, timezone='UTC') {
+// Calculate the numerator and denominator from local *dates*. A DST change
+// within a cycle must never alter the number of days quoted to a subscriber.
+const dateNumber = p => Date.UTC(p.year,p.month-1,p.day) / 86400000;
+function monthlyCycle(terms, cycle, base) {
+  const { day = 5, expiry_time = '12:00', prorate = true } = cycle;
+  if (!Number.isInteger(day) || day < 1 || day > 31 || typeof prorate !== 'boolean' ||
+      typeof expiry_time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(expiry_time)) fail('Invalid monthly billing cycle.');
+  const [hour, minute, second = 0] = expiry_time.split(':').map(Number);
+  const local = partsAt(base, terms.timezone);
+  function anchor(offset) {
+    const last = new Date(Date.UTC(local.year, local.month + offset, 0));
+    return { year: last.getUTCFullYear(), month: last.getUTCMonth() + 1, day: Math.min(day, last.getUTCDate()),
+      hour, minute, second, millisecond: 0 };
+  }
+  // At the exact boundary a renewal buys the entire next term. Recompute
+  // the anchor in every month so February cannot move a day-31 cycle.
+  const endOffset = localToInstant(anchor(0), terms.timezone) > base ? terms.count - 1 : terms.count;
+  const end = anchor(endOffset), start = anchor(endOffset - terms.count);
+  const cycleDays = dateNumber(end) - dateNumber(start);
+  const periodDays = Math.max(1, Math.min(cycleDays, dateNumber(end) - dateNumber(local)));
+  return { ...terms, activation_mode: 'monthly_cycle', anchor_day: day, expiry_time,
+    honor_source_anchor: day === terms.anchor_day, prorate_first_period: prorate,
+    period_end: new Date(localToInstant(end, terms.timezone)).toISOString(),
+    period_days: periodDays, cycle_days: cycleDays };
+}
+
+export function snapshotBillingTerms(plan, timezone='UTC', cycle={}, base=Date.now()) {
   const source=plan.service_settings?.billing;
   const billingTimezone=source?.timezone||plan.service_settings?.quota?.timezone||timezone;
   const result=source?{...source,unit:source.unit==='days'?'day':source.unit,timezone:billingTimezone}:{unit:'day',count:plan.cycle_days,timezone};
   const maximum=result.unit==='month'?120:3660;
   if(!['day','month'].includes(result.unit)||!Number.isSafeInteger(result.count)||result.count<1||result.count>maximum)fail('Unsupported billing term.');
   try{partsAt(Date.now(),result.timezone);}catch{fail('Billing timezone is invalid.');}
+  if (cycle.enabled === true && plan.source_host && plan.source_id != null && result.unit === 'month') {
+    return monthlyCycle(result, cycle, base);
+  }
   return result;
 }
+
+export function serviceInvoiceAmount(amount, terms) {
+  if (!Number.isSafeInteger(amount) || amount < 0 || amount > 1_000_000_000) fail('Invalid service invoice amount.');
+  if (terms?.activation_mode !== 'monthly_cycle' || !terms.prorate_first_period) return amount;
+  const {period_days: days, cycle_days: total} = terms;
+  if (!Number.isInteger(days) || !Number.isInteger(total) || days < 1 || days > total || total > 3660) fail('Invalid service invoice day counts.');
+  // Round to the nearest cent once, after the effective price is selected.
+  return Math.floor((amount * days + Math.floor(total / 2)) / total);
+}
+
+export function staleServiceCycle(terms, base) {
+  if (terms?.activation_mode !== 'monthly_cycle') return false;
+  const end = Date.parse(terms.period_end);
+  if (!Number.isFinite(end)) fail('Invalid service invoice period end.');
+  return end <= base;
+}
+
 export function extendServiceTerm(base, terms) {
   const time=typeof base==='number'?base:Date.parse(base);
   if(!Number.isFinite(time))fail('Current service expiry is invalid.');
@@ -36,6 +88,10 @@ export function extendServiceTerm(base, terms) {
     return new Date(time+count*86400000).toISOString();
   }
   if(terms.unit!=='month'||count>120)fail('Unsupported billing term.');
+  if (terms.activation_mode === 'monthly_cycle') {
+    if (staleServiceCycle(terms,time)) throw Object.assign(new Error('This invoice period has ended. Create a new invoice before paying.'), {status:409});
+    return terms.period_end;
+  }
   const zone=terms.timezone||'UTC', current=partsAt(time,zone), monthIndex=current.month-1+count;
   const year=current.year+Math.floor(monthIndex/12),month=monthIndex%12+1;
   const maximumDay=new Date(Date.UTC(year,month,0)).getUTCDate();

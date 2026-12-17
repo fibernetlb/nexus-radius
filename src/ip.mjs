@@ -37,6 +37,21 @@ export function normalizeIp(ip) {
   return formatIp(parsed.value, parsed.version);
 }
 
+// Compile the configured networks once per atomic batch. Parse each remote
+// endpoint once, even if several networks and queue rules share that endpoint.
+export function compileNetworks(groups) {
+  const entries = groups.map(group => ({group, networks:group.subnets.map(parseCidr)}));
+  return address => {
+    if (!entries.length) return [];
+    const ip = parseIp(address);
+    return entries.filter(({networks}) => networks.some(net => {
+      if (ip.version !== net.version) return false;
+      const shift = BigInt(ip.bits - net.prefix);
+      return ((ip.value >> shift) << shift) === net.network;
+    })).map(entry => entry.group);
+  };
+}
+
 function parseCidr(text) {
   if (typeof text !== 'string' || text.trim() !== text) throw new Error('Invalid subnet');
   const pieces = text.split('/');

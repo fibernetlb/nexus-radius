@@ -104,11 +104,12 @@ export function createReferenceRefunds(ctx){
     if(debits.length!==1||debits[0].amount_cents!==-payment.amount_cents||debits[0].currency!==invoice.currency)fail(409,'There is no single matching original paying wallet debit');
     account=get('SELECT * FROM reference_wallet_accounts WHERE id=?',debits[0].account_id);if(!account||account.currency!==invoice.currency)fail(409,'Original wallet account requires review');
     const balance=get('SELECT COALESCE(SUM(amount_cents),0) total FROM reference_wallet_entries WHERE account_id=?',account.id).total,next=balance+input.amount_cents;
-    if(!Number.isSafeInteger(balance)||balance<0||balance>MAX_BALANCE||!Number.isSafeInteger(next)||next>MAX_BALANCE)fail(409,'Original wallet balance would exceed its supported bound');
+    if(!Number.isSafeInteger(balance)||balance<(account.owner_kind==='reseller'?-MAX_MONEY:0)||balance>MAX_BALANCE||!Number.isSafeInteger(next)||next>MAX_BALANCE)fail(409,'Original wallet balance would exceed its supported bound');
     entryId=randomId();run('INSERT INTO reference_wallet_entries(id,account_id,amount_cents,balance_after_cents,type,operation_id,transfer_id,invoice_id,note,operator_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',entryId,account.id,input.amount_cents,next,'refund','reference-refund:'+receiptId,null,invoice.id,'Refund receipt '+receiptId,current.id,created);
     run('UPDATE reference_wallet_accounts SET revision=revision+1 WHERE id=?',account.id);
    }
    run('INSERT INTO reference_refunds(id,subscriber_id,invoice_id,payment_id,operator_id,amount_cents,currency,method,reference,reason,status,keep_service,wallet_account_id,wallet_entry_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',receiptId,sub.id,invoice.id,payment.id,current.id,input.amount_cents,invoice.currency,input.method,input.reference,input.reason,'recorded',1,account?.id??null,entryId,created);
+   ctx.commissionRefund?.({actor:current,invoice,sub,receiptId,amount_cents:input.amount_cents});
    const result=publicReceipt(get('SELECT * FROM reference_refunds WHERE id=?',receiptId));
    audit(current,input.method==='manual_cash'?'Manual cash-return receipt recorded':'Original wallet refund recorded',`Receipt ${receiptId}; ${input.amount_cents} ${invoice.currency} cents; service history retained`,sub.reseller_id);
    run('INSERT INTO reference_refund_operations VALUES(?,?,?,?,?,?,?,?)',current.id,input.request_id,sub.id,receiptId,'refund',hmac,JSON.stringify(result),created);

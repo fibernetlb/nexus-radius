@@ -127,7 +127,7 @@ export function createReferenceAccess(ctx) {
       if (/^\/users\/[A-Za-z0-9_-]+\/logs\/authentication-replies$/.test(target) && has('view_logs')) return current;
       if(/^\/users\/[A-Za-z0-9_-]+\/quota\/hourly$/.test(target))return current;
       if(/^\/users\/[A-Za-z0-9_-]+\/documents\/[A-Za-z0-9_-]+\/content$/.test(target))return current;
-      if (['/users', '/users/archived', '/users/locations'].includes(target)) return current;
+      if (['/users', '/users/directory', '/users/archived', '/users/locations'].includes(target)) return current;
       if (target === '/users/fup-log' && has('view_fup_log')) return current;
       if (target === '/users/counter-fup-log' && has('view_counters')) return current;
       if (target === '/users/counter-statistics' && has('view_counter_statistics')) return current;
