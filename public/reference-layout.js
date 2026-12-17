@@ -89,11 +89,118 @@ export function pulseNavigation(){
   if(items.size)sections.push({label:'OTHER',items:[...items.values()]});
   return sections;
 }
+// Only direct destinations belong in the Pulse sidebar. All children remain
+// available in the dashboard menus, including the shortcuts below.
+const pulseShortcuts = new Set(['/users','/services','/resellers/list','/reports/heavy-users','/settings/backups']);
+function pulseSidebarItem(item){
+  if(!item.children)return item;
+  const shortcut=item.children.find(child=>pulseShortcuts.has(child.path));
+  if(!shortcut)return null;
+  const labels={'/reports/heavy-users':'Heavy users','/settings/backups':'Database backups'};
+  return {...shortcut,label:labels[shortcut.path]||item.label,icon:item.icon};
+}
+function pulseMenus(sections,administrator,listen,go){
+  const bar=el('nav',{class:'pl-menus','aria-label':'Dashboard menus'});
+  const listId='pl-sections-'+(++sequence);
+  const mobile=el('button',{class:'pl-menu-compact',type:'button','aria-expanded':'false','aria-controls':listId},
+    referenceIcon('grid'),'Dashboard menus',referenceIcon('down'));
+  const list=el('div',{id:listId,class:'pl-menu-list'});
+  bar.append(mobile,list);
+  const menus=[];
+  let open=null;
+  function close(){
+    if(!open)return;
+    open.panel.hidden=true;
+    open.toggle.setAttribute('aria-expanded','false');
+    open=null;
+  }
+  function dismiss(){
+    close();
+    mobile.setAttribute('aria-expanded','false');
+  }
+  function show(menu){
+    close();
+    open=menu;
+    const {toggle,panel}=menu;
+    toggle.setAttribute('aria-expanded','true');
+    panel.hidden=false;
+    if(mobile.offsetWidth){
+      list.scrollTop=toggle.offsetTop;
+      return;
+    }
+    // Keep the panel inside the workspace even when the menu bar wraps.
+    panel.style.left=Math.max(0,Math.min(toggle.offsetLeft,list.clientWidth-panel.offsetWidth))+'px';
+    panel.style.top=(toggle.offsetTop+toggle.offsetHeight+4)+'px';
+  }
+  listen(mobile,'click',()=>{
+    const expanded=mobile.getAttribute('aria-expanded')==='true';
+    close();
+    mobile.setAttribute('aria-expanded',String(!expanded));
+  });
+  for(const item of sections.flatMap(section=>section.items)){
+    if(!item.children||item.adminOnly&&!administrator)continue;
+    const children=item.children.filter(child=>!child.adminOnly||administrator);
+    if(!children.length)continue;
+    const id='pl-section-'+(++sequence);
+    const title=({'CPE Management':'CPE','Readonly Users':'Read-only'})[item.label]||item.label;
+    const toggle=el('button',{type:'button',class:'pl-menu-toggle',title:item.label,'aria-label':item.label,
+      'aria-controls':id,'aria-expanded':'false'},el('span',{},title),referenceIcon('down'));
+    const panel=el('div',{id,class:'pl-menu-panel',hidden:true});
+    const entries=children.map(child=>{
+      const link=el('a',{href:routeHref(child.path)},child.label);
+      listen(link,'click',event=>{dismiss();go(child.path,event);});
+      panel.append(link);
+      return {path:child.path,link};
+    });
+    const menu={toggle,panel,entries};
+    menus.push(menu);
+    list.append(el('div',{class:'pl-menu'},toggle,panel));
+    listen(toggle,'click',()=>open===menu?close():show(menu));
+    listen(toggle,'keydown',event=>{
+      if(!['ArrowDown','ArrowUp'].includes(event.key))return;
+      event.preventDefault();show(menu);
+      entries.at(event.key==='ArrowDown'?0:-1).link.focus();
+    });
+    listen(panel,'keydown',event=>{
+      if(!['ArrowDown','ArrowUp','Home','End'].includes(event.key))return;
+      event.preventDefault();
+      const at=entries.findIndex(entry=>entry.link===event.target);
+      const next=event.key==='Home'?0:event.key==='End'?entries.length-1:
+        (at+(event.key==='ArrowDown'?1:-1)+entries.length)%entries.length;
+      entries[next].link.focus();
+    });
+  }
+  listen(bar,'keydown',event=>{
+    if(event.key!=='Escape')return;
+    event.preventDefault();
+    if(open){const trigger=open.toggle;close();trigger.focus();}
+    else if(mobile.getAttribute('aria-expanded')==='true'){dismiss();mobile.focus();}
+  });
+  const outside=event=>{
+    if(!bar.contains(event.target))dismiss();
+    // Closing an inline group on pointerdown would move the next mobile
+    // button before it receives its click. Switch groups on click instead.
+    else if(open&&!mobile.offsetWidth&&!open.panel.contains(event.target)&&!open.toggle.contains(event.target))close();
+  };
+  listen(document,'pointerdown',outside);
+  listen(document,'focusin',outside);
+  listen(window,'resize',dismiss);
+  return {bar,setActive(path){
+    dismiss();
+    for(const {toggle,entries} of menus){
+      toggle.classList.toggle('is-active',entries.some(entry=>entry.path===path));
+      for(const entry of entries){
+        if(entry.path===path)entry.link.setAttribute('aria-current','page');
+        else entry.link.removeAttribute('aria-current');
+      }
+    }
+  }};
+}
 function pulseBrand(){
   const mark=svg('svg',{viewBox:'0 0 36 36',width:34,height:34,'aria-hidden':'true',fill:'none'},
-    svg('rect',{x:0,y:0,width:36,height:36,rx:10,fill:'#356af3'}),
-    svg('path',{d:'M5 20h6l4-11 6 18 4-11h6',stroke:'white','stroke-linejoin':'round','stroke-linecap':'round','stroke-width':2.7}),
-    svg('circle',{cx:30,cy:16,r:3,fill:'#64f4d1'}));
+    svg('rect',{x:0,y:0,width:36,height:36,rx:10,fill:'var(--pl-brand)'}),
+    svg('path',{d:'M5 20h6l4-11 6 18 4-11h6',stroke:'var(--pl-on-brand)','stroke-linejoin':'round','stroke-linecap':'round','stroke-width':2.9}),
+    svg('circle',{cx:30,cy:16,r:3,fill:'white'}));
   return [el('span',{class:'pl-mark'},mark),el('span',{class:'rf-brand-name'},'Nexus',el('span',{},'RADIUS'))];
 }
 function focusable(root) { return [...root.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex="0"]')].filter(node => !node.hidden && node.getClientRects().length); }
@@ -115,10 +222,14 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   const sidebar = el('aside', { class: 'rf-sidebar', id: 'reference-navigation' }, el('div', { class: 'rf-sidebar-top' }, brand, drawerClose), jump, nav);
   const go = (path, event) => { if (event && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button > 0)) return; event?.preventDefault(); closeDrawer(); if (onNavigate) onNavigate(path); else window.location.hash = routeHref(path); };
   listen(brand, 'click', e => go('/', e));
+  const dashboardMenus=pulse?pulseMenus(sections,administrator,listen,go):null;
   for (const section of sections) {
     const block = el('div', { class: 'rf-nav-section' });
     if (section.label) block.append(el('div', { class: 'rf-nav-section-label' }, section.label));
-    for (const item of section.items) {
+    for (const original of section.items) {
+      if(original.adminOnly&&!administrator)continue;
+      const item=pulse?pulseSidebarItem(original):original;
+      if(!item)continue;
       if(item.adminOnly&&!administrator)continue;
       if (item.children) {
         const id = `rf-nav-${++sequence}`;
@@ -165,7 +276,7 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   listen(accountButton, 'click', () => { accountMenu.hidden = !accountMenu.hidden; accountButton.setAttribute('aria-expanded', String(!accountMenu.hidden)); if (!accountMenu.hidden) focusable(accountMenu)[0]?.focus(); });
   const account = el('div', { class: 'rf-account' }, accountButton, accountMenu);
   const header = el('header', { class: 'rf-header' }, el('div', { class: 'rf-header-location' }, mobileButton, breadcrumb), el('div', { class: 'rf-header-tools' }, clock, walletBlock, styleSelect, assistant, themeButton, account));
-  const workspace = el('div', { class: 'rf-workspace' }, header, content);
+  const workspace = el('div', { class: 'rf-workspace' }, header, dashboardMenus?.bar, content);
   if(pulse){
     if(wallet==null)walletBlock.hidden=true;
     accountButton.insertBefore(el('span',{class:'pl-identity'},identity),accountButton.lastElementChild);
@@ -183,6 +294,7 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
     currentRoute = routePath(value); const activePath = currentRoute.split('?')[0]; let active = allRoutes.find(item => item.path === activePath) || allRoutes.filter(item => activePath.startsWith(`${item.path}/`) && item.path !== '/').sort((a, b) => b.path.length - a.path.length)[0];
     const online=pulse&&activePath==='/users'&&['1','online'].includes(new URLSearchParams(currentRoute.split('?')[1]).get('status'));
     if(online)active=allRoutes.find(item=>item.path==='/users?status=online');
+    dashboardMenus?.setActive(active?.path);
     for (const [path, link] of links) { const selected = path === active?.path; link.classList.toggle('is-active', selected); if (selected) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current'); }
     for (const group of groups) { const selected = group.children.some(child => child.path === active?.path); group.trigger.classList.toggle('is-active-group', selected); group.list.hidden = !(selected || group.manuallyOpen); group.trigger.setAttribute('aria-expanded', String(!group.list.hidden)); }
     breadcrumb.replaceChildren(el('a', { href: '#ref/overview', onclick: e => go('/', e) }, 'Dashboard'));
