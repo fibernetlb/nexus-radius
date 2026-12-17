@@ -36,10 +36,7 @@ export function resellerEditor({actor,api,rows,row=null,settings,request,onSaved
   const services=row&&onServices?el('button',{type:'button',class:'se-button',onclick:onServices},'Service prices & limits'):null;
   const error=el('p',{role:'alert',class:'se-error',tabindex:-1,hidden:true});
   const state=el('span',{class:'se-state',role:'status'});
-  const confirm=el('input',{type:'checkbox'});
-  const warning=el('label',{class:'se-warning',hidden:true},confirm,
-    'I understand this can change account access or replace service prices and limits.');
-  const form=referenceForm(fields,{className:'se-grid',actions:[error,warning,state,cancel,submit],onSubmit:save});
+  const form=referenceForm(fields,{className:'se-grid',actions:[error,state,cancel,submit],onSubmit:save});
   const controls=form.controls;
   const afterPassword=personalCopy(controls.get(row?'new_password':'password'),{
     actor,api,kind:'reseller',id:row?.id
@@ -48,9 +45,8 @@ export function resellerEditor({actor,api,rows,row=null,settings,request,onSaved
   const values=()=>Object.fromEntries([...controls].filter(([,input])=>!input.disabled).map(([name,input])=>[
     name,input.type==='checkbox'?input.checked:input.type==='number'?(input.value===''?null:Number(input.value)):input.value
   ]));
-  function refresh(event) {
+  function refresh() {
     if(busy)return;
-    if(event?.target!==confirm)confirm.checked=false;
     error.hidden=true;
     const changes=row?fields.filter(f=>f.name&&f.name!=='copy_services'&&f.name!=='new_password'&&
       String(valuesNow(f)??'')!==String(f.value??'')):[];
@@ -64,7 +60,6 @@ export function resellerEditor({actor,api,rows,row=null,settings,request,onSaved
     state.textContent=!row?'':!count?'No changes':count+(count===1?' change':' changes');
     submit.disabled=!!row&&!count;
     if(services)services.disabled=count>0;
-    warning.hidden=!copy&&!changes.some(f=>f.name==='status'||f.name==='login_status');
   }
   function fail(message) {
     error.textContent=message;
@@ -73,7 +68,6 @@ export function resellerEditor({actor,api,rows,row=null,settings,request,onSaved
   }
   async function save() {
     if(busy||submit.disabled||actor.role!=='admin'||actor.read_only)return;
-    if(!warning.hidden&&!confirm.checked){fail('Confirm the account changes before saving.');confirm.focus();return;}
     let body;
     try{body=patch(values());}catch(e){fail(e.message);return;}
     if(row&&Object.keys(body).every(k=>k==='revision')){fail('No changes to save.');return;}
@@ -81,7 +75,7 @@ export function resellerEditor({actor,api,rows,row=null,settings,request,onSaved
     error.hidden=true;
     form.setAttribute('aria-busy','true');
     submit.textContent='Saving…';
-    const enabled=[...controls.values(),submit,cancel,confirm,services].filter(c=>c&&!c.disabled);
+    const enabled=[...controls.values(),submit,cancel,services].filter(c=>c&&!c.disabled);
     for(const c of enabled)c.disabled=true;
     let result;
     try{result=await request(endpoint,{method:row?'PATCH':'POST',body});}

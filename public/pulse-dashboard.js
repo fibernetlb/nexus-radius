@@ -1,4 +1,4 @@
-import {referenceElement as el, referenceIcon as icon, referenceButton as button} from './reference-layout.js';
+import {referenceElement as el, referenceIcon as icon, referenceButton as button, formatUptime} from './reference-layout.js';
 import {pulseChart} from './pulse-chart.js';
 
 const integer=new Intl.NumberFormat('en-US');
@@ -78,8 +78,7 @@ function services(data,actor){
 }
 function systemPanel(data){
   const {server={},collector={}}=data;
-  const minutes=Math.floor(server.uptime_seconds/60);
-  const uptime=known(server.uptime_seconds)?[minutes>=1440?Math.floor(minutes/1440)+'d':'',Math.floor(minutes/60)%24+'h',minutes%60+'m'].filter(Boolean).join(' '):'—';
+  const uptime=formatUptime(server.uptime_seconds);
   const capacity=(name,label,value)=>{
     const percent=known(value)?Number(percentage(value).toFixed(1))+'%':'—';
     return el('div',{class:'pl-resource'},icon(name),el('span',{},label),meter(value,label+' '+percent),el('b',{},percent));

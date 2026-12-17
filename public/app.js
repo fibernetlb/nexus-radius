@@ -13,7 +13,7 @@ import { fetchJsonWithTimeout } from './api-request.js';
 import { createReferenceShell } from './reference-layout.js';
 import { createReferencePages } from './reference-pages.js';
 import { createRadiusLogs } from './radius-logs.js';
-import { createOnlineUsersPoller, createTrafficWatch, onlineTrafficStateLabel, onlineUsersStyleRoute, createTrafficCellBindings, retainTrafficRows, sameTrafficDirectory, ONLINE_TRAFFIC_HELP } from './online-traffic.js';
+import { createOnlineUsersPoller, createTrafficWatch, onlineTrafficStateLabel, onlineUsersStyleRoute, createTrafficCellBindings, retainTrafficRows, sameTrafficDirectory, localOnlineRow, ONLINE_TRAFFIC_HELP } from './online-traffic.js';
 import { createLiveTrafficSettings } from './live-traffic-settings.js';
 import { showSecurityDialog, factorInput, verificationRejected } from './security-dialog.js';
 
@@ -570,6 +570,7 @@ function renderPage(main = $('#main')) {
   state.planPageTabs = null;
   main.append(editorHost, records);
   if(state.page==='subscribers'){
+    state.data.subscribers=(state.data.subscribers||[]).map(localOnlineRow);
     syncOnlineUsersView(records);
     renderTable($('#table-content',records));
   }
@@ -609,7 +610,7 @@ function syncOnlineUsersView(panel){
   view.poller=createOnlineUsersPoller({
     watch,initialRows:state.data.subscribers,startImmediately:true,requireCompleteMembership:true,
     loadTraffic:({query})=>api('/reference/users/online-traffic'+query,{timeoutMs:3000}),
-    reloadRows:()=>api('/subscribers',{timeoutMs:3000}),
+    reloadRows:async()=>(await api('/subscribers',{timeoutMs:3000})).map(localOnlineRow),
     onRows:rows=>{
       const previous=state.data.subscribers;
       const changed=!sameTrafficDirectory(previous,rows)||rows.some((row,i)=>onlineIdentityChanged(previous[i],row)||previous[i].presence_source!==row.presence_source);
@@ -946,7 +947,7 @@ function renderOverview(main) {
   const period = definitions.period_label || 'This month', days = num(definitions.expiring_days) || 7;
   const group = (...metrics) => e('div', { class: 'overview-stat-group' }, metrics);
   main.append(e('section', { class: 'overview-stats', 'aria-label': 'Network summary' },
-    group(overviewMetric('Online', count(m.online), definition('online', 'Subscribers with a current accounting session updated within the last 180 seconds.'), '#subscribers?filter=online'), overviewMetric('Offline', count(m.offline ?? Math.max(0, num(m.subscribers) - num(m.online))), definition('offline', 'Subscribers without a current accounting session updated within the last 180 seconds.'), '#subscribers?filter=offline')),
+    group(overviewMetric('Online', count(m.online), definition('online', 'Subscribers with a session on this RADIUS server updated within the last 180 seconds.'), '#subscribers?filter=online'), overviewMetric('Offline', count(m.offline ?? Math.max(0, num(m.subscribers) - num(m.online))), definition('offline', 'Subscribers without a current session on this RADIUS server.'), '#subscribers?filter=offline')),
     group(overviewMetric('Active', count(m.active), definition('active', 'Enabled subscriber accounts with a future prepaid expiry and an enabled reseller, when assigned.'), '#subscribers?filter=active'), overviewMetric('Inactive', count(m.inactive), definition('inactive', 'Subscribers without active access, including unpaid, expired, suspended or reseller-disabled accounts.'), '#subscribers?filter=inactive')),
     group(overviewMetric('Stopped', count(m.stopped), definition('stopped', 'Subscriber accounts explicitly suspended.'), '#subscribers?filter=stopped'), overviewMetric('Expiring soon', count(m.expiring_soon), definition('expiring_soon', `Active subscribers whose prepaid service expires within the next ${days} days.`), '#subscribers?filter=expiring_soon')),
     group(overviewMetric('Unpaid invoices', count(m.unpaid_invoices), definition('unpaid_invoices', 'Issued invoices still awaiting payment.'), '#invoices?filter=pending'), overviewMetric('Income', overviewFinancial(m.income_by_currency, m.income_cents, m.income_currency), definition('income', 'Gross payments received during the current calendar month, shown separately by currency.'), '#invoices?filter=paid_this_month', period)),
@@ -1961,11 +1962,6 @@ function subscriberStatus(r) {
   else if (r.reseller_status === 'suspended') access=badge('Reseller suspended','danger');
   else if (expired(r)) access=badge('Expired','warning');
   else if (r.fup) access=badge(r.monthly_fup?'Monthly FUP':r.fup_level?`FUP level ${r.fup_level}`:'FUP speed','warning');
-  if (r.online && r.presence_source==='pppoe_only' && isAdmin() && !state.actor.read_only) {
-    const title='Live PPPoE username match. No current accounting on this RADIUS server.';
-    const presence=e('span',{class:'badge warning',title,'aria-label':'PPPoE only. '+title},'PPPoE only');
-    return access?e('div',{class:'row-actions'},presence,access):presence;
-  }
   return access||badge(r.online?'Online':'Offline',r.online?'success':'');
 }
 function field(spec) {
@@ -2058,7 +2054,7 @@ async function manageSubscriber(row) {
   host.append(loading);
   try{
     const id=encodeURIComponent(row.id);
-    const data=await api('/reference/users/'+id);
+    const response=await api('/reference/users/'+id),data={...response,user:localOnlineRow(response.user)};
     if(!active())return;
     const view=await subscriberEditor({api,data,actor,currency:state.settings.billing_currency,
       onCancel:()=>{if(active())host.replaceChildren();},

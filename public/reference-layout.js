@@ -1,5 +1,12 @@
 /* Optional reference interface. All navigation uses public, source-shaped paths. */
 import { passwordField } from './password-visibility.js';
+export function formatUptime(seconds,missing='—'){
+  if(!Number.isFinite(seconds)||seconds<0)return missing;
+  const total=Math.floor(seconds),days=Math.floor(total/86400);
+  const clock=[Math.floor(total/3600)%24,Math.floor(total/60)%60,total%60]
+    .map(part=>String(part).padStart(2,'0')).join(':');
+  return days?days+'d '+clock:clock;
+}
 const NAV = (label, path, icon) => ({ label, path, icon });
 const GROUP = (label, icon, entries) => ({ label, icon, children: entries.map(([name, path]) => NAV(name, path)) });
 export const REFERENCE_NAVIGATION = [
@@ -595,7 +602,7 @@ export function renderReferenceDashboard(main, data = {}, { navigate, refresh } 
   const fup = data.fup || {};
   const fupPanel = referencePanel('FUP', el('div', { class: 'rf-fup-summary' }, el('div', {}, el('strong', {}, number(fup.users ?? metrics.fup)), el('span', {}, 'Users in FUP')), el('div', {}, el('strong', {}, number(fup.active)), el('span', {}, 'Active users'))), fup.by_service?.length ? el('div', { class: 'rf-fup-services' }, ...fup.by_service.slice(0, 5).map(service => el('div', {}, el('span', {}, service.name), el('strong', {}, number(service.users))))) : el('p', { class: 'rf-empty rf-empty--compact' }, 'No FUP service breakdown yet.'));
   const server = data.server || {};
-  const uptime = server.uptime_seconds == null ? 'Unavailable' : (() => { const minutes = Math.floor(server.uptime_seconds / 60), days = Math.floor(minutes / 1440), hours = Math.floor(minutes % 1440 / 60); return `${days ? `${days}d ` : ''}${hours}h ${minutes % 60}m`; })();
+  const uptime = formatUptime(server.uptime_seconds,'Unavailable');
   const serverPanel = referencePanel('Server', el('div', { class: 'rf-server-uptime' }, referenceIcon('clock'), el('span', {}, 'Uptime'), el('strong', {}, uptime)), el('div', { class: 'rf-resource-list' }, ...[['CPU', 'cpu', server.cpu_percent], ['Memory', 'memory', server.memory_percent], ['Disk', 'disk', server.disk_percent]].map(([label, icon, value]) => { const available = value != null && Number.isFinite(Number(value)), percent = available ? Math.max(0, Math.min(100, Number(value))) : 0; return el('div', { class: 'rf-resource' }, el('div', { class: 'rf-resource-label' }, referenceIcon(icon), el('span', {}, label), el('strong', {}, available ? `${Number(percent.toFixed(1))}%` : 'Unavailable')), el('div', { class: 'rf-resource-track', ...(available ? { role: 'progressbar', 'aria-label': label, 'aria-valuenow': percent, 'aria-valuemin': 0, 'aria-valuemax': 100 } : { 'aria-hidden': 'true' }) }, el('span', { style: { width: `${percent}%` } }))); })));
   main.replaceChildren(heading, metricGrid, el('div', { class: 'rf-dashboard-middle' }, growth, attention), el('div', { class: 'rf-dashboard-bottom' }, services, fupPanel, serverPanel));
 }

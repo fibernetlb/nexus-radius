@@ -63,8 +63,10 @@ export function subscriberFields({user:u,actor,plans,customers,currency='USD',re
   add('name','Full name',{required:true,props:{maxlength:120}});
   select('status','Account access',[item('active','Active'),item('suspended','Stopped')],{disabled:u.archived_at||u.line_cancelled});
   group('Service & billing');
-  select('plan_id','Service plan',currentChoice(plans||[],u.plan_id,u.plan_name),{required:true,disabled:paid(u)||!plans,
-    help:paid(u)?'Use Change Service for a paid period.':!plans?'Plans unavailable. Reopen to retry.':undefined});
+  const restricted=paid(u)&&!canCorrect(u,actor,allowCorrections);
+  select('plan_id','Service plan',currentChoice(plans||[],u.plan_id,u.plan_name),{required:true,disabled:restricted||!plans||!!u.archived_at,
+    help:restricted?'Only an administrator can assign a plan here during a paid period.':
+      !plans?'Plans unavailable. Reopen to retry.':'Changing the plan disconnects active sessions. The new price applies at renewal.'});
   const owner=u.reseller_username||u.reseller_name||(u.reseller_id?'Assigned reseller':'Direct account');
   if(canCorrect(u,actor,allowCorrections)){
     const active=(resellers||[]).filter(r=>r.status==='active'&&!r.deleted_at)
@@ -84,10 +86,8 @@ export function subscriberFields({user:u,actor,plans,customers,currency='USD',re
   add('discount_percent','Customer discount (%)',{type:'number',min:0,max:100,step:.01,value:u.discount_percent??0,disabled:!u.discount_supported,
     help:!u.discount_supported?'Requires separate customer billing.':undefined});
   add('invoice_due_days','Invoice due after (days)',{type:'number',min:0,max:3650,step:1,required:true,value:u.invoice_due_days??1});
-  if(canCorrect(u,actor,allowCorrections)){
-    if(u.line_cancelled)add('restore_line','Restore cancelled line',{type:'checkbox',value:false,help:'The account stays stopped until you activate it.'});
-    add('correction_reason','Reason for correction',{value:'',wide:true,props:{minlength:3,maxlength:300},placeholder:'Explain the change for the audit trail'});
-  }
+  if(u.line_cancelled&&canCorrect(u,actor,allowCorrections))
+    add('restore_line','Restore cancelled line',{type:'checkbox',value:false,help:'The account stays stopped until you activate it.'});
   group('Customer & contact');
   const matching=(customers||[]).filter(c=>(c.reseller_id??null)===(u.reseller_id??null));
   select('customer_id','Linked customer',[item('','No customer'),...currentChoice(matching,u.customer_id,u.customer_name)],{
@@ -139,7 +139,8 @@ export function subscriberPatch({user:u,actor,revision,values:v,allowCorrections
     if(v.password)patch.password=v.password;
     changed('status');
   }
-  if(!paid(u)&&v.plan_id)changed('plan_id');
+  const adminEdit=canCorrect(u,actor,allowCorrections);
+  if(!u.archived_at&&(!paid(u)||adminEdit)&&v.plan_id)changed('plan_id');
   changed('customer_id',u.customer_id,v.customer_id||null);
   for(const key of ['latitude','longitude'])changed(key,u[key],v[key]===''?null:v[key]);
   if(has(patch,'latitude')||has(patch,'longitude')){
@@ -162,13 +163,11 @@ export function subscriberPatch({user:u,actor,revision,values:v,allowCorrections
   }
   if(u.discount_supported)changed('discount_percent',u.discount_percent??0);
   changed('invoice_due_days',u.invoice_due_days??1);
-  if(canCorrect(u,actor,allowCorrections)){
+  if(adminEdit){
+    const expected={expected_reseller_id:u.reseller_id??null,expected_valid_until:u.valid_until??null,expected_plan_id:u.plan_id};
+    if(has(patch,'plan_id'))patch.profile_plan=expected;
     const changes=corrections(u,v);
-    if(Object.keys(changes).length){
-      if(has(patch,'plan_id'))throw Error('Save the plan change separately before making a correction.');
-      patch.admin_correction={expected_reseller_id:u.reseller_id??null,expected_valid_until:u.valid_until??null,
-        expected_plan_id:u.plan_id,...changes,reason:v.correction_reason?.trim()||'',preview:true};
-    }
+    if(Object.keys(changes).length)patch.admin_correction={...expected,...changes};
   }
   return patch;
 }
@@ -193,7 +192,7 @@ export async function subscriberEditor({api,data,actor,currency,onSaved,onCancel
   const {user,revision}=data;
   const allowCorrections=canCorrect(user,actor,data.capabilities?.admin_correction);
   const [plans,customers,resellers]=await Promise.all([
-    paid(user)?null:api('/plans').catch(()=>null),customerChoices(api).catch(()=>null),
+    paid(user)&&!allowCorrections?null:api('/plans').catch(()=>null),customerChoices(api).catch(()=>null),
     allowCorrections?api('/resellers').catch(()=>null):null
   ]);
   const fields=subscriberFields({user,actor,plans,customers,currency,resellers,allowCorrections});
@@ -201,22 +200,17 @@ export async function subscriberEditor({api,data,actor,currency,onSaved,onCancel
   const live=el('span',{class:'se-state',role:'status'},'');
   const save=el('button',{type:'submit',class:'se-save'},'Save changes');
   const discard=el('button',{type:'button',class:'se-button',onclick:onCancel},'Discard changes');
-  const approve=el('input',{type:'checkbox'});
-  const warning=el('label',{class:'se-warning',hidden:true},approve,
-    'I understand that this change can interrupt service or change the next bill.');
   const more=onActions?el('button',{type:'button',class:'se-button',onclick:onActions},'Service actions'):null;
-  const changePlan=paid(user)&&onChangeService&&!actor.read_only?
+  const changePlan=paid(user)&&!allowCorrections&&onChangeService&&!actor.read_only?
     el('button',{type:'button',class:'se-button',onclick:()=>onChangeService()},'Change Service'):null;
-  const impact=el('div',{class:'se-review',hidden:true,role:'status'});
-  let saving=false,review=null;
-  const form=referenceForm(fields,{className:'se-grid',actions:[impact,warning,note,live,discard,save],onSubmit:submit});
+  let saving=false;
+  const form=referenceForm(fields,{className:'se-grid',actions:[note,live,discard,save],onSubmit:submit});
   const controls=form.controls;
   const control=name=>controls.get(name);
   const afterPassword=personalCopy(control('password'),{actor,api,kind:'subscriber',id:user.id});
   const values=()=>Object.fromEntries([...controls].filter(([,c])=>!c.disabled).map(([key,c])=>
     [key,c.type==='checkbox'?c.checked:c.type==='number'?(c.value===''?null:Number(c.value)):c.value]));
   const patch=()=>subscriberPatch({user,actor,revision,values:values(),allowCorrections});
-  const reason=control('correction_reason');
   const assignment=control('reseller_id'),linked=control('customer_id');
   const choices=new Map([[user.reseller_id||'',user.customer_id||'']]);
   let currentOwner=user.reseller_id||'';
@@ -230,63 +224,28 @@ export async function subscriberEditor({api,data,actor,currency,onSaved,onCancel
     linked.replaceChildren(el('option',{value:''},'No customer'),...options.map(o=>el('option',{value:o.value},o.label)));
     linked.value=choices.get(currentOwner)||'';
   }
-  function showReview(body,summary){
-    const lines=[],change=body.admin_correction;
-    if(has(change,'reseller_id')){
-      lines.push('The subscriber record and access will move to '+assignment.selectedOptions[0].textContent+'.');
-      if(user.customer_id)lines.push('The old customer link will be removed.');
-    }
-    if(has(change,'valid_until'))lines.push('Expiry changes from '+dateLabel(user.valid_until)+' to '+dateLabel(summary.valid_until)+'.');
-    if(summary.restore_line)lines.push('The restored line will stay stopped until activated.');
-    if(summary.invoice){
-      const i=summary.invoice,price=(value,code)=>code+' '+(value/100).toFixed(2);
-      lines.push('Pending invoice '+i.number+' will be updated from '+price(i.previous_cents,i.previous_currency)+' to '+price(i.amount_cents,i.currency)+'.');
-      if(i.customer_total_cents!=null)lines.push('Customer total on payment will be '+price(i.customer_total_cents,i.currency)+'.');
-      if(i.period_end)lines.push('The invoiced period ends on '+dateLabel(i.period_end)+'.');
-    }
-    lines.push('This correction makes no payment, refund or wallet entry.');
-    impact.textContent=lines.join(' ');
-    impact.hidden=false;
-    review=summary;
-  }
   function refresh(){
     if(saving)return;
     updateOwner();
     control('line_id').disabled=actor.read_only||control('line_type').value==='none';
     control('own_price_cents').disabled=actor.read_only||!prices(user,actor)||!control('own_price').checked;
     control('own_price_cents').required=!control('own_price_cents').disabled;
-    const impactful=['username','status','plan_id','framed_ip','framed_pool'].some(k=>{
-      const input=control(k);
-      return !input.disabled&&input.value!==(stored(user,k)??'');
-    });
-    let count=0,invalid=false,correcting=false;
+    let count=0,invalid=false,changingPlan=false;
     try{
       const edits=patch();
-      correcting=!!edits.admin_correction;
-      count=Object.keys(edits).filter(k=>!['revision','original_username','admin_correction'].includes(k)).length;
-      if(correcting)count+=Object.keys(edits.admin_correction).filter(k=>['reseller_id','valid_until','restore_line'].includes(k)).length;
+      changingPlan=has(edits,'plan_id');
+      count=Object.keys(edits).filter(k=>!['revision','original_username','admin_correction','profile_plan'].includes(k)).length;
+      if(edits.admin_correction)count+=Object.keys(edits.admin_correction).filter(k=>['reseller_id','valid_until','restore_line'].includes(k)).length;
     }
     catch{invalid=true;}
-    if(reason){
-      reason.closest('.rf-field').hidden=!correcting;
-      reason.disabled=!correcting;
-      reason.required=correcting;
-    }
-    warning.hidden=correcting?!review:!impactful;
-    if(warning.hidden)approve.checked=false;
-    save.textContent=correcting?(review?'Confirm and save':'Review changes'):'Save changes';
-    live.textContent=invalid?'Review changes':count?count+(count===1?' change':' changes'):'No changes';
+    live.textContent=invalid?'Check the entered values':count?count+(count===1?' change':' changes'):'No changes';
+    if(changingPlan)live.textContent+=' · Saving disconnects this user and cancels any scheduled renewal. New price at renewal.';
     save.disabled=actor.read_only||(!count&&!invalid);
     if(more)more.disabled=!!count||invalid;
     if(changePlan)changePlan.disabled=!!count||invalid;
   }
-  function changed(event){
+  function changed(){
     note.hidden=true;
-    if(event.target!==approve){
-      approve.checked=false;
-      review=null;
-      impact.hidden=true;
-    }
     refresh();
   }
   function error(message){
@@ -298,37 +257,20 @@ export async function subscriberEditor({api,data,actor,currency,onSaved,onCancel
     if(saving||actor.read_only)return;
     refresh();
     if(save.disabled)return;
-    if(!warning.hidden&&!approve.checked){error('Confirm the service change before saving.');approve.focus();return;}
     let body;
     try{body=patch();}catch(e){error(e.message);return;}
     saving=true;
-    const preview=body.admin_correction&&!review;
-    if(preview)delete body.password;
-    else if(body.admin_correction)Object.assign(body.admin_correction,{preview:false,review_token:review.review_token});
-    const enabled=[...controls.values(),save,discard,approve,more,changePlan].filter(c=>c&&!c.disabled);
+    const enabled=[...controls.values(),save,discard,more,changePlan].filter(c=>c&&!c.disabled);
     for(const field of enabled)field.disabled=true;
-    save.textContent=preview?'Reviewing…':'Saving…';
+    save.textContent='Saving…';
     form.setAttribute('aria-busy','true');
     note.hidden=true;
     let result;
     try{
       result=await api('/reference/users/'+encodeURIComponent(user.id),{method:'PATCH',body});
-      if(preview){
-        if(!result.correction_preview?.review_token)throw Error('Review unavailable. Reload the subscriber and try again.');
-        showReview(body,result.correction_preview);
-        for(const field of enabled)field.disabled=false;
-        saving=false;
-        form.removeAttribute('aria-busy');
-        refresh();
-        approve.focus();
-        return;
-      }
     }catch(e){
       for(const field of enabled)field.disabled=false;
       saving=false;
-      review=null;
-      impact.hidden=true;
-      approve.checked=false;
       form.removeAttribute('aria-busy');
       save.textContent='Save changes';
       refresh();
