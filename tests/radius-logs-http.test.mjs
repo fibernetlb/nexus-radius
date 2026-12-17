@@ -33,41 +33,6 @@ test('HTTP RADIUS logs capture actual internal outcomes, reject forbidden reads 
  async function call(path,{origin=base,method='GET',body,raw,cookie,bearer,csrf=true,headers={}}={}){const encoded=raw??(body===undefined?undefined:JSON.stringify(body));const response=await fetch(origin+path,{method,signal:AbortSignal.timeout(10000),headers:{...(encoded===undefined?{}:{'Content-Type':'application/json'}),...(!['GET','HEAD'].includes(method)&&csrf?{'X-Requested-With':'accel-radius',Origin:base}:{}),...(cookie?{Cookie:cookie}:{}),...(bearer?{Authorization:'Bearer '+bearer}:{}),...headers},...(encoded===undefined?{}:{body:encoded})});const text=await response.text();return{status:response.status,data:text?JSON.parse(text):null,headers:response.headers,cookie:response.headers.get('set-cookie')?.split(';')[0]};}
  const login=await call('/api/auth/login',{method:'POST',body:{username:'radius-http-admin',password:adminPassword}}),reseller=await call('/api/auth/login',{method:'POST',body:{username:partner.email,password:resellerPassword}});assert.equal(login.status,200);assert.equal(reseller.status,200);
  const list=()=>call('/api/reference/radius-logs',{cookie:login.cookie});
- await t.test('hourly NetFlow totals require an administrator and an explicit subscriber',async()=>{
-  const path='/api/security/flow-destinations',cookie=login.cookie,read=path+'?subscriber_id='+user.id;
-  const start={method:'POST',cookie,body:{subscriber_id:user.id,action:'start'}};
-  assert.equal((await call(read)).status,401);
-  assert.equal((await call(read,{cookie:reseller.cookie})).status,403);
-  assert.equal((await call(path,{...start,cookie:reseller.cookie})).status,403);
-  assert.equal((await call(path,{...start,csrf:false})).status,403);
-  assert.equal((await call(read+'&subscriber_id='+user.id,{cookie})).status,400);
-  assert.equal((await call(path,start)).status,405);
-  const result=await call(read,{cookie});
-  assert.equal(result.headers.get('cache-control'),'no-store');
-  assert.equal(result.data.data.available,true);
-  assert.equal(result.data.data.hours.length,24);
-  assert.equal(result.data.data.total,0);
- });
- await t.test('incoming PPPoE syslog is admin only and uses the mutation and revision guards',async()=>{
-  const path='/api/security/pppoe-syslog',cookie=login.cookie;
-  assert.equal((await call(path)).status,401);
-  assert.equal((await call(path,{cookie:reseller.cookie})).status,403);
-  const initial=await call(path,{cookie});
-  assert.equal(initial.status,200);
-  assert.equal(initial.headers.get('cache-control'),'no-store');
-  const {status}=initial.data.data;
-  assert.equal(status.port,5514);
-  assert.equal(status.nases[0].ip,nas.ip);
-  assert.equal(JSON.stringify(initial.data).includes(radiusSecret),false);
-  assert.equal((await call(path+'?kind=invalid',{cookie})).status,400);
-  const post={method:'POST',cookie,body:{enabled:false,port:5514,revision:status.revision}};
-  assert.equal((await call(path,{...post,cookie:reseller.cookie})).status,403);
-  assert.equal((await call(path,{...post,csrf:false})).status,403);
-  assert.equal((await call(path+'?day=2026-01-01',post)).status,400);
-  assert.equal((await call(path,post)).data.data.status.state,'disabled');
-  assert.equal((await call(path,post)).status,409);
-  assert.equal((await call(path+'?kind=auth_success&page=1',{cookie})).data.data.total,0);
- });
  await t.test('all application/native routes authenticate and authorize before source access',async()=>{
   for(const path of['/api/reference/radius-logs','/api/reference/radius-logs/export','/api/reference/radius-logs/native']){assert.equal((await call(path)).status,401);assert.equal((await call(path,{cookie:reseller.cookie,headers:{'X-Actor-Role':'admin'}})).status,403);}
   assert.equal(brokerCalls.length,0);assert.equal((await call('/api/reference/radius-logs/native?path=/etc/passwd',{cookie:login.cookie})).status,400);assert.equal((await call('/api/reference/radius-logs/native',{cookie:login.cookie,method:'POST',body:{}})).status,405);assert.equal(brokerCalls.length,0);

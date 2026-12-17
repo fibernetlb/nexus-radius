@@ -110,7 +110,7 @@ function serviceEditSummary(before,after) {
   return changed.join(', ').slice(0,380)||'Service settings';
 }
 
-export function createService({ dbPath = ':memory:', encryptionKey, timezone = 'Asia/Beirut', adminEmail, adminPassword, demo = false, version='development', flowCollectorPort=2055, radiusLogging=false, radiusLogPath, liveTrafficClient=null, flowDestinations=null } = {}) {
+export function createService({ dbPath = ':memory:', encryptionKey, timezone = 'Asia/Beirut', adminEmail, adminPassword, demo = false, version='development', flowCollectorPort=2055, radiusLogging=false, radiusLogPath, liveTrafficClient=null } = {}) {
   const dayFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
   const dayOf = time => dayFormatter.format(new Date(time));
   const inCurrentMonth = (value, now) => {
@@ -875,7 +875,6 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       const previous = get('SELECT batch_id FROM flow_batches WHERE exporter_ip=? AND batch_id=?', exporterIp, batch_id); if (previous) return { duplicate: true, accepted: 0, rejected: 0, unmapped: 0, ambiguous: 0 };
       const bypasses = all('SELECT cidr FROM bypasses'), stats = { duplicate: false, accepted: 0, rejected: 0, unmapped: 0, ambiguous: 0 };
       const affected = new Set(), lookup = batchPlanLookup();
-      const observations=flowDestinations?[]:null;
       tx(() => {
         if(!get('SELECT id FROM nas WHERE id=? AND deleted_at IS NULL',nas.id))fail(403,'Flow exporter is not registered');
         run('INSERT INTO flow_batches VALUES(?,?,?)', exporterIp, batch_id, iso());
@@ -905,14 +904,11 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
             if (!Number.isSafeInteger(existing.chargeable_bytes + charged) || !Number.isSafeInteger(existing.bypass_bytes + excluded)) fail(400, 'Daily usage exceeds safe integer capacity');
             writeDailyUsage.run(subscriberId, day, charged, excluded, ...directionValues(direction, charged, excluded));
             referenceTelemetry.recordFlow({subscriber_id:subscriberId,plan_id:p.id,policy_day:day,timestamp:end,chargeable_bytes:charged,bypass_bytes:excluded,direction});
-            if(observations)observations.push({subscriberId,remote,direction,bytes,end,record});
           }
           stats.accepted++;
         }
         run('UPDATE collector_stats SET last_seen=?,accepted_batches=accepted_batches+1,rejected_records=rejected_records+?,unmapped_records=unmapped_records+?,ambiguous_records=ambiguous_records+? WHERE id=1', iso(), stats.rejected, stats.unmapped, stats.ambiguous);
       });
-      // Only expose measurements after accounting has committed successfully.
-      if(observations)for(const event of observations)try{flowDestinations.observe(event);}catch{/* diagnostics cannot interrupt policy processing */}
       service.reconcile([...affected]); return stats;
     },
     reconcile(targets = null) {
