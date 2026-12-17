@@ -21,6 +21,79 @@ export function localOnlineRow(row){
 }
 export const ONLINE_TRAFFIC_HELP='Online requires current accounting on this RADIUS. All PPPoE clients shows connections across servers. Live rates use interface counters when available. Missing or stale rates show —.';
 
+// Daily totals come from classified flows, never from the traffic-rate sample.
+// A missing or incomplete response must not clear the last displayed amounts.
+export function validateQuotaSnapshot(value){
+ const count=n=>Number.isSafeInteger(n)&&n>=0;
+ if(!value||!Array.isArray(value.items)||value.items.length>100000||value.complete!==true||
+    value.truncated!==false||value.total!==value.items.length||!validTime(value.observed_at)||
+    !/^\d{4}-\d{2}-\d{2}$/.test(value.day))throw Error('Invalid quota response');
+ const seen=new Set();
+ for(const row of value.items){
+  if(!row||typeof row.id!=='string'||!/^[-A-Za-z0-9_]{1,128}$/.test(row.id)||seen.has(row.id)||
+     !count(row.used_bytes)||!count(row.bypass_bytes))throw Error('Invalid quota item');
+  seen.add(row.id);
+ }
+ if(value.collector!=null){
+  const {last_seen,accepted_batches}=value.collector;
+  if(!count(accepted_batches)||last_seen!==null&&!validTime(last_seen))throw Error('Invalid quota collector status');
+ }
+ return value;
+}
+export function quotaFeedWarning({collector,observed_at}){
+ if(!collector)return '';
+ if(!collector.last_seen||!collector.accepted_batches)return 'No NetFlow batches accepted. Check the exporter and NAS settings.';
+ if(Date.parse(observed_at)-Date.parse(collector.last_seen)>=300000)return 'No NetFlow batches in 5 minutes. Quota totals may be delayed.';
+ return '';
+}
+export function applyQuotaUsage(rows,byId){
+ let changed=false;
+ for(const row of rows){
+  const current=byId.get(row.id);
+  if(!current)continue;
+  if(current.used_bytes!==row.used_bytes||current.bypass_bytes!==row.bypass_bytes){
+   row.used_bytes=current.used_bytes;
+   row.bypass_bytes=current.bypass_bytes;
+   changed=true;
+  }
+ }
+ return changed;
+}
+export function createQuotaPoller({load,onSnapshot,onError=()=>{},documentRef=globalThis.document,schedule=setTimeout,cancel=clearTimeout}){
+ let running=false,timer,request;
+ const visible=()=>running&&!documentRef?.hidden;
+ async function refresh(){
+  if(!visible()||request)return;
+  const token=request=new AbortController();
+  try{
+   const response=await load({signal:token.signal});
+   if(visible()&&token===request)onSnapshot(validateQuotaSnapshot(response));
+  }catch(error){
+   if(visible()&&token===request)onError(error);
+  }finally{
+   if(request===token){
+    request=null;
+    if(visible())timer=schedule(refresh,20000);
+   }
+  }
+ }
+ function sync(){
+  cancel(timer);timer=undefined;
+  request?.abort();request=null;
+  if(visible())void refresh();
+ }
+ return {
+  start(){
+   if(running)return;
+   running=true;documentRef?.addEventListener('visibilitychange',sync);sync();
+  },
+  stop(){
+   if(!running)return;
+   running=false;documentRef?.removeEventListener('visibilitychange',sync);sync();
+  }
+ };
+}
+
 // The NAS expires samples after four seconds. Keep all live display intervals
 // below that deadline. Only the interval is persisted, never a subscriber list.
 const INTERVALS=[1,2,3];

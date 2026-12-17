@@ -14,6 +14,7 @@ import { createReferenceShell } from './reference-layout.js';
 import { createReferencePages } from './reference-pages.js';
 import { createRadiusLogs } from './radius-logs.js';
 import { createOnlineUsersPoller, createTrafficWatch, onlineTrafficStateLabel, onlineUsersStyleRoute, createTrafficCellBindings, retainTrafficRows, sameTrafficDirectory, localOnlineRow, ONLINE_TRAFFIC_HELP } from './online-traffic.js';
+import { createQuotaPoller, applyQuotaUsage, quotaFeedWarning } from './online-traffic.js';
 import { createLiveTrafficSettings } from './live-traffic-settings.js';
 import { showSecurityDialog, factorInput, verificationRejected } from './security-dialog.js';
 
@@ -28,6 +29,7 @@ let updatesView = null, updateIntent = null, navigationView = null, nasView = nu
 let referenceShell=null, referencePages=null;
 let radiusLogsView=null;
 let onlineUsersView=null;
+let quotaView=null;
 let liveTrafficSettingsView=null;
 let securityView=null;
 let securitySummary=null;
@@ -387,6 +389,7 @@ function renderLogin(errorMessage = '') {
   securityView?.sessionEnded();
   securitySummary=null;
   navigationTurn++;runtimeActor=null;startingActor=null;editorChoices.clear();state.data={};
+  stopQuotaView();
   stopOnlineUsersView();
   liveTrafficSettingsView?.destroy();liveTrafficSettingsView=null;
   radiusLogsView?.destroy();radiusLogsView=null;
@@ -491,6 +494,7 @@ async function loadPage({ focusMain = false, runtimeReady = false } = {}) {
   const actor=state.actor,turn=++navigationTurn,hash=location.hash;
   const current=()=>turn===navigationTurn&&actor===state.actor&&hash===location.hash;
   editorChoices.clear();
+  stopQuotaView();
   stopOnlineUsersView();
   liveTrafficSettingsView?.destroy();liveTrafficSettingsView=null;
   radiusLogsView?.destroy();radiusLogsView=null;referencePages?.stopLiveView();
@@ -573,6 +577,7 @@ function renderPage(main = $('#main')) {
     state.data.subscribers=(state.data.subscribers||[]).map(localOnlineRow);
     syncOnlineUsersView(records);
     renderTable($('#table-content',records));
+    mountQuotaView(records);
   }
   if (state.page === 'invoices' && state.invoiceFocus) {
     const selected = state.data.invoices?.find(row => row.id === state.invoiceFocus);
@@ -580,6 +585,34 @@ function renderPage(main = $('#main')) {
   }
 }
 function stopNasView() { nasView?.dispose(); nasView = null; }
+function stopQuotaView(){
+  quotaView?.poller.stop();
+  quotaView=null;
+}
+// Daily totals belong to every subscriber filter, independently of Live watches.
+function mountQuotaView(panel){
+  stopQuotaView();
+  const actor=state.actor,host=$('#table-content',panel);
+  const status=e('span',{role:'status',hidden:true});
+  $('.panel-footer',panel).append(status);
+  const view=quotaView={byId:null};
+  const current=()=>quotaView===view&&state.actor===actor&&state.page==='subscribers'&&panel.isConnected;
+  function showStatus(text){
+    if(status.textContent!==text)status.textContent=text;
+    status.hidden=!text;
+  }
+  view.poller=createQuotaPoller({
+    load:()=>api('/reference/users/quota-usage',{timeoutMs:8000}),
+    onSnapshot:snapshot=>{
+      if(!current())return;
+      showStatus(quotaFeedWarning(snapshot));
+      view.byId=new Map(snapshot.items.map(item=>[item.id,item]));
+      if(applyQuotaUsage(state.data.subscribers,view.byId))host.refreshQuota?.();
+    },
+    onError:()=>{if(current())showStatus('Quota refresh failed. Showing last known usage.');}
+  });
+  view.poller.start();
+}
 function stopOnlineUsersView(){
   if(!onlineUsersView)return;
   const {poller,watch,clients}=onlineUsersView;
@@ -613,6 +646,8 @@ function syncOnlineUsersView(panel){
     reloadRows:async()=>(await api('/subscribers',{timeoutMs:3000})).map(localOnlineRow),
     onRows:rows=>{
       const previous=state.data.subscribers;
+      // Rate samples carry a copy of the directory from before the last quota poll.
+      if(quotaView?.byId)applyQuotaUsage(rows,quotaView.byId);
       const changed=!sameTrafficDirectory(previous,rows)||rows.some((row,i)=>onlineIdentityChanged(previous[i],row)||previous[i].presence_source!==row.presence_source);
       state.data.subscribers=retainTrafficRows(previous,rows);
       if(changed)view.updateDirectory?.();
@@ -1139,6 +1174,7 @@ function renderTable(host) {
   if (!host) return;
   const page=state.page,view=page==='subscribers'&&state.filter==='online'?onlineUsersView:null;
   if(view?.updateDirectory)return view.updateDirectory();
+  if(page==='subscribers')host.refreshQuota=null;
   const scrollLeft=$('.table-wrap',host)?.scrollLeft??0;
   const rows=visibleListRows(host);
   if (page === 'plans') return renderServiceMatrix(host, rows);
@@ -1176,10 +1212,11 @@ function renderTable(host) {
     host.userSelection?.attach(row,node);
     return node;
   };
-  const body=e('tbody',{},view?[]:rows.map(makeRow));
-  if(view){
-    view.updateDirectory=onlineDirectoryUpdater(host,body,columns,makeRow);
-    view.updateDirectory(rows);
+  const body=e('tbody',{},page==='subscribers'?[]:rows.map(makeRow));
+  if(page==='subscribers'){
+    host.refreshQuota=onlineDirectoryUpdater(host,body,columns,makeRow);
+    if(view)view.updateDirectory=host.refreshQuota;
+    host.refreshQuota(rows);
   }else host.userSelection?.sync(rows);
   const table = e('table', { class: 'data-table', 'data-page': page }, e('caption', { class: 'sr-only' }, pages[page].nav), e('thead', {}, e('tr', {}, columns.map(([label]) => e('th', { scope: 'col' }, label || e('span', { class: 'sr-only' }, 'Actions'))))),body);
   host.replaceChildren(e('div', { class: 'table-wrap', role: 'region', tabindex: '0', 'aria-label': `${pages[page].nav} table; scroll horizontally for more columns` }, table));
