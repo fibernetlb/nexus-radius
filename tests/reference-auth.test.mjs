@@ -177,3 +177,42 @@ test('an audit failure rolls back enablement, recovery storage and session inval
  assert.equal(db.prepare('SELECT recovery_hashes_json FROM reference_totp WHERE operator_id=?').get('admin').recovery_hashes_json,'[]');
  state.failAudit=false;assert.equal(call('POST','/confirm',{code}).enabled,true);
 });
+
+test('PPP confirmation requires a currently active full admin and leaves login sessions untouched',t=>{
+ const {admin,reseller,db,ctx,state,recreate,seedSessions}=fixture(t,{injected:true});
+ const auth=recreate(),confirm=actor=>auth.verifyPppAdmin(actor,{current_password:PASSWORD});
+ seedSessions('confirm');
+ for(const actor of [reseller,{...reseller,role:'admin'},{...admin,role:'reseller'},{...admin,read_only:true}]){
+  assert.throws(()=>confirm(actor),{status:403});
+ }
+ assert.throws(()=>confirm(null),{status:401});
+ assert.throws(()=>auth.verifyPppAdmin(admin,{current_password:PASSWORD,operator_id:admin.id}),{status:400});
+ assert.throws(()=>ctx.tx(()=>confirm(admin)),{status:500});
+ assert.equal(state.passwordCalls,0);
+ assert.deepEqual(confirm(admin),{verified:true});
+ assert.equal(state.passwordCalls,1);
+ db.prepare('UPDATE operators SET status=? WHERE id=?').run('disabled',admin.id);
+ assert.throws(()=>confirm(admin),{status:401});
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM login_sessions').get().n,3);
+});
+
+test('PPP confirmation uses persistent shared throttling and a fresh authenticator code without recovery',t=>{
+ const {admin,db,call,clock,recreate,enable,login,seedSessions}=fixture(t);
+ const {pending,confirmed}=enable();seedSessions('step');
+ const verify=body=>recreate().verifyPppAdmin(admin,{current_password:PASSWORD,...body});
+ assert.throws(()=>verify({recovery_code:confirmed.recovery_codes[0]}),{status:400});
+ assert.throws(()=>verify({}),{status:403,code:'TOTP_REQUIRED'});
+ const wrong={current_password:PASSWORD.slice(1)};
+ assert.throws(()=>verify(wrong),{status:403,code:'TOTP_PASSWORD_INVALID'});
+ for(let i=0;i<4;i++)assert.throws(()=>verify({code:'invalid'}),{status:403,code:'TOTP_INVALID'});
+ assert.throws(()=>verify({}),{status:429,code:'TOTP_RATE_LIMITED',retry_after:300});
+ assert.throws(()=>login(),{status:429,code:'TOTP_RATE_LIMITED'});
+ clock.now+=300000;
+ const code=generateTotpCode(pending.secret,clock.now);
+ assert.deepEqual(verify({code}),{verified:true});
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM reference_auth_attempts').get().n,0);
+ assert.throws(()=>verify({code}),{status:403,code:'TOTP_INVALID'});
+ assert.throws(()=>login({code}),{status:401,code:'TOTP_INVALID'});
+ assert.equal(call('GET').recovery_codes_remaining,10);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM login_sessions').get().n,3);
+});
