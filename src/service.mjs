@@ -556,13 +556,22 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       });
       return service.listSubscribers(actor,Date.now(),id)[0];
     },
-    updateSubscriber(actor, id, data) {
-      const before = subscriber(actor, id), name = data.name === undefined ? before.name : text(data.name, 'Name');
+    updateSubscriber(actor, id, data, {returnDetails = true} = {}) {
+      const before = subscriber(actor, id);
+      const replacing = data.password !== undefined && data.password !== '';
+      const secret = replacing ? box.encrypt(password(data.password, 'PPP password', 1)) : before.secret;
+      // A password replacement takes effect at the next authentication only.
+      if (Object.hasOwn(data, 'password') && Object.keys(data).length === 1) {
+        if (replacing) tx(() => {
+          run('UPDATE subscribers SET secret=? WHERE id=?', secret, id);
+          audit(actor, 'PPP password changed', before.username, before.reseller_id);
+        });
+        return returnDetails ? service.listSubscribers(actor,Date.now(),id)[0] : undefined;
+      }
+      const name = data.name === undefined ? before.name : text(data.name, 'Name');
       const planId = data.plan_id ?? before.plan_id, selectedPlan = plan(planId);
       if (planId !== before.plan_id && before.valid_until && Date.parse(before.valid_until) > Date.now()) fail(409, 'Change plan after the current service expires');
       const status = data.status ?? before.status; if (!['active', 'suspended'].includes(status)) fail(400, 'Status must be active or suspended');
-      const secret = data.password === undefined || data.password === ''
-        ? before.secret : box.encrypt(password(data.password, 'PPP password', 1));
       const address = addressAssignment(data, before);
       profileTx(() => {
         if (planId !== before.plan_id) commerce.assertSale(before.reseller_id, planId, { creating: true, exclude_id: id });
