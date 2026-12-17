@@ -44,6 +44,9 @@ html[data-dashboard-style="reference"][data-reference-theme="dark"] .proi-btn.is
 .proi-card :focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .proi-sections{min-width:0;margin:0;padding:6px 12px 10px;border:1px solid var(--line);border-radius:8px;gap:6px 18px}
 .proi-sections legend{padding:0 4px;font-size:12px;color:var(--secondary);font-weight:600}
+.proi-money .proi-help{grid-column:1/-1;flex-basis:100%}
+.proi-money:has(input:checked){border-color:var(--warn)}
+.proi-money:has(input:checked) .proi-help{color:var(--ink)}
 .proi-card .proi-all{font-weight:650;color:var(--proi-accent)}
 .proi-card input[type=checkbox]{width:16px;height:16px;flex:none;margin:0;accent-color:var(--proi-accent);cursor:pointer}
 .proi-notice{font-weight:600;color:var(--proi-accent)}
@@ -62,6 +65,17 @@ html[data-dashboard-style="reference"][data-reference-theme="dark"] .proi-btn.is
 .proi-issues{margin:7px 0 0;padding:0;list-style:none;max-height:min(32dvh,280px);overflow:auto;overscroll-behavior:contain;background:var(--soft);border-radius:8px;font-size:12px}
 .proi-issues li{padding:6px 10px;display:grid;grid-template-columns:minmax(100px,30%) minmax(0,1fr);gap:4px 12px}
 .proi-issues li+li{border-top:1px solid var(--line)}
+.proi-balances,.proi-consent,.proi-owner{display:grid;gap:6px;min-width:0}
+.proi-sums{display:flex;align-items:center;gap:4px 16px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+.proi-sums strong{margin-inline-end:auto}
+.proi-wallet-list{padding:0;margin:0;list-style:none;overflow:auto;max-height:min(40dvh,320px);border:1px solid var(--line);border-radius:8px;font-size:12px}
+.proi-wallet-list li{padding:6px 10px;display:grid;grid-template-columns:minmax(0,1fr) minmax(90px,22%) minmax(0,2fr);gap:4px 14px;align-items:center}
+.proi-wallet-list li+li{border-top:1px solid var(--line)}
+.proi-wallet-list li>strong{text-align:end;font-variant-numeric:tabular-nums}
+.proi-wallet-list .is-debt{color:var(--danger)}
+.proi-owner{gap:0}
+.proi-owner bdi{font-weight:600}
+.proi-owner span{font-size:11px;color:var(--secondary)}
 .proi-confirm{padding-top:12px;border-top:1px solid var(--line)}
 @container pro-import (max-width:575px){
   .proi-actions{margin-inline-start:auto}
@@ -70,6 +84,9 @@ html[data-dashboard-style="reference"][data-reference-theme="dark"] .proi-btn.is
   .proi-file{width:100%}
   .proi-confirm .proi-btn{width:100%}
   .proi-issues li{grid-template-columns:minmax(0,1fr)}
+  .proi-wallet-list li{grid-template-columns:minmax(0,1fr) minmax(90px,46%)}
+  .proi-wallet-list li>span{grid-column:1/-1}
+  .proi-sums strong{flex-basis:100%}
   .proi-counts thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
   .proi-counts,.proi-counts tbody{display:block}
   .proi-counts tbody tr{display:grid;grid-template-columns:repeat(5,minmax(0,1fr))}

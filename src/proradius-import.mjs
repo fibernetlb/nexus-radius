@@ -6,10 +6,11 @@ import {resolve} from 'node:path';
 import {readProradius} from './proradius-reader.mjs';
 import {importProfiles} from './proradius-profiles.mjs';
 import {stageHistory} from './proradius-history.mjs';
+import {stageWallets} from './proradius-wallets.mjs';
 import {randomId} from './security.mjs';
 import {withBackupLock} from './secure-backups.mjs';
 
-const keys=['resellers','subscribers','invoices','transactions','receipts'];
+const keys=['resellers','subscribers','invoices','transactions','receipts','wallets','subscriberWallets'];
 const max=64*1024**2;
 const invalid=(status,message)=>Object.assign(new Error(message),{status});
 const stale=()=>invalid(409,'This preview expired or the file, selection or existing records changed. Preview again.');
@@ -33,7 +34,7 @@ export async function reconcileImport({dbPath,bytes,sections,actor,session,expec
   const file=Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength);
   let parsed;
   try{
-    parsed=await readProradius(file,{onRow:(table,row)=>{
+    parsed=await readProradius(file,{sections,onRow:(table,row)=>{
       if(hasBilling||['khclient','khreseller','servicequota'].includes(table))tables[table].push(row);
     }});
   }finally{file.fill(0);}
@@ -46,7 +47,8 @@ export async function reconcileImport({dbPath,bytes,sections,actor,session,expec
     const now=new Date().toISOString();
     const profiles=importProfiles(db,tables,{sections,now});
     const before=profileHash(profiles);
-    const hash=createHash('sha256').update(parsed.sha256).update(before);
+    const wallets=stageWallets(db,tables,profiles,sections);
+    const hash=createHash('sha256').update(parsed.sha256).update(before).update(wallets.digest);
     const commitHistory=stageHistory(db,tables,profiles,{sections,apply,hash});
     const summary=profiles.summary;
     if(!hasBilling)for(const [key,table] of [['invoices','invoices'],['transactions','translog'],['receipts','translog_payment']]){
@@ -60,10 +62,12 @@ export async function reconcileImport({dbPath,bytes,sections,actor,session,expec
     // the write lock. Recheck identity, projection and ownership inside it.
     db.exec('BEGIN IMMEDIATE');
     checkAdmin(db,actor,session);
-    if(profileHash(importProfiles(db,tables,{sections,now}))!==before)throw stale();
+    const current=importProfiles(db,tables,{sections,now});
+    if(profileHash(current)!==before||stageWallets(db,tables,current,sections).digest!==wallets.digest)throw stale();
     if(summary.resellers.add||summary.subscribers.add){
       if(profileHash(importProfiles(db,tables,{sections,now,apply:true}))!==before)throw stale();
     }
+    wallets.commit(actor,now);
     if(hasBilling)commitHistory();
     const added=keys.filter(key=>sections[key]).map(key=>key+' '+summary[key].add).join(', ');
     db.prepare('INSERT INTO audit VALUES(?,?,?,?,?,?)').run(randomId(),actor,null,'PROradius import completed',added,new Date().toISOString());
@@ -122,6 +126,8 @@ export function createProradiusImport({dbPath}){
     const token=req.headers['x-import-preview'];
     const preview=apply?previews.get(token):null;
     if(apply&&(!preview||preview.session!==session||preview.actor!==actor.id||preview.sections!==JSON.stringify(sections)))throw stale();
+    if(apply&&preview.wallets&&req.headers['x-import-confirm-wallets']!=='yes')
+      throw invalid(400,'Review and confirm the live wallet amounts before applying.');
     busy=true;
     let bytes;
     try{
@@ -140,7 +146,8 @@ export function createProradiusImport({dbPath}){
       if(apply)return {summary:result.summary,applied:true};
       const key=randomBytes(32).toString('hex'),expiry=Date.now()+15*60*1000;
       if(previews.size>=16)previews.delete(previews.keys().next().value);
-      previews.set(key,{actor:actor.id,session,file:sha,sections:JSON.stringify(sections),expiry,signature:result.signature});
+      const wallets=Boolean(result.summary.wallets?.add||result.summary.subscriberWallets?.add);
+      previews.set(key,{actor:actor.id,session,file:sha,sections:JSON.stringify(sections),expiry,signature:result.signature,wallets});
       return {summary:result.summary,applied:false,token:key,expires_at:new Date(expiry).toISOString()};
     }finally{if(bytes?.length)bytes.fill(0);busy=false;}
   };

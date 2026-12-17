@@ -2,6 +2,8 @@ const groups = {
   resellers: 'Resellers', subscribers: 'Subscribers', invoices: 'Invoices',
   transactions: 'Transactions', receipts: 'Receipts'
 };
+const wallets = {wallets:'Reseller wallets', subscriberWallets:'Subscriber wallets'};
+const labels = {...groups,...wallets};
 const columns = {total:'Total', add:'New', existing:'Existing', conflicts:'Conflicts', ignored:'Ignored'};
 const limit = 64 * 1024 * 1024;
 const format = n => n.toLocaleString();
@@ -30,6 +32,56 @@ function fileError(file) {
   return '';
 }
 
+function signedUsd(cents) {
+  const amount = Math.abs(cents);
+  const sign = cents < 0 ? '−' : cents > 0 ? '+' : '';
+  return sign + '$' + Math.floor(amount / 100).toLocaleString('en-US') + '.' + String(amount % 100).padStart(2,'0');
+}
+
+function walletView(summary, keys, applied) {
+  const total = keys.reduce((sum,key)=>sum+summary[key].total,0);
+  const additions = keys.reduce((sum,key)=>sum+summary[key].add,0);
+  const {walletRows:rows,walletTotals:totals} = summary;
+  if (!Array.isArray(rows) || rows.length !== Math.min(100,total) ||
+      ![totals?.credit_cents,totals?.debt_cents].every(n=>Number.isSafeInteger(n) && n >= 0)) {
+    throw Error('Incomplete wallet totals.');
+  }
+  const credit = signedUsd(totals.credit_cents), debt = signedUsd(-totals.debt_cents);
+  const panel = node('div','proi-balances',
+    node('div','proi-sums',node('strong','',applied?'Opening balances added (USD)':'Proposed opening balances (USD)'),
+      node('span','', 'Credit '+credit),node('span','', 'Debt '+debt)));
+  if (rows.length < total) {
+    panel.append(node('p','proi-help','Showing '+format(rows.length)+' of '+format(total)+' wallet records. Totals cover all '+format(additions)+' '+(applied?'added':'proposed')+' balances.'));
+  }
+  const list = node('ul','proi-wallet-list');
+  list.setAttribute('aria-label','Source balances and import decisions');
+  list.tabIndex = 0;
+  const statuses = {add:applied?'Added':'Add',existing:'Existing',conflicts:'Conflict',ignored:'Ignored'};
+  let visibleAdds = 0, visibleCredit = 0, visibleDebt = 0;
+  for (const item of rows) {
+    const {ref,username,kind,status,amount_cents:amount,reason} = item;
+    const subscriber = kind === 'subscriber';
+    if ((!subscriber && kind !== 'reseller') || !keys.includes(subscriber?'subscriberWallets':'wallets') ||
+        !Object.hasOwn(statuses,status) || (amount !== null && !Number.isSafeInteger(amount)) ||
+        (status === 'add' && (!amount || (subscriber && amount < 0)))) throw Error('Invalid wallet row.');
+    if (status === 'add') {
+      visibleAdds++;
+      if (amount > 0) visibleCredit += amount;
+      else visibleDebt -= amount;
+    }
+    const owner = node('span','',subscriber?'Subscriber':'Reseller',ref == null ? '' : ' #'+String(ref));
+    const result = node('span','',node('strong','',statuses[status]),reason?' · '+String(reason):'');
+    list.append(node('li','',node('div','proi-owner',node('bdi','',String(username || '—')),owner),
+      node('strong',amount < 0 ? 'is-debt' : '',amount == null ? '—' : signedUsd(amount)),result));
+  }
+  if (visibleAdds !== Math.min(additions,100) || visibleCredit > totals.credit_cents || visibleDebt > totals.debt_cents ||
+      (visibleAdds === additions && (visibleCredit !== totals.credit_cents || visibleDebt !== totals.debt_cents))) {
+    throw Error('Incomplete opening balances.');
+  }
+  if (rows.length) panel.append(list);
+  return {panel,additions};
+}
+
 function summaryView(summary, keys, applied) {
   const row = node('tr');
   const headers = {section:'Section', ...columns, add:applied ? 'Added' : 'New'};
@@ -44,7 +96,7 @@ function summaryView(summary, keys, applied) {
   let add = 0, conflicts = 0;
   for (const key of keys) {
     const entry = summary?.[key];
-    const title = node('th', '', groups[key]);
+    const title = node('th', '', labels[key]);
     title.scope = 'row';
     const record = node('tr','',title);
     for (const field of Object.keys(columns)) {
@@ -59,12 +111,19 @@ function summaryView(summary, keys, applied) {
     conflicts += entry.conflicts;
   }
   const result = node('div','proi-result',table);
+  const walletKeys = keys.filter(key=>Object.hasOwn(wallets,key));
+  let walletConsent = false;
+  if (walletKeys.length) {
+    const {panel,additions} = walletView(summary,walletKeys,applied);
+    result.append(panel);
+    walletConsent = additions > 0;
+  }
   if (Array.isArray(summary.issues) && summary.issues.length) {
     const issues = node('ul','proi-issues');
     for (const issue of summary.issues) {
       if (!issue || !keys.includes(issue.section)) continue;
       const ref = issue.ref == null ? '' : ' · ' + String(issue.ref);
-      issues.append(node('li','',node('strong','',groups[issue.section]+ref),node('span','',String(issue.reason || 'Skipped'))));
+      issues.append(node('li','',node('strong','',labels[issue.section]+ref),node('span','',String(issue.reason || 'Skipped'))));
     }
     if (issues.childElementCount) {
       const visible = issues.childElementCount;
@@ -72,7 +131,7 @@ function summaryView(summary, keys, applied) {
       result.append(node('details','proi-review',node('summary','', 'Review skipped records ('+count+')'),issues));
     }
   }
-  return {result, add};
+  return {result, add, walletConsent};
 }
 
 export function mountProradiusImport(container, {actor, toast} = {}) {
@@ -87,21 +146,29 @@ export function mountProradiusImport(container, {actor, toast} = {}) {
   picker.setAttribute('aria-label','PROradius backup');
   const all = checkbox();
   const choices = node('fieldset','proi-sections',node('legend','','Records to import'),node('label','proi-all',all,'Select all'));
-  const inputs = Object.entries(groups).map(([key,label]) => {
+  const options = (fieldset, group, initial) => Object.entries(group).map(([key,label]) => {
     const input = checkbox();
     input.value = key;
-    input.checked = true;
+    input.checked = initial;
     input.addEventListener('change', changed);
-    choices.append(node('label','',input,label));
+    fieldset.append(node('label','',input,label));
     return input;
   });
-  const selected = () => inputs.filter(item=>item.checked).map(item=>item.value);
+  const inputs = options(choices,groups,true);
+  const money = node('fieldset','proi-sections proi-money',node('legend','','Opening balances (USD) · Optional'));
+  const balanceInputs = options(money,wallets,false);
+  money.append(node('p','proi-help','Choose a backup first, then select wallets separately. Credits are available immediately. Negative reseller balances become debt. Subscriber debt and zero balances are skipped. Only matched accounts with no wallet activity qualify.'));
+  const selected = () => [...inputs,...balanceInputs].filter(item=>item.checked).map(item=>item.value);
+  const clearWallets = () => { for (const input of balanceInputs) input.checked = false; };
   const reset = action('Reset', clear);
   const preview = action('Preview import', () => upload(false), true);
   const apply = action('Apply import', () => upload(true), true);
   const accepted = checkbox();
+  const balancesAccepted = checkbox();
+  const balancePrompt = node('label','',balancesAccepted,'I authorize posting all proposed opening balances to live wallets.');
+  const confirmed = () => accepted.checked && (!reviewed?.walletConsent || balancesAccepted.checked);
   const confirmation = node('div','proi-confirm',
-    node('label','',accepted,'I reviewed the preview and want to add only the new records.'),apply);
+    node('div','proi-consent',node('label','',accepted,'I reviewed the preview and want to add only the new records.'),balancePrompt),apply);
   const notice = node('p','proi-notice');
   notice.setAttribute('role','status');
   const output = node('div','proi-output');
@@ -109,8 +176,8 @@ export function mountProradiusImport(container, {actor, toast} = {}) {
     node('div','proi-head',node('h2','','Import from PROradius'),node('span','proi-format','.sql.gz · 64 MiB max')),
     node('p','proi-private','Private backup. Preview and Apply each send the entire file to this RADIUS server. Only selected records are imported.'),
     node('div','proi-bar',node('label','proi-pick','Backup file',picker),node('div','proi-actions',reset,preview)),
-    choices,
-    node('p','proi-help','Set up logins separately. Passwords, secrets, plans and server settings are excluded. Billing records are history only. Live payments and balances stay unchanged. Import accounts first or together with history to link the records. Apply large imports during a quiet period because database writes may pause briefly.'),
+    choices, money,
+    node('p','proi-help','Import accounts before or with their balances and history. Invoices, transactions and receipts are history only. Set up logins separately. Passwords, secrets, plans and server settings are excluded. Use a quiet period for large imports because database writes may pause briefly.'),
     notice, output, confirmation);
   section.setAttribute('aria-label','Import from PROradius');
   container.replaceChildren(section);
@@ -123,7 +190,7 @@ export function mountProradiusImport(container, {actor, toast} = {}) {
   function discard() {
     clearTimeout(expiryTimer);
     reviewed = null;
-    accepted.checked = false;
+    accepted.checked = balancesAccepted.checked = false;
   }
   function matches() {
     return reviewed && reviewed.file === picker.files?.[0] &&
@@ -131,16 +198,18 @@ export function mountProradiusImport(container, {actor, toast} = {}) {
   }
   function sync() {
     const keys = selected();
-    all.checked = keys.length === inputs.length;
-    all.indeterminate = keys.length > 0 && !all.checked;
+    all.checked = inputs.every(input=>input.checked);
+    all.indeterminate = !all.checked && inputs.some(input=>input.checked);
     const busy = !!running;
     section.setAttribute('aria-busy', String(busy));
-    picker.disabled = choices.disabled = accepted.disabled = busy;
+    picker.disabled = choices.disabled = accepted.disabled = balancesAccepted.disabled = busy;
+    money.disabled = busy || !!fileError(picker.files?.[0]);
     reset.disabled = !!running?.apply;
     reset.textContent = busy && !running.apply ? 'Cancel preview' : 'Reset';
     preview.disabled = busy || !keys.length || !!fileError(picker.files?.[0]);
     confirmation.hidden = !reviewed && !running?.apply;
-    apply.disabled = busy || !matches() || !accepted.checked;
+    balancePrompt.hidden = !reviewed?.walletConsent;
+    apply.disabled = busy || !matches() || !confirmed();
   }
   function changed() {
     if (disposed || running) return;
@@ -160,6 +229,7 @@ export function mountProradiusImport(container, {actor, toast} = {}) {
     discard();
     picker.value = '';
     for (const input of inputs) input.checked = true;
+    clearWallets();
     output.replaceChildren();
     message();
     sync();
@@ -174,11 +244,12 @@ export function mountProradiusImport(container, {actor, toast} = {}) {
   async function upload(isApply) {
     if (disposed || running) return;
     const file = picker.files?.[0], keys = selected();
-    if (isApply && (!accepted.checked || !matches())) { expire(); return; }
+    if (isApply && (!confirmed() || !matches())) { expire(); return; }
     if (fileError(file) || !keys.length) { changed(); return; }
     const sections = keys.join(',');
     const headers = {'X-Requested-With':'accel-radius', 'Content-Type':'application/gzip', 'X-Import-Sections':sections};
     if (isApply) headers['X-Import-Preview'] = reviewed.token;
+    if (isApply && reviewed.walletConsent) headers['X-Import-Confirm-Wallets'] = 'yes';
     discard();
     const job = running = {apply:isApply, controller:new AbortController()};
     const timeout = setTimeout(() => job.controller.abort(), 180000);
@@ -200,10 +271,11 @@ export function mountProradiusImport(container, {actor, toast} = {}) {
       }
       const data = payload?.data;
       if (data?.applied !== isApply) throw Error('Unexpected import response.');
-      const {result,add} = summaryView(data.summary,keys,isApply);
+      const {result,add,walletConsent} = summaryView(data.summary,keys,isApply);
       if (isApply) {
         output.replaceChildren(result);
         picker.value = '';
+        clearWallets();
         const text = 'Import complete. '+format(add)+(add===1 ? ' new record added.' : ' new records added.');
         message(text,'success');
         toast?.(text);
@@ -215,7 +287,7 @@ export function mountProradiusImport(container, {actor, toast} = {}) {
         const serverTime = Date.parse(response.headers?.get?.('Date'));
         const ttl = expires - (Number.isFinite(serverTime) ? serverTime : Date.now());
         if (!Number.isFinite(ttl) || ttl <= 0 || typeof data.token !== 'string' || !data.token.trim()) { expire(); return; }
-        reviewed = {file,sections,token:data.token,deadline:performance.now()+ttl};
+        reviewed = {file,sections,token:data.token,deadline:performance.now()+ttl,walletConsent};
         expiryTimer = setTimeout(expire,Math.min(ttl,2147483647));
         expiryTimer.unref?.();
         message(format(add)+(add===1?' new record':' new records')+' ready. Existing, conflicting and ignored records are skipped. Preview expires at '+new Date(expires).toLocaleTimeString()+'.');
@@ -236,8 +308,12 @@ export function mountProradiusImport(container, {actor, toast} = {}) {
     for (const input of inputs) input.checked = all.checked;
     changed();
   });
-  picker.addEventListener('change',changed);
+  picker.addEventListener('change',() => {
+    clearWallets();
+    changed();
+  });
   accepted.addEventListener('change',sync);
+  balancesAccepted.addEventListener('change',sync);
   message();
   sync();
   return () => {
