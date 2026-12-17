@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {currentUptime} from '../public/online-traffic.js';
 import {formatTrafficRate,trafficRateView,trafficPollDelay,unavailableOnlineTraffic,expireNasPresence,validateOnlineTrafficSnapshot,mergeOnlineTraffic,createOnlineUsersPoller,onlineUsersStyleRoute,onlineTrafficStateLabel,createTrafficCellBindings,retainTrafficRows,localOnlineRow} from '../public/online-traffic.js';
 
 const now=Date.parse('2026-12-16T12:00:00.000Z');
@@ -9,6 +10,26 @@ const settle=()=>new Promise(resolve=>setImmediate(resolve));
 function scheduling(){let next=0;const tasks=new Map(),delays=[];return{tasks,delays,schedule(fn,delay){assert.ok(Number.isFinite(delay)&&delay>=1&&delay<=180000);delays.push(delay);tasks.set(++next,fn);return next;},cancel(id){tasks.delete(id);},async run(){const[id,fn]=tasks.entries().next().value??[];assert.ok(fn);tasks.delete(id);fn();await settle();}};}
 class Page extends EventTarget{hidden=false;change(hidden){this.hidden=hidden;this.dispatchEvent(new Event('visibilitychange'));}}
 function poll(options={}){const scheduler=scheduling(),documentRef=new Page(),updates=[],states=[];const controller=createOnlineUsersPoller({initialRows:[row()],loadTraffic:async()=>snapshot([row()]),reloadRows:async()=>[row()],onRows:(rows,value)=>updates.push({rows,value}),onState:state=>states.push(state),documentRef,schedule:scheduler.schedule,cancel:scheduler.cancel,...options});return{controller,scheduler,documentRef,updates,states};}
+
+test('uptime advances between measurements, expires on stale accounting and resets after reconnect',t=>{
+ let tick=200;
+ t.mock.method(performance,'now',()=>tick);
+ const measure=(seconds,remaining)=>validateOnlineTrafficSnapshot(snapshot([
+   row('one',{uptime_seconds:seconds,uptime_valid_for_ms:remaining})
+ ])).items;
+ const [user]=mergeOnlineTraffic([row()],measure(86398,3250));
+ assert.equal(currentUptime(user),86398);
+ tick+=250;assert.equal(currentUptime(user),86399);
+ tick+=1000;assert.equal(currentUptime(user),86400);
+ const held=unavailableOnlineTraffic([user])[0];
+ tick+=2000;assert.equal(currentUptime(held),null);
+ const [fresh]=mergeOnlineTraffic([held],measure(0,180000));
+ assert.equal(currentUptime(fresh),0);
+ tick+=1000;assert.equal(currentUptime(fresh),1);
+ assert.equal(currentUptime(mergeOnlineTraffic([fresh],[])[0]),null);
+ for(const values of [[-2,1000],[0,180001],[5,0],[1.3,1],[1,undefined]])
+   assert.throws(()=>measure(...values),/uptime/);
+});
 
 test('rate formatting keeps a measured zero distinct from missing values and uses decimal bit-rate units',()=>{
  assert.equal(formatTrafficRate(0),'0 bit/s');assert.equal(formatTrafficRate(320),'320 bit/s');assert.equal(formatTrafficRate(12000),'12 Kbit/s');assert.equal(formatTrafficRate(12e6),'12 Mbit/s');assert.equal(formatTrafficRate(1.5e9),'1.5 Gbit/s');
