@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {createService} from '../src/service.mjs';
 
-const fields=new Set(`id revision username name mobile plan_name reseller_name online valid_until status used_bytes
+const fields=new Set(`id revision username name mobile plan_name reseller_name reseller_username online valid_until status used_bytes
   monthly_recorded_bytes price_cents framed_ip mac_address last_activity uptime_seconds created_at address building
   switch_name device line_type line_id note download_bps upload_bps traffic archived archived_at provisioning_required
   presence_source presence_observed_at last_accounting_at accounting_fresh`.split(/\s+/));
@@ -63,10 +63,40 @@ test('directory matches the export for admins and resellers without exposing hid
   assert.equal(all.length,3);
   assert.deepEqual(first.map(row=>row.username),['alpha']);
   assert.deepEqual(second.map(row=>row.username),['beta']);
+  assert.equal(first[0].reseller_name,'first');
+  assert.equal(first[0].reseller_username,'first@example.test');
+  assert.equal(second[0].reseller_username,'second@example.test');
+  assert.equal(all.find(u=>u.username==='direct').reseller_username,null);
   assert.equal(first[0].mobile,'00012');assert.equal(first[0].mac_address,'02:00:00:00:00:01');
   assert.equal(first[0].note,'Service note');
-  assert.doesNotMatch(JSON.stringify(f.directory(f.first)),/hidden |example\.test|beta|direct customer|password|wallet|secret|customer_login/i);
+  const visible=JSON.stringify(f.directory(f.first),(key,value)=>key==='reseller_username'?undefined:value);
+  assert.doesNotMatch(visible,/hidden |example\.test|beta|direct customer|password|wallet|secret|customer_login/i);
   assert.deepEqual(f.directory({...f.first,role:'admin',reseller_id:null}).items,first);
+});
+
+test('directory shows the primary reseller login even when suspended or preceded by a read-only operator',t=>{
+  const f=fixture(t),owner=f.first.reseller_id;
+  f.create('owned');f.create('other',f.second);
+  const group=f.write('/permissions/groups',{name:'Directory readers',permissions:['view_users']});
+  const profile=f.write('/readonly-users',{name:'Directory reader',username:'directory-reader',disabled:false,
+    reseller_ids:[owner],permission_group_ids:[group.id]});
+  const password=randomUUID();
+  f.write('/readonly-users/'+profile.id+'/activate',{revision:profile.revision,reseller_id:owner,password});
+  const reader=f.s.login('directory-reader',password).actor;
+  assert.equal(reader.read_only,true);
+  // Force the secondary account to sort first so the test cannot pass by chance.
+  f.s.db.prepare('UPDATE operators SET created_at=? WHERE id=?').run('2030-01-01T00:00:00.000Z',reader.id);
+  const updated=f.write('/resellers/'+owner,{revision:0,name:'North Services',login:'north-office'},'PATCH');
+  assert.equal(updated.login,'north-office');
+  const owned=f.directory(reader).items;
+  assert.deepEqual(owned.map(r=>[r.username,r.reseller_username,r.reseller_name]),[['owned','north-office','North Services']]);
+  f.s.db.prepare("UPDATE operators SET status='suspended' WHERE id=?").run(f.first.id);
+  for(const status of ['all','no_pending_refill']){
+    const rows=f.compare(f.admin,{...defaults,status});
+    assert.equal(rows.length,2);
+    assert.equal(rows.find(r=>r.username==='owned').reseller_username,'north-office');
+    assert.equal(rows.find(r=>r.username==='other').reseller_username,'second@example.test');
+  }
 });
 
 test('pricing uses assigned service, global, own and separate retail settings exactly as the export',t=>{
