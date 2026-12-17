@@ -31,7 +31,8 @@ export function validateQuotaSnapshot(value){
  const seen=new Set();
  for(const row of value.items){
   if(!row||typeof row.id!=='string'||!/^[-A-Za-z0-9_]{1,128}$/.test(row.id)||seen.has(row.id)||
-     !count(row.used_bytes)||!count(row.bypass_bytes))throw Error('Invalid quota item');
+     !count(row.used_bytes)||!count(row.bypass_bytes)||row.quota_bytes!=null&&!count(row.quota_bytes)||
+     row.free_time_bytes!=null&&!count(row.free_time_bytes)||row.network_bypass_bytes!=null&&!count(row.network_bypass_bytes))throw Error('Invalid quota item');
   seen.add(row.id);
  }
  if(value.collector!=null){
@@ -51,7 +52,12 @@ export function applyQuotaUsage(rows,byId){
  for(const row of rows){
   const current=byId.get(row.id);
   if(!current)continue;
-  if(current.used_bytes!==row.used_bytes||current.bypass_bytes!==row.bypass_bytes){
+  if(current.used_bytes!==row.used_bytes||current.bypass_bytes!==row.bypass_bytes||
+      current.quota_bytes!=null&&current.quota_bytes!==row.quota_bytes||
+      current.free_time_bytes!==row.free_time_bytes||current.network_bypass_bytes!==row.network_bypass_bytes){
+   if(current.quota_bytes!=null)row.quota_bytes=current.quota_bytes;
+   row.free_time_bytes=current.free_time_bytes;
+   row.network_bypass_bytes=current.network_bypass_bytes;
    row.used_bytes=current.used_bytes;
    row.bypass_bytes=current.bypass_bytes;
    changed=true;
