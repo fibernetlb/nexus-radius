@@ -1,0 +1,82 @@
+/* Shared log controls and palette come from radius-logs.css. */
+.radius-logs .ps-receiver {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  color: var(--secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+.radius-logs .ps-summary { display: grid; gap: 5px }
+.radius-logs .ps-state, .radius-logs .ps-settings, .radius-logs .ps-enable {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  color: var(--ink);
+  font-weight: 600;
+}
+.radius-logs .ps-settings { align-items: end; gap: 8px 12px }
+.radius-logs .ps-settings .rl-field { width: 94px }
+.radius-logs .ps-enable { min-height: 36px; gap: 7px; cursor: pointer }
+.radius-logs .ps-enable input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent) }
+.radius-logs .ps-guide {
+  display: flex;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  gap: 3px 16px;
+}
+.radius-logs .ps-guide .rl-updated { color: var(--accent-dark); font-weight: 600 }
+.radius-logs .ps-guide > span:first-child { flex-basis: 100%; color: var(--ink); font-weight: 600; overflow-wrap: anywhere }
+.radius-logs .ps-filters {
+  display: grid;
+  grid-template-columns: 1.2fr 1.1fr 1fr minmax(154px,.85fr) auto;
+  align-items: end;
+  padding: 12px 16px;
+  gap: 10px;
+}
+.radius-logs .pppoe-syslog .rl-table { min-width: 860px }
+.radius-logs .pppoe-syslog .rl-table td:not(.rl-toggle-column) { padding-block: 8px }
+.radius-logs .pppoe-syslog .rl-table td>small { font-size: 12px }
+.radius-logs .ps-user {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent-dark);
+  font-weight: 600;
+  text-align: start;
+  text-decoration: none;
+  border-radius: 4px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.radius-logs .ps-user:is(:hover,:focus-visible) {
+  background: color-mix(in srgb, var(--accent-dark) 12%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-dark) 12%, transparent);
+}
+@media (max-width: 1100px) {
+  .radius-logs .ps-filters { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  .radius-logs .ps-filters .rl-actions { grid-column: 1/-1; width: auto }
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .radius-logs .pppoe-syslog :is(.rl-button,.rl-input,.ps-user,.ps-enable),
+  html[data-dashboard-style="reference"] .radius-logs .pppoe-syslog .rl-button,
+  html[data-dashboard-style="reference"] .radius-logs .rl-heading>.rl-button { min-height: 44px }
+  .radius-logs .pppoe-syslog .rl-input { font-size: 16px }
+  .radius-logs .pppoe-syslog .ps-filters .rl-button { flex: 1 }
+}
+@media (max-width: 520px) {
+  .radius-logs .rl-tabs { flex-wrap: wrap; gap: 0 20px }
+  .radius-logs .ps-settings { width: 100% }
+  .radius-logs .ps-settings .ps-enable { flex: 1 0 auto }
+  .radius-logs .ps-settings .rl-button { flex-basis: 100% }
+}
+@media (max-width: 370px) {
+  .radius-logs .ps-filters { grid-template-columns: minmax(0,1fr) }
+}

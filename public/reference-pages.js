@@ -274,7 +274,9 @@ export function createReferencePages(ctx) {
         button('Next',()=>navigate(url(page+1)),{disabled:page*result.page_size>=result.total,variant:'quiet'})));
   }
   async function userDetail(main,id,requestedTab) {
-    const data=await request('/users/'+encodeURIComponent(id)),u=data.user;
+    const routeTurn=generation,data=await request('/users/'+encodeURIComponent(id)),u=data.user;
+    if(routeTurn!==generation)return;
+    const canViewDestinations=actor.role==='admin'&&!actor.read_only;
     const host=el('div',{class:'rf-user-tab-content'});let ticket=0,stopUserView=null,profileEditor=null;
     stopView=()=>{ticket++;stopUserView?.();};
     const show=async name=>{stopUserView?.();stopUserView=null;userTabs.set(id,name);const turn=++ticket;replace(host,message('Loading…'));try{let node;
@@ -294,7 +296,14 @@ export function createReferencePages(ctx) {
       }
       else if(name==='wallet')node=walletPanel(u,data.tabs.wallet);
       else if(name==='documents')node=await documentPanel(u,data.tabs.documents);
-      else if(name==='logs')node=authenticationLogPanel(id,data.tabs.logs);
+      else if(name==='logs')node=authenticationLogPanel(id,data.tabs.logs,u);
+      else if(name==='counters')node=subscriberCounters(data.tabs.counters,data.tabs.quota?.daily);
+      else if(name==='destinations'&&canViewDestinations){
+        const view=destinationPanel(id);
+        stopUserView=view.dispose;
+        replace(host,view.node);
+        await view.load();return;
+      }
       else if(name==='quota'){
         const value=data.tabs.quota,content=el('div');
         let quotaTurn=0;
@@ -318,7 +327,7 @@ export function createReferencePages(ctx) {
       else {const value=data.tabs?.[name]??await request(`/users/${encodeURIComponent(id)}/${name}`);node=panel(human(name),details(value));}
       if(turn===ticket&&host.isConnected)replace(host,node);
     }catch(e){if(turn===ticket)replace(host,message(e.message,'error'));}};
-    const names=['Overview','Info','Location','Documents','Quota','Live graph','Invoices','Wallet','Counters','Refills','Logs'];
+    const names=['Overview','Info','Location','Documents','Quota','Live graph','Invoices','Wallet','Counters',...(canViewDestinations?['Destinations']:[]),'Refills','Logs'];
     const selected=requestedTab||userTabs.get(id)||'overview',entries=names.map(label=>({label,value:label.toLowerCase().replace(' ','_')})),initial=entries.some(e=>e.value===selected)?selected:'overview';
     const setupNote=u.provisioning_required===true?el('p',{class:'rf-chart-caption',role:'note'},'PPP login is off. Set a password in Info to enable login.'):null;
     replace(main,heading(u.username,[button('Back to users',()=>navigate('/users')),!actor.read_only?button('Change Service',()=>changeService(u)):null,!actor.read_only?button('Actions',()=>userActions(u)):null]),setupNote,tabs(entries,show,{label:'User sections',value:initial}),host);await show(initial);
@@ -333,14 +342,141 @@ export function createReferencePages(ctx) {
     const load=async()=>{if(disposed||busy||document.hidden)return;busy=true;try{const value=await request(`/users/${encodeURIComponent(id)}/live-graph`);if(disposed)return;const chart=accountingChart(value.series),rate=v=>v==null?'Unknown':(v/1e6).toLocaleString(undefined,{maximumFractionDigits:3})+' Mbit/s';state.textContent=value.latest_observed_at?`${value.fresh?'Latest':'Stale'} observation: ${date(value.latest_observed_at)}`:'No accounting intervals have been recorded yet.';replace(content,message(value.basis),chart?el('div',{},el('div',{class:'rf-chart-legend'},el('span',{class:'is-download'},'Download'),el('span',{class:'is-upload'},'Upload')),chart):null,recordTable(value.series,[{key:'observed_at',label:'Observed',render:r=>date(r.observed_at)},{key:'download_bps',label:'Download',render:r=>rate(r.download_bps)},{key:'upload_bps',label:'Upload',render:r=>rate(r.upload_bps)},'input_bytes','output_bytes'],{caption:'Measured accounting intervals',emptyText:'Samples will appear after new RADIUS accounting updates.'}));}catch(error){if(!disposed)state.textContent=error.message;}finally{busy=false;}};
     return{node:panel({title:'Live graph',actions:[button('Refresh',()=>load())]},state,content),start(){load();timer=setInterval(load,10000);},dispose(){disposed=true;clearInterval(timer);}};
   }
-  function authenticationLogPanel(id,activity) {
+  function destinationPanel(id) {
+    const protocols={1:'ICMP',6:'TCP',17:'UDP',47:'GRE',50:'ESP',51:'AH',58:'ICMPv6',132:'SCTP'};
+    const hourLabel=hour=>hour.replace('T',' ')+':00 UTC';
+    const utc=value=>value?value.slice(0,19).replace('T',' '):'—';
+    let hour='',search='',page=1,latest=null,timer=null,turn=0,disposed=false;
+    const status=el('p',{class:'rf-chart-status',role:'status',style:{marginBottom:'8px'}},'Loading destinations…');
+    const content=el('div'),notice=el('div'),range=el('span');
+    const selector=el('select',{class:'rf-input','aria-label':'Hour (UTC)',style:{width:'auto',maxWidth:'100%'},onchange:event=>{
+      hour=event.target.value;latest=null;page=1;return load();
+    }},el('option',{value:''},'Current hour (UTC)'));
+    const query=el('input',{type:'search',class:'rf-input',placeholder:'IP prefix or exact port','aria-label':'Remote IP prefix or exact remote port',autocomplete:'off',maxlength:45,pattern:'[a-fA-F0-9.:]{0,45}',title:'Enter an IP address prefix or a port number.',style:{width:'auto',flex:'1 1 190px'}});
+    const filters=el('form',{class:'rf-row-actions',style:{marginBottom:'12px'},onsubmit:event=>{
+      event.preventDefault();search=query.value.trim();page=1;return load();
+    }},selector,query,button('Search',null,{type:'submit',variant:'primary'}),
+      button('Clear',()=>{query.value=search='';page=1;return load();}),button('Refresh',()=>load()));
+    const previous=button('Previous',()=>{page--;return load();},{disabled:true});
+    const next=button('Next',()=>{page++;return load();},{disabled:true});
+    const footer=el('div',{hidden:true},el('div',{class:'rf-table-footer'},range,el('div',{class:'rf-row-actions'},previous,next)));
+    const node=panel('NetFlow destinations · Last 24 hours (UTC)',filters,status,notice,content,footer,
+      el('p',{class:'rf-chart-caption',style:{marginTop:'12px'}},'Only NetFlow records attributed to this subscriber appear here, largest totals first. Updates can lag by the export interval. IP addresses cannot identify visited pages. No URLs or page content are collected.'));
+    // The server orders and pages across the whole hour, including search results.
+    const frame=el('div',{class:'rf-table-scroll',role:'region',tabindex:'0','aria-label':'Hourly NetFlow destinations'});
+    function renderRows(rows) {
+      const columns=['Remote IP','Protocol','Remote port','Download','Upload','Flows','Last seen (UTC)'];
+      const volume=value=>el('td',{title:value==null?'Unavailable':value.toLocaleString()+' bytes'},formatUsage(value));
+      replace(frame,
+        el('table',{class:'rf-table'},el('thead',{},el('tr',{},columns.map(label=>el('th',{scope:'col'},label)))),
+          el('tbody',{},rows.map(row=>el('tr',{},
+            el('td',{},row.remote_ip),el('td',{},row.protocol==null?'—':protocols[row.protocol]??String(row.protocol)),
+            el('td',{},row.remote_port??'—'),volume(row.download_bytes),volume(row.upload_bytes),
+            el('td',{},row.flows.toLocaleString()),el('td',{},utc(row.last_seen)))))));
+      if(frame.parentNode!==content)replace(content,frame);
+    }
+    function schedule() {
+      if(disposed||hour)return;
+      timer=setTimeout(()=>{
+        if(disposed||!node.isConnected)return;
+        if(document.hidden)schedule();else load(true);
+      },10000);
+    }
+    async function load(automatic=false) {
+      if(disposed)return;
+      clearTimeout(timer);
+      const ticket=++turn,params=new URLSearchParams({subscriber_id:id});
+      if(hour)params.set('hour',hour);
+      if(page>1)params.set('page',String(page));
+      if(search)params.set('search',search);
+      if(!automatic){
+        status.textContent='Loading destinations…';replace(notice);replace(content);footer.hidden=true;
+      }
+      previous.disabled=next.disabled=true;
+      node.setAttribute('aria-busy','true');
+      try {
+        const result=await api('/security/flow-destinations?'+params);
+        if(disposed||ticket!==turn)return;
+        if(!Array.isArray(result?.hours)||!result.hour||!Array.isArray(result.items))throw Error('Missing hourly destination data.');
+        const rolled=!hour&&latest&&latest!==result.hour;
+        if(rolled&&page>1){page=1;return load();}
+        if(!hour)latest=result.hour;
+        const options=result.hours.map((value,index)=>el('option',{value:index?value:''},index?hourLabel(value):'Current · '+value.slice(-2)+':00 UTC'));
+        replace(selector,options);selector.value=hour;
+        status.textContent=[rolled?'New hour · '+hourLabel(result.hour):hourLabel(result.hour),
+          !hour?'Refreshes every 10 seconds':null,result.last_flush_at?'Last update '+utc(result.last_flush_at)+' UTC':null,
+          search?'Filter “'+search+'”':null].filter(Boolean).join(' · ');
+        replace(notice,!result.available?message('Destination history is unavailable for this hour.'):
+          result.partial?message('Partial data. Collection may have started during this hour or missed some records.'):null);
+        footer.hidden=!result.available||!result.items.length;
+        if(!result.available){replace(content);return;}
+        if(!result.items.length){
+          replace(content,message(search?'No destinations match this search.':'No NetFlow destinations recorded for this hour.'));
+          return;
+        }
+        page=result.page;
+        const pages=Math.ceil(result.total/result.page_size);
+        range.textContent=result.total.toLocaleString()+(result.total===1?' destination':' destinations')+' · Page '+page+' of '+pages;
+        previous.disabled=page<=1;next.disabled=page>=pages;
+        renderRows(result.items);
+      }catch(error){
+        if(disposed||ticket!==turn)return;
+        status.textContent='Could not load destinations. Refresh to try again.';
+        footer.hidden=true;replace(content);replace(notice,message(error.message,'error'));
+      }finally{
+        if(!disposed&&ticket===turn){node.removeAttribute('aria-busy');schedule();}
+      }
+    }
+    return {node,load,dispose(){disposed=true;clearTimeout(timer);content.replaceChildren();}};
+  }
+  function subscriberCounters(counters,daily=[]) {
+    const records=items(counters),limit=counters?.limit??1000;
+    const days=[...new Set([...daily,...records].map(row=>row.day))].sort().reverse();
+    const title='Internet usage by category';
+    if(!days.length)return panel(title,message('No NetFlow measurements recorded for this subscriber yet.'));
+    const cutoff=records.length>=limit?records.at(-1).day:null;
+    const content=el('div');
+    const note=text=>el('p',{class:'rf-chart-caption'},text);
+    // Counter subnets can overlap. Only the daily quota ledger counts each flow once.
+    function showDay(day) {
+      const overall=daily.find(row=>row.day===day),categories=records.filter(row=>row.day===day);
+      const rows=overall?[overall,...categories]:categories;
+      const measures=[['total_bytes','Total'],['download_bytes','Download'],['upload_bytes','Upload'],['chargeable_bytes','Quota'],['bypass_bytes','Free']];
+      if(categories.some(row=>row.peak_quota_bytes!=null))measures.push(['peak_quota_bytes','Peak quota']);
+      const columns=[{key:'counter_name',label:'Category',sortable:false,render:row=>row===overall?el('strong',{},'All traffic'):el('span',{title:row.counter_name},row.counter_name)},
+        ...measures.map(([key,label])=>({key,label:el('span',{style:{display:'block',textAlign:'right'}},label),sortable:false,filter:false,align:'right',
+          value:row=>{
+            if(key!=='total_bytes')return row[key];
+            const {chargeable_bytes:quota,bypass_bytes:free}=row;
+            return Number.isSafeInteger(quota)&&Number.isSafeInteger(free)&&Number.isSafeInteger(quota+free)?quota+free:null;
+          },
+          render:(row,value)=>el(row===overall?'strong':'span',{title:value==null?'Unavailable':value.toLocaleString()+' bytes'},formatUsage(value))
+        }))];
+      replace(content,
+        table({rows,columns,caption:'NetFlow usage for '+day,pagination:rows.length>15,rowKey:row=>row.counter_id}),
+        !overall?note('The daily total is outside the available quota history.'):null,
+        rows.some(row=>row.download_bytes==null||row.upload_bytes==null)?note('A dash means the download or upload measurement is unavailable.'):null,
+        !categories.length&&(!cutoff||day>cutoff)?note('No service counters recorded traffic for this day.'):null,
+        cutoff?note('Showing the latest '+limit.toLocaleString()+' counter records. Categories for '+cutoff+' may be incomplete. Earlier days have no category details in this view.'):null);
+    }
+    const selector=el('select',{class:'rf-input','aria-label':'Usage day',style:{width:'auto',flexShrink:0},onchange:event=>showDay(event.target.value)},
+      days.map(day=>el('option',{value:day},day)));
+    showDay(days[0]);
+    return panel({title,actions:[selector]},content,
+      note('NetFlow assigns traffic to the day each flow ends. Categories match the subnets in service counters and may overlap. Adding them can double-count traffic.'));
+  }
+  function authenticationLogPanel(id,activity,u) {
     const host=el('div');let turn=0;
     const show=async section=>{const current=++turn;if(section==='activity'){replace(host,details(activity.items||[]));return;}replace(host,message('Loading RADIUS reply records…'));try{
       let page=1,rows=[];const content=el('div'),more=button('Load older replies',async e=>withBusy(e.currentTarget,async()=>load()),{variant:'quiet'});
       const load=async()=>{const result=await request(`/users/${encodeURIComponent(id)}/logs/authentication-replies?page=${page}&page_size=100`);if(current!==turn)return;rows.push(...result.items);page++;replace(content,recordTable(rows,['event_at','reply_code','nas_name','nas_ip','username'],{caption:'Actual RADIUS replies',emptyText:'No RADIUS replies have been recorded for this user.'}));more.hidden=rows.length>=result.total;};
       await load();if(current===turn)replace(host,message('Actual replies observed by the local FreeRADIUS post-authentication hook. Retained for30 days, up to1,000 per user. Earlier events are not reconstructed.'),content,more);
     }catch(error){if(current===turn)replace(host,message(error.message,'error'));}};
-    const node=panel('Logs',tabs([{label:'Activity',value:'activity'},{label:'RADIUS replies',value:'radius'}],show,{label:'Log type'}),host);show('activity');return node;
+    const pppoe=actor.role==='admin'&&!actor.read_only&&u.username?
+      button('PPPoE logs',()=>navigate('/radius-logs?category=pppoe-syslog&username='+encodeURIComponent(u.username))):null;
+    const node=panel({title:'Logs',actions:[pppoe]},
+      pppoe?el('p',{class:'rf-chart-caption'},'PPPoE logs match the exact username recorded at the time. A reused username can include earlier subscribers. Search previous names separately.'):null,
+      tabs([{label:'Activity',value:'activity'},{label:'RADIUS replies',value:'radius'}],show,{label:'Log type'}),host);show('activity');return node;
   }
   async function userActions(row) {
     try {
