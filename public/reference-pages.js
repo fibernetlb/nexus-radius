@@ -1,5 +1,7 @@
 import { referenceElement as el, referenceButton as button, referenceHeading as heading, referencePanel as panel, referenceTable as table, referenceTabs as tabs, referenceForm as form, referenceDialog as dialog, renderReferenceDashboard } from './reference-layout.js';
 import {showBulkProfiles} from './bulk-profiles.js';
+import {mountProradiusImport} from './proradius-import.js';
+import {confirmDelete} from './backup-delete.js';
 import {excelTab} from './excel-tab.js';
 import {parseSubscriberCsv,csvCell} from './reference-csv.js';
 import {createReferenceIntents} from './reference-intents.js';
@@ -708,11 +710,14 @@ export function createReferencePages(ctx) {
     return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('The file could not be read'));reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.readAsDataURL(file);});
   }
   async function backupsPage(main) {
+    let disposeImport;
+    stopView=()=>{disposeImport?.();disposeImport=null;};
+    const deleteControl=row=>button('Delete',()=>confirmDelete(row,{request,refresh,toast}),{variant:'quiet',disabled:row.state!=='ready'||actor.read_only});
     function offerSql(row){
       const stop=new AbortController(),status=el('p',{role:'status',class:'rf-muted'});
       const content=el('div',{},
         message('This compact SQLite dump is compressed, not encrypted. It includes private customer, billing and configuration data. Save it in a protected location.'),
-        message('Use it only to rebuild an empty Nexus SQLite database offline. Keep the original server encryption key separately. The Import tab accepts native SQLite files only.'),
+        message('Use it only to rebuild an empty Nexus SQLite database offline. Keep the original server encryption key separately. This export is different from a PROradius backup.'),
         status);
       const save=button('Download .sql.gz',event=>withBusy(event.currentTarget,async()=>{
         try{
@@ -741,14 +746,21 @@ export function createReferencePages(ctx) {
     const [data,schedule]=await Promise.all([request('/settings/backups'),request('/settings/backups/schedule')]),content=el('div');
     const download=async row=>{const a=el('a',{href:`/api/reference/settings/backups/${row.id}/file`,download:row.filename});a.click();};
     const show=tab=>{
-      if(tab==='Backups')replace(content,panel('Database snapshots',message(data.notice),recordTable(items(data),['created_at','application_version','state','size','schema_version','archived_at',{key:'actions',label:'Actions',render:r=>el('div',{class:'rf-row-actions'},button('SQLite',e=>withBusy(e.currentTarget,()=>download(r)),{disabled:!r.download_available}),button('SQL.gz',()=>offerSql(r),{disabled:!r.download_available}),r.state==='ready'?button(r.archived_at?'Restore to list':'Archive',e=>withBusy(e.currentTarget,async()=>{await request(`/settings/backups/${r.id}/${r.archived_at?'unarchive':'archive'}`,{method:'POST',body:{revision:r.revision}});refresh();}),{variant:'quiet'}):null)}])));
+      disposeImport?.();disposeImport=null;
+      if(tab==='Backups'){
+        const encrypted=data.encrypted_items||[];
+        replace(content,panel('Database snapshots',message(data.notice),recordTable(items(data),['created_at','application_version','state','size','schema_version','archived_at',{key:'actions',label:'Actions',render:r=>el('div',{class:'rf-row-actions'},button('SQLite',e=>withBusy(e.currentTarget,()=>download(r)),{disabled:!r.download_available}),button('SQL.gz',()=>offerSql(r),{disabled:!r.download_available}),r.state==='ready'?button(r.archived_at?'Restore to list':'Archive',e=>withBusy(e.currentTarget,async()=>{await request(`/settings/backups/${r.id}/${r.archived_at?'unarchive':'archive'}`,{method:'POST',body:{revision:r.revision}});refresh();}),{variant:'quiet'}):null,deleteControl(r))}])));
+        if(encrypted.length)content.append(panel('Encrypted daily backups',recordTable(encrypted,['created_at','filename','size',{key:'actions',label:'Actions',sortable:false,filter:false,render:deleteControl}])));
+      }
       else if(tab==='Settings')replace(content,panel('Backup runner',details({running:schedule.timer_installed,last_success:schedule.last_success_at?date(schedule.last_success_at):'No scheduled snapshot yet',last_error:schedule.last_error||'None'})),editor('Schedule',[check('enabled','Scheduled snapshots'),number('interval_hours','Interval (hours)',{min:1,max:24,required:true}),number('retention_days','Archive after (days)',{min:0,max:36500,help:'Zero keeps every snapshot in the active list. Archiving retains the physical backup file.'})],{values:schedule,save:values=>request('/settings/backups/schedule',{method:'PATCH',body:{...values,revision:schedule.revision}})}));
       else if(tab==='Import'){
         const output=el('div'),id='backup-upload-file',input=el('input',{id,type:'file',class:'rf-input',accept:'.sqlite,.sqlite3,.db',required:true});
         const submit=button('Validate upload',null,{variant:'primary',type:'submit',disabled:!data.capabilities.validate_upload});
         const f=el('form',{class:'rf-form'},el('div',{class:'rf-field rf-field--wide'},el('label',{for:id},'Database file'),input),el('div',{class:'rf-form-actions'},submit));
         f.addEventListener('submit',event=>{event.preventDefault();withBusy(submit,async()=>{const base64=await readFileBase64(input.files[0],data.capabilities.max_upload_bytes),result=await request('/settings/backups/validate-upload',{method:'POST',body:{base64}});replace(output,panel('Validation preview',details(result)));});});
-        replace(content,panel('Import preview',message('Validate a standalone SQLite snapshot before an offline restore. Validation does not replace the live database.'),f),output);
+        const importHost=el('div');
+        replace(content,importHost,panel('Nexus SQLite validation',message('Validate a standalone SQLite snapshot before an offline restore. Validation does not replace the live database.'),f),output);
+        if(actor.role==='admin'&&!actor.read_only)disposeImport=mountProradiusImport(importHost,{actor,toast});
       }else replace(content,panel(tab,message('This external backup destination has no connected adapter. Use local snapshots and verified downloads above.')));
     };
     const create=button('Create backup',e=>withBusy(e.currentTarget,async()=>{const result=await request('/settings/backups/create',{method:'POST',body:{request_id:crypto.randomUUID()}});toast(result.state==='ready'?'Database snapshot created and checked':`Database snapshot state: ${result.state}`,result.state==='failed');refresh();}),{variant:'primary',disabled:!data.capabilities.create});

@@ -8,6 +8,7 @@ import { gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { REFERENCE_SYSTEM_SCHEMA, createReferenceSystem } from '../src/reference-system.mjs';
+import { runSecureBackup,startSecureBackups } from '../src/secure-backups.mjs';
 
 function fixture(t,{memory=false,backupDir,observeNetworkInterfaces,observeDnsServers}={}){
  const tempParent=realpathSync(tmpdir()),directory=mkdtempSync(join(tempParent,'nexus-reference-system-'));
@@ -143,6 +144,110 @@ test('SQL exports require admin approval for a ready, unchanged snapshot and rel
  const closed=once(next.download.stream,'close');
  next.download.stream.destroy();await closed;
  assert.equal((await request('GET','/settings/backups/'+row.id+'/download')).data.size,original.length);
+});
+
+test('delete confirms one manual, scheduled or archived SQLite snapshot and records only successful deletes',async t=>{
+ const {call,db,dbPath,admin,create,ctx,pathFor,system,clock,reseller,state}=fixture(t);
+ const first=await create(),second=await create();
+ await call('PATCH','/settings/backups/schedule',{revision:0,enabled:true,interval_hours:1,retention_days:0});
+ const scheduled=(await system.tick(clock.now)).backup;
+ const url=row=>'/settings/backups/'+row.id+'/delete';
+ const payload=row=>({revision:row.revision,confirm:true});
+ const erase=row=>call('POST',url(row),payload(row));
+ await assert.rejects(call('GET',url(first)),{status:405});
+ await assert.rejects(call('POST',url(first),payload(first),reseller),{status:403});
+ for(const body of [{},{confirm:false,revision:first.revision},{...payload(first),path:dbPath},{confirm:'true',revision:first.revision}]){
+  await assert.rejects(call('POST',url(first),body),{status:400});
+ }
+ await assert.rejects(call('POST','/settings/backups/not-a-file/delete',payload(first)),{status:400});
+ const archived=await call('POST','/settings/backups/'+first.id+'/archive',{revision:first.revision});
+ await assert.rejects(erase(first),{status:409});
+ state.failAudit=true;
+ await assert.rejects(erase(archived),{status:503});
+ state.failAudit=false;
+ assert.equal(existsSync(pathFor(first.id)),true);
+ const rollback=createReferenceSystem({...ctx,tx:work=>ctx.tx(()=>{work();throw new Error('Synthetic commit failure');})});
+ await assert.rejects(rollback.handle({actor:admin,method:'POST',path:url(archived),body:payload(archived)}),{status:503});
+ assert.equal(existsSync(pathFor(first.id)),true);
+ assert.deepEqual(readdirSync(dirname(pathFor(first.id))),['snapshot.sqlite']);
+ assert.equal((await call('GET','/settings/backups')).items.length,3);
+ const task=erase(archived);
+ await assert.rejects(createReferenceSystem(ctx).handle({actor:admin,method:'POST',path:url(second),body:payload(second)}),{status:409});
+ assert.deepEqual(await task,{deleted:true,encrypted:false,id:first.id});
+ assert.equal(existsSync(pathFor(first.id)),false);
+ assert.equal(existsSync(pathFor(second.id)),true);
+ assert.equal(existsSync(pathFor(scheduled.id)),true);
+ await assert.rejects(erase(archived),{status:404});
+ await erase(scheduled);
+ assert.equal(existsSync(pathFor(scheduled.id)),false);
+ assert.deepEqual((await call('GET','/settings/backups')).items.map(row=>row.id),[second.id]);
+ const neighbor=join(dirname(pathFor(second.id)),'unrelated');
+ writeFileSync(neighbor,'untouched');
+ await erase(second);
+ assert.equal(existsSync(pathFor(second.id)),false);
+ assert.equal(readFileSync(neighbor,'utf8'),'untouched');
+ assert.equal((await call('GET','/settings/backups')).items.length,0);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM system_audit WHERE action='Database backup deleted'").get().n,3);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM subscribers').get().n,1);
+ assert.equal(existsSync(dbPath),true);
+});
+test('delete refuses an active download and changed, redirected or hard-linked SQLite backups',async t=>{
+ const {call,request,dbPath,db,create,pathFor}=fixture(t),row=await create();
+ const file=pathFor(row.id),backup=readFileSync(file),erase=()=>call('POST','/settings/backups/'+row.id+'/delete',{revision:row.revision,confirm:true});
+ const {download}=await request('GET','/settings/backups/'+row.id+'/file');
+ await assert.rejects(erase(),{status:409});
+ const closed=once(download.stream,'close');download.stream.destroy();await closed;
+ const changed=Buffer.from(backup);changed[changed.length-1]^=1;writeFileSync(file,changed);
+ await assert.rejects(erase(),{status:409});
+ writeFileSync(file,backup);db.prepare('UPDATE reference_backups SET created_at=? WHERE id=?').run('2024-01-01T00:00:00.000Z',row.id);
+ await assert.rejects(erase(),{status:409});
+ db.prepare('UPDATE reference_backups SET created_at=? WHERE id=?').run(row.created_at,row.id);
+ unlinkSync(file);linkSync(dbPath,file);
+ await assert.rejects(erase(),{status:503});
+ assert.ok(existsSync(file)&&existsSync(dbPath));
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM reference_backups').get().n,1);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM subscribers').get().n,1);
+});
+test('encrypted deletion verifies GCM in a worker, preserves neighboring backups and updates retention',async t=>{
+ const {call,dbPath,db,create,pathFor,directory,state}=fixture(t);
+ const native=await create(),key=randomUUID().replaceAll('-','').repeat(2),now=Date.now();
+ runSecureBackup({key,dbPath,now:now-86400000});
+ runSecureBackup({key,dbPath,now});
+ const scheduler=startSecureBackups({dbPath,key,delay:1});
+ t.after(()=>scheduler.stop());
+ const limit=Date.now()+15000;
+ while(!scheduler.status().last_verified_at&&!scheduler.status().last_error&&Date.now()<limit)await new Promise(done=>setTimeout(done,20));
+ assert.equal(scheduler.status().retained,2);
+ const list=async()=>(await call('GET','/settings/backups')).encrypted_items;
+ const [recent,old]=await list();
+ assert.match(recent.id,/^nxb-[a-f0-9]{64}$/);
+ assert.equal(recent.created_at,new Date(now).toISOString());
+ assert.equal(recent.encrypted,true);
+ assert.deepEqual(Object.keys(recent).sort(),['created_at','encrypted','filename','id','revision','size','state']);
+ const path=row=>join(directory,'secure-backups',row.filename);
+ const erase=row=>call('POST','/settings/backups/'+row.id+'/delete',{revision:row.revision,confirm:true});
+ await assert.rejects(erase({...recent,revision:recent.revision+1}),{status:409});
+ state.failAudit=true;
+ await assert.rejects(erase(recent),{status:503});
+ state.failAudit=false;
+ assert.ok(existsSync(path(recent)));
+ assert.deepEqual(await erase(old),{id:old.id,deleted:true,encrypted:true});
+ assert.equal(scheduler.status().retained,1);
+ assert.ok(existsSync(path(recent))&&!existsSync(path(old))&&existsSync(pathFor(native.id)));
+ assert.equal((await list()).length,1);
+ await assert.rejects(erase(old),{status:404});
+ const bytes=readFileSync(path(recent)),damaged=Buffer.from(bytes);damaged[100]^=1;
+ writeFileSync(path(recent),damaged);
+ const [item]=await list();
+ await assert.rejects(erase(item),{status:503});
+ assert.equal(existsSync(path(recent)),true);
+ writeFileSync(path(recent),bytes);
+ const [valid]=await list();await erase(valid);
+ assert.equal(scheduler.status().retained,0);
+ assert.equal(scheduler.status().last_verified_at,null);
+ assert.deepEqual(await list(),[]);
+ assert.equal(db.prepare("SELECT COUNT(*) n FROM system_audit WHERE action='Database backup deleted'").get().n,2);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM subscribers').get().n,1);
 });
 
 test('concurrent retries share one actual snapshot rather than duplicating files',async t=>{
