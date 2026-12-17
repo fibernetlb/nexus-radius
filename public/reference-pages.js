@@ -1,4 +1,5 @@
 import { referenceElement as el, referenceButton as button, referenceHeading as heading, referencePanel as panel, referenceTable as table, referenceTabs as tabs, referenceForm as form, referenceDialog as dialog, renderReferenceDashboard } from './reference-layout.js';
+import {subscriberEditor} from './subscriber-editor.js';
 import {showBulkProfiles} from './bulk-profiles.js';
 import {mountProradiusImport} from './proradius-import.js';
 import {confirmDelete} from './backup-delete.js';
@@ -218,7 +219,9 @@ export function createReferencePages(ctx) {
       const ratesAt=visible.findIndex(c=>c.key==='download_bps'||c.key==='upload_bps');
       // The Live control follows the rate columns. It never enters the bulk selection set.
       if(ratesAt>=0)visible.splice(ratesAt,0,{key:'live',label:'Live',width:'1%',align:'center',sortable:false,filter:false,liveKey:u=>JSON.stringify([u.username,u.online,u.traffic?.status==='restricted']),render:u=>watch.checkbox(u)});
-      visible.push({key:'actions',label:'Actions',sortable:false,filter:false,render:u=>button('Actions',()=>userActions(u),{variant:'quiet'})});
+      visible.push({key:'actions',label:'Actions',sortable:false,filter:false,render:u=>el('div',{class:'rf-row-actions'},
+        !archived&&!actor.read_only?button('Edit',()=>navigate('/users/edit/'+encodeURIComponent(u.id)+'?tab=info'),{variant:'quiet'}):null,
+        button('Actions',()=>userActions(u),{variant:'quiet'}))});
       currentTable=recordTable(rows,visible,{search:'Search users',liveRows:ratesAt>=0||needsPresence(),selectable:!actor.read_only,onSelectionChange:selectionChanged,caption:'Subscribers'});
       if(ratesAt>=0){
         const toolbar=currentTable.querySelector('.rf-table-toolbar');
@@ -272,12 +275,16 @@ export function createReferencePages(ctx) {
   }
   async function userDetail(main,id,requestedTab) {
     const data=await request('/users/'+encodeURIComponent(id)),u=data.user;
-    const host=el('div',{class:'rf-user-tab-content'});let ticket=0,stopUserView=null;
+    const host=el('div',{class:'rf-user-tab-content'});let ticket=0,stopUserView=null,profileEditor=null;
     stopView=()=>{ticket++;stopUserView?.();};
     const show=async name=>{stopUserView?.();stopUserView=null;userTabs.set(id,name);const turn=++ticket;replace(host,message('Loading…'));try{let node;
       if(name==='overview')node=el('div',{class:'rf-user-overview'},panel('Account',details({name:u.name,username:u.username,service:u.plan_name,reseller:u.reseller_name||'Direct',status:u.status,online:u.online,expiry:u.valid_until?date(u.valid_until):'Unpaid',phone:u.mobile,email:u.email,created:date(u.created_at)})),panel('Usage & billing',details({daily_usage:bytes(u.used_bytes),bypass_usage:bytes(u.bypass_bytes),daily_allowance:bytes(u.quota_bytes),fup:u.fup,level:u.fup_level,customer_due:u.customer_outstanding_by_currency?.map(v=>money(v.amount_cents,v.currency)).join(' · ')||'—',unpaid_customer_invoices:u.unpaid_customer_invoices||0,unpaid_invoices:data.tabs.overview.invoices.pending,paid_invoices:data.tabs.overview.invoices.paid})),panel('Recent sessions',details(data.tabs.overview.sessions)));
       else if(name==='info'&&actor.read_only)node=panel('Info',details(Object.fromEntries(['name','username','email','mobile','address','region','building','line_type','line_id','tenant_name','tenant_phone','note'].map(k=>[k,u[k]]))));
-      else if(name==='info'){const fields=(await userFields()).filter(f=>!['username','password','reseller_id'].includes(f.name)&&!(f.name==='plan_id'&&Date.parse(u.valid_until)>Date.now()));fields.splice(0,0,select('status','Status',[option('active','Active'),option('suspended','Stopped')]),text('password','New password',{type:'password',revealPassword:true,props:{minlength:1},help:'Leave blank to keep the current password.',autocomplete:'new-password'}));node=editor('Info',fields,{values:u,key:`user/${id}/info`,save:values=>{if(!values.password)delete values.password;if(!values.own_price)delete values.own_price_cents;return request('/users/'+encodeURIComponent(id),{method:'PATCH',body:{...values,revision:data.revision}});}});}
+      else if(name==='info'){
+        const reload=()=>{if(host.isConnected)navigate('/users/edit/'+encodeURIComponent(id)+'?tab=info',{reload:true});};
+        node=profileEditor??=await subscriberEditor({api,data,actor,currency:settings.billing_currency,
+          onCancel:reload,onActions:()=>userActions(u),onSaved:()=>{toast('Subscriber updated.');reload();}});
+      }
       else if(name==='location')node=editor('Location',[number('latitude','Latitude',{min:-90,max:90,step:'any'}),number('longitude','Longitude',{min:-180,max:180,step:'any'}),text('address'),text('region'),text('building')],{values:u,key:`user/${id}/location`,save:values=>request('/users/'+encodeURIComponent(id),{method:'PATCH',body:{...values,revision:data.revision}})});
       else if(name==='invoices'){
         const retail=actor.read_only?null:await request('/users/'+encodeURIComponent(id)+'/retail-invoices');
@@ -315,6 +322,11 @@ export function createReferencePages(ctx) {
     const selected=requestedTab||userTabs.get(id)||'overview',entries=names.map(label=>({label,value:label.toLowerCase().replace(' ','_')})),initial=entries.some(e=>e.value===selected)?selected:'overview';
     const setupNote=u.provisioning_required===true?el('p',{class:'rf-chart-caption',role:'note'},'PPP login is off. Set a password in Info to enable login.'):null;
     replace(main,heading(u.username,[button('Back to users',()=>navigate('/users')),!actor.read_only?button('Change Service',()=>changeService(u)):null,!actor.read_only?button('Actions',()=>userActions(u)):null]),setupNote,tabs(entries,show,{label:'User sections',value:initial}),host);await show(initial);
+    if(requestedTab==='actions'&&!actor.read_only&&host.isConnected){
+      currentRoute='/users/edit/'+encodeURIComponent(id);
+      history.replaceState(null,'','#ref'+currentRoute);
+      await userActions(u);
+    }
   }
   function liveGraphPanel(id) {
     const content=el('div'),state=el('p',{class:'rf-chart-status','aria-live':'polite'});let disposed=false,timer=null,busy=false;
@@ -362,7 +374,7 @@ export function createReferencePages(ctx) {
         add('Refill',async()=>{const extra=await api('/plans/'+encodeURIComponent(user.plan_id)+'/extras'),packages=extra.settings.refills.filter(r=>r.enabled);if(!packages.length)throw Error('This service has no enabled refill packages');modalEditor('Refill',[select('refill_id','Refill package',packages.map(p=>option(p.id,`${p.name} · ${p.quota_mb} MB · ${money(p.price_cents,p.currency)}`)),{required:true})],{save:values=>request(base+'/refills',{method:'POST',body:{...values,request_id:crypto.randomUUID()}}),afterSave:invoice=>navigate('/billing?id='+encodeURIComponent(invoice.id))});});
         add('Add Days',()=>grant('add-days','Complimentary days',true),{disabled:actor.role!=='admin'});
         add('Add Overdue Days',()=>modalEditor('Add Overdue Days',[number('days','Additional days',{required:true,min:1,max:365}),text('current_deadline','Current invoice due after (days)',{readOnly:true,value:String(user.invoice_due_days),help:'Extends the payment deadline. Paid expiry and subscriber access remain unchanged.'})],{save:values=>{const due=Number(user.invoice_due_days||0)+values.days;if(due>365)throw Error('The total invoice due period cannot exceed365 days');return request(base,{method:'PATCH',body:{revision:data.revision,invoice_due_days:due}});}}));
-        add('Rename',()=>modalEditor('Rename user',[text('username','Username',{required:true,value:user.username,help:'Disconnect the user first. Renaming requires an offline session.'})],{save:values=>request(base+'/actions/rename',{method:'POST',body:{...values,request_id:crypto.randomUUID()}})}),{disabled:actor.role!=='admin'});
+        add('Rename',()=>modalEditor('Rename user',[text('username','Username',{required:true,value:user.username,help:'Wait until the user is offline. The router must use the new username at the next login.'})],{save:values=>request(base+'/actions/rename',{method:'POST',body:{...values,request_id:crypto.randomUUID()}})}),{disabled:actor.role!=='admin'});
         add('Add On',()=>navigate('/addons/users?subscriber_id='+encodeURIComponent(user.id)));add('Rent Static',()=>navigate('/services/static-ip'));
         add('Stop Connection',async()=>{await request(base,{method:'PATCH',body:{revision:data.revision,status:'suspended'}});refresh();});
         add(user.archived_at?'Restore':'Delete',()=>user.archived_at?request(base+'/restore',{method:'POST',body:{revision:data.revision}}).then(refresh):modalEditor('Archive user',[text('reason','Reason',{required:true,help:'Billing history is kept. Restore the user from Archived Users.'})],{save:values=>request(base+'/archive',{method:'POST',body:{...values,revision:data.revision}}),afterSave:()=>navigate('/users/archived')}));
