@@ -11,6 +11,7 @@ import {showBulkProfiles} from './bulk-profiles.js';
 import {mountProradiusImport} from './proradius-import.js';
 import {confirmDelete} from './backup-delete.js';
 import {excelTab} from './excel-tab.js';
+import {pppSetupTab} from './ppp-setup.js';
 import {parseSubscriberCsv,csvCell} from './reference-csv.js';
 import {createReferenceIntents} from './reference-intents.js';
 import {accountingChart} from './reference-traffic.js';
@@ -664,17 +665,26 @@ export function createReferencePages(ctx) {
     const editorHost=el('div',{role:'tabpanel'}),sheetHost=el('div',{role:'tabpanel',hidden:true});
     const active=()=>token===generation&&main.isConnected;
     let dirty=false,changed=false,locked=false;
-    const bar=tabs([{label:csv?'CSV editor':'Table editor',value:'editor'},{label:'Excel',value:'excel',icon:'grid'}],section=>{
-      if(locked){bar.select('excel',false);return;}
-      const excel=section==='excel';
-      if(!excel&&changed){refresh();return;}
-      editorHost.hidden=excel;sheetHost.hidden=!excel;
+    const pppHost=el('div',{role:'tabpanel',hidden:true});
+    const unsaved=()=>dirty||Boolean(editorHost.querySelector('textarea[name="csv"]')?.value.trim());
+    const setup=pppSetupTab({actor,api,active:()=>active()&&!pppHost.hidden,dirty:unsaved,
+      onSaved:()=>{changed=true;},lock:value=>{locked=value;bar.inert=value;}});
+    if(setup){
+      pppHost.append(heading(title),setup.node);
+      stopView=setup.reset;
+    }
+    const bar=tabs([{label:csv?'CSV editor':'Table editor',value:'editor'},{label:'Excel',value:'excel',icon:'grid'},
+      ...(setup?[{label:'PPP passwords',value:'ppp',icon:'lock'}]:[])],section=>{
+      if(locked){bar.select(pppHost.hidden?'excel':'ppp',false);return;}
+      if(section!=='ppp')setup?.reset();
+      if(section==='editor'&&changed){refresh();return;}
+      editorHost.hidden=section!=='editor';sheetHost.hidden=section!=='excel';pppHost.hidden=section!=='ppp';
     },{label:title+' format',className:'ex-tabs'});
     const sheet=excelTab({actor,api,request,mode:adding?'create':'profile',reviewPending,active:()=>active()&&!sheetHost.hidden,
-      dirty:()=>dirty||Boolean(editorHost.querySelector('textarea[name="csv"]')?.value.trim()),
+      dirty:unsaved,
       onSaved:()=>{changed=true;},lock:value=>{locked=value;bar.inert=value;}});
     sheetHost.append(heading(title),sheet);
-    replace(main,bar,editorHost,sheetHost);
+    replace(main,bar,editorHost,sheetHost,setup?pppHost:null);
     if(csv)await bulkUsers(editorHost,updating);
     else await showBulkProfiles(editorHost,{request,actor,navigate,toast,title,selectedIds:ids,reviewPending,active,onDraft:value=>{dirty=value;}});
   }
@@ -683,7 +693,7 @@ export function createReferencePages(ctx) {
     const fields=[text('csv','CSV rows',{type:'textarea',rows:12,wide:true,required:true,help:update?'Header: id,revision,name,mobile,status. Only supplied supported fields change.':'Header: username,password,name,plan_id,reseller_id,mobile. Maximum100 rows.'})];
     replace(main,heading(update?'Update Bulk · CSV':'Add Bulk',update?[button('Table editor',()=>navigate('/users/update-bulk'))]:[]),editor('Choose users',fields,{submitLabel:'Preview',save:async values=>{
       const rows=parseSubscriberCsv(values.csv);
-      if(update&&rows.some(r=>Object.keys(r).some(k=>/password|secret/i.test(k))))throw Error('Credentials cannot be changed in bulk.');
+      if(update&&rows.some(r=>Object.keys(r).some(k=>/password|secret/i.test(k))))throw Error('The CSV editor does not accept credentials. Administrators can use the PPP passwords tab.');
       preview={mode:update?'update':'create',dry_run:true,rows};return request('/users/bulk',{method:'POST',body:preview});
     },afterSave:result=>{if(result.batch_quote_token)preview.batch_quote_token=result.batch_quote_token;replace(previewHost,panel('Preview',!update?message('Review every wallet charge below. Apply debits the assigned resellers’ wallets and creates the entire batch in one transaction.'):null,details(result),button(update?'Apply changes':'Confirm charges & add users',async e=>{await withBusy(e.currentTarget,async()=>{const result=await request('/users/bulk',{method:'POST',body:{...preview,dry_run:false,request_id:crypto.randomUUID()}});toast('Batch applied');replace(previewHost,panel('Result',details(result)));});},{variant:'primary'})));}}),previewHost);
   }

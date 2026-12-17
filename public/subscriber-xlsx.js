@@ -58,13 +58,14 @@ const styles=`<styleSheet xmlns="${ns}">
 <fills count="5"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>${colors.map(rgb=>`<fill><patternFill patternType="solid"><fgColor rgb="FF${rgb}"/><bgColor indexed="64"/></patternFill></fill>`).join('')}</fills>
 <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
 <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-<cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
 <xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
-${colors.map((_,i)=>`<xf numFmtId="49" fontId="1" fillId="${i+2}" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center" indent="1" horizontal="left"/></xf>`).join('')}</cellXfs>
+${colors.map((_,i)=>`<xf numFmtId="49" fontId="1" fillId="${i+2}" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center" indent="1" horizontal="left"/></xf>`).join('')}
+<xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyProtection="1"><protection locked="0"/></xf></cellXfs>
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`;
 
-function sheetXml({rows,widths=[],header=true,readOnly=[],addOnly=[]},budget){
+function sheetXml({rows,widths=[],header=true,readOnly=[],addOnly=[],unlocked=[]},budget){
   requireValue(Array.isArray(rows)&&rows.length>0&&rows.length<=maxRows,tooBig);
   const n=rows.reduce((n,row)=>Math.max(n,row.length),0);
   requireValue(n>0&&n<=maxCols&&(budget.cells-=rows.length*n)>=0,tooBig);
@@ -81,15 +82,22 @@ function sheetXml({rows,widths=[],header=true,readOnly=[],addOnly=[]},budget){
     const title=header&&i===0;
     let line=`<row r="${i+1}"${title?' ht="27" customHeight="1"':''}>`;
     row.forEach((value,c)=>{
-      if(value==null||value==='')return;
-      const style=title?(readOnly.includes(c)?3:addOnly.includes(c)?4:2):1;
+      const writable=!title&&unlocked.includes(c);
+      if(value==null||value===''){
+        if(writable)line+=`<c r="${columnName(c)}${i+1}" s="5"/>`;
+        return;
+      }
+      const style=title?(readOnly.includes(c)?3:addOnly.includes(c)?4:2):writable?5:1;
       // Literal inline strings protect identifiers, leading zeros and values beginning with "=".
       line+=`<c r="${columnName(c)}${i+1}" s="${style}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(String(value))}</t></is></c>`;
     });
     parts.push(line+'</row>');
     requireValue((length+=line.length)<=budget.bytes,tooBig);
   });
-  parts.push('</sheetData>',header?`<autoFilter ref="${range}"/>`:'','</worksheet>');
+  // Optional worksheet protection prevents accidental edits. Identifiers and
+  // revisions must still be checked independently of any spreadsheet styles.
+  parts.push('</sheetData>',unlocked.length?'<sheetProtection sheet="1" autoFilter="0"/>':'',
+    header?`<autoFilter ref="${range}"/>`:'','</worksheet>');
   return parts.join('');
 }
 
@@ -218,7 +226,7 @@ async function sharedStrings(entry){
   return list;
 }
 
-function cellValue(cell,strings){
+function cellValue(cell,strings,textOnly){
   const type=cell.getAttribute('t')||'n';
   if(type==='inlineStr')return plainText(direct(cell,'is'));
   const value=direct(cell,'v')?.textContent??'';
@@ -227,12 +235,13 @@ function cellValue(cell,strings){
     requireValue(/^\d+$/.test(value)&&Number(value)<strings.length);
     return strings[Number(value)];
   }
+  requireValue(!textOnly,'Use text cells only. Re-enter numeric values as text to preserve any leading zeros.');
   requireValue(type==='n'&&/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?$/.test(value)&&value.length<=128,
     'Use plain text or numbers in client cells. Remove errors, formulas, dates and checkboxes.');
   return value;
 }
 
-async function worksheet(entry,strings,budget){
+async function worksheet(entry,strings,budget,textOnly){
   const root=await parse(entry,'worksheet'),data=direct(root,'sheetData');
   requireValue(data&&root.namespaceURI===ns);
   for(const tag of ['f','formula','formula1','formula2','hyperlink','oleObject','mergeCell'])
@@ -259,7 +268,7 @@ async function worksheet(entry,strings,budget){
       requireValue(col>=record.length);
       requireValue(col<maxCols,tooBig);
       while(record.length<col)record.push('');
-      const value=cellValue(cell,strings);
+      const value=cellValue(cell,strings,textOnly);
       requireValue((budget.chars-=value.length)>=0,tooBig);
       record.push(value);
     }
@@ -314,14 +323,14 @@ async function bookSheets(files){
   return entries;
 }
 
-export async function readXlsx(bytes){
+export async function readXlsx(bytes,{textOnly=false}={}){
   requireValue(typeof DOMParser==='function'&&typeof DecompressionStream==='function','Use an up-to-date browser to upload Excel files.');
   try{
     const files=archive(bytes),sheets=await bookSheets(files);
     const strings=await sharedStrings(files.get('xl/sharedStrings.xml'));
     const result=[],budget={cells:cellLimit,chars:xmlLimit};
     for(const {name,path} of sheets){
-      result.push({name,rows:await worksheet(files.get(path),strings,budget)});
+      result.push({name,rows:await worksheet(files.get(path),strings,budget,textOnly)});
     }
     return result;
   }catch(error){
