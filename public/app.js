@@ -8,6 +8,7 @@ import { fetchJsonWithTimeout } from './api-request.js';
 import { createReferenceShell } from './reference-layout.js';
 import { createReferencePages } from './reference-pages.js';
 import { createRadiusLogs } from './radius-logs.js';
+import { renderLogSettings } from './log-settings.js';
 import { createOnlineUsersPoller, createTrafficWatch, onlineTrafficStateLabel, onlineUsersStyleRoute, createTrafficCellBindings, retainTrafficRows, sameTrafficDirectory, ONLINE_TRAFFIC_HELP } from './online-traffic.js';
 import { createLiveTrafficSettings } from './live-traffic-settings.js';
 import { showSecurityDialog, factorInput, verificationRejected } from './security-dialog.js';
@@ -28,7 +29,7 @@ let securityView=null;
 let securitySummary=null;
 const onlineTrafficCells=createTrafficCellBindings(e);
 state.appearance={dashboard_style:'clearline',reference_theme:'light'};
-const referencePaths={overview:'/',subscribers:'/users',services:'/services','service-add':'/services/add','service-resellers':'/services/reseller','static-ips':'/services/static-ip','static-prices':'/services/static-price','service-distribution':'/services/distribution','service-counters':'/services/counters','bandwidth-rules':'/services/adjust-bandwidth/list','traffic-queues':'/services/traffic-queues',plans:'/services/table',resellers:'/resellers/list',invoices:'/billing',nas:'/nases','radius-logs':'/radius-logs',settings:'/settings/preferences',updates:'/updates',sessions:'/reports/ip-audit',bypasses:'/services/counters'};
+const referencePaths={overview:'/',subscribers:'/users',services:'/services','service-add':'/services/add','service-resellers':'/services/reseller','static-ips':'/services/static-ip','static-prices':'/services/static-price','service-distribution':'/services/distribution','service-counters':'/services/counters','bandwidth-rules':'/services/adjust-bandwidth/list','traffic-queues':'/services/traffic-queues',plans:'/services/table',resellers:'/resellers/list',invoices:'/billing',nas:'/nases','radius-logs':'/radius-logs','log-settings':'/settings/logs',settings:'/settings/preferences',updates:'/updates',sessions:'/reports/ip-audit',bypasses:'/services/counters'};
 function referencePathForLegacy(page,query='') {if(page==='service-edit'){const p=new URLSearchParams(query);return '/services/edit/'+encodeURIComponent(p.get('id')||'');}return(referencePaths[page]||'/')+(query?'?'+query:'');}
 async function changeDashboardStyle(style) {
   if(!['clearline','reference'].includes(style))return;
@@ -296,6 +297,7 @@ const pages = {
   sessions: { title: 'Subscriber sessions', nav: 'Sessions', icon: 'activity', description: 'RADIUS accounting sessions and the most recent access information.' },
   nas: { title: 'NAS settings', nav: 'NAS settings', icon: 'network', admin: true, description: 'Manage accel-ppp access servers, CoA endpoints and trusted flow exporters.' },
   'radius-logs': { title: 'RADIUS Logs', nav: 'RADIUS Logs', icon: 'activity', admin: true },
+  'log-settings': { title: 'Log Settings', nav: 'Log Settings', icon: 'sliders', admin: true },
 };
 const recordFilters = {
   subscribers: [['all', 'All subscribers'], ['online', 'Online'], ['offline', 'Offline'], ['active', 'Active'], ['inactive', 'Inactive'], ['stopped', 'Stopped'], ['expiring_soon', 'Expiring within 7 days'], ['new_this_month', 'New this month'], ['fup', 'Using FUP'], ['expired', 'Expired'], ['suspended', 'Suspended']],
@@ -402,9 +404,9 @@ function shell() {
   const p = pages[state.page] || pages.overview;
   const nav = e('nav', { class: 'nav', 'aria-label': 'Main navigation' });
   const navLink = (id, sub = false) => { const page = pages[id], current = id === state.page || id === 'services' && state.page === 'service-edit'; return e('a', { href: `#${id}`, class: sub ? 'nav-sub-link' : '', ...(current ? { 'aria-current': 'page' } : {}), onclick: () => navigationView?.close() }, sub ? null : icon(page.icon), id === 'plans' ? 'Edit all services' : page.nav); };
-  for (const id of ['overview', 'subscribers', 'services', 'resellers', 'invoices', 'bypasses', 'sessions', 'nas', 'radius-logs', 'settings', 'updates']) {
+  for (const id of ['overview', 'subscribers', 'services', 'resellers', 'invoices', 'bypasses', 'sessions', 'nas', 'radius-logs', 'log-settings', 'settings', 'updates']) {
     if (pages[id].admin && !isAdmin()) continue;
-    if(id==='radius-logs'&&state.actor.read_only)continue;
+    if(['radius-logs','log-settings'].includes(id)&&state.actor.read_only)continue;
     if (id !== 'services') { nav.append(navLink(id)); continue; }
     const expanded = state.servicesOpen ?? (Boolean(pages[state.page]?.service) || state.page === 'plans');
     const links = e('div', { class: 'nav-service-links', id: 'services-navigation', hidden: !expanded });
@@ -476,8 +478,13 @@ async function loadPage({ focusMain = false, runtimeReady = false } = {}) {
   state.filter = recordFilters[state.page]?.some(([value]) => value === requestedFilter) ? requestedFilter : 'all';
   if (!pages[state.page]) { const main = shell(); main.append(e('div', { class: 'empty' }, e('h1', { class: 'heading-4' }, 'This view could not be found'), e('p', {}, 'Choose a workspace view to continue.'), e('a', { class: 'btn primary', href: '#overview' }, 'Open overview'))); focusMainAfterNavigation(main, focusMain); return; }
   if (pages[state.page].admin && !isAdmin()) { location.hash = 'overview'; return; }
-  if(state.page==='radius-logs'&&state.actor.read_only){location.hash='overview';return;}
+  if(['radius-logs','log-settings'].includes(state.page)&&state.actor.read_only){location.hash='overview';return;}
   const page = state.page; const main = shell(); main.append(loading());
+  if(page==='log-settings'){
+    await renderLogSettings(main,{api,actor,openLogs:()=>{location.hash='radius-logs';}});
+    if(current()&&main.isConnected)focusMainAfterNavigation(main,focusMain);
+    return;
+  }
   if(page==='radius-logs'){
     const view=createRadiusLogs({api,actor:state.actor,toast,style:'clearline'});radiusLogsView=view;
     await view.render(main,new URLSearchParams(search));if(radiusLogsView===view&&state.actor&&main.isConnected)focusMainAfterNavigation(main,focusMain);return;

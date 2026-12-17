@@ -10,6 +10,7 @@ import {accountingChart} from './reference-traffic.js';
 import {renderReferenceSystemControls} from './reference-system.js';
 import {createReferenceNases} from './reference-nases.js';
 import {createRadiusLogs} from './radius-logs.js';
+import {renderLogSettings} from './log-settings.js';
 import {showPppoeClients} from './pppoe-clients.js';
 import {createOnlineUsersPoller,createTrafficWatch,trafficRateView,formatTrafficRate,onlineTrafficStateLabel,createTrafficCellBindings,retainTrafficRows,sameTrafficDirectory,expireNasPresence,ONLINE_TRAFFIC_HELP,PPPOE_ONLY_HELP} from './online-traffic.js';
 import {createLiveTrafficSettings} from './live-traffic-settings.js';
@@ -360,7 +361,7 @@ export function createReferencePages(ctx) {
     const previous=button('Previous',()=>{page--;return load();},{disabled:true});
     const next=button('Next',()=>{page++;return load();},{disabled:true});
     const footer=el('div',{hidden:true},el('div',{class:'rf-table-footer'},range,el('div',{class:'rf-row-actions'},previous,next)));
-    const node=panel('NetFlow destinations · Last 24 hours (UTC)',filters,status,notice,content,footer,
+    const node=panel('NetFlow destinations',filters,status,notice,content,footer,
       el('p',{class:'rf-chart-caption',style:{marginTop:'12px'}},'Only NetFlow records attributed to this subscriber appear here, largest totals first. Updates can lag by the export interval. IP addresses cannot identify visited pages. No URLs or page content are collected.'));
     // The server orders and pages across the whole hour, including search results.
     const frame=el('div',{class:'rf-table-scroll',role:'region',tabindex:'0','aria-label':'Hourly NetFlow destinations'});
@@ -403,8 +404,9 @@ export function createReferencePages(ctx) {
         if(!hour)latest=result.hour;
         const options=result.hours.map((value,index)=>el('option',{value:index?value:''},index?hourLabel(value):'Current · '+value.slice(-2)+':00 UTC'));
         replace(selector,options);selector.value=hour;
-        status.textContent=[rolled?'New hour · '+hourLabel(result.hour):hourLabel(result.hour),
-          !hour?'Refreshes every 10 seconds':null,result.last_flush_at?'Last update '+utc(result.last_flush_at)+' UTC':null,
+        status.textContent=[result.hours.length===1?'Current hour (UTC)':'Last '+result.hours.length+' hours (UTC)',
+          rolled?'New hour · '+hourLabel(result.hour):hourLabel(result.hour),
+          result.enabled===false?'Collection is off':!hour?'Refreshes every 10 seconds':null,result.last_flush_at?'Last update '+utc(result.last_flush_at)+' UTC':null,
           search?'Filter “'+search+'”':null].filter(Boolean).join(' · ');
         replace(notice,!result.available?message('Destination history is unavailable for this hour.'):
           result.partial?message('Partial data. Collection may have started during this hour or missed some records.'):null);
@@ -709,6 +711,7 @@ export function createReferencePages(ctx) {
       else if(serviceRoutes[path]||/^\/services\/edit\//.test(path))await legacy(serviceRoutes[path]||'service-edit',main,/^\/services\/edit\//.test(path)?new URLSearchParams({id:decodeURIComponent(path.split('/').at(-1))}):query);
       else if(path==='/nases'){stopView=()=>nases.destroy();await nases.render(main,query);}
       else if(path==='/radius-logs'){stopView=()=>radiusLogs.destroy();await radiusLogs.render(main,query);}
+      else if(path==='/settings/logs')await renderLogSettings(main,{api,actor,openLogs:()=>navigate('/radius-logs')});
       else if(path==='/pppoe-clients')stopView=showPppoeClients(main,{actor,request,isActive:()=>token===generation&&main.isConnected,back:ctx.onlineBack?.()??'#ref/users?status=online'});
       else if(path==='/updates')await legacy('updates',main,query);
       else if(path==='/retail-invoices')await customerInvoicesPage(main,query);
