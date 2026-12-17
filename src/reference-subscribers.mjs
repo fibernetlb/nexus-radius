@@ -1,4 +1,5 @@
 import { creditLimit } from './reseller-credit.mjs';
+import { uptimeSnapshot } from './reference-telemetry.mjs';
 import { createSubscriberDirectory, resellerUsernames } from './subscriber-directory.mjs';
 import { createBulkProfiles } from './bulk-profiles.mjs';
 import { createRenameGuard, writeSingleRename } from './subscriber-rename.mjs';
@@ -163,7 +164,7 @@ export function createReferenceSubscribers(ctx) {
       customer:db.prepare('SELECT name,portal_login FROM reference_customers WHERE id=?')
     };
     const latest=db.prepare('SELECT last_seen FROM sessions WHERE subscriber_id=? ORDER BY last_seen DESC LIMIT 1');
-    const uptime=db.prepare(`SELECT t.session_time FROM sessions t JOIN accounting_admissions a ON a.session_id=t.id
+    const uptime=db.prepare(`SELECT t.session_time,t.last_seen,t.started_at FROM sessions t JOIN accounting_admissions a ON a.session_id=t.id
       JOIN nas n ON n.id=t.nas_id AND n.deleted_at IS NULL WHERE t.subscriber_id=? AND t.ended_at IS NULL
       AND t.last_seen>? AND t.last_seen<=? ORDER BY t.last_seen DESC,t.id DESC LIMIT 1`);
     const measured=Date.now(),cutoff=iso(measured-180000),stamp=iso(measured);
@@ -187,7 +188,7 @@ export function createReferenceSubscribers(ctx) {
       row.reseller_username=usernames.get(core.reseller_id)??null;
       const monthly=usage.get(core.id,plan.month)?.chargeable_bytes??0;
       const resellerPrice=core.reseller_id?price.get(core.reseller_id,core.plan_id)?.price_cents:null;
-      return{...row,price_cents:row.own_price?row.own_price_cents:row.discount_supported?plan.price_cents:resellerPrice??plan.price_cents,last_activity:last?.last_seen??null,uptime_seconds:core.online?(uptime.get(core.id,cutoff,stamp)?.session_time??0):0,nas_port:null,monthly_recorded_bytes:monthly};
+      return{...row,price_cents:row.own_price?row.own_price_cents:row.discount_supported?plan.price_cents:resellerPrice??plan.price_cents,last_activity:last?.last_seen??null,uptime_seconds:core.online?uptimeSnapshot(uptime.get(core.id,cutoff,stamp),measured).uptime_seconds:0,nas_port:null,monthly_recorded_bytes:monthly};
     });
     rows=rows.filter(row=>{
       if(status==='archived'?!row.archived_at:!!row.archived_at)return false;
