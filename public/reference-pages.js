@@ -708,10 +708,40 @@ export function createReferencePages(ctx) {
     return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('The file could not be read'));reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.readAsDataURL(file);});
   }
   async function backupsPage(main) {
+    function offerSql(row){
+      const stop=new AbortController(),status=el('p',{role:'status',class:'rf-muted'});
+      const content=el('div',{},
+        message('This compact SQLite dump is compressed, not encrypted. It includes private customer, billing and configuration data. Save it in a protected location.'),
+        message('Use it only to rebuild an empty Nexus SQLite database offline. Keep the original server encryption key separately. The Import tab accepts native SQLite files only.'),
+        status);
+      const save=button('Download .sql.gz',event=>withBusy(event.currentTarget,async()=>{
+        try{
+          status.textContent='Preparing and verifying the SQL archive…';
+          const response=await fetch('/api/reference/settings/backups/'+encodeURIComponent(row.id)+'/sql-export',{
+            method:'POST',credentials:'same-origin',redirect:'error',signal:stop.signal,
+            headers:{'Content-Type':'application/json','X-Requested-With':'accel-radius'},
+            body:JSON.stringify({confirm:true})
+          });
+          if(!response.ok)throw Error((await response.json().catch(()=>null))?.error||'Export unavailable. Check the snapshot and try again.');
+          const name=/^attachment; filename="([A-Za-z0-9_.-]+\.sql\.gz)"$/.exec(response.headers.get('Content-Disposition'))?.[1];
+          if(!name||response.headers.get('Content-Type')!=='application/gzip')throw Error('The server did not return a SQL archive.');
+          const bytes=await response.arrayBuffer();
+          if(bytes.byteLength!==Number(response.headers.get('Content-Length'))||!crypto.subtle)throw Error('Download incomplete or no secure connection. Use HTTPS and retry.');
+          const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
+          if(digest!==response.headers.get('X-Content-SHA256'))throw Error('The archive checksum did not match. Please try again.');
+          if(stop.signal.aborted||!d.open)return;
+          const href=URL.createObjectURL(new Blob([bytes],{type:'application/gzip'}));
+          try{el('a',{href,download:name}).click();}finally{setTimeout(()=>URL.revokeObjectURL(href),60000);}
+          d.close();toast('SQL dump verified. Download started.');
+        }catch(error){if(!stop.signal.aborted)status.textContent=error.message;}
+      }),{variant:'primary'});
+      const d=dialog('Download private SQLite dump',content,{actions:[button('Cancel',()=>d.close()),save],onClose:()=>{stop.abort();d.remove();}});
+      document.body.append(d);d.showModal();
+    }
     const [data,schedule]=await Promise.all([request('/settings/backups'),request('/settings/backups/schedule')]),content=el('div');
     const download=async row=>{const a=el('a',{href:`/api/reference/settings/backups/${row.id}/file`,download:row.filename});a.click();};
     const show=tab=>{
-      if(tab==='Backups')replace(content,panel('Database snapshots',message(data.notice),recordTable(items(data),['created_at','application_version','state','size','schema_version','archived_at',{key:'actions',label:'Actions',render:r=>el('div',{class:'rf-row-actions'},button('Download',e=>withBusy(e.currentTarget,()=>download(r)),{disabled:!r.download_available}),r.state==='ready'?button(r.archived_at?'Restore to list':'Archive',e=>withBusy(e.currentTarget,async()=>{await request(`/settings/backups/${r.id}/${r.archived_at?'unarchive':'archive'}`,{method:'POST',body:{revision:r.revision}});refresh();}),{variant:'quiet'}):null)}])));
+      if(tab==='Backups')replace(content,panel('Database snapshots',message(data.notice),recordTable(items(data),['created_at','application_version','state','size','schema_version','archived_at',{key:'actions',label:'Actions',render:r=>el('div',{class:'rf-row-actions'},button('SQLite',e=>withBusy(e.currentTarget,()=>download(r)),{disabled:!r.download_available}),button('SQL.gz',()=>offerSql(r),{disabled:!r.download_available}),r.state==='ready'?button(r.archived_at?'Restore to list':'Archive',e=>withBusy(e.currentTarget,async()=>{await request(`/settings/backups/${r.id}/${r.archived_at?'unarchive':'archive'}`,{method:'POST',body:{revision:r.revision}});refresh();}),{variant:'quiet'}):null)}])));
       else if(tab==='Settings')replace(content,panel('Backup runner',details({running:schedule.timer_installed,last_success:schedule.last_success_at?date(schedule.last_success_at):'No scheduled snapshot yet',last_error:schedule.last_error||'None'})),editor('Schedule',[check('enabled','Scheduled snapshots'),number('interval_hours','Interval (hours)',{min:1,max:24,required:true}),number('retention_days','Archive after (days)',{min:0,max:36500,help:'Zero keeps every snapshot in the active list. Archiving retains the physical backup file.'})],{values:schedule,save:values=>request('/settings/backups/schedule',{method:'PATCH',body:{...values,revision:schedule.revision}})}));
       else if(tab==='Import'){
         const output=el('div'),id='backup-upload-file',input=el('input',{id,type:'file',class:'rf-input',accept:'.sqlite,.sqlite3,.db',required:true});

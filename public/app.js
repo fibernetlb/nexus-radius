@@ -9,6 +9,7 @@ import { createReferencePages } from './reference-pages.js';
 import { createRadiusLogs } from './radius-logs.js';
 import { createOnlineUsersPoller, createTrafficWatch, onlineTrafficStateLabel, onlineUsersStyleRoute, createTrafficCellBindings, retainTrafficRows, sameTrafficDirectory, ONLINE_TRAFFIC_HELP } from './online-traffic.js';
 import { createLiveTrafficSettings } from './live-traffic-settings.js';
+import { showSecurityDialog, factorInput, verificationRejected } from './security-dialog.js';
 
 const $ = (selector, base = document) => base.querySelector(selector);
 const app = $('#app');
@@ -22,6 +23,8 @@ let referenceShell=null, referencePages=null;
 let radiusLogsView=null;
 let onlineUsersView=null;
 let liveTrafficSettingsView=null;
+let securityView=null;
+let securitySummary=null;
 const onlineTrafficCells=createTrafficCellBindings(e);
 state.appearance={dashboard_style:'clearline',reference_theme:'light'};
 const referencePaths={overview:'/',subscribers:'/users',services:'/services','service-add':'/services/add','service-resellers':'/services/reseller','static-ips':'/services/static-ip','static-prices':'/services/static-price','service-distribution':'/services/distribution','service-counters':'/services/counters','bandwidth-rules':'/services/adjust-bandwidth/list','traffic-queues':'/services/traffic-queues',plans:'/services/table',resellers:'/resellers/list',invoices:'/billing',nas:'/nases','radius-logs':'/radius-logs',settings:'/settings/preferences',updates:'/updates',sessions:'/reports/ip-audit',bypasses:'/services/counters'};
@@ -56,6 +59,7 @@ async function renderReferenceWorkspace({focusMain,current,runtimeReady}) {
     else location.hash='#ref'+(action==='password'?'/account/password':'/account');
   },onSignOut:signOut});
   const main=referenceShell.main;main.id='main';const refSkip=referenceShell.element.querySelector('a[href="#reference-main"]');if(refSkip&&document.querySelector('.skip-link'))refSkip.remove();app.replaceChildren(referenceShell.element);
+  if(isAdmin())referenceShell.element.querySelector('.rf-header-tools')?.prepend(securityButton());
   if(state.settings.demo)referenceShell.element.querySelector('.rf-header-location')?.append(e('span',{class:'environment demo','aria-label':'Demonstration data'},e('span',{class:'rf-demo-wide'},'Demonstration data'),e('span',{class:'rf-demo-short','aria-hidden':'true'},'Demo')));
   if(!referencePages)referencePages=createReferencePages({api,actor:state.actor,onlineBack:()=>state.appearance.dashboard_style==='clearline'?'#subscribers?filter=online':'#ref/users?status=online',settings:new Proxy({},{get:(_,key)=>state.settings[key]}),toast,navigate:(route,{reload=false}={})=>{const target='#ref'+(route==='/'?'/overview':route);if(reload||location.hash===target)loadPage();else location.hash=target;},legacy:renderReferenceLegacy});
   await referencePages.render(route,main);if(!current()||!referencePages||!main.isConnected)return;focusMainAfterNavigation(main,focusMain);app.setAttribute('aria-busy','false');
@@ -219,6 +223,41 @@ function importedPlan(row) { return row?.service_settings?.schema === 1 || Boole
 function servicePeriod(row) { const term = row.billing_terms || row.service_settings?.billing; return term?.unit === 'month' ? `${count(term.count || 1)} calendar month${num(term.count || 1) === 1 ? '' : 's'}` : `${count(row.cycle_days)} days`; }
 function plural(n, text) { return `${count(n)} ${text}${num(n) === 1 ? '' : 's'}`; }
 function isAdmin() { return state.actor?.role === 'admin'; }
+function updateSecurityCount(actor,count) {
+  if(!isAdmin()||state.actor!==actor)return;
+  const badge=$('.security-trigger .security-count');
+  if(!badge)return;
+  const unread=Number.isSafeInteger(count)&&count>0?count:0;
+  badge.textContent=unread>99?'99+':String(unread);badge.hidden=!unread;
+  badge.closest('button').title=unread?`Security · ${unread} unread alerts`:'Security';
+}
+function refreshSecurityCount(actor,force=false) {
+  if(!isAdmin()||state.actor!==actor)return;
+  if(force||securitySummary?.actor!==actor||securitySummary.expires<=Date.now()) {
+    securitySummary={actor,expires:Date.now()+60000,request:api('/security/summary')};
+  }
+  const current=securitySummary;
+  current.request.then(summary=>{if(securitySummary===current)updateSecurityCount(actor,summary.unread_count);}).catch(()=>{});
+}
+function securityButton() {
+  const actor=state.actor;
+  const control=button('Security',()=>{
+    if(!isAdmin()||state.actor!==actor||securityView?.open)return;
+    securityView=showSecurityDialog({api,actor,toast,e,icon,button,
+      onUnreadCount:count=>updateSecurityCount(actor,count),
+      onDismiss:()=>refreshSecurityCount(actor,true),
+      onSignInRequired:()=>{
+        if(state.actor!==actor)return;
+        state.actor=null;state.matrixDrafts.clear();state.planTableDrafts.clear();
+        renderLogin();
+      }});
+  },'security-trigger','shield');
+  control.setAttribute('aria-label','Security');control.setAttribute('aria-haspopup','dialog');
+  control.append(e('span',{class:'security-count',hidden:true,'aria-hidden':'true'}));
+  control.title='Security';
+  refreshSecurityCount(actor);
+  return control;
+}
 function expired(s) { return !s.valid_until || new Date(s.valid_until) <= new Date(); }
 function notice(title, body, variant = '') { return variant === 'warning' ? e('div', { class: 'notice warning' }, icon('clock'), e('div', {}, e('p', { class: 'title-4' }, title), body ? e('p', {}, body) : null)) : e('div', { class: 'compact-note' }, e('span', { class: 'title-4' }, title), body ? help(body, title) : null); }
 function cell(primary, secondary, cls = '') { return e('div', { class: cls }, e('span', { class: 'cell-primary' }, primary ?? '—'), secondary ? e('span', { class: 'cell-secondary' }, secondary) : null); }
@@ -227,7 +266,7 @@ async function api(path, { method = 'GET', body, timeoutMs = 30000 } = {}) {
   const actor=state.actor;
   const { response, payload } = await fetchJsonWithTimeout(`/api${path}`, { method, credentials: 'same-origin', headers: { 'X-Requested-With': 'accel-radius', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, timeoutMs);
   if (!response.ok) {
-    if (response.status === 401 && actor && actor===state.actor) { state.actor = null; state.matrixDrafts.clear(); state.planTableDrafts.clear(); renderLogin('Your session expired. Sign in to continue.'); }
+    if (response.status === 401 && actor && actor===state.actor && !verificationRejected(path,payload.code)) { state.actor = null; state.matrixDrafts.clear(); state.planTableDrafts.clear(); renderLogin('Your session expired. Sign in to continue.'); }
     const message = payload.error === 'Source DNS must be IPv4' ? 'DNS must be IPv4' : payload.error;
     throw Object.assign(new Error(message || `Request failed (${response.status}). Try again.`), { status: response.status, ...(typeof payload.code==='string'?{code:payload.code}:{}), ...(typeof payload.plan_id === 'string' ? { plan_id: payload.plan_id } : {}), ...(typeof payload.field === 'string' ? { field: payload.field } : {}) });
   }
@@ -315,6 +354,8 @@ function mountNavigation(shellNode, sidebar, workspace, trigger, close, overlay)
   return { close: () => setOpen(false, true), dispose() { document.removeEventListener('keydown', keydown); mobile.removeEventListener('change', resize); workspace.inert = false; sidebar.inert = false; shellNode.classList.remove('menu-open'); } };
 }
 function renderLogin(errorMessage = '') {
+  securityView?.sessionEnded();
+  securitySummary=null;
   navigationTurn++;runtimeActor=null;startingActor=null;editorChoices.clear();state.data={};
   stopOnlineUsersView();
   liveTrafficSettingsView?.destroy();liveTrafficSettingsView=null;
@@ -336,6 +377,8 @@ function renderLogin(errorMessage = '') {
   fields.append(field({ name: 'username', label: 'Username or email', type: 'text', required: true, autocomplete: 'username', placeholder: 'admin', maxlength: 254 }), field({ name: 'password', label: 'Password', type: 'password', required: true, autocomplete: 'current-password' }));
   form.append(fields);
   const secondFactor=e('div',{class:'login-fields',hidden:true},field({name:'factor',label:'Authenticator or recovery code',type:'text',autocomplete:'one-time-code',maxlength:128}));form.append(secondFactor);
+  const factorField=secondFactor.querySelector('input');
+  fields.addEventListener('input',()=>{factorField.value='';factorField.required=false;secondFactor.hidden=true;});
   const error = e('div', { class: `form-error${errorMessage ? '' : ' hide'}`, role: 'alert' }, errorMessage);
   const submit = e('button', { class: 'btn primary', type: 'submit' }, 'Sign in');
   form.append(error, submit);
@@ -343,10 +386,10 @@ function renderLogin(errorMessage = '') {
     ev.preventDefault();submit.disabled=true;submit.ariaBusy='true';submit.textContent='Signing in…';error.classList.add('hide');
     try {
       const d=new FormData(form),factor=String(d.get('factor')||'').trim();
-      const response=await api('/auth/login',{method:'POST',body:{username:d.get('username'),password:d.get('password'),...(!secondFactor.hidden&&factor?{[/^\d{6}$/.test(factor)?'code':'recovery_code']:factor}:{})}});
+      const response=await api('/auth/login',{method:'POST',body:{username:d.get('username'),password:d.get('password'),...(!secondFactor.hidden&&factor?factorInput(factor):{})}});
       state.actor=response.actor||response;await startWorkspace();
     }catch(err){
-      if(err.code==='TOTP_REQUIRED'){secondFactor.hidden=false;secondFactor.querySelector('input').required=true;secondFactor.querySelector('input').focus();}
+      if(err.code==='TOTP_REQUIRED'||err.code==='TOTP_INVALID'){secondFactor.hidden=false;factorField.value='';factorField.required=true;factorField.focus();}
       error.textContent=err.message;error.classList.remove('hide');
     }finally{submit.disabled=false;submit.textContent='Sign in';submit.ariaBusy=null;}
   });
@@ -376,6 +419,7 @@ function shell() {
   const menu = e('button', { type: 'button', class: 'icon-button menu-button', 'aria-label': 'Open navigation', 'aria-expanded': 'false', 'aria-controls': sidebar.id, 'aria-haspopup': 'dialog' }, icon('menu'));
   const topbar = e('header', { class: 'topbar' }, e('div', { class: 'topbar-left' }, menu, e('div', { class: 'breadcrumb' }, e('span', {}, p.nav))), e('div', { class: 'topbar-right' }, e('span', { class: 'topbar-date caption-2 muted' }, date(new Date())), state.settings.demo ? e('span', { class: 'environment demo' }, 'Demonstration data') : null, help(`Daily allowances follow the service timezone. NetFlow separates chargeable and bypass traffic; accounting identifies sessions. Reached allowances apply FUP through CoA, expired or suspended accounts disconnect, and a recorded prepaid payment extends service once. Bypass rules affect future flow ingestion; connection speeds still apply. Nexus RADIUS ${state.settings.version}.`, 'How daily policy works')));
   const styleSelect=e('select',{class:'control dashboard-style-switch','aria-label':'Dashboard style',onchange:async event=>{event.target.disabled=true;await changeDashboardStyle(event.target.value);if(event.target.isConnected)event.target.disabled=false;}},e('option',{value:'clearline'},'Clearline'),e('option',{value:'reference'},'Reference style'));styleSelect.value='clearline';$('.topbar-right',topbar).prepend(styleSelect);
+  if(isAdmin())$('.topbar-right',topbar).prepend(securityButton());
   const overlay = e('button', { type: 'button', class: 'mobile-overlay', 'aria-label': 'Close navigation', tabindex: -1, hidden: true });
   const workspace = e('div', { class: 'workspace' }, topbar, main), shellNode = e('div', { class: 'shell' }, sidebar, overlay, workspace);
   app.replaceChildren(shellNode);
