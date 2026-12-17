@@ -29,6 +29,10 @@ Permit administrative HTTPS only from the management network and RADIUS/flow tra
 
 Create service plans, billing/quota settings, resellers and subscribers through the dashboard. Record prepaid payments with unique manual references. Existing paid invoice snapshots remain unchanged by plan edits. Use Settings for the global billing currency, grouped quota-unit convention and daily reset timezone.
 
+For a NAS with a dedicated pool named `expired`, enter the pool's IPv4 CIDR in **NAS settings → Expired subscriber subnet**. Leave the field blank to retain expiry rejection on that NAS. Reserve the subnet exclusively for the expired pool and configure the NAS's routes and traffic restrictions for it.
+
+An otherwise eligible expired subscriber can authenticate using the normal credentials and receives `Framed-Pool = expired` in place of their usual address assignment. Service shaping and online time limits still apply. Nexus checks the allocated address in authenticated accounting before allowing an expired session to stay connected. An expired session lasts up to one hour. After renewal, the subscriber receives the regular address policy on their next login.
+
 The private environment and persistent state live outside `/opt/accel-radius`. Keep the encryption key with protected backups; it is required to recover encrypted subscriber/NAS secrets. Never reuse example or test credentials for operations.
 
 ## Administrator security
