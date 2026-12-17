@@ -42,54 +42,47 @@ html[data-pulse] .pl-shell .rf-sidebar :is(.rf-nav-link,.rf-nav-child){
 }
 html[data-pulse] .pl-shell .rf-nav-link>.rf-icon:first-child{width:17px;height:17px;flex-basis:17px}
 html[data-pulse] .pl-shell .rf-workspace:has(> .rf-content > .service-plans-page){grid-template-rows:auto auto minmax(0,1fr)}
-html[data-pulse] .pl-menus{
- position:relative;z-index:25;background:var(--rf-surface);border-bottom:1px solid var(--rf-line);
- padding:4px 14px;font-size:12px;color:var(--rf-text)
+/* Each section owns one horizontal strip. Overflow keeps its navigation on
+   one line, with touch scrolling, arrow keys and explicit scroll controls. */
+html[data-pulse] .pl-shell .pl-section-tabs{
+ display:flex;align-items:stretch;min-width:0;max-width:100%;
+ background:var(--rf-surface);border-bottom:1px solid var(--rf-line)
 }
-html[data-pulse] .pl-menu-list{display:flex;align-items:center;gap:2px;flex-wrap:wrap;position:relative}
-html[data-pulse] .pl-menus button{
- display:flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;
- background:transparent;border:0;border-radius:6px;min-height:33px;line-height:19px;
- color:inherit;font:inherit;font-weight:650;cursor:pointer;padding:5px 10px;box-shadow:none
+html[data-pulse] .pl-tab-track{
+ display:flex;position:relative;flex:1 1 auto;min-width:0;overflow-x:auto;
+ scrollbar-width:none;overscroll-behavior-inline:contain;padding-inline:14px;gap:2px
 }
-html[data-pulse] .pl-menu-toggle .rf-icon,html[data-pulse] .pl-menu-compact .rf-icon:last-child{
- height:13px;width:13px;flex-basis:13px;color:var(--rf-muted)
+html[data-pulse] .pl-tab-track::-webkit-scrollbar{display:none}
+html[data-pulse] .pl-shell a.pl-section-tab{
+ display:flex;align-items:center;justify-content:center;flex:0 0 auto;position:relative;
+ white-space:nowrap;min-height:42px;padding:0 10px;
+ font-size:12px;font-weight:600;line-height:18px;color:var(--rf-muted);text-decoration:none
 }
-html[data-pulse] .pl-menus button[aria-expanded=true] .rf-icon:last-child{transform:rotate(180deg);color:inherit}
-html[data-pulse] .pl-menus button:hover,html[data-pulse] .pl-menu-panel a:hover{background:var(--rf-hover);color:var(--rf-purple-ink)}
-html[data-pulse] .pl-menus button:is(.is-active,[aria-expanded=true]),html[data-pulse] .pl-menu-panel a[aria-current]{
- background:var(--rf-purple-soft);color:var(--rf-purple-ink);font-weight:750
+html[data-pulse] .pl-shell .pl-section-tab:hover{background:var(--rf-hover);color:var(--rf-text)}
+html[data-pulse] .pl-shell .pl-section-tab[aria-current]{
+ color:var(--rf-purple-ink);font-weight:750;background:var(--rf-hover)
 }
-html[data-pulse] .pl-menus :is(a,button):focus-visible{outline:2px solid var(--rf-purple-ink);outline-offset:-2px}
-html[data-pulse] .pl-menu-panel{
- position:absolute;z-index:2;width:min(234px,100%);background:var(--rf-surface);
- padding:5px;border-radius:10px;border:1px solid var(--rf-line);
- box-shadow:0 10px 28px rgba(9,30,64,.15),0 2px 6px rgba(9,30,64,.06);
- max-height:calc(100dvh - 172px);overflow-y:auto;overscroll-behavior:contain
+html[data-pulse] .pl-section-tab[aria-current]::after{
+ content:"";position:absolute;inset:auto 0 0;height:3px;background:var(--pl-brand)
 }
-html[data-pulse] .pl-menu-panel a{
- display:flex;align-items:center;padding:7px 11px;min-height:33px;color:var(--rf-text);
- font-size:12px;font-weight:550;line-height:19px;border-radius:6px;text-decoration:none
+html[data-pulse] .pl-section-tabs .pl-tab-scroll{
+ display:grid;place-items:center;flex:0 0 32px;border:0;border-radius:0;
+ background:var(--rf-surface);color:var(--rf-text);padding:0;cursor:pointer
 }
-html[data-pulse] .pl-menu-panel a::before{content:"";width:5px;height:5px;margin-right:10px;background:var(--rf-control-line);border-radius:50%}
-html[data-pulse] .pl-menu-panel a:is(:hover,[aria-current])::before{background:var(--rf-purple-ink)}
-html[data-pulse] .pl-menus .pl-menu-compact{display:none}
-@media(max-width:1330px){
- html[data-pulse] .pl-menus{padding-inline:10px}
- html[data-pulse] .pl-menus button{padding-inline:7px;gap:3px}
-}
-@media(min-width:761px) and (max-width:1140px){
- html[data-pulse] .pl-menu-list{display:grid;grid-template-columns:repeat(6,minmax(0,1fr))}
- html[data-pulse] .pl-menu-toggle{width:100%}
+html[data-pulse] .pl-tab-scroll:first-child{border-right:1px solid var(--rf-line)}
+html[data-pulse] .pl-tab-scroll:first-child svg{transform:rotate(180deg)}
+html[data-pulse] .pl-tab-scroll:last-child{border-left:1px solid var(--rf-line)}
+html[data-pulse] .pl-section-tabs .pl-tab-scroll:hover:enabled{color:var(--rf-purple-ink);background:var(--rf-hover)}
+html[data-pulse] .pl-section-tabs .pl-tab-scroll:disabled{opacity:.4;cursor:default}
+html[data-pulse] .pl-shell .pl-section-tabs :is(a,button):focus-visible{outline:2px solid var(--rf-purple);outline-offset:-3px}
+@media(max-width:1450px){
+ html[data-pulse] .pl-tab-track{padding-inline:6px;gap:0}
+ html[data-pulse] .pl-shell a.pl-section-tab{padding-inline:8px}
 }
 @media(max-width:760px){
- html[data-pulse] .pl-menus .pl-menu-compact{display:flex;justify-content:flex-start;width:100%;gap:8px;min-height:38px}
- html[data-pulse] .pl-menu-compact .rf-icon:last-child{margin-left:auto}
- html[data-pulse] .pl-menu-compact[aria-expanded=false]+.pl-menu-list{display:none}
- html[data-pulse] .pl-menu-list{display:block;position:absolute;top:100%;left:0;right:0;max-height:calc(100dvh - 128px);overflow:auto;overscroll-behavior:contain;background:var(--rf-surface);border-bottom:1px solid var(--rf-line);padding:6px 12px;box-shadow:0 16px 28px rgba(9,30,64,.15)}
- html[data-pulse] .pl-menus button.pl-menu-toggle{justify-content:space-between;width:100%;min-height:42px;padding-inline:12px;font-size:13px}
- html[data-pulse] .pl-menu-panel{position:static;max-height:none;width:100%;border:none;box-shadow:none;padding:3px 8px}
- html[data-pulse] .pl-menu-panel a{min-height:40px;font-size:13px}
+ html[data-pulse] .pl-tab-track{padding-inline:0}
+ html[data-pulse] .pl-shell a.pl-section-tab{min-height:44px;padding-inline:11px}
+ html[data-pulse] .pl-section-tabs .pl-tab-scroll{flex-basis:36px}
 }
 html[data-pulse] .pl-shell .rf-sidebar :is(.rf-nav-link,.rf-nav-child):is(:hover,:focus-visible,.is-active-group){background:var(--rf-hover);color:white;box-shadow:none}
 html[data-pulse] .pl-shell .rf-sidebar .rf-nav-link.is-active{color:var(--pl-on-brand);background:var(--pl-brand);font-weight:750}
@@ -100,6 +93,23 @@ html[data-pulse] .pl-shell .rf-sidebar-footer{background:var(--pl-nav);padding:7
 html[data-pulse] .pl-shell .rf-sidebar-footer .rf-collapse:hover{background:var(--rf-hover);color:white}
 html[data-pulse] .pl-shell .rf-sidebar-footer .rf-collapse{color:var(--pl-link);font-size:12px}
 html[data-pulse] .pl-shell .rf-version{font-size:11px;margin:5px 8px 0}
+/* Fit the full section list on laptop screens. Keep the larger touch
+   targets and scrolling drawer at mobile widths. */
+@media(min-width:901px) and (max-height:1080px){
+ html[data-pulse] .pl-shell .rf-sidebar-top{height:58px;min-height:58px}
+ html[data-pulse] .pl-shell .rf-navigation{padding-block:2px 5px}
+ html[data-pulse] .pl-shell .rf-nav-section-label{padding:7px 12px 3px;line-height:15px}
+ html[data-pulse] .pl-shell .rf-sidebar .rf-nav-link{
+   min-height:clamp(25px,calc((100dvh - 236px)/22),36px);margin:0;padding-block:3px
+ }
+ html[data-pulse] .pl-shell .rf-sidebar-footer{padding:4px 14px 7px}
+ html[data-pulse] .pl-shell .rf-sidebar-footer .rf-collapse{min-height:30px;padding-block:4px}
+ html[data-pulse] .pl-shell .rf-version{padding-top:1px;margin-top:0}
+}
+@media(min-width:901px) and (max-height:795px){
+ html[data-pulse] .pl-shell .rf-nav-section-label{padding-block:4px 1px}
+ html[data-pulse] .pl-shell .rf-sidebar .rf-nav-link{font-size:12px;min-height:clamp(25px,calc((100dvh - 212px)/22),27px)}
+}
 html[data-pulse] .pl-shell.rf-sidebar-collapsed .rf-sidebar-top{padding:0}
 html[data-pulse] .pl-shell.rf-sidebar-collapsed{--rf-sidebar-width:72px}
 html[data-pulse] .pl-shell .rf-header{padding:0 24px;box-shadow:none;border-bottom:1px solid var(--rf-line);gap:12px}
@@ -166,7 +176,6 @@ html[data-pulse] .pl-dashboard .pl-trends button.pl-chart-toggle[aria-pressed=tr
  background:var(--rf-text);color:var(--rf-surface);font-weight:700;box-shadow:none
 }
 html[data-pulse] .pl-shell .rf-avatar{background:var(--rf-text);color:var(--rf-surface)}
-html[data-pulse] .pl-menus button.is-active .rf-icon{color:inherit}
 html[data-pulse] .pl-shell .rf-input:focus{border-color:var(--rf-purple);box-shadow:0 0 0 3px var(--rf-purple-soft)}
 html[data-pulse] .pl-shell :is(input[type=radio],input[type=checkbox]){accent-color:var(--rf-purple)}
 html[data-pulse] .pl-shell :is(.rf-button,.rf-input):focus-visible{outline-color:var(--rf-purple)}
