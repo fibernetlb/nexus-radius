@@ -46,7 +46,12 @@ class Element {
   button(label){return this.all('button').find(b=>b.textContent===label);}
 }
 
-function fixture(t,{actor={role:'admin'},available=true,beforeRead,provisioning=false,userData}={}) {
+function quotaFrame(items=[],collector){
+  return {day:'2030-01-10',observed_at:'2030-01-10T18:00:00.000Z',total:items.length,
+    complete:true,truncated:false,items,...(collector?{collector}:{})};
+}
+
+function fixture(t,{actor={role:'admin'},available=true,beforeRead,provisioning=false,userData,quotaData=quotaFrame,profileData}={}) {
   const main=new Element('main'),body=new Element('body'),calls=[],routes=[],storage=new Map();
   const downloads=[],alerts=[];
   const globals={Element,Node:Element,document:{body,downloads,addEventListener(){},removeEventListener(){},createElement:tag=>new Element(tag),
@@ -97,7 +102,13 @@ function fixture(t,{actor={role:'admin'},available=true,beforeRead,provisioning=
       case '/reference/users/online-traffic':
       case '/reference/users/export':
         return userData?userData(url.pathname,query):{items:[{id:'sub1',username:'restorable',status:'archived'}]};
-      case '/reference/users/sub1':return {user:{id:'sub1',username:'test-user',provisioning_required:provisioning},tabs:{
+      case '/reference/users/quota-usage':return quotaData();
+      case '/reference/users/sub1/overview':{
+        const profile=profileData();
+        return {...profile.tabs.overview,user:profile.user};
+      }
+      case '/reference/users/sub1/quota':return profileData().tabs.quota;
+      case '/reference/users/sub1':return profileData?profileData():{user:{id:'sub1',username:'test-user',provisioning_required:provisioning},tabs:{
         invoices:{items:[{id:'local',number:'LIVE-1',plan_name:'Native',amount_cents:1200,currency:'USD',status:'pending'}]}}};
       case '/reference/users/sub1/retail-invoices':return {items:[]};
       case '/reference/transactions': {
@@ -316,16 +327,15 @@ test('user list searches all directory pages, preserves clicked selection and ex
   search.value='subscriber-21';search.emit('input');
   assert.equal(main.all('tbody')[0].children.length,1);
   select('subscriber-21');
-  assert.equal(calls.length,1);
-  assert.equal(calls[0].path,'/reference/users/directory');
+  assert.deepEqual(calls.map(c=>c.path),['/reference/users/directory','/reference/users/quota-usage']);
   assert.deepEqual(calls[0].query,{status:'active',line_type:'fiber'});
   const selected=main.button('Download selected').emit('click');
   assert.equal(main.button('Download').disabled,true);
   select('subscriber-21');
   exporting.resolve({items:full});
   await selected;
-  assert.equal(calls[1].path,'/reference/users/export');
-  assert.deepEqual(calls[1].query,calls[0].query);
+  assert.equal(calls[2].path,'/reference/users/export');
+  assert.deepEqual(calls[2].query,calls[0].query);
   assert.equal(downloads[0].name,'nexus-selected-users.csv');
   const csv=await downloads[0].blob.text();
   assert.equal(csv.split('\r\n').length,3);
@@ -367,8 +377,8 @@ test('a new online member reloads the compact directory with the same filters',a
     return {items:[online],complete:true,total:1,truncated:false,observed_at:new Date().toISOString()};
   }});
   await render('/users?status=online&line_type=fiber');
-  assert.deepEqual(calls.map(c=>c.path),['/reference/users/directory','/reference/users/online-traffic','/reference/users/directory']);
-  assert.deepEqual(calls[2].query,{status:'online',line_type:'fiber'});
+  assert.deepEqual(calls.map(c=>c.path),['/reference/users/directory','/reference/users/online-traffic','/reference/users/quota-usage','/reference/users/directory']);
+  assert.deepEqual(calls[3].query,{status:'online',line_type:'fiber'});
   assert.match(main.textContent,/new-user/);
 });
 
@@ -383,6 +393,78 @@ function directoryPresence(){
     reader_status:'live',poll_min_interval_seconds:1});
   return {ordinary,pppoe,stale,frame};
 }
+
+test('Used Bytes updates in place and retains measured NetFlow usage through watch and rate changes',async t=>{
+  const {ordinary,frame}=directoryPresence(),quota=Promise.withResolvers();
+  const initial={...ordinary,used_bytes:1200};
+  const {main,render,calls}=fixture(t,{userData:()=>frame(initial),quotaData:()=>quota.promise});
+  await render('/users?status=online');
+  const row=main.all('tbody')[0].children[0];
+  assert.ok(row.all('td').some(cell=>cell.textContent===(1.2).toLocaleString()+' KB'));
+  const selected=row.all('input').find(input=>input['aria-label']==='Select synthetic-user');
+  const watch=row.all('input').find(input=>input['aria-label']==='Watch traffic for synthetic-user');
+  selected.checked=true;selected.emit('change');
+  quota.resolve(quotaFrame([{id:ordinary.id,used_bytes:1500000,bypass_bytes:430}]));
+  await setImmediate();
+  const cell=row.all('span').find(node=>node.textContent===(1.5).toLocaleString()+' MB');
+  assert.ok(cell);
+  assert.equal(cell.title,(1500000).toLocaleString()+' chargeable bytes today · 430 free bytes');
+  watch.checked=true;watch.emit('change');await setImmediate();
+  assert.equal(main.all('tbody')[0].children[0],row);
+  assert.ok(row.all('span').includes(cell));
+  assert.ok(row.all('input').includes(selected)&&selected.checked);
+  assert.ok(row.all('input').includes(watch)&&watch.checked);
+  assert.equal(calls.filter(c=>c.path.endsWith('/directory')).length,1);
+  assert.equal(calls.filter(c=>c.path.endsWith('/quota-usage')).length,1);
+  assert.equal(calls.filter(c=>c.path.endsWith('/online-traffic')).length,2);
+});
+
+test('Used Bytes refreshes without rates, respects a reset, shows missing NetFlow and stops when hidden',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {ordinary}=directoryPresence();
+  const collector={last_seen:null,accepted_batches:0,rejected_batches:0,unmapped_records:0,ambiguous_records:0,rejected_records:0};
+  let reads=0;
+  const {main,render,calls}=fixture(t,{userData:()=>({items:[{...ordinary,used_bytes:10}]}),quotaData:()=>
+    quotaFrame([{id:ordinary.id,used_bytes:reads++?0:325,bypass_bytes:20}],reads===1?collector:undefined)});
+  await render('/users');
+  const row=main.all('tbody')[0].children[0];
+  assert.ok(row.all('td').some(cell=>cell.textContent==='325 B'));
+  assert.match(main.textContent,/NetFlow/);
+  t.mock.timers.tick(20000);await setImmediate();
+  assert.equal(reads,2);
+  assert.ok(row.all('td').some(cell=>cell.textContent==='0 B'));
+  assert.doesNotMatch(main.textContent,/NetFlow/);
+  const input=main.querySelector('.rf-column-options-list').all('label').find(n=>n.textContent==='Used Bytes').all('input')[0];
+  input.checked=false;await input.emit('change');
+  t.mock.timers.tick(40000);await setImmediate();
+  assert.equal(reads,2);
+  input.checked=true;await input.emit('change');await setImmediate();
+  assert.equal(reads,3);
+  await render('/users/archived');
+  t.mock.timers.tick(40000);await setImmediate();
+  assert.equal(reads,3);
+  assert.ok(!calls.some(c=>c.path.endsWith('/online-traffic')));
+});
+
+test('subscriber Overview displays small measurements and Quota rereads daily and monthly totals on entry',async t=>{
+  let value=220;
+  const {main,render,calls}=fixture(t,{profileData:()=>({
+    user:{id:'sub1',username:'test-user',used_bytes:value,bypass_bytes:4000,quota_bytes:1e9},
+    tabs:{overview:{sessions:[],invoices:{pending:0,paid:0}},quota:{
+      daily:[{day:'2030-01-10',chargeable_bytes:value}],monthly:[{month:'2030-01',chargeable_bytes:value}]}}
+  })});
+  await render('/users/edit/sub1?tab=overview');
+  assert.ok(main.all('dd').some(node=>node.textContent==='220 B'));
+  assert.ok(main.all('dd').some(node=>node.textContent==='4 KB'));
+  value=321;main.button('Quota').click();await setImmediate();
+  assert.ok(main.all('td').some(cell=>cell.textContent==='321 B'));
+  value=678;main.button('Monthly').click();await setImmediate();
+  assert.ok(main.all('td').some(cell=>cell.textContent==='678 B'));
+  assert.equal(calls.filter(c=>c.path.endsWith('/sub1/quota')).length,2);
+  value=964;main.button('Overview').click();await setImmediate();
+  assert.ok(main.all('dd').some(node=>node.textContent==='964 B'));
+  assert.equal(calls.filter(c=>c.path.endsWith('/sub1/overview')).length,1);
+});
 
 test('Uptime ticks in place on List Users without rate columns or extra requests and stops when hidden',async t=>{
   const {ordinary,frame}=directoryPresence();
@@ -493,13 +575,13 @@ test('legacy NAS-only accounts appear offline on All and Offline without warming
   await render('/users');
   assert.equal(main.all('td').filter(td=>td.textContent==='Offline').length,2);
   assert.equal(main.all('td').filter(td=>td.textContent==='Online').length,1);
-  assert.equal(calls.length,1);
+  assert.deepEqual(calls.map(c=>c.path),['/reference/users/directory','/reference/users/quota-usage']);
   assert.ok(!main.all('input').some(i=>i['aria-label']==='Watch traffic for synthetic-user'));
   await render('/users?status=offline');
   assert.match(main.textContent,/external-user/);
   assert.match(main.textContent,/stale-user/);
   assert.doesNotMatch(main.textContent,/synthetic-user|PPPoE only/);
-  assert.deepEqual(calls.map(c=>c.path),['/reference/users/directory','/reference/users/directory']);
+  assert.deepEqual(calls.map(c=>c.path),['/reference/users/directory','/reference/users/quota-usage','/reference/users/directory','/reference/users/quota-usage']);
 });
 
 test('a restricted directory never starts an admin presence poll or displays a username-only match',async t=>{
@@ -509,5 +591,5 @@ test('a restricted directory never starts an admin presence poll or displays a u
   await render('/users');
   assert.match(main.textContent,/synthetic-user/);
   assert.doesNotMatch(main.textContent,/hidden|PPPoE only/);
-  assert.equal(calls.length,1);
+  assert.deepEqual(calls.map(c=>c.path),['/reference/users/directory','/reference/users/quota-usage']);
 });

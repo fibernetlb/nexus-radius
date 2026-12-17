@@ -158,7 +158,26 @@ export function createReferenceTelemetry(ctx){
    const rows=service.listSubscribers(admin,at);if(!Array.isArray(rows)||rows.length>100000)fail(413,'Snapshot subscriber source exceeds its supported bound');const seen=new Set(),groups=new Map();for(const row of rows){id(row.id);id(row.plan_id);if(row.reseller_id!==null)id(row.reseller_id);if(seen.has(row.id)||typeof row.online!=='boolean'||typeof row.active!=='boolean')fail(500,'Snapshot subscriber facts are invalid');seen.add(row.id);const key=JSON.stringify([row.reseller_id,row.plan_id]);if(!groups.has(key))groups.set(key,{reseller_id:row.reseller_id,reseller_name:row.reseller_name===null||row.reseller_name===undefined?'Direct':String(row.reseller_name).slice(0,160),service_id:row.plan_id,service_name:String(row.plan_name||row.plan_id).slice(0,160),total:0,active:0,online:0});const group=groups.get(key);group.total++;if(row.active)group.active++;if(row.online)group.online++;}if(groups.size>10000)fail(413,'Snapshot service/reseller group bound exceeded');const encoded=JSON.stringify([...groups.values()]);if(Buffer.byteLength(encoded)>2097152)fail(413,'Snapshot aggregate data exceeds its supported size');run('INSERT INTO reference_daily_snapshots VALUES(?,?,?,?,?,?)',parts.day,config.timezone,new Date(at).toISOString(),admin.id,encoded,rows.length);audit?.(admin,'Daily online users snapshot captured',`Policy day ${parts.day}; ${groups.size} service/reseller groups; observed ${new Date(at).toISOString()}`);return{...base,captured:true,policy_day:parts.day,groups:groups.size,total_users:rows.length};
   });
  }
+ // Read the same policy-day totals as the directory. A late NetFlow batch
+ // can affect an offline user, and a new day must clear yesterday's cells.
+ // Do not derive chargeable bytes from sessions or live interface counters.
+ function quotaUsage(current){
+  const at=clock(),today=localParts(at).day,admin=current.role==='admin'&&!current.read_only;
+  const items=all(`SELECT s.id,COALESCE(d.chargeable_bytes,0) used_bytes,COALESCE(d.bypass_bytes,0) bypass_bytes
+   FROM subscribers s LEFT JOIN daily_usage d ON d.subscriber_id=s.id AND d.day=?
+   ${admin?'':'WHERE s.reseller_id=?'} LIMIT 100001`,today,...(admin?[]:[current.reseller_id]));
+  if(items.length>100000)fail(413,'The subscriber scope exceeds the supported quota read bound');
+  const snapshot={day:today,observed_at:new Date(at).toISOString(),items,total:items.length,complete:true,truncated:false};
+  if(admin)snapshot.collector=get(`SELECT last_seen,accepted_batches,rejected_batches,unmapped_records,
+   ambiguous_records,rejected_records FROM collector_stats WHERE id=1`);
+  return snapshot;
+ }
  function handle({actor,method,path,query={}}){if(typeof path!=='string')return undefined;
+  if(path==='/users/quota-usage'){
+   if(method!=='GET')fail(405,'Use GET for current daily quota usage');
+   object(query,[]);
+   return{data:quotaUsage(currentActor(actor,path,null))};
+  }
   if(path==='/users/online-traffic'){
    if(method!=='GET')fail(405,'Use GET for current traffic measurements');
    const watch=watchSelection(query),current=currentActor(actor,path,null),result=currentTraffic(current,now(),null,{watch});

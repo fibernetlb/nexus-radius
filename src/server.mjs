@@ -168,7 +168,7 @@ const webHandler=async(req,res)=>{
         try{return json(res,200,{data:await requestRadiusLogs({...(env.NEXUS_UPDATE_SOCKET?{socketPath:env.NEXUS_UPDATE_SOCKET}:{})})});}catch(error){if(error instanceof RadiusLogClientError)return json(res,error.status,{error:error.message,code:error.code});throw error;}
       }
       if(path.startsWith('/api/reference/')){
-        if(['/api/reference/radius-logs','/api/reference/radius-logs/export','/api/reference/settings/live-traffic','/api/reference/users/online-traffic'].includes(path)&&['GET','HEAD'].includes(req.method)&&(req.headers['transfer-encoding']||req.headers['content-length']&&req.headers['content-length']!=='0'))throw fail(400,'This read does not accept a request body.');
+        if(['/api/reference/radius-logs','/api/reference/radius-logs/export','/api/reference/settings/live-traffic','/api/reference/users/online-traffic','/api/reference/users/quota-usage'].includes(path)&&['GET','HEAD'].includes(req.method)&&(req.headers['transfer-encoding']||req.headers['content-length']&&req.headers['content-length']!=='0'))throw fail(400,'This read does not accept a request body.');
         const documentUpload=/^\/api\/reference\/users\/[A-Za-z0-9_-]+\/documents\/(?:upload|[A-Za-z0-9_-]+\/content)$/.test(path);
         const limit=path==='/api/reference/settings/backups/validate-upload'?12582912:path==='/api/reference/users/bulk'||documentUpload?2097152:path==='/api/reference/nases'||path.startsWith('/api/reference/nases/')?16384:262144;
         const result=await service.referenceRequest({actor,method:req.method,path:path.slice('/api/reference'.length),body:['GET','HEAD'].includes(req.method)?{}:await body(req,limit),query:Object.fromEntries(url.searchParams)});
@@ -180,7 +180,7 @@ const webHandler=async(req,res)=>{
           file.stream.once('error',()=>{if(!res.destroyed)res.destroy();});
           headers(res);res.writeHead(200,{'Content-Type':file.media_type==='application/gzip'?'application/gzip':'application/vnd.sqlite3','Content-Disposition':`attachment; filename="${file.filename}"`,'Content-Length':file.size,'X-Content-SHA256':file.sha256});file.stream.pipe(res);return;
         }
-        if(result&&req.method==='GET'&&['/api/reference/users/directory','/api/reference/users/export','/api/reference/users/online-traffic','/api/reference/pppoe-clients'].includes(path))
+        if(result&&req.method==='GET'&&['/api/reference/users/directory','/api/reference/users/export','/api/reference/users/online-traffic','/api/reference/users/quota-usage','/api/reference/pppoe-clients'].includes(path))
           return await directoryJson(req,res,result.data);
         if(result)return json(res,result.status||200,{data:result.data});
         throw fail(404,'Reference API route not found.');
