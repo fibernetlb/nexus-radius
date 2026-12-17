@@ -1028,6 +1028,8 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   let referencePurchases;
   const referenceContext={db,get,all,run,tx,check,audit,service,box,iso,randomId,fail,dbPath,timezone,activeNasSession,liveTrafficClient,nasApiChanged:()=>liveTrafficClient?.invalidate(),trafficActor:actor=>referenceAccess.projectActor(actor),operationKey:encryptionKey,version,flowCollectorPort,telemetryEnabled:true,timerInstalled:()=>systemMaintenanceTimer!==null,purchaseServiceInvoice:args=>referencePurchases.purchaseServiceInvoice(args),purchaseBulkUsers:args=>referencePurchases.bulkUsers(args)};
   referenceContext.disconnectSessions=recovery.disconnect;
+  referenceContext.assertSale=commerce.assertSale;
+  referenceContext.plan=plan;
   referenceContext.directoryTraffic=(actor,at,archive)=>({
     today:planDay(null,at),
     traffic:referenceTelemetry.currentTraffic(actor,at,null,{includeNasPresence:!archive})
