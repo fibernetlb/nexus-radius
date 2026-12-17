@@ -1,5 +1,8 @@
 import { passwordField } from './password-visibility.js';
 import {subscriberEditor} from './subscriber-editor.js';
+import {createAdminCells,leaveAdminPage} from './admin-cells.js';
+import {resellerGrid} from './admin-resellers.js';
+import {userGrid} from './admin-users.js';
 import { createDraft as createMatrixDraft, buildPayload as buildMatrixPayload, parseQos as parseMatrixQos, setQosEntry as setMatrixQosEntry, getCustomText as getMatrixCustomText, setCustomText as setMatrixCustomText, addFup as addMatrixFup, removeFup as removeMatrixFup, removeQosFamilies as removeMatrixQosFamilies, groupKey as matrixGroupKey, SERVICE_GROUPS as matrixGroups } from './service-matrix.js';
 import { mountServicesWorkspace, resetServicesWorkspace } from './services-workspace.js';
 import { pendingGroups as matrixPendingGroups, addPendingGroup as addMatrixPendingGroup, removePendingGroup as removeMatrixPendingGroup, setPendingGroup as setMatrixPendingGroup } from './service-matrix.js';
@@ -32,6 +35,7 @@ const referencePaths={overview:'/',subscribers:'/users',services:'/services','se
 function referencePathForLegacy(page,query='') {if(page==='service-edit'){const p=new URLSearchParams(query);return '/services/edit/'+encodeURIComponent(p.get('id')||'');}return(referencePaths[page]||'/')+(query?'?'+query:'');}
 async function changeDashboardStyle(style) {
   if(!['clearline','reference','pulse'].includes(style))return;
+  if(!leaveAdminPage()){const picker=document.querySelector('.rf-style-select,.dashboard-style-switch');if(picker)picker.value=state.appearance.dashboard_style;return;}
   const actor=state.actor;
   try{
     const appearance=await api('/ui-preferences',{method:'PATCH',body:{dashboard_style:style}});
@@ -481,7 +485,7 @@ async function startWorkspace() {
 }
 function focusMainAfterNavigation(main, requested) { if (requested && main.isConnected && !main.contains(document.activeElement)) main.focus({ preventScroll: true }); }
 async function loadPage({ focusMain = false, runtimeReady = false } = {}) {
-  if (!state.actor || startingActor===state.actor) return;
+  if (!state.actor || startingActor===state.actor || !leaveAdminPage()) return;
   const actor=state.actor,turn=++navigationTurn,hash=location.hash;
   const current=()=>turn===navigationTurn&&actor===state.actor&&hash===location.hash;
   editorChoices.clear();
@@ -529,7 +533,8 @@ async function loadPage({ focusMain = false, runtimeReady = false } = {}) {
       focusMainAfterNavigation(main, focusMain);
       return;
     }
-    const value=await api(page==='settings'?'/billing-settings':'/'+page);
+    const value=page==='resellers'&&isAdmin()&&!actor.read_only
+      ?await adminResellerRows():await api(page==='settings'?'/billing-settings':'/'+page);
     if(!current()||!main.isConnected)return;
     state.data[page==='settings'?'billingSettings':page]=value??[];
     renderPage(main);
@@ -976,6 +981,28 @@ function trafficChart(traffic) {
   }); return chart;
 }
 function emptyState(title, message, iconName, action) { return e('div', { class: 'empty' }, helpHeading('h3', 'heading-6', title, message), action); }
+async function adminResellerRows(){
+  const rows=[];
+  for(let page=1;;page++){
+    const data=await api('/reference/resellers?page='+page+'&page_size=500');
+    if(Array.isArray(data))return data;
+    rows.push(...data.items);
+    if(!data.items.length||rows.length>=data.total||!data.total)return rows;
+  }
+}
+function clearlineGrid(page,rows) {
+  const actor=state.actor;
+  if(!actor||actor.role!=='admin'||actor.read_only)return null;
+  const options={actor,api,request:(path,opts)=>api('/reference'+path,opts),toast,refresh:()=>loadPage()};
+  if(page==='subscribers')return userGrid(options);
+  if(page==='resellers')return resellerGrid({...options,rows,settings:state.settings,
+    openAccount:row=>{location.hash='#ref/resellers/edit/'+encodeURIComponent(row.id);}});
+  if(page==='nas')return createAdminCells({...options,
+    save:async(row,changes)=>{
+      await api('/nas/'+encodeURIComponent(row.id),{method:'PATCH',body:{...changes,revision:row.revision}});
+    },afterSave:()=>requestNasApply({afterSave:true})});
+  return null;
+}
 function listPanel() {
   const page = state.page, rows = state.data[page] || [];
   const input = e('input', { type: 'search', class: 'control', placeholder: `Search ${pages[page].nav.toLowerCase()}…`, 'aria-label': `Search ${pages[page].nav.toLowerCase()}`, oninput: ev => { state.query = ev.target.value.toLowerCase(); renderTable($('#table-content')); } });
@@ -983,7 +1010,8 @@ function listPanel() {
   if (recordFilters[page]) toolbar.append(e('select', { class: 'control filter-select', 'aria-label': `Filter ${page}`, onchange: ev => { state.filter = ev.target.value; history.replaceState(null, '', `#${page}${state.filter === 'all' ? '' : `?filter=${encodeURIComponent(state.filter)}`}`); if(page==='subscribers')syncOnlineUsersView(panel);renderTable(tableContent); } }, recordFilters[page].map(([value, label]) => e('option', { value, selected: value === state.filter }, label))));
   else toolbar.append(e('span', { class: 'caption-5 muted' }, plural(rows.length, 'record')));
   const tableContent = e('div', { id: 'table-content' });
-  const panel = e('section', { class: 'panel', 'aria-label': pages[page].nav }, toolbar, tableContent, e('div', { class: 'panel-footer' }, e('span', { id: 'result-count' }, plural(rows.length, 'record')), page === 'subscribers' ? e('span', {}, `Daily usage · ${dailyResetTimezone()}`) : help('Values reflect the last refresh.', 'Record freshness')));
+  const grid=tableContent.adminGrid=clearlineGrid(page,rows);
+  const panel = e('section', { class: 'panel', 'aria-label': pages[page].nav }, toolbar, grid?(page==='resellers'?grid.bar:grid.bar()):null, tableContent, e('div', { class: 'panel-footer' }, e('span', { id: 'result-count' }, plural(rows.length, 'record')), page === 'subscribers' ? e('span', {}, `Daily usage · ${dailyResetTimezone()}`) : help('Values reflect the last refresh.', 'Record freshness')));
   if(page==='subscribers')$('.panel-footer',panel).append(e('span',{class:'online-traffic-state',title:ONLINE_TRAFFIC_HELP,hidden:state.filter!=='online'},'Checking rates…'));
   // Subscriber rows need the active view's Live controls before first paint.
   if(page!=='subscribers')renderTable(tableContent);
@@ -1060,6 +1088,24 @@ function renderTable(host) {
     sessions: [['Subscriber', r => cell(r.subscriber_name || r.name || r.username, r.username)], ['Address', r => e('span', { class: 'mono' }, r.framed_ip || '—')], ['Access server', r => cell(r.nas_name || r.nas_ip, r.session_id || r.acct_session_id)], ['Accounting traffic', r => hintedCell(`${bytes(r.input_bytes)} up / ${bytes(r.output_bytes)} down`, 'Accounting totals include bypass traffic.', 'Accounting traffic')], ['Status', r => r.ended_at || r.stopped_at || r.status === 'stopped' ? badge('Ended') : r.online === false ? badge('Stale accounting', 'warning') : badge('Online', 'success')], ['Policy delivery', r => r.ended_at || r.online === false ? '—' : r.coa_error ? cell(badge('Retrying CoA', 'warning'), `${count(r.coa_attempts)} attempts · ${r.coa_error}`) : r.applied_policy ? badge('Acknowledged', 'success') : badge('Pending')], ['Last update', r => date(r.updated_at || r.last_seen, true)]],
     nas: [['Access server', r => cell(r.name, r.ip)], ['Flow exporter', r => e('span', { class: 'mono' }, r.exporter_ip)], ['Shaper profile', r => badge(r.rate_profile === 'dashboard-split' ? 'Dashboard split' : 'Standard Filter-Id')], ['CoA port', r => String(r.coa_port)], ['Added', r => date(r.created_at)], ['', r => rowActions(planAction('Settings', `Settings for ${r.name}`, () => editNas(r), 'sliders'))]],
   };
+  const grid=host.adminGrid;
+  if(grid&&page==='subscribers'){
+    const columns=definitions.subscribers;
+    columns[0][1]=r=>cell(grid.cell(r,'name',r.name),grid.cell(r,'username',r.username+(r.provisioning_required?' · PPP password needed':'')));
+    columns.find(c=>c[0]==='Access')[1]=r=>grid.cell(r,'status',subscriberStatus(r));
+  }
+  if(grid&&page==='resellers'){
+    definitions.resellers=grid.columns.map(c=>[c.label,r=>{
+      const v=c.value?c.value(r):r[c.key];
+      return c.render?c.render(r,v):String(v??'—');
+    }]);
+  }
+  if(grid&&page==='nas'){
+    const edit=(name,label,config={})=>[label,r=>grid.cell(r,{name,label,required:true,...config},r[name])];
+    definitions.nas=[edit('name','Access server'),edit('ip','NAS IP'),edit('exporter_ip','Flow exporter'),
+      edit('rate_profile','Shaper profile',{type:'select',options:['filter-id','dashboard-split']}),
+      edit('coa_port','CoA port',{type:'number',min:1,max:65535,step:1}),...definitions.nas.slice(-2)];
+  }
   const columns = definitions[page];
   const body=e('tbody',{},view?[]:rows.map(row=>e('tr',{},columns.map(([,render])=>e('td',{},render(row))))));
   if(view){
@@ -2278,7 +2324,10 @@ function editNas(row) {
   }, { onCancel() { if (state.nasEditorSession === session) state.nasEditorSession = null; host?.replaceChildren(); } });
 }
 window.addEventListener('hashchange', event => {
-  if (state.actor && (!event.newURL || event.newURL===location.href)) loadPage({ focusMain: true });
+  if (state.actor && (!event.newURL || event.newURL===location.href)) {
+    if(!leaveAdminPage()){if(event.oldURL)history.replaceState(null,'',event.oldURL);return;}
+    loadPage({ focusMain: true });
+  }
 });
 async function boot() { try { const actor = await api('/auth/me'); state.actor = actor.actor || actor; await startWorkspace(); } catch { state.actor=null;renderLogin(); } }
 boot();

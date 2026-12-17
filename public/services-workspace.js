@@ -1,4 +1,5 @@
 import { createDraft, buildPayload, SERVICE_GROUPS, parseQos, groupKey, setQosEntry, removeQosFamilies, getCustomText, setCustomText, addFup, removeFup } from './service-matrix.js';
+import { createAdminCells, leaveAdminPage } from './admin-cells.js';
 
 let sequence = 0, currentActor = '', draftCache = new Map();
 export function resetServicesWorkspace() { currentActor = ''; draftCache.clear(); }
@@ -72,10 +73,27 @@ function signedCents(value) { if (!/^-?\d+(?:\.\d{1,2})?$/.test(String(value))) 
 function currency(value) { const result = String(value || '').toUpperCase(); if (!/^[A-Z]{3}$/.test(result)) throw new Error('Enter a three letter currency code.'); return result; }
 function validForm(form) { const invalid = form.querySelector('input:invalid,select:invalid,textarea:invalid'); if (!invalid) return true; for (let d = invalid.closest('details'); d; d = d.parentElement?.closest('details')) d.open = true; invalid.reportValidity(); return false; }
 
+const nameField = { name: 'name', label: 'Name', required: true, maxlength: 120 };
+const enabledField = { name: 'enabled', label: 'Enabled', type: 'checkbox' };
+const subnetsField = { name: 'subnets', label: 'Subnets', type: 'textarea', read: row => (row.subnets || []).join('\n'), parse: asLines };
+const priceField = (label, optional = false) => ({
+  name: 'price_cents', label, type: 'number', min: 0, max: 10000000, step: 0.01, required: !optional,
+  read: row => row.price_cents == null ? '' : row.price_cents / 100,
+  parse: value => optional && value === '' ? null : cents(value, label)
+});
+const selection = (name, label, choices, multiple = false) => ({
+  name, label, type: 'select', multiple, required: !multiple, options: choices.map(([value, label]) => ({ value, label }))
+});
+const serviceSelection = catalogue => selection('plan_ids', 'Services', catalogue.map(p => [p.id, p.name]), true);
+const speedField = (name, direction, grouped) => ({
+  name, label: `Basic ${direction} (Mbps)`, type: 'number', required: true, min: grouped ? 0.064 : 0.001, max: grouped ? 1000 : 100000, step: 0.001,
+  read: row => row[name] / 1000, parse: raw => Math.round(Number(raw) * 1000)
+});
+
 export async function mountServicesWorkspace(host, options) {
   const actorKey = options.actor?.id || options.actor?.email || '';
   if (actorKey !== currentActor) { draftCache.clear(); currentActor = actorKey; }
-  const ctx = { ...options, admin: options.actor?.role === 'admin', query: options.query instanceof URLSearchParams ? options.query : new URLSearchParams(options.query || {}) };
+  const ctx = { ...options, admin: options.actor?.role === 'admin' && !options.actor.read_only, query: options.query instanceof URLSearchParams ? options.query : new URLSearchParams(options.query || {}) };
   const billingCurrency = () => currency(ctx.settings.billing_currency || 'USD');
   const dailyResetTimezone = () => ctx.settings.daily_reset_timezone || ctx.settings.timezone || 'UTC';
   const date = value => formatDate(value, ctx.settings.timezone || 'UTC');
@@ -86,7 +104,7 @@ export async function mountServicesWorkspace(host, options) {
   const alive = () => !disposed && app.isConnected;
   const navigate = (route, params = {}) => ctx.navigate(route, params);
   const refresh = () => alive() && mountServicesWorkspace(host, { ...options, route: ctx.route, query: ctx.query });
-  const page = (title, actions = []) => app.prepend(el('header', { class: 'svc-page-head' }, el('h1', { class: 'heading-4' }, title), el('div', { class: 'svc-actions' }, button('Refresh', refresh), actions)));
+  const page = (title, actions = []) => app.prepend(el('header', { class: 'svc-page-head' }, el('h1', { class: 'heading-4' }, title), el('div', { class: 'svc-actions' }, button('Refresh', () => leaveAdminPage() && refresh()), actions)));
   const loadError = error => { if (!alive()) return; const node = errorNode(); app.append(node, button('Try again', refresh, 'primary')); showError(node, error); };
   const link = (label, route, params = {}) => button(label, () => navigate(route, params), 'small');
   const plans = async () => items(await ctx.api('/plans'));
@@ -94,14 +112,32 @@ export async function mountServicesWorkspace(host, options) {
   const subscribers = async () => items(await ctx.api('/subscribers'));
   const routeId = () => ctx.query.get('id') || '';
 
+  // Keep one draft per table across filtering, tab changes and reseller selection.
+  function editable(path, config = {}, target = app) {
+    const save = (row, patch) => ctx.api(`${path}/${encodeURIComponent(row.id)}`, {
+      method: 'PATCH', body: { ...patch, ...(row.revision !== undefined ? { revision: row.revision } : {}) }
+    });
+    const edits = createAdminCells({ actor: ctx.actor, save, refresh, toast: ctx.toast, ...config });
+    if (edits) target.append(edits.bar());
+    return (row, field, display) => edits ? edits.cell(row, field, display) : display;
+  }
+
+  // Separate create, delete and assignment operations replace their table on success.
+  // Keep any pending cells until the administrator explicitly saves or discards them.
+  function readyForAction(target = app) {
+    if (!target.querySelector('.ae-pending') && !target.querySelector('.ae-bar[aria-busy="true"]')) return true;
+    ctx.toast('Save or discard your table changes before continuing.', true);
+    return false;
+  }
+
   function inlineForm(target, title, specs, initial, saveLabel, save, helpText) {
     const state = clone(initial), error = errorNode(), form = el('form', { novalidate: true }), submit = el('button', { type: 'submit', class: 'btn primary' }, saveLabel);
     form.append(grid(specs, state, ctx), error, el('div', { class: 'svc-actions form-actions' }, submit, button('Cancel', () => target.replaceChildren())));
-    form.addEventListener('submit', async event => { event.preventDefault(); if (!validForm(form)) return; error.hidden = true; submit.disabled = true; submit.ariaBusy = 'true'; submit.textContent = 'Saving…'; try { await save(state); } catch (failure) { showError(error, failure); } finally { submit.disabled = false; submit.ariaBusy = null; submit.textContent = saveLabel; } });
+    form.addEventListener('submit', async event => { event.preventDefault(); if (!validForm(form) || !readyForAction()) return; error.hidden = true; submit.disabled = true; submit.ariaBusy = 'true'; submit.textContent = 'Saving…'; try { await save(state); } catch (failure) { showError(error, failure); } finally { submit.disabled = false; submit.ariaBusy = null; submit.textContent = saveLabel; } });
     target.replaceChildren(section(title, form, ctx, helpText)); form.querySelector('input,select')?.focus(); return state;
   }
   function confirmAction(target, title, text, label, action) {
-    const error = errorNode(), confirm = button(label, async () => { confirm.disabled = true; confirm.ariaBusy = 'true'; try { await action(); } catch (failure) { showError(error, failure); confirm.disabled = false; } finally { confirm.ariaBusy = null; } }, 'danger');
+    const error = errorNode(), confirm = button(label, async () => { if (!readyForAction()) return; confirm.disabled = true; confirm.ariaBusy = 'true'; try { await action(); } catch (failure) { showError(error, failure); confirm.disabled = false; } finally { confirm.ariaBusy = null; } }, 'danger');
     target.replaceChildren(section(title, el('div', {}, el('p', { class: 'body-6' }, text), error, el('div', { class: 'svc-actions form-actions' }, confirm, button('Cancel', () => target.replaceChildren()))), ctx));
   }
   function usageSection(path, rows, kind) {
@@ -136,7 +172,7 @@ export async function mountServicesWorkspace(host, options) {
   return { dispose() { disposed = true; } };
 
   async function renderServiceList() {
-    page('Services', [ctx.admin ? button('Add service', () => navigate('service-add'), 'primary') : null, button('Table editor', () => ctx.openBulk ? ctx.openBulk() : navigate('plans'))]);
+    page('Services', ctx.admin ? [button('Add service', () => navigate('service-add'), 'primary'), button('Table editor', () => ctx.openBulk ? ctx.openBulk() : navigate('plans'))] : []);
     const [catalogue, report] = await Promise.all([plans(), ctx.api('/service-distribution')]); if (!alive()) return;
     const distribution = new Map((report.plans || []).map(row => [row.plan_id, row]));
     const active = number(report.totals?.active), unused = catalogue.filter(p => !number(distribution.get(p.id)?.total)).length;
@@ -147,6 +183,26 @@ export async function mountServicesWorkspace(host, options) {
     const records = el('div'), search = el('input', { class: 'control', type: 'search', placeholder: 'Search services…', 'aria-label': 'Search services' });
     const resultCount = el('span', { class: 'caption-5 muted', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' });
     const expanded = new Set(), selectedProfiles = new Map(), extras = new Map();
+    const cell = editable('/plans', {
+      saveAll: async entries => {
+        const updates = entries.map(({ row, patch }) => {
+          const changes = { ...patch };
+          if (row.service_settings?.base && ('framed_pool' in changes || 'down_kbps' in changes)) {
+            const base = {};
+            if ('framed_pool' in changes) base.framed_pool = changes.framed_pool;
+            if ('down_kbps' in changes) base.download_kbps = changes.down_kbps;
+            delete changes.framed_pool;
+            delete changes.down_kbps;
+            changes.service_settings = { base };
+          }
+          return { id: row.id, edit_revision: row.edit_revision ?? 0, ...changes };
+        });
+        if (updates.some(change => change.service_settings?.base.framed_pool !== undefined) && !window.confirm('Changing the address pool reconnects affected active sessions. Save all service changes?')) {
+          throw new Error('No changes saved. Review the address pool before saving.');
+        }
+        await ctx.api('/plans/bulk', { method: 'POST', body: { updates } });
+      }
+    });
     const savedRate = value => value === undefined || value === null || value === '' ? 'Not set' : rate(value);
     const wireRate = value => value === undefined || value === null || value === '' ? 'Not set' : /^\d+k$/.test(String(value)) ? savedRate(Number.parseInt(value, 10)) : String(value);
     const memberName = key => SERVICE_GROUPS.find(([name, id]) => name === key || String(id) === key)?.[0] || key;
@@ -165,7 +221,12 @@ export async function mountServicesWorkspace(host, options) {
         el('div', { class: 'svc-shaping-toolbar' }, el('h2', { class: 'title-4' }, `${plan.name} · Shaping`), ctx.help('Saved service profiles. Subscriber usage, refills, counters and scheduled bandwidth rules determine the policy applied to an individual session. This view does not change settings.', 'Saved shaping configuration'), el('label', { class: 'sr-only', for: selector.id }, `Shaping profile for ${plan.name}`), selector), output, monthly);
       const detailRow = el('tr', { class: 'svc-shaping-row', hidden: true }, el('td', { colspan: 6 }, panel));
       const control = button('', () => setOpen(control.getAttribute('aria-expanded') !== 'true'), 'small svc-speed-toggle');
-      control.append(el('span', {}, `${savedRate(plan.down_kbps)} / ${savedRate(plan.up_kbps)}`), el('span', { class: 'svc-speed-chevron', 'aria-hidden': 'true' }));
+      if (!ctx.admin) control.append(el('span', {}, `${savedRate(plan.down_kbps)} / ${savedRate(plan.up_kbps)}`));
+      control.append(el('span', { class: 'svc-speed-chevron', 'aria-hidden': 'true' }));
+      const rates = ctx.admin ? el('div', { class: 'svc-actions' },
+        cell(plan, speedField('down_kbps', 'download', grouped), savedRate(plan.down_kbps)), ' / ',
+        grouped ? savedRate(plan.up_kbps) : cell(plan, speedField('up_kbps', 'upload', false), savedRate(plan.up_kbps)), control
+      ) : control;
       control.setAttribute('aria-expanded', 'false'); control.setAttribute('aria-controls', id); control.setAttribute('aria-label', `${plan.name}: ${savedRate(plan.down_kbps)} down / ${savedRate(plan.up_kbps)} up. Shaping details`);
       let built = false, loading = false;
       function drawProfile(remember = true) {
@@ -205,7 +266,7 @@ export async function mountServicesWorkspace(host, options) {
       }
       selector.addEventListener('change', drawProfile);
       panel.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false); control.focus(); } });
-      return { control, detailRow, restore: () => expanded.has(plan.id) && setOpen(true) };
+      return { control: rates, detailRow, restore: () => expanded.has(plan.id) && setOpen(true) };
     }
     const render = () => {
       const query = search.value.trim().toLowerCase(), selected = catalogue.filter(p => p.name.toLowerCase().includes(query));
@@ -213,7 +274,13 @@ export async function mountServicesWorkspace(host, options) {
       const disclosures = selected.map(shapingDisclosure);
       const catalogueTable = table('Service catalogue', ['Service', 'Speed down / up', 'Active subscribers', 'Default price', 'Projected revenue', 'Pool'], selected.map((p, index) => {
         const info = distribution.get(p.id) || {}, base = p.service_settings?.base;
-        return [ctx.admin ? button(p.name, () => navigate('service-edit', { id: p.id }), 'quiet') : el('span', { class: 'cell-primary' }, p.name), disclosures[index].control, count(info.active), money(p.price_cents, p.currency), money(number(p.price_cents) * number(info.active), p.currency), base?.framed_pool || 'Not set'];
+        const name = cell(p, { ...nameField, label: 'Service name', maxlength: 160 }, p.name);
+        return [
+          ctx.admin ? el('div', { class: 'svc-actions' }, name, link('Details', 'service-edit', { id: p.id })) : el('span', { class: 'cell-primary' }, p.name),
+          disclosures[index].control, count(info.active), cell(p, priceField('Default price'), money(p.price_cents, p.currency)),
+          money(number(p.price_cents) * number(info.active), p.currency),
+          base ? cell(p, { name: 'framed_pool', label: 'Address pool', maxlength: 253, read: plan => plan.service_settings.base.framed_pool || '' }, base.framed_pool || 'Not set') : 'Not set'
+        ];
       }), query ? 'No services match your search. Try another service name.' : ctx.admin ? 'No services yet. Add a service to begin.' : 'No services are available for this account.');
       catalogueTable.classList.add('svc-catalogue');
       [...catalogueTable.querySelector('tbody').children].forEach((row, index) => { if (disclosures[index]) row.after(disclosures[index].detailRow); });
@@ -224,10 +291,16 @@ export async function mountServicesWorkspace(host, options) {
 
   async function renderStaticPrices() {
     const editor = el('div', { class: 'svc-editor-host' }), records = el('div');
-    const edit = row => inlineForm(editor, row ? 'Edit static IP tariff' : 'Add static IP tariff', [{ key: 'name', label: 'Tariff name', maxlength: 120 }, { key: 'months', label: 'Rental period (months)', type: 'number', min: 1, max: 120, step: 1, required: true }, { key: 'price', label: 'Total rental price', type: 'number', min: 0, max: 10000000, step: 0.01, required: true }], { name: row?.name || '', months: row?.months || 1, price: row ? number(row.price_cents) / 100 : '' }, 'Save tariff', async state => { await ctx.api(`/static-prices${row ? '/' + encodeURIComponent(row.id) : ''}`, { method: row ? 'PATCH' : 'POST', body: { name: state.name.trim() || integer(state.months, 'Months', 1, 120) + ' month rental', months: integer(state.months, 'Months', 1, 120), price_cents: cents(state.price), currency: billingCurrency() } }); ctx.toast('Static IP tariff saved.'); refresh(); }, 'These tariffs bill static IP rentals separately from ordinary subscriber service.');
-    page('Static IP prices', ctx.admin ? [button('Add tariff', () => edit(), 'primary')] : []);
+    const add = () => inlineForm(editor, 'Add static IP tariff', [{ key: 'name', label: 'Tariff name', maxlength: 120 }, { key: 'months', label: 'Rental period (months)', type: 'number', min: 1, max: 120, step: 1, required: true }, { key: 'price', label: 'Total rental price', type: 'number', min: 0, max: 10000000, step: 0.01, required: true }], { name: '', months: 1, price: '' }, 'Save tariff', async state => { await ctx.api('/static-prices', { method: 'POST', body: { name: state.name.trim() || integer(state.months, 'Months', 1, 120) + ' month rental', months: integer(state.months, 'Months', 1, 120), price_cents: cents(state.price), currency: billingCurrency() } }); ctx.toast('Static IP tariff saved.'); refresh(); }, 'These tariffs bill static IP rentals separately from ordinary subscriber service.');
+    page('Static IP prices', ctx.admin ? [button('Add tariff', add, 'primary')] : []);
     const rows = items(await ctx.api('/static-prices')); if (!alive()) return;
-    records.append(table('Static IP rental tariffs', ['Name', 'Months', 'Total price', 'Per month', 'Actions'], rows.map(row => [row.name || `${row.months} month rental`, count(row.months), money(row.price_cents, row.currency), money(number(row.price_cents) / number(row.months), row.currency), ctx.admin ? el('div', { class: 'svc-actions' }, button('Edit', () => edit(row), 'small'), button('Remove', () => confirmAction(editor, 'Remove rental tariff?', 'Existing rental invoices retain their original price and period.', 'Remove tariff', async () => { await ctx.api(`/static-prices/${encodeURIComponent(row.id)}`, { method: 'DELETE' }); refresh(); }), 'small danger')) : '—'])));
+    const cell = editable('/static-prices');
+    records.append(table('Static IP rental tariffs', ['Name', 'Months', 'Total price', 'Per month', 'Actions'], rows.map(row => [
+      cell(row, { ...nameField, label: 'Tariff name' }, row.name || `${row.months} month rental`),
+      cell(row, { name: 'months', label: 'Rental period (months)', type: 'number', required: true, min: 1, max: 120, step: 1 }, count(row.months)),
+      cell(row, priceField('Total rental price'), money(row.price_cents, row.currency)), money(number(row.price_cents) / number(row.months), row.currency),
+      ctx.admin ? button('Remove', () => confirmAction(editor, 'Remove rental tariff?', 'Existing rental invoices retain their original price and period.', 'Remove tariff', async () => { await ctx.api(`/static-prices/${encodeURIComponent(row.id)}`, { method: 'DELETE' }); refresh(); }), 'small danger') : '—'
+    ])));
     app.append(editor, records);
   }
 
@@ -238,10 +311,10 @@ export async function mountServicesWorkspace(host, options) {
     let selected = ctx.query.get('filter') || 'all'; if (!['all', 'active', 'reserved', 'free', 'expiring'].includes(selected)) selected = 'all';
     const submitSubnet = remove => inlineForm(editor, remove ? 'Delete subnet' : 'Add subnet', [{ key: 'cidr', label: 'IPv4 subnet', required: true, placeholder: '192.0.2.0/24' }, ...(!remove ? [{ key: 'name', label: 'Name prefix', maxlength: 120 }] : [])], { cidr: '', name: '' }, remove ? 'Delete unassigned addresses' : 'Add usable addresses', async state => { await ctx.api('/static-ips/subnet', { method: remove ? 'DELETE' : 'POST', body: { cidr: state.cidr, ...(!remove ? { name: state.name } : {}) } }); ctx.toast(remove ? 'Unassigned subnet addresses removed.' : 'Usable subnet addresses added.'); refresh(); }, remove ? 'Assigned addresses and addresses with pending rental invoices cannot be deleted.' : 'Adds a bounded IPv4 range atomically. Existing or duplicate addresses are rejected.');
     const add = () => inlineForm(editor, 'Add static IP', [{ key: 'ip', label: 'IPv4 address', required: true, placeholder: '192.0.2.12' }, { key: 'name', label: 'Address label', maxlength: 120 }, { key: 'status', label: 'Initial status', choices: [['free', 'Free'], ['reserved', 'Reserved']] }], { ip: '', name: '', status: 'free' }, 'Add address', async state => { await ctx.api('/static-ips', { method: 'POST', body: state }); refresh(); });
-    const edit = row => inlineForm(editor, `Edit ${row.ip}`, [{ key: 'name', label: 'Address label', maxlength: 120 }, ...(row.subscriber_id ? [{ key: 'auto_renew', label: 'Create renewal invoices automatically', type: 'checkbox' }] : [{ key: 'status', label: 'Inventory status', choices: [['free', 'Free'], ['reserved', 'Reserved']] }])], { name: row.name || '', status: row.status, auto_renew: Boolean(row.auto_renew) }, 'Save address', async state => { await ctx.api(`/static-ips/${encodeURIComponent(row.id)}`, { method: 'PATCH', body: { name: state.name, ...(row.subscriber_id ? { auto_renew: Boolean(state.auto_renew) } : { status: state.status }) } }); refresh(); }, 'Rental expiry is derived from paid invoices and cannot be granted by editing this inventory record.');
     page('Static IP inventory', ctx.admin ? [button('Add subnet', () => submitSubnet(false)), button('Delete subnet', () => submitSubnet(true), 'danger'), button('Add IP', add, 'primary')] : []);
     const expiring = row => row.status === 'active' && row.valid_until && Date.parse(row.valid_until) > Date.now() && Date.parse(row.valid_until) <= Date.now() + 7 * 86400000;
     app.append(summary([['All addresses', count(rows.length)], ['Active', count(rows.filter(r => r.status === 'active').length)], ['Reserved', count(rows.filter(r => r.status === 'reserved').length)], ['Free', count(rows.filter(r => r.status === 'free').length)]]), editor);
+    const cell = editable('/static-ips');
     const rental = (row, renew = false) => {
       if (!prices.length) { editor.replaceChildren(section('A rental tariff is required', link('Add a static IP tariff', 'static-prices'), ctx)); return; }
       inlineForm(editor, renew ? `Renew ${row.ip}` : `Assign ${row.ip}`, [...(!renew ? [{ key: 'subscriber_id', label: 'Subscriber', choices: users.map(u => [u.id, `${u.username} · ${u.name}`]), required: true }] : []), { key: 'price_id', label: 'Rental tariff', choices: prices.map(p => [p.id, `${p.name || `${p.months} months`} · ${money(p.price_cents, p.currency)}`]), required: true }, ...(!renew ? [{ key: 'auto_renew', label: 'Create renewal invoices automatically', type: 'checkbox' }] : [])], { subscriber_id: row.subscriber_id || users[0]?.id || '', price_id: row.price_id || prices[0].id, auto_renew: Boolean(row.auto_renew) }, renew ? 'Create renewal invoice' : 'Reserve and create invoice', async state => {
@@ -250,7 +323,17 @@ export async function mountServicesWorkspace(host, options) {
     };
     const render = () => {
       const term = search.value.toLowerCase(), visible = rows.filter(row => (selected === 'all' || selected === 'expiring' ? selected !== 'expiring' || expiring(row) : row.status === selected) && `${row.ip} ${row.username || ''} ${row.subscriber_name || ''} ${row.name || ''}`.toLowerCase().includes(term));
-      records.replaceChildren(table('Static IP addresses', ['Address', 'Subscriber', 'Expiry', 'Status', 'Auto renew', 'Actions'], visible.map(row => [el('span', { class: 'mono' }, row.ip), row.username || row.subscriber_name || 'Unassigned', date(row.valid_until), tag(row.status, row.status === 'active' ? 'success' : row.status === 'reserved' ? 'warning' : ''), row.auto_renew ? 'Invoice only' : 'Off', ctx.admin ? el('div', { class: 'svc-actions' }, button('Edit', () => edit(row), 'small'), !row.subscriber_id ? button('Assign', () => rental(row), 'small') : button('Renew', () => rental(row, true), 'small'), row.pending_invoice_id ? link('Invoice', 'invoices', { id: row.pending_invoice_id }) : null, row.subscriber_id || row.status === 'reserved' ? button('Release', () => confirmAction(editor, `Release ${row.ip}?`, 'This removes the reservation and cancels unpaid rental invoices for this address. Paid rental charges are not refunded.', 'Release address', async () => { await ctx.api(`/static-ips/${encodeURIComponent(row.id)}/release`, { method: 'POST', body: {} }); refresh(); }), 'small danger') : button('Remove', () => confirmAction(editor, `Remove ${row.ip}?`, 'Only this unassigned inventory address will be removed.', 'Remove address', async () => { await ctx.api(`/static-ips/${encodeURIComponent(row.id)}`, { method: 'DELETE' }); refresh(); }), 'small danger')) : '—'])));
+      records.replaceChildren(table('Static IP addresses', ['Address', 'Label', 'Subscriber', 'Expiry', 'Status', 'Auto renew', 'Actions'], visible.map(row => {
+        const status = tag(row.status, row.status === 'active' ? 'success' : row.status === 'reserved' ? 'warning' : '');
+        const renewal = row.auto_renew ? 'Invoice only' : 'Off';
+        return [
+          el('span', { class: 'mono' }, row.ip), cell(row, { ...nameField, label: 'Address label', required: false }, row.name || '—'),
+          row.username || row.subscriber_name || 'Unassigned', date(row.valid_until),
+          row.subscriber_id ? status : cell(row, selection('status', 'Inventory status', [['free', 'Free'], ['reserved', 'Reserved']]), status),
+          row.subscriber_id ? cell(row, { name: 'auto_renew', label: 'Create renewal invoices automatically', type: 'checkbox' }, renewal) : renewal,
+          ctx.admin ? el('div', { class: 'svc-actions' }, !row.subscriber_id ? button('Assign', () => rental(row), 'small') : button('Renew', () => rental(row, true), 'small'), row.pending_invoice_id ? link('Invoice', 'invoices', { id: row.pending_invoice_id }) : null, row.subscriber_id || row.status === 'reserved' ? button('Release', () => confirmAction(editor, `Release ${row.ip}?`, 'This removes the reservation and cancels unpaid rental invoices for this address. Paid rental charges are not refunded.', 'Release address', async () => { await ctx.api(`/static-ips/${encodeURIComponent(row.id)}/release`, { method: 'POST', body: {} }); refresh(); }), 'small danger') : button('Remove', () => confirmAction(editor, `Remove ${row.ip}?`, 'Only this unassigned inventory address will be removed.', 'Remove address', async () => { await ctx.api(`/static-ips/${encodeURIComponent(row.id)}`, { method: 'DELETE' }); refresh(); }), 'small danger')) : '—'
+        ];
+      })));
     };
     const tab = tabs('Static IP status', [['all', 'All'], ['active', 'Active'], ['reserved', 'Reserved'], ['free', 'Free'], ['expiring', 'Expiring soon']].map(([key, label]) => ({ key, label, content: el('span') })), selected);
     tab.root.querySelectorAll('[role="tab"]').forEach(control => control.addEventListener('click', () => { selected = control.id.split('-').at(-1) === 'expiring' ? 'expiring' : control.textContent.toLowerCase(); render(); }));
@@ -263,23 +346,37 @@ export async function mountServicesWorkspace(host, options) {
     const rules = items(configured), editor = el('div', { class: 'svc-editor-host' }), detail = el('div', { class: 'svc-reseller-detail' }), list = el('div', { class: 'svc-reseller-list' }), search = el('input', { type: 'search', class: 'control', placeholder: 'Search resellers…', 'aria-label': 'Search resellers' });
     let selected = ctx.query.get('reseller_id') || partners[0]?.id || '';
     const partner = () => partners.find(row => row.id === selected);
-    const edit = (rule, planId) => {
-      if (!selected) return;
-      const plan = catalogue.find(p => p.id === (rule?.plan_id || planId)) || catalogue[0]; if (!plan) return;
-      inlineForm(editor, rule?.deleted_at ? 'Restore reseller service' : rule ? 'Edit reseller service' : 'Configure reseller service', [{ key: 'plan_id', label: 'Service', choices: catalogue.map(p => [p.id, p.name]), required: true, disabled: Boolean(rule || planId) }, { key: 'price', label: 'Reseller price', type: 'number', min: 0, max: 10000000, step: 0.01, help: 'Blank inherits the global service price for newly issued invoices.' }, { key: 'limit_mode', label: 'User limit', choices: [['none', 'No limit'], ['fixed', 'Fixed count'], ['percentage', 'Percentage of portfolio']] }, { key: 'limit_value', label: 'Limit value', type: 'number', min: 0, max: 10000000, step: 0.01, help: 'Fixed limits use whole subscribers up to 10,000,000. Percentage limits allow up to two decimal places and use this reseller’s resulting subscriber portfolio.' }, { key: 'enabled', label: 'Allow new sales and renewals', type: 'checkbox', help: 'Enable this to restore a blocked service. Existing paid access and issued invoice snapshots remain unchanged.' }], { plan_id: rule?.plan_id || plan.id, price: rule?.price_cents == null ? '' : number(rule.price_cents) / 100, limit_mode: rule?.limit_mode || 'none', limit_value: rule?.limit_value || 0, enabled: rule?.deleted_at ? false : rule?.enabled ?? true }, 'Save reseller service', async state => {
-        await ctx.api(`/reseller-services${rule ? '/' + encodeURIComponent(rule.id) : ''}`, { method: rule ? 'PATCH' : 'POST', body: { reseller_id: selected, plan_id: state.plan_id, price_cents: state.price === '' ? null : cents(state.price), currency: state.price === '' ? null : billingCurrency(), limit_mode: state.limit_mode, limit_value: state.limit_mode === 'none' ? 0 : state.limit_mode === 'fixed' ? integer(state.limit_value, 'User limit', 0, 10000000) : portfolioPercent(state.limit_value), enabled: Boolean(state.enabled) } }); ctx.toast('Reseller service saved. Existing invoice snapshots are unchanged.'); refresh();
-      });
-    };
+    const cell = editable('/reseller-services', {
+      getKey: row => JSON.stringify([row.reseller_id, row.plan_id]),
+      save: (row, patch) => {
+        const state = { ...row, ...patch };
+        if (state.limit_mode === 'none' && patch.limit_value) throw new Error('Choose a fixed or percentage limit before setting its value.');
+        if (state.limit_mode === 'fixed') integer(state.limit_value, 'User limit', 0, 10000000);
+        if (state.limit_mode === 'percentage') portfolioPercent(state.limit_value);
+        return row.id
+          ? ctx.api(`/reseller-services/${encodeURIComponent(row.id)}`, { method: 'PATCH', body: patch })
+          : ctx.api('/reseller-services', { method: 'POST', body: { reseller_id: row.reseller_id, plan_id: row.plan_id, ...patch } });
+      }
+    });
     const renderDetail = () => {
       const p = partner(); detail.replaceChildren();
       if (!p) { detail.append(el('p', { class: 'muted' }, 'Create a reseller to configure service prices and limits.')); return; }
       const assigned = rules.filter(row => row.reseller_id === selected), byPlan = new Map(assigned.map(row => [row.plan_id, row]));
-      detail.append(el('div', { class: 'svc-toolbar' }, el('h2', { class: 'heading-6' }, p.name), ctx.admin ? button('Configure service', () => edit(), 'primary') : null));
-      detail.append(table(`${p.name} services`, ['Service', 'Default price', 'Reseller price', 'Price difference', 'Active users', 'Sales', 'User limit', 'Actions'], catalogue.map(plan => {
+      detail.append(el('div', { class: 'svc-toolbar' }, el('h2', { class: 'heading-6' }, p.name),
+        ctx.admin ? ctx.help('Clear the reseller price to inherit the default. Turning on sales restores a blocked service. Existing invoices remain unchanged.', 'Reseller pricing') : null));
+      detail.append(table(`${p.name} services`, ['Service', 'Default price', 'Reseller price', 'Price difference', 'Active users', 'Sales', 'Limit type', 'User limit', 'Actions'], catalogue.map(plan => {
         const row = byPlan.get(plan.id), blocked = Boolean(row?.deleted_at) || row?.enabled === false, effective = row?.effective_price_cents ?? plan.price_cents, code = row?.effective_currency || plan.currency;
         const active = (report.plans || []).find(r => r.plan_id === plan.id)?.resellers?.find(r => r.reseller_id === selected)?.active ?? 0;
         const limit = !row || row.limit_mode === 'none' ? 'No limit' : row.limit_mode === 'percentage' ? `${count(row.limit_value)}%` : count(row.limit_value);
-        return [plan.name, money(plan.price_cents, plan.currency), money(effective, code), code === plan.currency ? money(effective - plan.price_cents, code) : 'Different currencies', count(active), tag(blocked ? 'Blocked' : row ? 'Configured' : 'Inherited', blocked ? 'warning' : 'success'), el('span', {}, limit, row?.limit_reached ? ' · reached' : ''), ctx.admin ? el('div', { class: 'svc-actions' }, button(blocked ? 'Edit / Restore' : row ? 'Edit' : 'Configure', () => edit(row, plan.id), 'small'), row && !blocked ? button('Remove', () => confirmAction(editor, 'Remove service sale eligibility?', 'Existing paid access remains valid. New sales and renewals for this reseller and service will be blocked.', 'Block new sales', async () => { await ctx.api(`/reseller-services/${encodeURIComponent(row.id)}`, { method: 'DELETE' }); refresh(); }), 'small danger') : null) : '—'];
+        const assignment = row || { reseller_id: selected, plan_id: plan.id, price_cents: null, limit_mode: 'none', limit_value: 0, enabled: true };
+        return [
+          plan.name, money(plan.price_cents, plan.currency), cell(assignment, priceField('Reseller price', true), money(effective, code)),
+          code === plan.currency ? money(effective - plan.price_cents, code) : 'Different currencies', count(active),
+          cell(assignment, { ...enabledField, label: 'Allow sales and renewals', read: rule => !rule.deleted_at && Boolean(rule.enabled) }, tag(blocked ? 'Blocked' : row ? 'Configured' : 'Inherited', blocked ? 'warning' : 'success')),
+          cell(assignment, selection('limit_mode', 'Limit type', [['none', 'No limit'], ['fixed', 'Fixed count'], ['percentage', 'Percentage']]), { none: 'None', fixed: 'Fixed', percentage: 'Percentage' }[assignment.limit_mode]),
+          cell(assignment, { name: 'limit_value', label: 'User limit', type: 'number', required: true, min: 0, max: 10000000, step: 0.01 }, el('span', {}, limit, row?.limit_reached ? ' · reached' : '')),
+          ctx.admin && row && !blocked ? button('Remove', () => confirmAction(editor, 'Remove service sale eligibility?', 'Existing paid access remains valid. New sales and renewals for this reseller and service will be blocked.', 'Block new sales', async () => { await ctx.api(`/reseller-services/${encodeURIComponent(row.id)}`, { method: 'DELETE' }); refresh(); }), 'small danger') : '—'
+        ];
       })));
     };
     const listRows = el('div'); list.append(search, listRows);
@@ -304,18 +401,31 @@ export async function mountServicesWorkspace(host, options) {
   async function renderCounters() {
     const [records, catalogue] = await Promise.all([ctx.api('/counters'), plans()]); if (!alive()) return;
     const rows = items(records), editor = el('div', { class: 'svc-editor-host' });
-    const edit = row => inlineForm(editor, row ? 'Edit named counter' : 'Add named counter', [{ key: 'name', label: 'Counter name', required: true, maxlength: 120 }, { key: 'action', label: 'Action', choices: [['statistics', 'Statistics only'], ['bypass', 'Quota bypass']] }, { key: 'free_percent', label: 'Free traffic (%)', type: 'number', min: 0, max: 100, step: 1, required: true }, { key: 'plan_ids', label: 'Services', choices: catalogue.map(p => [p.id, p.name]), multiple: true, full: true, help: 'No selection applies the counter to all services.' }, { key: 'subnets', label: 'Subnets', textarea: true, full: true, help: 'One IPv4 or IPv6 CIDR per line. Statistics can overlap; quota exemptions are applied only once per flow.' }, { key: 'enabled', label: 'Enabled', type: 'checkbox' }], { name: row?.name || '', action: row?.action || 'statistics', free_percent: row?.free_percent ?? 0, plan_ids: row?.plan_ids || [], subnets: (row?.subnets || []).join('\n'), enabled: row?.enabled ?? true }, 'Save counter', async state => { await ctx.api(`/counters${row ? '/' + encodeURIComponent(row.id) : ''}`, { method: row ? 'PATCH' : 'POST', body: { name: state.name, action: state.action, free_percent: integer(state.free_percent, 'Free percentage', 0, 100), plan_ids: state.plan_ids, subnets: asLines(state.subnets), enabled: Boolean(state.enabled), ...(row?.revision !== undefined ? { revision: row.revision } : {}) } }); refresh(); }, 'Statistics measures matching accepted flows. Bypass exempts the selected share of matching traffic for the selected services. Overlaps never double exempt traffic.');
-    page('Named counters', ctx.admin ? [button('Add counter', () => edit(), 'primary')] : []);
-    app.append(editor, table('Named traffic counters', ['Name', 'Action', 'Free traffic', 'Services', 'Subnets', 'Enabled', 'Actions'], rows.map(row => [row.name, row.action === 'bypass' ? 'Quota bypass' : 'Statistics', `${count(row.free_percent)}%`, row.plan_ids?.length ? count(row.plan_ids.length) : 'All', (row.subnets || []).join(', ') || 'None', tag(row.enabled ? 'Enabled' : 'Disabled', row.enabled ? 'success' : ''), ctx.admin ? el('div', { class: 'svc-actions' }, button('Edit', () => edit(row), 'small'), button('Remove', () => confirmAction(editor, 'Remove named counter?', 'Historic usage remains recorded. Future flows will no longer match this counter.', 'Remove counter', async () => { await ctx.api(`/counters/${encodeURIComponent(row.id)}`, { method: 'DELETE' }); refresh(); }), 'small danger')) : '—'])));
+    const add = () => inlineForm(editor, 'Add named counter', [{ key: 'name', label: 'Counter name', required: true, maxlength: 120 }, { key: 'action', label: 'Action', choices: [['statistics', 'Statistics only'], ['bypass', 'Quota bypass']] }, { key: 'free_percent', label: 'Free traffic (%)', type: 'number', min: 0, max: 100, step: 1, required: true }, { key: 'plan_ids', label: 'Services', choices: catalogue.map(p => [p.id, p.name]), multiple: true, full: true, help: 'No selection applies the counter to all services.' }, { key: 'subnets', label: 'Subnets', textarea: true, full: true, help: 'One IPv4 or IPv6 CIDR per line. Statistics can overlap; quota exemptions are applied only once per flow.' }, { key: 'enabled', label: 'Enabled', type: 'checkbox' }], { name: '', action: 'statistics', free_percent: 0, plan_ids: [], subnets: '', enabled: true }, 'Save counter', async state => { await ctx.api('/counters', { method: 'POST', body: { name: state.name, action: state.action, free_percent: integer(state.free_percent, 'Free percentage', 0, 100), plan_ids: state.plan_ids, subnets: asLines(state.subnets), enabled: Boolean(state.enabled) } }); refresh(); }, 'Statistics measures matching accepted flows. Bypass exempts the selected share of matching traffic for the selected services. Overlaps never double exempt traffic.');
+    page('Named counters', ctx.admin ? [button('Add counter', add, 'primary')] : []);
+    const cell = editable('/counters');
+    app.append(editor, table('Named traffic counters', ['Name', 'Action', 'Free traffic', 'Services', 'Subnets', 'Enabled', 'Actions'], rows.map(row => [
+      cell(row, nameField, row.name),
+      cell(row, selection('action', 'Action', [['statistics', 'Statistics only'], ['bypass', 'Quota bypass']]), row.action === 'bypass' ? 'Quota bypass' : 'Statistics'),
+      cell(row, { name: 'free_percent', label: 'Free traffic (%)', type: 'number', min: 0, max: 100, step: 1, required: true }, `${count(row.free_percent)}%`),
+      cell(row, serviceSelection(catalogue), row.plan_ids?.length ? count(row.plan_ids.length) : 'All'),
+      cell(row, subnetsField, (row.subnets || []).join(', ') || 'None'),
+      cell(row, enabledField, tag(row.enabled ? 'Enabled' : 'Disabled', row.enabled ? 'success' : '')),
+      ctx.admin ? button('Remove', () => confirmAction(editor, 'Remove named counter?', 'Historic usage remains recorded. Future flows will no longer match this counter.', 'Remove counter', async () => { await ctx.api(`/counters/${encodeURIComponent(row.id)}`, { method: 'DELETE' }); refresh(); }), 'small danger') : '—'
+    ])));
     usageSection('/counters', rows, 'counter');
   }
 
   async function renderTrafficQueues() {
     const records = await ctx.api('/traffic-queues'); if (!alive()) return;
     const rows = items(records), editor = el('div', { class: 'svc-editor-host' });
-    const edit = row => inlineForm(editor, row ? 'Edit traffic statistics line' : 'Add traffic statistics line', [{ key: 'name', label: 'Name', required: true, maxlength: 120 }, { key: 'subnets', label: 'Subnets', textarea: true, full: true, help: 'One CIDR per line. These classify accepted traffic for statistics without exempting quota.' }], { name: row?.name || '', subnets: (row?.subnets || []).join('\n') }, 'Save statistics line', async state => { if (['download', 'upload', 'ping'].includes(state.name.trim().toLowerCase())) throw new Error('Download, Upload and Ping are reserved names. Choose another name.'); await ctx.api(`/traffic-queues${row ? '/' + encodeURIComponent(row.id) : ''}`, { method: row ? 'PATCH' : 'POST', body: { name: state.name, subnets: asLines(state.subnets), ...(row?.revision !== undefined ? { revision: row.revision } : {}) } }); refresh(); }, 'Traffic Queues are named subnet statistics, not NAS queue disciplines. Download, Upload and Ping are reserved names. These records do not configure Linux shaping or send probes.');
-    page('Traffic queues', ctx.admin ? [button('Add statistics line', () => edit(), 'primary')] : []);
-    app.append(editor, table('Named traffic statistics', ['Name', 'Subnets', 'Actions'], rows.map(row => [row.name, (row.subnets || []).join(', ') || 'None', ctx.admin ? el('div', { class: 'svc-actions' }, button('Edit', () => edit(row), 'small'), button('Remove', () => confirmAction(editor, 'Remove statistics line?', 'Historic traffic statistics are retained.', 'Remove line', async () => { await ctx.api(`/traffic-queues/${encodeURIComponent(row.id)}`, { method: 'DELETE' }); refresh(); }), 'small danger')) : '—'])));
+    const add = () => inlineForm(editor, 'Add traffic statistics line', [{ key: 'name', label: 'Name', required: true, maxlength: 120 }, { key: 'subnets', label: 'Subnets', textarea: true, full: true, help: 'One CIDR per line. These classify accepted traffic for statistics without exempting quota.' }], { name: '', subnets: '' }, 'Save statistics line', async state => { if (['download', 'upload', 'ping'].includes(state.name.trim().toLowerCase())) throw new Error('Download, Upload and Ping are reserved names. Choose another name.'); await ctx.api('/traffic-queues', { method: 'POST', body: { name: state.name, subnets: asLines(state.subnets) } }); refresh(); }, 'Traffic Queues are named subnet statistics, not NAS queue disciplines. Download, Upload and Ping are reserved names. These records do not configure Linux shaping or send probes.');
+    page('Traffic queues', ctx.admin ? [button('Add statistics line', add, 'primary')] : []);
+    const cell = editable('/traffic-queues');
+    app.append(editor, table('Named traffic statistics', ['Name', 'Subnets', 'Actions'], rows.map(row => [
+      cell(row, nameField, row.name), cell(row, subnetsField, (row.subnets || []).join(', ') || 'None'),
+      ctx.admin ? button('Remove', () => confirmAction(editor, 'Remove statistics line?', 'Historic traffic statistics are retained.', 'Remove line', async () => { await ctx.api(`/traffic-queues/${encodeURIComponent(row.id)}`, { method: 'DELETE' }); refresh(); }), 'small danger') : '—'
+    ])));
     usageSection('/traffic-queues', rows, 'queue');
   }
 
@@ -332,16 +442,39 @@ export async function mountServicesWorkspace(host, options) {
         const err = errorNode(); container.append(controls, err, el('div', { class: 'svc-actions' }, button('Add override', () => { if (!validForm(container)) return; try { const level = integer(s.level, 'Profile level', 0, 1000); if (state.overrides.some(r => r.plan_id === s.plan_id && Number(r.level) === level)) throw new Error('This service and profile already has an override. Remove it before adding a replacement.'); state.overrides.push({ plan_id: s.plan_id, level, ...(state.mode === 'percent' ? { percent: integer(s.percent, 'Override percentage', 1, 1000) } : { download_kbps: integer(s.download_kbps, 'Override download', 64, 1000000), upload_kbps: integer(s.upload_kbps, 'Override upload', 1, 1000000) }) }); container.remove(); renderOverrides(); } catch (failure) { showError(err, failure); } }), button('Cancel', () => container.remove()))); overrides.append(container); };
       overrides.append(el('h3', { class: 'title-3' }, 'Service and FUP level overrides'), overrideList, button('Add override', addOverride)); renderOverrides();
       form.append(grid([{ key: 'name', label: 'Rule name', required: true, maxlength: 120 }, { key: 'enabled', label: 'Enabled', type: 'checkbox' }, { key: 'download_only', label: 'Download only', type: 'checkbox' }, { key: 'start_time', label: 'Start time', type: 'time', required: true }, { key: 'end_time', label: 'End time', type: 'time', required: true }, { key: 'timezone', label: 'Schedule timezone', required: true }, { key: 'mode', label: 'Speed change mode', choices: [['percent', 'Percentage of current profile'], ['fixed', 'Fixed rates']] }, { key: 'percent', label: 'Rate percentage', type: 'number', min: 1, max: 1000, step: 1 }, { key: 'download_kbps', label: 'Fixed download (Kbit/s)', type: 'number', min: 64, max: 1000000, step: 1 }, { key: 'upload_kbps', label: 'Fixed upload (Kbit/s)', type: 'number', min: 1, max: 1000000, step: 1 }, { key: 'plan_ids', label: 'Apply to services', choices: catalogue.map(p => [p.id, p.name]), multiple: true, full: true, help: 'No selection applies to all services.' }, { key: 'excluded_reseller_ids', label: 'Excluded resellers', choices: partners.map(p => [p.id, p.name]), multiple: true, full: true }], state, ctx), el('p', { class: 'title-4' }, 'Days when the window starts'), daysControl(state), overrides, grid([{ key: 'custom_attributes', label: 'Ordered Cisco attributes', textarea: true, full: true, help: 'One validated Cisco AVPair per line. Unsupported or incompatible policies are rejected before saving.' }], state, ctx), error, el('div', { class: 'svc-actions form-actions' }, save, button('Cancel', () => editor.replaceChildren())));
-      form.addEventListener('submit', async event => { event.preventDefault(); if (!validForm(form)) return; save.disabled = true; save.ariaBusy = 'true'; error.hidden = true; try {
+      form.addEventListener('submit', async event => { event.preventDefault(); if (!validForm(form) || !readyForAction()) return; save.disabled = true; save.ariaBusy = 'true'; error.hidden = true; try {
         const overrides = state.overrides;
         await ctx.api(`/bandwidth-rules${row ? '/' + encodeURIComponent(row.id) : ''}`, { method: row ? 'PATCH' : 'POST', body: { name: state.name, enabled: Boolean(state.enabled), download_only: Boolean(state.download_only), start_time: state.start_time, end_time: state.end_time, timezone: state.timezone, days: state.days, mode: state.mode, percent: integer(state.percent, 'Rate percentage', 1, 1000), download_kbps: integer(state.download_kbps, 'Fixed download', 64, 1000000), upload_kbps: integer(state.upload_kbps, 'Fixed upload', 1, 1000000), plan_ids: state.plan_ids, excluded_reseller_ids: state.excluded_reseller_ids, overrides, custom_attributes: String(state.custom_attributes).split(/\r?\n/).filter(line => line.trim()).map(value => ({ name: 'Cisco-AVPair', value })), ...(row?.revision !== undefined ? { revision: row.revision } : {}) } }); ctx.toast('Bandwidth rule saved. Applicable session policies will reconcile.'); refresh();
       } catch (failure) { showError(error, failure); save.disabled = false; } finally { save.ariaBusy = null; } });
       editor.replaceChildren(section(row ? 'Edit bandwidth adjustment' : 'Add bandwidth adjustment', form, ctx, 'Enabled overlapping rules apply in creation order. A window crossing midnight belongs to its starting weekday. Matching rules use supported RADIUS attributes and acknowledged CoA; unlimited groups remain unlimited.'));
     };
     page('Bandwidth adjustments', ctx.admin ? [button('Add rule', () => edit(), 'primary')] : []);
-    app.append(editor, table('Scheduled bandwidth adjustments', ['Name', 'Window', 'Days', 'Mode', 'Download only', 'Enabled', 'Actions'], rows.map(row => [row.name, `${row.start_time}–${row.end_time} · ${row.timezone}`, (row.days || []).map(day => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][day]).join(', '), row.mode === 'percent' ? `${count(row.percent)}%` : `${count(row.download_kbps)} / ${count(row.upload_kbps)} Kbit/s`, row.download_only ? 'Yes' : 'No', tag(row.enabled ? 'Enabled' : 'Disabled', row.enabled ? 'success' : ''), ctx.admin ? el('div', { class: 'svc-actions' }, button('Edit', () => edit(row), 'small'), button('Remove', () => confirmAction(editor, 'Remove bandwidth adjustment?', 'Matching active sessions will reconcile back to their remaining policy rules.', 'Remove rule', async () => { await ctx.api(`/bandwidth-rules/${encodeURIComponent(row.id)}`, { method: 'DELETE' }); refresh(); }), 'small danger')) : '—'])));
+    const cell = editable('/bandwidth-rules');
+    const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const fields = [
+      nameField, { name: 'start_time', label: 'Start', type: 'time', required: true }, { name: 'end_time', label: 'End', type: 'time', required: true },
+      { name: 'timezone', label: 'Timezone', required: true },
+      { ...selection('days', 'Days', days.map((label, index) => [String(index), label]), true), required: true,
+        read: row => row.days.map(String), parse: values => values.map(Number), display: row => row.days.map(day => days[day]).join(', ') },
+      selection('mode', 'Mode', [['percent', 'Percentage'], ['fixed', 'Fixed rates']]),
+      { name: 'percent', label: 'Rate (%)', type: 'number', min: 1, max: 1000, step: 1, required: true },
+      { name: 'download_kbps', label: 'Down (Kbit/s)', type: 'number', min: 64, max: 1000000, step: 1, required: true },
+      { name: 'upload_kbps', label: 'Up (Kbit/s)', type: 'number', min: 1, max: 1000000, step: 1, required: true },
+      { name: 'download_only', label: 'Download only', type: 'checkbox', display: row => row.download_only ? 'Yes' : 'No' },
+      { ...enabledField, display: row => tag(row.enabled ? 'Enabled' : 'Disabled', row.enabled ? 'success' : '') },
+      { ...serviceSelection(catalogue), display: row => row.plan_ids.length ? count(row.plan_ids.length) : 'All' },
+      { ...selection('excluded_reseller_ids', 'Excluded resellers', partners.map(r => [r.id, r.name]), true), display: row => count(row.excluded_reseller_ids.length) },
+      { name: 'custom_attributes', label: 'Cisco attributes', type: 'textarea', read: row => row.custom_attributes.map(a => a.value).join('\n'),
+        parse: value => value.split(/\r?\n/).filter(line => line.trim()).map(value => ({ name: 'Cisco-AVPair', value })), display: row => count(row.custom_attributes.length) }
+    ];
+    app.append(editor, table('Scheduled bandwidth adjustments', [...fields.map(field => field.label), 'Overrides', 'Actions'], rows.map(row => [
+      ...fields.map(field => cell(row, field, field.display ? field.display(row) : row[field.name])),
+      ctx.admin ? button(`${count(row.overrides.length)} overrides`, () => edit(row), 'small') : count(row.overrides.length),
+      ctx.admin ? button('Remove', () => confirmAction(editor, 'Remove bandwidth adjustment?', 'Matching active sessions will reconcile back to their remaining policy rules.', 'Remove rule', async () => { await ctx.api(`/bandwidth-rules/${encodeURIComponent(row.id)}`, { method: 'DELETE' }); refresh(); }), 'small danger') : '—'
+    ])));
   }
   async function renderServiceEditor() {
+    if (!ctx.admin && ctx.route === 'service-add') throw new Error('Full administrator access is required to create a service.');
     const catalogue = await plans(); if (!alive()) return;
     const templates = catalogue.filter(row => row.service_settings?.base);
     const editing = ctx.route === 'service-edit', selectedTemplate = ctx.query.get('template') || templates[0]?.id || '', original = editing ? catalogue.find(row => row.id === routeId()) : templates.find(row => row.id === selectedTemplate);
@@ -454,10 +587,31 @@ export async function mountServicesWorkspace(host, options) {
       if (!editing) { sidePanel.replaceChildren(el('p', { class: 'caption-2 muted' }, 'Create this service before adjusting reseller prices.')); return; }
       inlineForm(sidePanel, 'Price adjustment', [{ key: 'mode', label: 'Resellers', choices: [['existing', 'Adjust configured resellers'], ['unassigned', 'Assign to unconfigured resellers']] }, { key: 'amount', label: 'Price adjustment', type: 'number', step: 0.01, required: true, help: 'Use a positive or negative amount in this service currency. Existing issued invoices remain unchanged.' }], { mode: 'existing', amount: '0' }, 'Apply price adjustment', async state => { await ctx.api('/reseller-services/adjust-prices', { method: 'POST', body: { mode: state.mode, plan_ids: [original.id], amount_cents: signedCents(state.amount) } }); ctx.toast('Reseller prices adjusted for future invoices.'); sidePanel.replaceChildren(link('View reseller services', 'service-resellers', { plan_id: original.id })); });
     }
+    const extraPath = editing ? `/plans/${encodeURIComponent(original.id)}/extras` : '';
+    async function persistExtra(key, value) {
+      if (!editing || !cache.extras || !ctx.admin) throw new Error('A saved service and full administrator access are required.');
+      const result = await ctx.api(extraPath, { method: 'PATCH', body: {
+        revision: cache.extras.revision, settings: { ...clone(cache.extras.settings), [key]: value }
+      } });
+      cache.extras = clone(result);
+      if (cache.extraDraft[key] && !Array.isArray(cache.extraDraft[key])) Object.assign(cache.extraDraft[key], clone(result.settings[key]));
+      else cache.extraDraft[key] = clone(result.settings[key]);
+    }
+    function policyTable(key, getKey, list, render) {
+      list.replaceChildren();
+      return editable(extraPath, {
+        getKey, refresh: render,
+        saveAll: entries => {
+          const patches = new Map(entries.map(({ row, patch }) => [getKey(row), patch]));
+          const next = cache.extraDraft[key].map(row => ({ ...row, ...patches.get(getKey(row)) }));
+          return persistExtra(key, next);
+        }
+      }, list);
+    }
     async function saveExtra(key, value, save, error) {
       if (!editing || !cache.extras || !ctx.admin) return;
       error.hidden = true; save.disabled = true; save.ariaBusy = 'true';
-      try { const result = await ctx.api(`/plans/${encodeURIComponent(original.id)}/extras`, { method: 'PATCH', body: { revision: cache.extras.revision, settings: { ...clone(cache.extras.settings), [key]: value } } }); cache.extras = clone(result); if (cache.extraDraft[key] && !Array.isArray(cache.extraDraft[key])) Object.assign(cache.extraDraft[key], clone(result.settings[key])); else cache.extraDraft[key] = clone(result.settings[key]); ctx.toast('Service policy saved.'); }
+      try { await persistExtra(key, value); ctx.toast('Service policy saved.'); }
       catch (failure) { showError(error, failure); if (failure.status === 409 || failure.statusCode === 409) error.append(button('Reload saved policy', () => reloadExtra(key, error), 'small')); }
       finally { save.disabled = false; save.ariaBusy = null; }
     }
@@ -510,9 +664,23 @@ export async function mountServicesWorkspace(host, options) {
     }
     if (!requireExisting(refills)) {
       const editor = el('div'), list = el('div'); refills.append(editor, list);
-      const render = () => list.replaceChildren(table('Refill packages', ['Package', 'Quota', 'Price', 'Enabled', 'Actions'], (cache.extraDraft.refills || []).map((r, index) => [r.name, `${count(r.quota_mb)} MB`, money(r.price_cents, r.currency), r.enabled ? 'Yes' : 'No', ctx.admin ? el('div', { class: 'svc-actions' }, button('Edit', () => edit(r, index), 'small'), button('Remove', () => { const next = clone(cache.extraDraft.refills); next.splice(index, 1); const error = errorNode(); editor.replaceChildren(error); saveExtra('refills', next, list.querySelector('button') || button('', () => {}), error).then(render); }, 'small danger')) : '—'])));
-      const edit = (row, index) => inlineForm(editor, row ? 'Edit refill package' : 'Add refill package', [{ key: 'name', label: 'Package name', required: true, maxlength: 120 }, { key: 'quota_mb', label: 'Refill quota (MB)', type: 'number', min: 0.000001, step: 'any', required: true }, { key: 'price', label: 'Price', type: 'number', min: 0, step: 0.01, required: true }, { key: 'enabled', label: 'Enabled', type: 'checkbox' }], { name: row?.name || '', quota_mb: row?.quota_mb || '', price: row ? row.price_cents / 100 : '', enabled: row?.enabled ?? true }, 'Save refill package', async s => { const next = clone(cache.extraDraft.refills), value = { ...(row?.id ? { id: row.id } : {}), name: s.name, quota_mb: decimal(s.quota_mb, 'Refill quota', Number.MIN_VALUE), price_cents: cents(s.price), currency: billingCurrency(), enabled: Boolean(s.enabled) }; if (index === undefined) next.push(value); else next[index] = value; const error = errorNode(), save = editor.querySelector('button[type="submit"]'); editor.append(error); await saveExtra('refills', next, save, error); if (error.hidden) { editor.replaceChildren(); render(); } });
-      if (ctx.admin) refills.prepend(button('Add refill package', () => edit(), 'primary')); render();
+      const render = () => {
+        const cell = policyTable('refills', r => r.id, list, render);
+        list.append(table('Refill packages', ['Package', 'Quota', 'Price', 'Enabled', 'Actions'], cache.extraDraft.refills.map((r, index) => [
+          cell(r, nameField, r.name),
+          cell(r, { name: 'quota_mb', label: 'Refill quota (MB)', type: 'number', min: 0.000001, step: 'any', required: true }, `${count(r.quota_mb)} MB`),
+          cell(r, priceField('Price'), money(r.price_cents, r.currency)), cell(r, enabledField, r.enabled ? 'Yes' : 'No'),
+          ctx.admin ? button('Remove', async event => {
+            if (!readyForAction(list)) return;
+            const next = clone(cache.extraDraft.refills); next.splice(index, 1);
+            const error = errorNode(); editor.replaceChildren(error);
+            await saveExtra('refills', next, event.currentTarget, error);
+            if (error.hidden) render();
+          }, 'small danger') : '—'
+        ])));
+      };
+      const add = () => inlineForm(editor, 'Add refill package', [{ key: 'name', label: 'Package name', required: true, maxlength: 120 }, { key: 'quota_mb', label: 'Refill quota (MB)', type: 'number', min: 0.000001, step: 'any', required: true }, { key: 'price', label: 'Price', type: 'number', min: 0, step: 0.01, required: true }, { key: 'enabled', label: 'Enabled', type: 'checkbox' }], { name: '', quota_mb: '', price: '', enabled: true }, 'Save refill package', async s => { const next = clone(cache.extraDraft.refills), value = { name: s.name, quota_mb: decimal(s.quota_mb, 'Refill quota', Number.MIN_VALUE), price_cents: cents(s.price), currency: billingCurrency(), enabled: Boolean(s.enabled) }; next.push(value); const error = errorNode(), save = editor.querySelector('button[type="submit"]'); editor.append(error); await saveExtra('refills', next, save, error); if (error.hidden) { editor.replaceChildren(); render(); } });
+      if (ctx.admin) refills.prepend(button('Add refill package', add, 'primary')); render();
       if (ctx.admin) refills.append(button('Create refill invoice', async () => {
         try { const packages = (cache.extras.settings.refills || []).filter(r => r.enabled), users = (await subscribers()).filter(u => u.plan_id === original.id);
           if (!packages.length) { editor.replaceChildren(el('p', { class: 'svc-inline-notice' }, 'Save an enabled refill package before issuing an invoice.')); return; }
@@ -523,9 +691,22 @@ export async function mountServicesWorkspace(host, options) {
     }
     if (!requireExisting(dailyCounter)) {
       const editor = el('div'), list = el('div'); dailyCounter.append(editor, list);
-      const known = items(counters), render = () => list.replaceChildren(table('Daily counter thresholds', ['Counter', 'Threshold', 'Actions'], (cache.extraDraft.daily_counters || []).map((r, index) => [known.find(c => c.id === r.counter_id)?.name || r.counter_id, `${count(r.threshold_mb)} MB`, ctx.admin ? el('div', { class: 'svc-actions' }, button('Edit', () => edit(r, index), 'small'), button('Remove', async () => { const next = clone(cache.extraDraft.daily_counters); next.splice(index, 1); const error = errorNode(); editor.replaceChildren(error); await saveExtra('daily_counters', next, button('', () => {}), error); render(); }, 'small danger')) : '—'])));
-      const edit = (row, index) => inlineForm(editor, row ? 'Edit daily counter threshold' : 'Add daily counter threshold', [{ key: 'counter_id', label: 'Named counter', choices: known.map(r => [r.id, r.name]), required: true }, { key: 'threshold_mb', label: 'Threshold (MB)', type: 'number', min: 0.000001, step: 'any', required: true }], row || { counter_id: known[0]?.id || '', threshold_mb: '', address_list: '', override_address_list: false }, 'Save counter threshold', async s => { const next = clone(cache.extraDraft.daily_counters), value = { counter_id: s.counter_id, threshold_mb: decimal(s.threshold_mb, 'Counter threshold', Number.MIN_VALUE), address_list: s.address_list, override_address_list: Boolean(s.override_address_list) }; if (index === undefined) next.push(value); else next[index] = value; const error = errorNode(); editor.append(error); await saveExtra('daily_counters', next, editor.querySelector('button[type="submit"]'), error); if (error.hidden) { editor.replaceChildren(); render(); } });
-      if (ctx.admin) dailyCounter.prepend(known.length ? button('Add counter threshold', () => edit(), 'primary') : link('Create a named counter', 'service-counters')); render();
+      const known = items(counters), render = () => {
+        const cell = policyTable('daily_counters', r => r.counter_id, list, render);
+        list.append(table('Daily counter thresholds', ['Counter', 'Threshold', 'Actions'], cache.extraDraft.daily_counters.map((r, index) => [
+          cell(r, selection('counter_id', 'Named counter', known.map(counter => [counter.id, counter.name])), known.find(c => c.id === r.counter_id)?.name || r.counter_id),
+          cell(r, { name: 'threshold_mb', label: 'Threshold (MB)', type: 'number', min: 0.000001, step: 'any', required: true }, `${count(r.threshold_mb)} MB`),
+          ctx.admin ? button('Remove', async event => {
+            if (!readyForAction(list)) return;
+            const next = clone(cache.extraDraft.daily_counters); next.splice(index, 1);
+            const error = errorNode(); editor.replaceChildren(error);
+            await saveExtra('daily_counters', next, event.currentTarget, error);
+            if (error.hidden) render();
+          }, 'small danger') : '—'
+        ])));
+      };
+      const add = () => inlineForm(editor, 'Add daily counter threshold', [{ key: 'counter_id', label: 'Named counter', choices: known.map(r => [r.id, r.name]), required: true }, { key: 'threshold_mb', label: 'Threshold (MB)', type: 'number', min: 0.000001, step: 'any', required: true }], { counter_id: known[0]?.id || '', threshold_mb: '', address_list: '', override_address_list: false }, 'Save counter threshold', async s => { const next = clone(cache.extraDraft.daily_counters), value = { counter_id: s.counter_id, threshold_mb: decimal(s.threshold_mb, 'Counter threshold', Number.MIN_VALUE), address_list: s.address_list, override_address_list: Boolean(s.override_address_list) }; next.push(value); const error = errorNode(); editor.append(error); await saveExtra('daily_counters', next, editor.querySelector('button[type="submit"]'), error); if (error.hidden) { editor.replaceChildren(); render(); } });
+      if (ctx.admin) dailyCounter.prepend(known.length ? button('Add counter threshold', add, 'primary') : link('Create a named counter', 'service-counters')); render();
     }
     quotaTabs = tabs('Quota policies', [{ key: 'daily', label: 'Daily', content: daily }, { key: 'monthly', label: 'Monthly', content: month }, { key: 'free-time', label: 'Free time', content: freeTime }, { key: 'refills', label: 'Refills', content: refills }, { key: 'daily-counter', label: 'Daily counter', content: dailyCounter }]);
     quota.append(quotaTabs.root);
