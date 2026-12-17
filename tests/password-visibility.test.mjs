@@ -71,25 +71,26 @@ test('new password control begins empty, never submits on reveal and remasks at 
 
 test('visibility is opt-in on subscriber and reseller editors only, excluded from saved draft values', async () => {
   const source = name => readFile(new URL('../public/' + name, import.meta.url), 'utf8');
-  const classic = await source('app.js'), reference = await source('reference-pages.js');
+  const classic = await source('app.js'), reference = await source('reference-pages.js'),shared = await source('subscriber-editor.js');
   const enabled = text => text.split('\n').filter(line => /revealPassword:\s*true/.test(line));
   const classicFields = enabled(classic), referenceFields = enabled(reference);
   assert.equal(classicFields.length, 2);
-  assert.match(classicFields[0], /New PPP password/);
+  assert.match(classicFields[0], /PPP password/);
   assert.match(classicFields[0], /revealPassword: true, minlength: 1,/);
   assert.match(classicFields[0], /Optional\. PPP login stays off/);
   assert.match(classic, /if \(!data\.password\) delete data\.password/);
   assert.doesNotMatch(classicFields[0], /8 characters/);
   assert.match(classicFields[1], /editReseller/);
   assert.match(classicFields[1], /minlength: 12,/);
-  assert.equal(referenceFields.length, 3);
+  assert.equal(referenceFields.length, 2);
   assert.match(referenceFields[0], /text\('username'/);
-  assert.match(referenceFields[1], /New password/);
-  assert.match(referenceFields[2], /editing\?'new_password'/);
-  for (const field of referenceFields.slice(0,2)) assert.match(field, /revealPassword:true,props:\{minlength:1\}/);
+  assert.match(referenceFields[1], /editing\?'new_password'/);
+  assert.equal(enabled(shared).length,1);
+  for(const source of [reference,classic])assert.match(source,/await subscriberEditor\(\{/);
+  assert.match(shared,/New PPP password.*value:'',revealPassword:true,props:\{minlength:1\}/);
   assert.match(referenceFields[0], /minlength:1\},help:'Optional\. PPP login stays off/);
   assert.match(reference, /if\(!body\.password\)delete body\.password/);
-  assert.match(referenceFields[1], /if\(!values\.password\)delete values\.password/);
-  assert.doesNotMatch(referenceFields[2], /revealPassword:true,props:\{minlength:1\}/);
+  assert.match(shared,/if\(v\.password\)patch\.password=v\.password/);
+  assert.doesNotMatch(referenceFields[1], /revealPassword:true,props:\{minlength:1\}/);
   assert.match(reference, /drafts\.set\(key,.*filter\(\(\[k\]\)=>!newPasswords\.has\(k\)\)/);
 });
