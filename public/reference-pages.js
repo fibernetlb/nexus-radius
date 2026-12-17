@@ -153,15 +153,16 @@ export function createReferencePages(ctx) {
     const allowed=u=>fullAdmin||u.presence_source!=='pppoe_only';
     const pppoeOnly=u=>fullAdmin&&u.online&&u.presence_source==='pppoe_only';
     const onlineLabel=u=>pppoeOnly(u)?'PPPoE only':u.online?'Online':'Offline';
+    const resellerLabel=u=>u.reseller_username||u.reseller_name||'—';
     const onlineColumn={key:'online',label:'Online',filter:true,liveKey:onlineLabel,
       searchValue:u=>pppoeOnly(u)?'Online PPPoE only':onlineLabel(u),
       render:u=>el('span',{class:`rf-status ${pppoeOnly(u)?'is-warning':u.online?'is-success':''}`,title:pppoeOnly(u)?PPPOE_ONLY_HELP:null},onlineLabel(u))};
     let rows=expireNasPresence(items(data).filter(allowed)).map(masked),selected=[],exporting=false;
     let waitingForPresence=fullAdmin&&data.pppoe_pending===true,ratesVisible=false;
     const needsPresence=()=>fullAdmin&&(waitingForPresence||rows.some(pppoeOnly));
-    const definitions=[{key:'username',label:'User',filter:true,render:u=>{const link=el('a',{href:'#ref/users/edit/'+encodeURIComponent(u.id)},u.username);return u.provisioning_required&&!archived?el('span',{},link,' ',el('span',{class:'rf-status is-warning'},'PPP password needed')):link;}},{key:'name',label:'Customer',filter:true},{key:'mobile',label:'Mobile',filter:true},{key:'plan_name',label:'Service',filter:true},{key:'reseller_name',label:'Reseller',filter:true},onlineColumn,{key:'valid_until',label:'Expiry date',filter:true,render:u=>date(u.valid_until)},'status','used_bytes','monthly_recorded_bytes','price_cents','framed_ip','mac_address','last_activity','uptime_seconds','created_at','address','building','switch_name','device','line_type','line_id','note'].map(c=>typeof c==='string'?{key:c,label:human(c.replace(/_cents$/,'')),filter:true,render:(u,v)=>/_bytes$/.test(c)?bytes(v):/_cents$/.test(c)?money(v,settings.billing_currency):/(_at|last_activity)$/.test(c)?date(v):shown(v)}:c);
+    const definitions=[{key:'username',label:'User',filter:true,render:u=>{const link=el('a',{href:'#ref/users/edit/'+encodeURIComponent(u.id)},u.username);return u.provisioning_required&&!archived?el('span',{},link,' ',el('span',{class:'rf-status is-warning'},'PPP password needed')):link;}},{key:'name',label:'Customer',filter:true},{key:'mobile',label:'Mobile',filter:true},{key:'plan_name',label:'Service',filter:true},{key:'reseller_username',label:'Reseller',filter:true,value:resellerLabel},onlineColumn,{key:'valid_until',label:'Expiry date',filter:true,render:u=>date(u.valid_until)},'status','used_bytes','monthly_recorded_bytes','price_cents','framed_ip','mac_address','last_activity','uptime_seconds','created_at','address','building','switch_name','device','line_type','line_id','note'].map(c=>typeof c==='string'?{key:c,label:human(c.replace(/_cents$/,'')),filter:true,render:(u,v)=>/_bytes$/.test(c)?bytes(v):/_cents$/.test(c)?money(v,settings.billing_currency):/(_at|last_activity)$/.test(c)?date(v):shown(v)}:c);
     if(!archived)definitions.splice(6,0,...['download','upload'].map(direction=>({key:direction+'_bps',liveRate:true,label:direction==='download'?'Download':'Upload',filter:true,align:'right',value:u=>trafficRateView(u,direction).value,searchValue:u=>trafficRateView(u,direction).text,render:u=>rateCells.render(u,direction)})));
-    const chosen=new Set(['username','name','mobile','plan_name','reseller_name','online','valid_until','status','used_bytes']);
+    const chosen=new Set(['username','name','mobile','plan_name','reseller_username','online','valid_until','status','used_bytes']);
     if(status==='online'){chosen.add('download_bps');chosen.add('upload_bps');}
     const update=button('Edit selected',()=>{if(selected.length>100){toast('Choose up to 100 users per batch.',true);return;}drafts.set('bulkSelection',[...selected]);navigate('/users/update-bulk');},{disabled:true});
     const download=button('Download selected',()=>downloadUsers(true),{disabled:true});
@@ -194,7 +195,7 @@ export function createReferencePages(ctx) {
         reloadRows:async()=>items(await request(endpoint,{timeoutMs:3000})).filter(allowed),onRows:(next,snapshot)=>{
         if(snapshot)waitingForPresence=fullAdmin&&snapshot.pppoe_pending===true;
         if(status==='offline')next=next.filter(u=>!u.online);
-        const stable=sameTrafficDirectory(rows,next)&&rows.every((row,i)=>row.username===next[i].username&&pppoeOnly(row)===pppoeOnly(next[i])&&(row.traffic?.status==='restricted')===(next[i].traffic?.status==='restricted'));
+        const stable=sameTrafficDirectory(rows,next)&&rows.every((row,i)=>row.username===next[i].username&&resellerLabel(row)===resellerLabel(next[i])&&pppoeOnly(row)===pppoeOnly(next[i])&&(row.traffic?.status==='restricted')===(next[i].traffic?.status==='restricted'));
         rows=retainTrafficRows(rows,next);
         if(!stable||ratesVisible&&currentTable.hasLiveQuery()){
           currentTable.setRows(rows);
