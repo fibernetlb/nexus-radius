@@ -1028,6 +1028,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   referencePurchases=createReferencePurchases({...referenceContext,payAssignedResellerInvoice:(actor,data)=>referenceSubscribers.payAssignedResellerInvoice(actor,data)});
   referencePolicyObserver=createReferencePolicyObserver({get,recordPolicyEvent:data=>referenceSubscribers.recordPolicyEvent(data),policyFields,plan,usage:(id,p)=>({...usage(id,planDay(p,Date.now())),day:planDay(p,Date.now())}),refillCredits:(id,p)=>policies.getRefillCredits(id,planDay(p,Date.now()),p.id),monthlyFupActive:args=>policies.monthlyFupActive(args),hash:tokenHash});
   referenceAuth=createReferenceAuth({...referenceContext,verifyPassword});
+  referenceContext.verifyPppAdmin=referenceAuth.verifyPppAdmin;
   referenceAccess=createReferenceAccess(referenceContext);
   referenceUserControls=createReferenceUserControls(referenceContext);
   referencePunishment=createReferencePunishment(referenceContext);

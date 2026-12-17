@@ -71,6 +71,30 @@ async function isolated(t){
 test('reference HTTP integration enforces auth/scope/readonly/TOTP and real bounded backup previews',{timeout:60000},async t=>{
  const f=await isolated(t),{api,admin,owner,other,readonly,users,inspection}=f;
 
+ await t.test('PPP setup HTTP preview is admin-only, origin checked and limited to non-sensitive account fields',async()=>{
+  const path='/api/reference/users/ppp-setup',cookie=admin.cookie;
+  assert.equal((await api(path)).status,401);
+  for(const restricted of [owner,other,readonly]){
+   assert.equal((await api(path,{cookie:restricted.cookie})).status,403);
+   assert.equal((await api(path,{cookie:restricted.cookie,method:'POST',body:{}})).status,403);
+  }
+  assert.equal((await api(path+'?unexpected=1',{cookie})).status,400);
+  const directory=await api(path,{cookie});
+  assert.equal(directory.status,200);assert.equal(directory.headers.get('cache-control'),'no-store');
+  const items=directory.payload.data.items;
+  assert.equal(items.length,users.length);
+  for(const entry of items)assert.deepEqual(Object.keys(entry).sort(),['id','provisioning_required','revision','username']);
+  const rows=items.map(({id,username,revision})=>({id,expected_username:username,revision}));
+  const request={method:'POST',cookie,body:{phase:'preview',rows}};
+  for(const headers of [{'X-Requested-With':''},{Origin:'https://foreign.example'}]){
+   assert.equal((await api(path,{...request,headers})).status,403);
+  }
+  const preview=await api(path,request);
+  assert.equal(preview.status,200);assert.equal(preview.payload.data.replace_count,users.length);
+  assert.equal(preview.headers.get('cache-control'),'no-store');
+  assert.deepEqual(Object.keys(preview.payload.data).sort(),['expires_at','new_count','preview_token','replace_count','requires_code']);
+ });
+
  await t.test('sign-in, CSRF and async dispatch preserve unrelated reference GET and POST routes',async()=>{
   assert.equal((await api('/api/reference/users')).status,401);
   const payload={title:'HTTP ticket',subscriber_id:users[0].id,reseller_id:f.partners[0].id};

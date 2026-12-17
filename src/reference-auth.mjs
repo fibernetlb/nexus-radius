@@ -192,6 +192,26 @@ export function createReferenceAuth(ctx) {
   });
  }
  return {
+  // Internal confirmation for an already authenticated administrator. The
+  // throttle and consumed TOTP step must commit before any subscriber write.
+  verifyPppAdmin(actor,body) {
+   if(ctx.db?.isTransaction)fail(500,'Administrator verification requires its own transaction');
+   const op=own(actor);
+   if(actor.role!=='admin'||actor.read_only||op.role!=='admin')fail(403,'Full administrator access required');
+   object(body,['current_password','code']);
+   return attempt(op,at=>{
+    const current=state(read(op.id));
+    const failed=provePassword(op,body.current_password,at)??(current.enabled?proof(op,current,{code:body.code},at):null);
+    if(failed){
+     // A failed confirmation does not invalidate the dashboard session.
+     if(failed.auth_error.status===401)failed.auth_error.status=403;
+     return failed;
+    }
+    if(current.enabled)persist(op,current,at.text);
+    successful(op);
+    return {verified:true};
+   });
+  },
   verifyLogin({operator:input,code,recovery_code}={}) {
    const op=operator(input?.id);
    return attempt(op,at=>{

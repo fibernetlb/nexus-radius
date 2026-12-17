@@ -87,7 +87,7 @@ function sessionToken(req){const match=(req.headers.cookie||'').match(/(?:^|;\s*
 async function body(req,maxBytes=262144){
   if(!String(req.headers['content-type']||'').startsWith('application/json'))throw fail(415,'Use application/json.');
   let length=0;const chunks=[];
-  for await(const chunk of req){length+=chunk.length;if(length>maxBytes)throw fail(413,maxBytes===2097152?'Bulk request body exceeds 2 MiB.':maxBytes===16384?'NAS request body exceeds 16 KiB.':maxBytes===4096?'Authentication reply body exceeds 4 KiB.':maxBytes===2048?'Update request body exceeds 2 KiB.':'Request body exceeds 256 KiB.');chunks.push(chunk);}
+  for await(const chunk of req){length+=chunk.length;if(length>maxBytes)throw fail(413,maxBytes===12582912?'Request body exceeds 12 MiB.':maxBytes===2097152?'Bulk request body exceeds 2 MiB.':maxBytes===16384?'NAS request body exceeds 16 KiB.':maxBytes===4096?'Authentication reply body exceeds 4 KiB.':maxBytes===2048?'Update request body exceeds 2 KiB.':'Request body exceeds 256 KiB.');chunks.push(chunk);}
   try{const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!data || typeof data!=='object' || Array.isArray(data))throw 0;return data;}catch{throw fail(400,'A JSON object is required.');}
 }
 function protectMutation(req){
@@ -169,6 +169,19 @@ const webHandler=async(req,res)=>{
         try{return json(res,200,{data:await requestRadiusLogs({...(env.NEXUS_UPDATE_SOCKET?{socketPath:env.NEXUS_UPDATE_SOCKET}:{})})});}catch(error){if(error instanceof RadiusLogClientError)return json(res,error.status,{error:error.message,code:error.code});throw error;}
       }
       if(path.startsWith('/api/reference/')){
+        if(path==='/api/reference/users/ppp-setup'){
+          admin();
+          if(actor.read_only)throw fail(403,'Full administrator access required.');
+          if(url.search)throw fail(400,'Query parameters are not supported.');
+          if(!['GET','POST'].includes(req.method))throw fail(405,'Use GET or POST.');
+          if(req.method==='GET'&&(req.headers['transfer-encoding']||Number(req.headers['content-length'])))throw fail(400,'No request body allowed.');
+          const payload=req.method==='POST'?await body(req,12582912):{};
+          const current=service.authenticate(token);
+          if(!current||current.id!==actor.id)throw fail(401,'Sign in to continue.');
+          const result=service.referenceRequest({actor:current,method:req.method,path:'/users/ppp-setup',
+            sessionBinding:tokenHash(token),query:{},body:payload});
+          return json(res,200,{data:result.data});
+        }
         if(['/api/reference/radius-logs','/api/reference/radius-logs/export','/api/reference/settings/live-traffic','/api/reference/users/online-traffic','/api/reference/users/quota-usage'].includes(path)&&['GET','HEAD'].includes(req.method)&&(req.headers['transfer-encoding']||req.headers['content-length']&&req.headers['content-length']!=='0'))throw fail(400,'This read does not accept a request body.');
         const documentUpload=/^\/api\/reference\/users\/[A-Za-z0-9_-]+\/documents\/(?:upload|[A-Za-z0-9_-]+\/content)$/.test(path);
         const limit=path==='/api/reference/settings/backups/validate-upload'?12582912:path==='/api/reference/users/bulk'||documentUpload?2097152:path==='/api/reference/nases'||path.startsWith('/api/reference/nases/')?16384:262144;

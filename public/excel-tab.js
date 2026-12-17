@@ -22,7 +22,7 @@ export function excelTab({actor,api,request,mode,active,dirty,onSaved,reviewPend
         'Edit the blue columns on the Clients sheet. Keep the gray columns unchanged. Removing rows never deletes clients.')));
   const info=el('details',{class:'ex-guide'},el('summary',{},'Workbook details'),
     el('p',{},'The full list includes all non-archived clients you can access, regardless of filters. Login parameters, service, billing, network and usage sheets are for reference. Passwords are excluded.'),
-    el('p',{},adding?'Check service and reseller names against the reference sheets. Review charges for each group of up to 100. Set PPP passwords individually after adding clients.':
+    el('p',{},adding?'Check service and reseller names against the reference sheets. Review charges for each group of up to 100. After adding clients, administrators can use the PPP passwords tab.':
       'Clearing an optional field clears its saved value. Only administrators can rename offline clients. Services and resellers can only be assigned to new clients here.'),
     el('p',{},'Save as .xlsx without formulas, links or extra columns. Keep the file private. Download a fresh copy after saving.'));
   const view=el('div',{class:'ex-work'},panel({label:'Excel workbook'},el('div',{class:'ex-tools'},note,actions),info,status),host);
@@ -154,7 +154,7 @@ export function excelTab({actor,api,request,mode,active,dirty,onSaved,reviewPend
       }
       if(!active())return;
       if(adding&&groups.length>1){await preview(groups.slice(1),unchanged,total);return;}
-      say(count(confirmed)+(adding?' added. Set PPP passwords individually before clients connect.':' updated. Download a fresh list before editing again.'));
+      say(count(confirmed)+(adding?' added. Set PPP passwords before clients connect. Administrators can use the PPP passwords tab.':' updated. Download a fresh list before editing again.'));
     }),{variant:'primary',icon:'check'});
     const cancel=button('Cancel',()=>{host.replaceChildren();say(confirmed?count(confirmed)+' saved. Remaining rows cancelled.':'Preview cancelled. No changes saved.');},'quiet');
     const hint=adding?'Review wallet debits and unpaid invoices. PPP login stays disabled until you set a password for each new client.':

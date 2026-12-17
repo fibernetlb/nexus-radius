@@ -2,6 +2,7 @@ import { creditLimit } from './reseller-credit.mjs';
 import { uptimeSnapshot } from './reference-telemetry.mjs';
 import { createSubscriberDirectory, resellerUsernames } from './subscriber-directory.mjs';
 import { createBulkProfiles } from './bulk-profiles.mjs';
+import { createPppSetup } from './ppp-setup.mjs';
 import { createRenameGuard, writeSingleRename } from './subscriber-rename.mjs';
 import { subscriberCorrections } from './subscriber-corrections.mjs';
 import { createTransferSettlements, TRANSFER_BALANCES_SQL, OPEN_TRANSFER_SQL } from './transfer-settlements.mjs';
@@ -559,8 +560,14 @@ export function createReferenceSubscribers(ctx) {
     rows=rows.filter(row=>inScopeFilter(actor,row.reseller_id,q)&&(!q.service_id||(row.plan_id??(row.subscriber_id?get('SELECT plan_id FROM subscribers WHERE id=?',row.subscriber_id)?.plan_id:null))===q.service_id)&&(!q.currency||row.currency===q.currency)&&(!search||`${row.username??''} ${row.name??row.owner_name??''}`.toLowerCase().includes(search)));
     if(rows.length>100000)fail(413,'Report exceeds its supported row bound');return{...paginate(rows,q),...meta};
   };
-  api.handle=({actor,method,path,body={},query={}})=>{
+  let pppSetup;
+  api.handle=({actor,method,path,body={},query={},sessionBinding})=>{
     if(typeof path!=='string'||path.length>512)return undefined;
+    if(path==='/users/ppp-setup'){
+      actorCheck(actor,true);
+      pppSetup??=createPppSetup({ctx,operationKey,update:api.updateUser});
+      return {data:pppSetup({actor,method,body,query,sessionBinding})};
+    }
     const customerResult=retail.handle({actor,method,path,body,query});
     if(customerResult)return customerResult;
     const respond=(data,status=200)=>({data,...(status===200?{}:{status})});
