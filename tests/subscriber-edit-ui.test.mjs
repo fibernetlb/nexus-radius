@@ -124,3 +124,46 @@ test('a sparse form update validates coordinate pairs and retains zero coordinat
   assert.deepEqual(patch({longitude:0}),{revision:8,longitude:0});
   assert.deepEqual(patch({line_type:'none',line_id:'stale'}),{revision:8,line_type:'none'});
 });
+
+test('the correction controls require both a full admin and backend support',()=>{
+  const user={id:'subscriber',username:'sample',line_cancelled:true,reseller_id:'one',plan_id:'basic',valid_until:null};
+  const resellers=[{id:'one',email:'first',name:'First owner',status:'active'},
+    {id:'two',login:'second',name:'Second owner',status:'active'},
+    {id:'three',name:'Third owner',status:'suspended'}];
+  const render=(actor,allowCorrections=true)=>subscriberFields({user,actor,allowCorrections,plans,resellers,customers});
+  for(const list of [render(admin,false),render({...admin,read_only:true}),render(reseller)]){
+    assert.ok(!list.some(f=>['reseller_id','valid_until','correction_reason','restore_line'].includes(f.name)));
+  }
+  const list=render(admin),field=key=>list.find(f=>f.name===key);
+  assert.equal(field('restore_line').type,'checkbox');
+  assert.equal(field('valid_until').type,'datetime-local');
+  assert.equal(field('valid_until').value,'');
+  assert.deepEqual(field('reseller_id').options.map(o=>o.label),['Direct account','first · First owner','second · Second owner']);
+  const values={reseller_id:'two',valid_until:'2030-01-15T15:42:04',restore_line:true,correction_reason:'  Account review  '};
+  const patch=actor=>subscriberPatch({user,actor,allowCorrections:true,revision:2,values});
+  assert.deepEqual(patch(reseller),{revision:2});
+  assert.deepEqual(patch(admin),{revision:2,admin_correction:{expected_valid_until:null,expected_plan_id:'basic',
+    expected_reseller_id:'one',reseller_id:'two',valid_until:new Date(values.valid_until).toISOString(),restore_line:true,
+    preview:true,reason:'Account review'}});
+});
+
+test('ordinary edits preserve the exact stored expiry and password status',()=>{
+  for(const stamp of ['2035-05-01T12:30:35.570Z','2035-05-01T12:30:00+02:00','2035-05-01T12:30:05.000Z']){
+    const user={username:'sample',valid_until:stamp,plan_id:'basic',reseller_id:null,provisioning_required:false};
+    const props={user,actor:admin,allowCorrections:true,revision:8};
+    const fields=subscriberFields({...props,plans,customers,resellers:[]});
+    const value=fields.find(f=>f.name==='valid_until').value;
+    const password=fields.find(f=>f.name==='password');
+    assert.equal(password.savedPassword,true);
+    assert.equal(password.value,'');
+    assert.equal(new Date(value).getTime(),Date.parse(stamp));
+    const patch=valid_until=>subscriberPatch({...props,values:{valid_until,mobile:'123'}});
+    assert.deepEqual(patch(value),{revision:8,mobile:'123'});
+    assert.equal(patch('').admin_correction.valid_until,null);
+    assert.throws(()=>patch('2031-02-29T18:02'),/date/i);
+    assert.throws(()=>patch('2031-12-31'),/date/i);
+    assert.throws(()=>patch('bad-value'),/date/i);
+    const unset=subscriberFields({...props,user:{...user,provisioning_required:true},plans,customers,resellers:[]});
+    assert.equal(unset.find(f=>f.name==='password').savedPassword,false);
+  }
+});
