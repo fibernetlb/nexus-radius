@@ -1,6 +1,32 @@
 /* Every rule is confined to the optional reference interface. */
 /* Change Bulk keeps the current PPP identity visible while editing columns. */
 html[data-dashboard-style="reference"] .cb-editor{min-width:0}
+html[data-dashboard-style="reference"] .ex-tabs{margin:0 0 12px}
+html[data-dashboard-style="reference"] .ex-tabs~[role=tabpanel][hidden],html[data-dashboard-style="reference"] .ex-work [hidden]{display:none!important}
+html[data-dashboard-style="reference"] .ex-work{min-width:0}
+html[data-dashboard-style="reference"] .ex-tools,html[data-dashboard-style="reference"] .ex-buttons,html[data-dashboard-style="reference"] .ex-how{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+html[data-dashboard-style="reference"] .ex-tools{justify-content:space-between}
+html[data-dashboard-style="reference"] .ex-buttons{gap:7px}
+html[data-dashboard-style="reference"] .ex-how{flex:1 1 360px;flex-wrap:nowrap}
+html[data-dashboard-style="reference"] .ex-mark{height:42px;width:42px;background:var(--rf-purple-soft);color:var(--rf-purple-ink);border-radius:11px;display:grid;place-items:center;flex:none}
+html[data-dashboard-style="reference"] .ex-mark svg{height:21px;width:21px}
+html[data-dashboard-style="reference"] .ex-how h3{margin:0;font-size:14px;font-weight:650}
+html[data-dashboard-style="reference"] .ex-work p,html[data-dashboard-style="reference"] .ex-guide{color:var(--rf-muted);font-size:13px;line-height:1.5;margin:4px 0 0;max-width:82ch}
+html[data-dashboard-style="reference"] .ex-guide{margin-top:13px;max-width:96ch}
+html[data-dashboard-style="reference"] .ex-guide summary{font-size:12px;font-weight:600;cursor:pointer;color:var(--rf-purple-ink)}
+html[data-dashboard-style="reference"] .ex-work .ex-status:not(:empty){max-width:none;margin-top:12px;border-top:1px solid var(--rf-line);padding-top:12px;color:var(--rf-text)}
+html[data-dashboard-style="reference"] .ex-work .ex-status.error:not(:empty){color:var(--rf-danger,#ba333c)}
+html[data-dashboard-style="reference"] .ex-review:not(:empty){margin-top:15px}
+html[data-dashboard-style="reference"] .ex-work .ex-caption{margin:6px 0 14px}
+html[data-dashboard-style="reference"] .ex-review td{overflow-wrap:anywhere;white-space:pre-wrap;max-width:380px}
+html[data-dashboard-style="reference"] .ex-work [inert]{opacity:.65}
+html[data-dashboard-style="reference"] .ex-review .rf-panel-heading,html[data-dashboard-style="reference"] .ex-review .rf-panel-actions{flex-wrap:wrap;min-width:0}
+@media(max-width:540px){
+  html[data-dashboard-style="reference"] .ex-work .rf-panel{padding:15px}
+  html[data-dashboard-style="reference"] .ex-review .rf-panel-heading{align-items:flex-start;flex-direction:column}
+  html[data-dashboard-style="reference"] .ex-review .rf-panel-actions{gap:6px}
+  html[data-dashboard-style="reference"] .ex-work .rf-button{font-size:12px;min-height:34px;padding:6px 9px;white-space:normal}
+}
 html[data-dashboard-style="reference"] .cb-panel{padding:16px 18px!important}
 html[data-dashboard-style="reference"] .cb-panel .rf-panel-heading,html[data-dashboard-style="reference"] .cb-panel .rf-panel-actions,html[data-dashboard-style="reference"] .cb-actions,html[data-dashboard-style="reference"] .cb-tools,html[data-dashboard-style="reference"] .cb-tabs,html[data-dashboard-style="reference"] .cb-filter,html[data-dashboard-style="reference"] .cb-fill,html[data-dashboard-style="reference"] .cb-foot,html[data-dashboard-style="reference"] .cb-id,html[data-dashboard-style="reference"] .cb-hint{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 html[data-dashboard-style="reference"] .cb-panel .rf-panel-heading,html[data-dashboard-style="reference"] .cb-tools{justify-content:space-between;margin-bottom:13px}

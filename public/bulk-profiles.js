@@ -77,7 +77,7 @@ function control(field,value,label){
   return el('input',{...opts,type:'text',value,maxlength:maxLength(field),spellcheck:'false'});
 }
 
-export async function showBulkProfiles(main,{request,actor,toast,navigate,selectedIds=[],active,reviewPending}){
+export async function showBulkProfiles(main,{request,actor,toast,navigate,selectedIds=[],active,reviewPending,onDraft=()=>{},title='Change Bulk'}){
   const admin=actor.role==='admin'&&!actor.read_only;
   if(actor.read_only){
     main.replaceChildren(heading('Change Bulk'),panel('Read-only access','You need edit access to change subscriber information.'));
@@ -134,11 +134,12 @@ export async function showBulkProfiles(main,{request,actor,toast,navigate,select
   const box=el('input',{type:'checkbox','aria-label':'Select this page'});
   const buttons=el('div',{class:'cb-actions'},status,reset,review);
   actions.append(buttons);
-  const header=heading('Change Bulk',[button('List users',()=>{if(!edits.size||window.confirm('Leave and discard unsaved edits?'))navigate('/users');},'quiet'),
+  const header=heading(title,[button('List users',()=>{if(!edits.size||window.confirm('Leave and discard unsaved edits?'))navigate('/users');},'quiet'),
     button('CSV editor',()=>{if(!edits.size||window.confirm('Leave and discard unsaved edits?'))navigate('/users/update-bulk?format=csv');})]);
   const workspace=panel({title:'Subscriber information',actions:[actions],className:'cb-panel'},warning,editView,previewView);
   root.append(header,workspace);main.replaceChildren(root);
   function updateCount(){
+    onDraft(edits.size>0||phase!=='edit');
     status.textContent=selected.size+' selected · '+edits.size+' / '+limit+' edited';
     reset.disabled=!edits.size;review.disabled=!edits.size||phase!=='edit';
     fill.hidden=!selected.size;fillButton.disabled=!selected.size;

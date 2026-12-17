@@ -1,5 +1,6 @@
 import { referenceElement as el, referenceButton as button, referenceHeading as heading, referencePanel as panel, referenceTable as table, referenceTabs as tabs, referenceForm as form, referenceDialog as dialog, renderReferenceDashboard } from './reference-layout.js';
 import {showBulkProfiles} from './bulk-profiles.js';
+import {excelTab} from './excel-tab.js';
 import {parseSubscriberCsv,csvCell} from './reference-csv.js';
 import {createReferenceIntents} from './reference-intents.js';
 import {accountingChart} from './reference-traffic.js';
@@ -440,6 +441,30 @@ export function createReferencePages(ctx) {
     const show=async tab=>{archived=tab==='archived';try{renderRows(archived?await request(base+'?archived=true'):await request(base));}catch(e){replace(host,message(e.message,'error'));}};
     const node=panel({title:'Documents',actions:actor.read_only?[]:[button('Upload document',()=>upload(),{variant:'primary'})]},message(value.notice),tabs([{label:'Active',value:'active'},{label:'Archived',value:'archived'}],show,{label:'Documents status'}),host);await show('active');return node;
   }
+  async function bulkWorkspace(main,path,query,token){
+    const adding=path==='/users/add-bulk',updating=path==='/users/update-bulk';
+    const csv=adding||updating&&query.get('format')==='csv';
+    const title=adding?'Add Bulk':updating?'Update Bulk':'Change Bulk';
+    if(actor.read_only){replace(main,heading(title),panel('Read-only access','You need edit access to change subscriber information.'));return;}
+    const ids=updating?drafts.get('bulkSelection')??[]:[];
+    drafts.delete('bulkSelection');
+    const editorHost=el('div',{role:'tabpanel'}),sheetHost=el('div',{role:'tabpanel',hidden:true});
+    const active=()=>token===generation&&main.isConnected;
+    let dirty=false,changed=false,locked=false;
+    const bar=tabs([{label:csv?'CSV editor':'Table editor',value:'editor'},{label:'Excel',value:'excel',icon:'grid'}],section=>{
+      if(locked){bar.select('excel',false);return;}
+      const excel=section==='excel';
+      if(!excel&&changed){refresh();return;}
+      editorHost.hidden=excel;sheetHost.hidden=!excel;
+    },{label:title+' format',className:'ex-tabs'});
+    const sheet=excelTab({actor,api,request,mode:adding?'create':'profile',reviewPending,active:()=>active()&&!sheetHost.hidden,
+      dirty:()=>dirty||Boolean(editorHost.querySelector('textarea[name="csv"]')?.value.trim()),
+      onSaved:()=>{changed=true;},lock:value=>{locked=value;bar.inert=value;}});
+    sheetHost.append(heading(title),sheet);
+    replace(main,bar,editorHost,sheetHost);
+    if(csv)await bulkUsers(editorHost,updating);
+    else await showBulkProfiles(editorHost,{request,actor,navigate,toast,title,selectedIds:ids,reviewPending,active,onDraft:value=>{dirty=value;}});
+  }
   async function bulkUsers(main,update=false) {
     let preview=null;const previewHost=el('div');
     const fields=[text('csv','CSV rows',{type:'textarea',rows:12,wide:true,required:true,help:update?'Header: id,revision,name,mobile,status. Only supplied supported fields change.':'Header: username,password,name,plan_id,reseller_id,mobile. Maximum100 rows.'})];
@@ -540,12 +565,7 @@ export function createReferencePages(ctx) {
       else if(['/users','/users/archived'].includes(path))await userList(main,path,query);
       else if(path==='/users/add')replace(main,heading('Add User'),editor('New user',await userFields(),{values:{line_type:'none'},submitLabel:'Review & add user',save:async values=>{const body={...values,reseller_id:actor.role==='admin'?values.reseller_id||null:actor.reseller_id};if(!body.password)delete body.password;if(!body.own_price)delete body.own_price_cents;const quote=await request('/user-purchase-quote',{method:'POST',body:{plan_id:body.plan_id,reseller_id:body.reseller_id,discount_percent:body.discount_percent??0,invoice_due_days:body.invoice_due_days??1,...(body.own_price?{own_price:true,own_price_cents:body.own_price_cents}:{})}});return confirmPurchase(quote,()=>request('/users',{method:'POST',body:{...body,quote_token:quote.quote_token,request_id:crypto.randomUUID()}}));},afterSave:value=>navigate('/users/edit/'+encodeURIComponent(value.user?.id||value.id))}));
       else if(/^\/users\/edit\//.test(path))await userDetail(main,decodeURIComponent(path.split('/').at(-1)),query.get('tab'));
-      else if(path==='/settings/change-bulk'||(path==='/users/update-bulk'&&query.get('format')!=='csv')){
-        const ids=path==='/users/update-bulk'?drafts.get('bulkSelection')??[]:[];
-        drafts.delete('bulkSelection');
-        await showBulkProfiles(main,{request,actor,navigate,toast,selectedIds:ids,reviewPending,active:()=>token===generation&&main.isConnected});
-      }
-      else if(path==='/users/add-bulk'||path==='/users/update-bulk')await bulkUsers(main,path.endsWith('update-bulk'));
+      else if(['/settings/change-bulk','/users/add-bulk','/users/update-bulk'].includes(path))await bulkWorkspace(main,path,query,token);
       else if(path==='/users/locations'){const data=await request('/users/export');replace(main,heading('Users Locations'),panel('',recordTable(items(data).filter(u=>u.latitude!=null&&u.longitude!=null),['username','name','latitude','longitude','address','region','building'])));}
       else if(path==='/report')await generatedReports(main,query);
       else if(path==='/transactions/admin-transfers')await transferPage(main,false,query);
