@@ -384,6 +384,33 @@ function directoryPresence(){
   return {ordinary,pppoe,stale,frame};
 }
 
+test('Uptime ticks in place on List Users without rate columns or extra requests and stops when hidden',async t=>{
+  const {ordinary,frame}=directoryPresence();
+  const user={...ordinary,uptime_seconds:3599,uptime_valid_for_ms:180000};
+  const {main,render,calls}=fixture(t,{userData:()=>frame(user)});
+  let time=100,start=0;
+  t.mock.method(performance,'now',()=>time);
+  const timers=new Map();
+  t.mock.method(globalThis,'setInterval',(fn,ms)=>{assert.equal(ms,1000);timers.set(++start,fn);return start;});
+  t.mock.method(globalThis,'clearInterval',id=>timers.delete(id));
+  await render('/users');
+  const columns=main.querySelector('.rf-column-options-list');
+  const input=columns.all('label').find(n=>n.textContent==='Uptime').all('input')[0];
+  input.checked=true;await input.emit('change');await setImmediate();
+  const node=main.all('span').find(n=>n.textContent==='00:59:59');
+  assert.ok(node);
+  assert.equal(timers.size,1);
+  assert.equal(calls.at(-1).query.watch,'');
+  const count=calls.length;
+  time+=1000;
+  for(const fn of timers.values())fn();
+  assert.equal(node.textContent,'01:00:00');
+  assert.ok(main.all('span').includes(node));
+  assert.equal(calls.length,count);
+  input.checked=false;await input.emit('change');
+  assert.equal(timers.size,0);
+});
+
 test('the compact subscriber toolbar keeps filters, row selection, downloads and traffic controls together',async t=>{
   const {ordinary,frame}=directoryPresence();
   const {main,render,routes}=fixture(t,{userData:()=>frame(ordinary)});

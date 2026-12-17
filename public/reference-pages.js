@@ -1,5 +1,6 @@
 import { formatUptime, referenceElement as el, referenceButton as button, referenceHeading as heading, referencePanel as panel, referenceTable as table, referenceTabs as tabs, referenceForm as form, referenceDialog as dialog, renderReferenceDashboard } from './reference-layout.js';
 import {subscriberEditor} from './subscriber-editor.js';
+import {currentUptime} from './online-traffic.js';
 import {resellerEditor} from './reseller-editor.js';
 import {personalCopy} from './personal-copy.js';
 import {createAdminCells} from './admin-cells.js';
@@ -25,6 +26,25 @@ const replace=(node,...children)=>Element.prototype.replaceChildren.call(node,..
 const human = key => key.replace(/_/g,' ').replace(/\b\w/g,c=>c.toUpperCase()).replace(/\b(?:fup|ip|nas|dns|cdn|api|cpe|iptv)\b/gi,c=>c.toUpperCase());
 const shown = value => value == null || value === '' ? '—' : typeof value === 'boolean' ? value?'Yes':'No' : typeof value === 'object' ? Object.entries(value).map(([k,v])=>`${human(k)}: ${shown(v)}`).join(' · ') : String(value);
 const money = (cents,currency='USD') => cents == null?'—':new Intl.NumberFormat(undefined,{style:'currency',currency}).format(cents/100);
+// One timer per visible view. Recompute from elapsed time after a paused
+// tab instead of incrementing a counter or refetching the dashboard.
+function everySecond(paint,active){
+  let timer;
+  const stop=()=>{clearInterval(timer);document.removeEventListener('visibilitychange',schedule);};
+  function tick(){
+    if(!active()){stop();return;}
+    if(!document.hidden)paint();
+  }
+  function schedule(){
+    clearInterval(timer);
+    if(document.hidden||!active())return;
+    tick();
+    timer=setInterval(tick,1000);
+  }
+  document.addEventListener('visibilitychange',schedule);
+  schedule();
+  return stop;
+}
 const date = value => value?new Date(value).toLocaleString():'—';
 const bytes = value => value==null?'—':`${(Number(value)/1e9).toLocaleString(undefined,{maximumFractionDigits:2})} GB`;
 const formatUsage=value=>{
@@ -185,7 +205,22 @@ export function createReferencePages(ctx) {
     const ticket=generation;let disposed=false,live=null,currentTable=null,watch=null;
     const active=()=>!disposed&&ticket===generation&&main.isConnected;
     const rateCells=createTrafficCellBindings(el);
-    stopView=()=>{disposed=true;live?.stop();live=null;watch?.destroy();rateCells.clear();};
+    const clocks=new Map();
+    let stopClock=null;
+    function paintClocks(){
+      const now=performance.now();
+      for(const [node,row] of clocks){
+        if(!node.isConnected){clocks.delete(node);continue;}
+        const label=formatUptime(currentUptime(row,now));
+        if(node.textContent!==label)node.textContent=label;
+      }
+    }
+    function renderClock(row){
+      const node=el('span',{style:{fontVariantNumeric:'tabular-nums',whiteSpace:'nowrap'}},formatUptime(currentUptime(row)));
+      clocks.set(node,row);
+      return node;
+    }
+    stopView=()=>{disposed=true;stopClock?.();clocks.clear();live?.stop();live=null;watch?.destroy();rateCells.clear();};
     const title=archived?'Archived Users':status==='online'?'Online Users':'Users';
     const params=new URLSearchParams({status,line_type:line}),endpoint='/users/directory?'+params;
     const host=el('div',{class:'rf-user-list'}),liveState=el('span',{class:'rf-table-status',title:ONLINE_TRAFFIC_HELP,hidden:true});
@@ -213,8 +248,8 @@ export function createReferencePages(ctx) {
       render:u=>el('span',{class:`rf-status ${u.online?'is-success':''}`,title:'Online means a current session on this RADIUS server.'},onlineLabel(u))};
     let rows=directoryRows(data).map(masked),selected=[],exporting=false,ratesVisible=false;
     const definitions=[{key:'username',label:'User',filter:true,render:u=>{const link=el('a',{href:'#ref/users/edit/'+encodeURIComponent(u.id)+(actor.read_only||archived?'':'?tab=info')},u.username);return u.provisioning_required&&!archived?el('span',{},link,' ',el('span',{class:'rf-status is-warning'},'PPP password needed')):link;}},{key:'name',label:'Customer',filter:true},{key:'mobile',label:'Mobile',filter:true},{key:'plan_name',label:'Service',filter:true},{key:'reseller_username',label:'Reseller',filter:true,value:resellerLabel},onlineColumn,{key:'valid_until',label:'Expiry date',filter:true,render:u=>date(u.valid_until)},'status','used_bytes','monthly_recorded_bytes','price_cents','framed_ip','mac_address','last_activity',
-      {key:'uptime_seconds',label:'Uptime',filter:true,value:u=>u.online?u.uptime_seconds:null,
-        render:u=>u.online?formatUptime(u.uptime_seconds):'—',searchValue:u=>u.online?formatUptime(u.uptime_seconds):'—'},
+      {key:'uptime_seconds',label:'Uptime',filter:true,liveRate:true,value:u=>currentUptime(u),
+        render:renderClock,searchValue:u=>formatUptime(currentUptime(u))},
       'created_at','address','building','switch_name','device','line_type','line_id','note'].map(c=>typeof c==='string'?{key:c,label:human(c.replace(/_cents$/,'')),filter:true,render:(u,v)=>/_bytes$/.test(c)?bytes(v):/_cents$/.test(c)?money(v,settings.billing_currency):/(_at|last_activity)$/.test(c)?date(v):shown(v)}:c);
     if(!archived)definitions.splice(6,0,...['download','upload'].map(direction=>({key:direction+'_bps',liveRate:true,label:direction==='download'?'Download':'Upload',filter:true,align:'right',value:u=>trafficRateView(u,direction).value,searchValue:u=>trafficRateView(u,direction).text,render:u=>rateCells.render(u,direction)})));
     const grid=fullAdmin?userGrid({actor,request,api,params,toast,refresh}):null;
@@ -250,7 +285,7 @@ export function createReferencePages(ctx) {
     }
     const syncLive=enabled=>{
       ratesVisible=enabled;liveState.hidden=!enabled;
-      if(!enabled&&status!=='online'){live?.stop();live=null;return;}if(live)return;
+      if(archived||!enabled&&!stopClock&&status!=='online'){live?.stop();live=null;return;}if(live)return;
       // The traffic feed covers the whole authorized directory. Don't request
       // a new filtered list just because a different subscriber came online.
       const scopedIds=status==='online'||status==='all'?null:new Set(rows.map(u=>u.id));
@@ -261,12 +296,13 @@ export function createReferencePages(ctx) {
         next=next.filter(matchesStatus);
         const stable=sameTrafficDirectory(rows,next)&&rows.every((row,i)=>row.username===next[i].username&&resellerLabel(row)===resellerLabel(next[i])&&(row.traffic?.status==='restricted')===(next[i].traffic?.status==='restricted'));
         rows=retainTrafficRows(rows,next);
-        if(!stable||ratesVisible&&currentTable.hasLiveQuery()){
+        if(!stable||(ratesVisible||stopClock)&&currentTable.hasLiveQuery()){
           currentTable.setRows(rows);
           const ids=currentTable.getSelected();
           if(ids.length!==selected.length)selectionChanged(ids);
         }
         if(ratesVisible)rateCells.update(rows);
+        if(stopClock)paintClocks();
       },onState:(value,context)=>{
         const text=onlineTrafficStateLabel(value,context);
         if(liveState.textContent!==text)liveState.textContent=text;
@@ -274,6 +310,8 @@ export function createReferencePages(ctx) {
     };
     const renderRows=()=>{
       rateCells.clear();
+      stopClock?.();clocks.clear();
+      stopClock=!archived&&chosen.has('uptime_seconds')?everySecond(paintClocks,active):null;
       const visible=definitions.filter(c=>chosen.has(c.key));
 
       const ratesAt=visible.findIndex(c=>c.key==='download_bps'||c.key==='upload_bps');
@@ -281,7 +319,7 @@ export function createReferencePages(ctx) {
       if(ratesAt>=0)visible.splice(ratesAt,0,{key:'live',label:'Live',width:'1%',align:'center',sortable:false,filter:false,liveKey:u=>JSON.stringify([u.username,u.online,u.traffic?.status==='restricted']),render:u=>watch.checkbox(u)});
       visible.push({key:'actions',label:'Actions',sortable:false,filter:false,render:u=>el('div',{class:'rf-row-actions'},
         button('Actions',()=>selection&&selected.length>1&&selected.includes(u.id)?selection.show():userActions(u),{variant:'quiet','aria-label':'Actions for '+u.username}))});
-      currentTable=recordTable(rows,visible,{search:'Search users',liveRows:ratesAt>=0||status==='online',selectable:!actor.read_only,selectOnRowClick:!!selection,onSelectionChange:selectionChanged,caption:'Subscribers'});
+      currentTable=recordTable(rows,visible,{search:'Search users',liveRows:ratesAt>=0||!!stopClock||status==='online',selectable:!actor.read_only,selectOnRowClick:!!selection,onSelectionChange:selectionChanged,caption:'Subscribers'});
       if(watch)watch.controls.hidden=ratesAt<0;
       if(selected.length)currentTable.setSelected(selected);
       replace(host,currentTable);syncLive(ratesAt>=0);
@@ -658,7 +696,14 @@ export function createReferencePages(ctx) {
       if(path==='/'||path==='/overview'){
         const pulse=main.closest?.('.pl-shell');
         const [data,view]=await Promise.all([request('/overview'),pulse?import('./pulse-dashboard.js'):null]);
-        if(token===generation)(view?.renderPulseDashboard??renderReferenceDashboard)(main,data,{actor,navigate,refresh});
+        if(token===generation){
+          (view?.renderPulseDashboard??renderReferenceDashboard)(main,data,{actor,navigate,refresh});
+          const uptime=main.querySelector('.rf-server-uptime strong, .pl-uptime .server-clock');
+          const initial=data.server?.uptime_seconds,start=performance.now();
+          if(uptime&&Number.isFinite(initial)&&initial>=0)
+            stopView=everySecond(()=>{uptime.textContent=formatUptime(initial+(performance.now()-start)/1000);},
+              ()=>token===generation&&uptime.isConnected);
+        }
       }
       else if(serviceRoutes[path]||/^\/services\/edit\//.test(path))await legacy(serviceRoutes[path]||'service-edit',main,/^\/services\/edit\//.test(path)?new URLSearchParams({id:decodeURIComponent(path.split('/').at(-1))}):query);
       else if(path==='/nases'){stopView=()=>nases.destroy();await nases.render(main,query);}

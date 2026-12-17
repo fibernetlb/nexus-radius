@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {createService} from '../src/service.mjs';
-import {createReferenceTelemetry} from '../src/reference-telemetry.mjs';
+import {createReferenceTelemetry,uptimeSnapshot} from '../src/reference-telemetry.mjs';
 
 function fixture(t,liveTrafficClient=null){
  let time=Date.parse('2034-06-16T12:00:00.000Z');t.mock.method(Date,'now',()=>time);
@@ -31,6 +31,55 @@ function fixture(t,liveTrafficClient=null){
 }
 function contents(db){const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');return Object.fromEntries(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(({name})=>[name,digest(db.prepare('SELECT * FROM "'+name+'"').all().map(row=>JSON.stringify(row)).sort())]));}
 function watchSql(db,work){const original=db.prepare,queries=[];db.prepare=function(sql){queries.push(sql);return original.call(db,sql);};try{return{result:work(),queries};}finally{db.prepare=original;}}
+
+test('subscriber uptime advances from accounting without a watch, resets on reconnect and stops at expiry',t=>{
+ const f=fixture(t),sub=f.user(),read=()=>f.ref('/users/online-traffic',f.admin,{watch:''});
+ const check=(seconds,remaining)=>{
+  const snapshot=read();
+  assert.equal(snapshot.observed_at,new Date(f.now()).toISOString());
+  assert.equal(snapshot.items.length,1);
+  const [item]=snapshot.items;
+  assert.equal(item.uptime_seconds,seconds);
+  assert.equal(item.uptime_valid_for_ms,remaining);
+  assert.equal(item.download_bps,null);
+  assert.equal(item.upload_bps,null);
+  assert.ok(!JSON.stringify(snapshot).includes('internal-session'));
+ };
+ f.account(sub,'internal-session');
+ check(0,180000);
+ const before=contents(f.db);
+ f.advance(999);check(0,179001);
+ f.advance(1);check(1,179000);
+ f.advance(59000);check(60,120000);
+ assert.deepEqual(contents(f.db),before);
+ f.account(sub,'internal-session',{'Acct-Status-Type':'Interim-Update','Acct-Session-Time':58});
+ check(58,180000);
+ f.advance(2800);check(60,177200);
+ f.account(sub,'internal-session',{'Acct-Status-Type':'Stop','Acct-Session-Time':61});
+ assert.equal(read().total,0);
+ f.account(sub,'internal-session-new');
+ check(0,180000);
+ f.advance(179999);check(179,1);
+ f.advance(1);assert.equal(read().total,0);
+});
+
+test('missing elapsed time uses the valid start, with no projection from an invalid or future clock',t=>{
+ const f=fixture(t),sub=f.user();
+ f.account(sub,'no-elapsed',{'Acct-Session-Time':null});
+ f.advance(30400);
+ f.account(sub,'no-elapsed',{'Acct-Status-Type':'Interim-Update','Acct-Session-Time':null,'Acct-Input-Octets':5});
+ f.advance(700);
+ const [row]=f.ref().items;
+ assert.equal(row.uptime_seconds,31);
+ assert.equal(row.uptime_valid_for_ms,179300);
+ const at=f.now(),stamp=ms=>new Date(at+ms).toISOString();
+ for(const last_seen of [stamp(1),stamp(-180000),'invalid']){
+  assert.deepEqual(uptimeSnapshot({last_seen,session_time:500},at),{uptime_seconds:0,uptime_valid_for_ms:0});
+ }
+ for(const started_at of [stamp(1),stamp(-100),'invalid',null]){
+  assert.deepEqual(uptimeSnapshot({last_seen:stamp(-1234),started_at},at),{uptime_seconds:1,uptime_valid_for_ms:178766});
+ }
+});
 
 test('actual accounting gives subscriber-perspective interval rates, first-sample unknown and measured idle zero',t=>{
  const f=fixture(t),sub=f.user();f.account(sub,'first');let row=f.s.listSubscribers(f.admin)[0];assert.equal(row.online,true);assert.equal(row.download_bps,null);assert.equal(row.traffic.status,'unavailable');
@@ -96,7 +145,7 @@ test('online membership preserves reseller scope, profile eligibility types and 
  const f=fixture(t),first=f.reseller(),second=f.reseller(),owned=f.user({reseller_id:first.reseller_id}),foreign=f.user({reseller_id:second.reseller_id}),direct=f.user();for(const[sub,name]of[[owned,'owned'],[foreign,'foreign'],[direct,'direct']])f.measured(sub,name);
  f.run('INSERT INTO reference_subscriber_profiles(subscriber_id,settings_json,revision,created_at,updated_at,archived_at) VALUES(?,?,?,?,?,?)',owned.id,JSON.stringify({line_type:'fiber',note:'Synthetic metadata must not be projected'}),1,new Date(f.now()).toISOString(),new Date(f.now()).toISOString(),new Date(f.now()).toISOString());
  const before=contents(f.db),schema=f.get('PRAGMA user_version').user_version;const own=f.ref('/users/online-traffic',first);assert.equal(own.total,1);assert.equal(own.items[0].id,owned.id);assert.equal(own.items[0].line_type,'fiber');assert.equal(own.items[0].archived,true);assert.equal(own.complete,true);assert.equal(own.truncated,false);assert.equal(own.membership,'fresh_active_sessions');assert.equal(own.poll_min_interval_seconds,10);
- assert.deepEqual(Object.keys(own.items[0]).sort(),['archived','download_bps','id','line_type','online','traffic','upload_bps']);assert.equal(JSON.stringify(own).includes('Synthetic metadata'),false);assert.equal(JSON.stringify(own).includes(foreign.id),false);
+ assert.deepEqual(Object.keys(own.items[0]).sort(),['archived','download_bps','id','line_type','online','traffic','upload_bps','uptime_seconds','uptime_valid_for_ms']);assert.equal(JSON.stringify(own).includes('Synthetic metadata'),false);assert.equal(JSON.stringify(own).includes(foreign.id),false);
  assert.deepEqual(f.ref('/users/online-traffic',{...first,role:'admin',reseller_id:null}).items.map(row=>row.id),[owned.id]);assert.equal(f.ref().total,3);assert.ok(f.ref().items.filter(row=>row.id!==owned.id).every(row=>row.line_type==='none'&&row.archived===false));
  f.s.listSubscribers(first);f.ref('/users/export',first);assert.deepEqual(contents(f.db),before);assert.equal(schema,25);assert.equal(f.get('PRAGMA user_version').user_version,25);
 });

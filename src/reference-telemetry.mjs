@@ -4,6 +4,25 @@ import {indexLiveTraffic,summarizeNasTraffic} from './live-traffic.mjs';
 const HOUR=3600000,DAY=86400000,MAX=Number.MAX_SAFE_INTEGER;
 const failDefault=(status,message)=>{throw Object.assign(new Error(message),{status});};
 const TRAFFIC_FRESH_SECONDS=180;
+// Display only. Use the most recent accepted session's own accounting
+// timestamp, independently of traffic samples and of the browser clock.
+export function uptimeSnapshot(session,at){
+ const seen=Date.parse(session?.last_seen),age=at-seen;
+ const window=TRAFFIC_FRESH_SECONDS*1000;
+ if(!Number.isSafeInteger(age)||age<0||age>=window)return {uptime_seconds:0,uptime_valid_for_ms:0};
+ const reported=session.session_time;
+ let seconds;
+ if(Number.isSafeInteger(reported)&&reported>0&&reported<=315360000){
+  seconds=reported+Math.floor(age/1000);
+ }else{
+  // Missing Acct-Session-Time is stored as zero. Never project from
+  // a future or invalid start, or from a previous subscriber session.
+  const start=Date.parse(session.started_at);
+  const reliable=Number.isFinite(start)&&start<=seen&&seen-start<=315360000000;
+  seconds=Math.floor((at-(reliable?start:seen))/1000);
+ }
+ return {uptime_seconds:seconds,uptime_valid_for_ms:window-age};
+}
 const READER_STATES=new Set(['credentials_required','disabled','connecting','live','stale','nas_disabled','unreachable','authentication_failed','protocol_error','configuration_error']);
 export function summarizeAccountingIntervals(sessions,at,{allowed=true}={}){
  const traffic={source:'radius_accounting_interval',status:allowed?'offline':'restricted',complete:false,observed_at:null,active_sessions:sessions.length,measured_sessions:allowed?0:null,interval_seconds_min:null,interval_seconds_max:null,freshness_seconds:TRAFFIC_FRESH_SECONDS};
@@ -89,7 +108,7 @@ export function createReferenceTelemetry(ctx){
   const sampleId=watch===null?latest:`CASE WHEN t.subscriber_id IN (SELECT value FROM json_each(?)) THEN ${latest} END`;
   const samples=readRates?`LEFT JOIN reference_accounting_samples a ON a.id=${sampleId} AND a.subscriber_id=t.subscriber_id`:'';
   const sampleArgs=readRates&&watch!==null?[JSON.stringify([...watch])]:[];
-  const candidates=all(`SELECT t.subscriber_id id,t.framed_ip,t.id session_id,t.nas_id,n.ip nas_ip,t.acct_session_id,t.last_seen,t.session_time,s.username,${measurements},COALESCE(CASE WHEN json_extract(p.settings_json,'$.line_type') IN ('none','fiber','dsl') THEN json_extract(p.settings_json,'$.line_type') END,'none') line_type,p.archived_at IS NOT NULL archived FROM sessions t JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id LEFT JOIN reference_subscriber_profiles p ON p.subscriber_id=s.id ${samples} WHERE t.ended_at IS NULL AND n.deleted_at IS NULL AND ${localAdmission()} AND t.last_seen>? AND t.last_seen<=?${current.role==='admin'?'':' AND s.reseller_id=?'}${subscriberId===null?'':' AND s.id=?'} ORDER BY t.last_seen DESC,t.id DESC LIMIT 100001`,...sampleArgs,new Date(at-TRAFFIC_FRESH_SECONDS*1000).toISOString(),new Date(at).toISOString(),...(current.role==='admin'?[]:[current.reseller_id]),...(subscriberId===null?[]:[subscriberId]));
+  const candidates=all(`SELECT t.subscriber_id id,t.framed_ip,t.id session_id,t.nas_id,n.ip nas_ip,t.acct_session_id,t.last_seen,t.session_time,t.started_at,s.username,${measurements},COALESCE(CASE WHEN json_extract(p.settings_json,'$.line_type') IN ('none','fiber','dsl') THEN json_extract(p.settings_json,'$.line_type') END,'none') line_type,p.archived_at IS NOT NULL archived FROM sessions t JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id LEFT JOIN reference_subscriber_profiles p ON p.subscriber_id=s.id ${samples} WHERE t.ended_at IS NULL AND n.deleted_at IS NULL AND ${localAdmission()} AND t.last_seen>? AND t.last_seen<=?${current.role==='admin'?'':' AND s.reseller_id=?'}${subscriberId===null?'':' AND s.id=?'} ORDER BY t.last_seen DESC,t.id DESC LIMIT 100001`,...sampleArgs,new Date(at-TRAFFIC_FRESH_SECONDS*1000).toISOString(),new Date(at).toISOString(),...(current.role==='admin'?[]:[current.reseller_id]),...(subscriberId===null?[]:[subscriberId]));
   if(candidates.length>100000)fail(413,'The active session scope exceeds the supported traffic read bound');
   const rows=candidates.filter(row=>Date.parse(row.last_seen)>at-TRAFFIC_FRESH_SECONDS*1000&&Date.parse(row.last_seen)<=at);
   const groups=new Map();for(const row of rows){if(!groups.has(row.id))groups.set(row.id,[]);groups.get(row.id).push(row);}
@@ -99,7 +118,7 @@ export function createReferenceTelemetry(ctx){
    const first=sessions[0],show=allowed&&(watch===null||watch.has(id));
    const rates=live&&sessions.some(row=>row.nas_ip===snapshot.host)?summarizeNasTraffic(sessions,snapshot,at,{allowed:show,index}):summarizeAccountingIntervals(sessions,at,{allowed:show});
    if(allowed&&!show)rates.traffic.status='unavailable';
-   bySubscriber.set(id,{id,online:true,line_type:first.line_type,archived:Boolean(first.archived),framed_ip:first.framed_ip,uptime_seconds:first.session_time,...rates});
+   bySubscriber.set(id,{id,online:true,line_type:first.line_type,archived:Boolean(first.archived),framed_ip:first.framed_ip,...uptimeSnapshot(first,at),...rates});
   }
   return{bySubscriber,allowed,observed_at:new Date(at).toISOString(),poll_min_interval_seconds:live?1:10,...(allowed?{reader_status:live?(READER_STATES.has(snapshot.status)?snapshot.status:'protocol_error'):'not_configured'}:{})};
  }
@@ -145,7 +164,7 @@ export function createReferenceTelemetry(ctx){
    const watch=watchSelection(query),current=currentActor(actor,path,null),result=currentTraffic(current,now(),null,{watch});
    // Watch controls measurements independently of subscriber membership.
    if(result.allowed)ctx.liveTrafficClient?.demand?.();
-   const items=[...result.bySubscriber.values()].map(({framed_ip,uptime_seconds,...row})=>row);
+   const items=[...result.bySubscriber.values()].map(({framed_ip,...row})=>row);
    return{data:{items,total:items.length,observed_at:result.observed_at,complete:true,truncated:false,membership:'fresh_active_sessions',poll_min_interval_seconds:result.poll_min_interval_seconds,...(result.reader_status===undefined?{}:{reader_status:result.reader_status}),basis:'Online requires a matching local Access-Accept, accounting Start and fresh local accounting within 180 seconds. NAS counters supply rates only. All PPPoE clients includes other connections.'}};
   }
   const user=path.match(/^\/users\/([A-Za-z0-9][A-Za-z0-9_-]{0,127})\/(live-graph|quota\/hourly)$/),report=['/reports/active-users','/reports/online-users-per-service'].includes(path);if(!user&&!report)return undefined;if(method!=='GET')fail(405,'Use GET for retained telemetry');const current=currentActor(actor,path,user?(user[2]==='live-graph'?'view_user_graph':null):'view_dashboard_active');if(user&&user[2]==='live-graph'){object(query,[]);return{data:live(current,user[1])};}if(user)return{data:hourly(current,user[1],query)};return{data:historical(current,path,query)};}

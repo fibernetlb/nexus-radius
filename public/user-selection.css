@@ -58,8 +58,8 @@ html[data-dashboard-style=reference] .rf-user-controls .rf-column-options-list{b
   .rf-user-tools .us-selection:has(button[hidden]) [aria-live]{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
 }
 
-/* Only subscriber data rows are dense. Leave column filters and empty states alone. */
-html[data-dashboard-style=reference] .rf-user-list .rf-table tbody td:not(.rf-empty){padding:0 6px;height:20px;font-size:13px;line-height:17px}
-html[data-dashboard-style=reference] .rf-user-list .rf-table tbody .rf-row-actions .rf-button{height:18px;min-height:18px;padding:0 5px;font-size:12px;line-height:16px}
+/* Table cell height is a minimum so wrapped subscriber details can expand. */
+html[data-dashboard-style=reference] .rf-user-list .rf-table tbody td:not(.rf-empty){padding:3px 6px;height:32px;font-size:13px;line-height:18px;vertical-align:middle}
+html[data-dashboard-style=reference] .rf-user-list .rf-table tbody .rf-row-actions .rf-button{min-height:24px;padding:2px 6px;font-size:12px;line-height:18px}
 html[data-dashboard-style=reference] .rf-user-list .rf-table tbody input[type=checkbox]{display:block;margin-inline:auto;min-height:0}
-html[data-dashboard-style=reference] .rf-user-list .rf-table tbody .rf-status{line-height:17px;padding-block:0}
+html[data-dashboard-style=reference] .rf-user-list .rf-table tbody .rf-status{line-height:18px;padding-block:1px}
