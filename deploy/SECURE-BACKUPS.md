@@ -1,5 +1,17 @@
 # Compact database backups
 
+## Import a PROradius backup
+
+In **Settings → Database Backups → Import**, select a complete PROradius 5.25 MySQL `.sql.gz` dump, choose the record types and select **Preview import**. Use HTTPS. Preview and Apply each upload the complete file to this server. The reader decompresses the data in memory, reads an allowlist of fields and never executes the file as SQL. It accepts up to 64 MiB compressed, 512 MiB expanded and 1 million rows across the six recognized input tables. It requires the standard dump completion marker. A Nexus SQL.gz download is a different format for offline SQLite recovery.
+
+Review new, existing, ignored and conflicting records. Account mappings use the original IDs and existing service plans. Import resellers before or with their subscribers. Import accounts before or with invoices, transactions and receipts so history can link to verified owners. A record without a verified account link may remain visible only to administrators. Existing records and conflicts are skipped. History is immutable. It never changes balances, issues invoices or posts payments. The reserved administrator, authentication credentials, network settings and service definitions are excluded. Set up new account logins separately.
+
+Take a verified recovery copy first. Allow sufficient memory and disk space, and choose a quiet period for a large import. The summary is valid for 15 minutes in the same administrator session. Confirm and choose **Apply import** to add the selected rows in one transaction. If the file, selection or matching records change, preview again. After any interrupted request, preview again to see what remains.
+
+## Delete a backup
+
+**Archive** retains a native snapshot on the server. **Delete** removes the selected native snapshot or encrypted daily copy permanently after confirmation. Check the displayed name, date and size. Retain an independent verified copy and the original encryption key in separate protected storage. Active operations, mismatched files or unverified metadata can prevent deletion. The action does not remove the live database, an exported file on a workstation, or another backup.
+
 On a non-demo installation the RADIUS application schedules one encrypted database backup one minute after startup, then every 24 hours. The scheduler checks the latest file after restart. If that snapshot is less than a day old and passes verification, the next backup stays due 24 hours after its creation. The application retries failed jobs after one hour. Jobs run in a background worker with a 15-minute time limit. Check backup status on the administrator dashboard.
 
 ## What you can recover
