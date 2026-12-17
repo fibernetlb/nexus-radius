@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { timingSafeEqual } from 'node:crypto';
 import { createService } from './service.mjs';
 import { NetflowDecoder } from './netflow.mjs';
+import { createPppoeSyslog } from './pppoe-syslog.mjs';
 import { normalizeIp } from './ip.mjs';
 import { createPolicyDispatcher, DISPATCH_INTERVAL_MS } from './policy-dispatch.mjs';
 import { requestUpdates, validateUpdateRequest, disabledUpdateStatus, UpdateClientError } from './update-client.mjs';
@@ -49,6 +50,8 @@ const secureBackups=startSecureBackups({dbPath:env.DATABASE_PATH || resolve('dat
 const root = resolve(dirname(fileURLToPath(import.meta.url)),'../public');
 const alerts=createSecurityAlerts(service.db);
 const sqlControls=protectConnection(service.db);
+const syslog=createPppoeSyslog({db:service.db,dbPath:env.DATABASE_PATH||resolve('data/nexus.sqlite'),
+  address:env.NETFLOW_BIND_ADDRESS||'0.0.0.0',flowPort,demo});
 const importBackup=createProradiusImport({dbPath:env.DATABASE_PATH||resolve('data/nexus.sqlite')});
 const collector = {packets:0,decode_errors:0,ingest_errors:0,last_packet:null,last_error:null};
 const decoder = new NetflowDecoder();
@@ -130,6 +133,18 @@ const webHandler=async(req,res)=>{
       const admin=()=>{if(actor.role!=='admin')throw fail(403,'Administrator access is required.');};
       if(path.startsWith('/api/security/')){
         admin();
+        if(path==='/api/security/pppoe-syslog'){
+          if(actor.read_only)throw fail(403,'Administrator access is required.');
+          if(closing)throw fail(503,'Service is stopping.');
+          if(req.method==='GET'){
+            if(req.headers['transfer-encoding']||Number(req.headers['content-length']))throw fail(400,'No request body allowed.');
+            return json(res,200,{data:syslog.list(url.searchParams)});
+          }
+          if(req.method!=='POST')throw fail(405,'Use GET or POST.');
+          if(url.search)throw fail(400,'No query settings allowed.');
+          const input=await body(req,2048);
+          return json(res,200,{data:syslog.configure(service.authorizeApi(actor,req.method,path),input)});
+        }
         if(url.search)throw fail(400,'No query settings allowed.');
         if(path==='/api/security/proradius/preview'||path==='/api/security/proradius/apply'){
           if(closing)throw fail(503,'Service is stopping.');
@@ -334,6 +349,7 @@ const timer=setInterval(tick,DISPATCH_INTERVAL_MS);timer.unref();
 function shutdown(){
   if(closing)return;closing=true;service.logRadiusOperationalEvent('SERVICE_STOPPING',{source:'node_service'});clearInterval(timer);service.stopReferenceMaintenance();
   secureBackups.stop();
+  syslog.close();
   liveTrafficClient?.close();
   try{udp.close();}catch{}
   web.close();internal.close();
@@ -342,5 +358,6 @@ function shutdown(){
 }
 process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);
 internal.listen(internalPort,internalBind,()=>console.log(`RADIUS policy backend on ${internalBind}:${internalPort}`));
+syslog.start();
 udp.bind(flowPort,env.NETFLOW_BIND_ADDRESS || '0.0.0.0',()=>console.log(`NetFlow/IPFIX collector on UDP ${flowPort}`));
 web.listen(port,bind,()=>{service.logRadiusOperationalEvent('SERVICE_STARTED',{source:'node_service'});console.log(`Nexus RADIUS listening on ${tls?'https':'http'}://${bind}:${port}${demo?' (demonstration data)':''}`);service.startReferenceMaintenance();tick();});
