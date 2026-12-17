@@ -85,9 +85,12 @@ const flatNavigation = (sections=REFERENCE_NAVIGATION) => sections.flatMap(secti
 export function pulseNavigation(){
   const items=new Map(REFERENCE_NAVIGATION.flatMap(s=>s.items.map(item=>[item.label,item])));
   const take=(...labels)=>labels.map(label=>{const item=items.get(label);items.delete(label);return item;});
+  const [users]=take('Users');
+  const userPages=[...users.children];
+  userPages.splice(1,0,NAV('Online users','/users?status=online','activity'));
   const sections=[
     {label:'',items:take('Dashboard')},
-    {label:'NETWORK',items:[...take('Users'),NAV('Online users','/users?status=online','activity'),...take('Services'),
+    {label:'NETWORK',items:[{...users,children:userPages},...take('Services'),
       {...take('Nases')[0],label:'NAS servers'},...take('PPPoE Clients','RADIUS Logs')]},
     {label:'BUSINESS',items:[NAV('Invoices','/billing','receipt'),...take('Resellers','Money','Customers','Addons')]},
     {label:'OPERATIONS',items:take('Reports','CPE Management','LB Detection','Tickets','Helpdesk','Notifications')},
@@ -115,7 +118,6 @@ function pulseSectionTabs(sections,administrator,listen,go){
     const start=pulseSidebarItem(item,administrator);
     if(!start)continue;
     const children=item.children.filter(child=>!child.adminOnly||administrator);
-    if(item.label==='Users')children.splice(1,0,NAV('Online users','/users?status=online'));
     if(item.label==='Services'&&administrator)children.splice(2,0,NAV('Table editor','/services/table'));
     const ordered=[children.find(child=>child.path===start.path),...children.filter(child=>child.path!==start.path)];
     const group={start,ordered};
@@ -164,7 +166,7 @@ function pulseSectionTabs(sections,administrator,listen,go){
       links.push(link);track.append(link);
     }
     window.requestAnimationFrame?.(fit);
-    return path==='/users?status=online'?path:group.start.path;
+    return group.start.path;
   }};
 }
 function pulseBrand(){
