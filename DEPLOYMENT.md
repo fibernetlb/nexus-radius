@@ -31,6 +31,20 @@ Create service plans, billing/quota settings, resellers and subscribers through 
 
 The private environment and persistent state live outside `/opt/accel-radius`. Keep the encryption key with protected backups; it is required to recover encrypted subscriber/NAS secrets. Never reuse example or test credentials for operations.
 
+## Optional expired subscriber access
+
+Use this option only when the selected NAS already has a dedicated IPv4 pool named `expired` and routing or firewall rules that restrict traffic from that subnet. RADIUS requests a pool and verifies the address reported in accounting. It cannot enforce destination restrictions on the router. Never reuse an ordinary subscriber subnet for this setting.
+
+In **NAS servers**, set **Expired subscriber subnet** to that pool's IPv4 network in CIDR notation and save. For example, a dedicated pool in the documentation range could use `192.0.2.0/24`. The setting is independent per NAS and blank by default. Clear it to reject expired subscriptions on the next login. A subnet-only edit does not require reloading FreeRADIUS clients.
+
+A valid past expiry allows an otherwise eligible subscriber to authenticate with their normal PPP credentials. The reply assigns `Framed-Pool = expired` instead of their regular pool or static address. Account, reseller, MAC, shaping, quota and online time checks still apply. A missing expiry does not qualify. The session timeout is at most one hour. Renewal restores normal addressing at the next login.
+
+For a managed session, an address outside the expected subnet results in a disconnect request. When a fresh Start is matched to an Access-Accept and has no IP, Nexus waits up to 75 seconds for a reported address. Validate the next natural login, the assigned IP, the effective traffic restrictions and an interim accounting update before expanding use. Sessions observed from another billing system retain the existing recovery rules.
+
+## Working with several subscribers
+
+In Users, click a username to open its editor. Click elsewhere in a row to select or deselect it, then choose **Actions**. Confirm the list of names before applying changes. Shared actions support up to 100 accounts. Activate and Suspend use a single transaction. Other operations report partial results. A queued disconnect still needs NAS acknowledgement. Use the individual account for paid FUP resets.
+
 ## Administrator security
 
 Open **Security** in either dashboard. Enroll each administrator separately, verify the first authenticator code and store the recovery codes offline. Enabling MFA or changing a password ends existing sessions. Replace previously shared passwords and use unique credentials on each system. The alert list records repeated unsuccessful dashboard logins, rate limits, successful sign-in after repeated failures and recovery-code use. Alerts stay local and are visible only to administrators. Marking them as read is shared between administrators.
