@@ -14,7 +14,7 @@ export const REFERENCE_NAVIGATION = [
   ] },
   { label: 'NETWORK', items: [
     GROUP('Services', 'layers', [['Add Service', '/services/add'], ['List Services', '/services'], ['Service Reseller', '/services/reseller'], ['Static IP', '/services/static-ip'], ['Static Price', '/services/static-price'], ['Service Distribution', '/services/distribution'], ['List Counters', '/services/counters'], ['List Adjust Bandwidth', '/services/adjust-bandwidth/list'], ['Traffic Queues', '/services/traffic-queues']]),
-    NAV('Nases', '/nases', 'network'), {...NAV('PPPoE Clients', '/pppoe-clients', 'users'),adminOnly:true}, {...NAV('RADIUS Logs', '/radius-logs', 'activity'),adminOnly:true}, GROUP('CPE Management', 'router', [['CPE Devices', '/cpe/list'], ['Firmware', '/cpe/firmware']]), NAV('LB Detection', '/load-balance/list-reports', 'activity')
+    NAV('Nases', '/nases', 'network'), {...NAV('PPPoE Clients', '/pppoe-clients', 'users'),adminOnly:true}, {...NAV('RADIUS Logs', '/radius-logs', 'activity'),adminOnly:true}, {...NAV('Log Settings', '/settings/logs', 'settings'),adminOnly:true}, GROUP('CPE Management', 'router', [['CPE Devices', '/cpe/list'], ['Firmware', '/cpe/firmware']]), NAV('LB Detection', '/load-balance/list-reports', 'activity')
   ] },
   { label: 'ENGAGE', items: [
     GROUP('Tickets', 'ticket', [['Dashboard', '/tickets/dashboard'], ['Board', '/tickets/board']]),
