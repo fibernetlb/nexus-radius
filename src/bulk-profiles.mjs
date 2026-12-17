@@ -1,9 +1,12 @@
 import { importedUsername } from './accounting-recovery.mjs';
 import { indexLiveTraffic } from './live-traffic.mjs';
 
-const fields=['username','name','mobile','address','building','switch_name','device','line_id','note','line_type'];
+const fields=[
+  'username','name','mobile','address','building','switch_name','device','line_id','note','line_type',
+  'email','nationality','region','cable_tag','landline','tenant_name','tenant_phone','collector_name',
+  'mac_address','latitude','longitude'
+];
 const columns=['id','revision','original_username',...fields];
-const limits={address:500,note:2000};
 
 function atRow(index,work) {
   try{return work();}
@@ -19,14 +22,29 @@ function atRow(index,work) {
 
 // All validation happens against the original batch state. No plan, password,
 // session or invoice code is invoked by this editor, even for a preview.
-export function createBulkProfiles({ctx,get,run,iso,operation,profile,saveProfile,revision,event,keys,text,fail}) {
+export function createBulkProfiles({ctx,get,run,iso,operation,profile,saveProfile,revision,event,keys,text,email,normalizedUser,fail}) {
   const {service,audit,tx}=ctx;
   function subscriber(actor,id) {
     if(typeof id!=='string'||!id.trim()||id.length>128||id.trim()!==id)fail(400,'Choose a valid subscriber');
-    const sub=get(`SELECT id,username,name,reseller_id FROM subscribers WHERE id=?
+    const sub=get(`SELECT id,username,name,email,reseller_id FROM subscribers WHERE id=?
       ${actor.role==='admin'?'':'AND reseller_id=?'}`,id,...(actor.role==='admin'?[]:[actor.reseller_id]));
     if(!sub)fail(404,'User not found');
     return sub;
+  }
+
+  function normalize(row,before){
+    // The ordinary editor validates the complete record. Carry over only the
+    // dependencies of edited fields so unrelated legacy values stay untouched.
+    const prior={line_type:before.line_type};
+    if(Object.hasOwn(row,'latitude')||Object.hasOwn(row,'longitude')){
+      prior.latitude=before.latitude;
+      prior.longitude=before.longitude;
+    }
+    const input={...row};
+    if(Object.hasOwn(row,'line_type'))input.line_type=text(row.line_type,'line_type');
+    const values=normalizedUser(input,prior);
+    if(values.line_type==='none'&&input.line_id?.trim())fail(400,'Choose a line type before entering a line ID');
+    return values;
   }
 
   function prepare(actor,rows) {
@@ -55,6 +73,7 @@ export function createBulkProfiles({ctx,get,run,iso,operation,profile,saveProfil
       if(typeof row.original_username!=='string'||!row.original_username)fail(400,'The original username is required');
       if(row.original_username!==sub.username)fail(409,'Username changed. Reload the subscriber list');
       const settings=saved?JSON.parse(saved.settings_json):{};
+      const values=normalize(row,p.settings);
       const changes=[];
       let username=sub.username,name=sub.name,source=null;
       for(const field of fields){
@@ -74,15 +93,19 @@ export function createBulkProfiles({ctx,get,run,iso,operation,profile,saveProfil
         }else if(field==='name'){
           name=text(row.name,'Customer name');
           if(name!==sub.name)changes.push({field,before:sub.name,after:name});
+        }else if(field==='email'){
+          const before=sub.email??'',after=email(row.email);
+          if(after!==before)changes.push({field,before,after});
         }else{
-          const after=text(row[field],field,limits[field]??160,true);
-          if(field==='line_type'&&!['none','fiber','dsl'].includes(after))fail(400,'Choose none, fiber or dsl as the line type');
-          const before=p.settings[field]??'';
+          // The descriptive MAC lives in the profile. Never modify an access
+          // binding or let its displayed value masquerade as a profile edit.
+          if(field==='mac_address'&&get('SELECT 1 FROM reference_mac_bindings WHERE subscriber_id=? AND mac_address IS NOT NULL',sub.id))
+            fail(409,'This MAC is bound to the subscriber. Use the individual MAC controls.');
+          const before=p.settings[field],after=values[field];
           if(after!==before){settings[field]=after;changes.push({field,before,after});}
         }
       }
       if((settings.line_type??p.settings.line_type)==='none'){
-        if(Object.hasOwn(row,'line_id')&&settings.line_id)fail(400,'Choose a line type before entering a line ID');
         if(Object.hasOwn(row,'line_type')&&!Object.hasOwn(row,'line_id')&&p.settings.line_id){
           changes.push({field:'line_id',before:p.settings.line_id,after:''});
           settings.line_id='';
@@ -98,6 +121,11 @@ export function createBulkProfiles({ctx,get,run,iso,operation,profile,saveProfil
     const renamed=username!==sub.username;
     if(renamed||name!==sub.name){
       const result=run('UPDATE subscribers SET username=?,name=? WHERE id=? AND username=?',username,name,sub.id,sub.username);
+      if(result.changes!==1)fail(409,'The subscriber changed. Reload the subscriber list');
+    }
+    const mail=changes.find(change=>change.field==='email');
+    if(mail){
+      const result=run('UPDATE subscribers SET email=? WHERE id=? AND username=?',mail.after||null,sub.id,username);
       if(result.changes!==1)fail(409,'The subscriber changed. Reload the subscriber list');
     }
     saveProfile(sub,p,settings);
