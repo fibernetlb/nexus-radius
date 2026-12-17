@@ -68,8 +68,7 @@ function shell(t,options={}) {
   view=createReferenceShell({pulse:true,actor:{role:'admin'},route:'#ref/users',onNavigate:path=>visited.push(path),...options});
   doc.append(view.element);
   const sidebar=view.element.querySelector('aside');
-  const menus=view.element.querySelector('.rf-workspace').querySelector('.pl-menus');
-  return {sidebar,menus,view,visited};
+  return {sidebar,view,visited};
 }
 const panel=(root,button)=>[...root.tree()].find(n=>n.id&&n.id===button['aria-controls']);
 const link=(root,path)=>root.querySelectorAll('a').find(a=>a.href==='#ref'+path);
@@ -96,91 +95,118 @@ test('Pulse brand controls, menu text and chart colors have contrast in both mod
   }
 });
 
-test('Pulse keeps direct sidebar links and moves every group into dashboard navigation',t=>{
-  const {sidebar,menus,view}=shell(t);
-  assert.equal(sidebar.querySelector('.rf-navigation').querySelectorAll('button').length,0);
-  assert.equal(sidebar.querySelectorAll('.rf-nav-children').length,0);
-  for(const path of ['/users','/services','/resellers/list','/users?status=online'])assert.ok(link(sidebar,path),path);
-  assert.equal(menus.tag,'nav');
-  const buttons=menus.querySelectorAll('.pl-menu-toggle');
-  assert.equal(buttons.length,groups.length);
-  const expected=groups.map(g=>g.children.map(c=>'#ref'+c.path).sort().join('|')).sort();
-  const actual=buttons.map(button=>{
-    assert.equal(button.tag,'button');
-    assert.equal(button['aria-expanded'],'false');
-    const list=panel(menus,button);
-    assert.ok(list.hidden);
-    return list.querySelectorAll('a').map(a=>a.href).sort().join('|');
-  }).sort();
-  assert.deepEqual(actual,expected);
-  assert.equal(link(menus,'/users')['aria-current'],'page');
-  view.setRoute('/services/add');
-  assert.equal(link(menus,'/users')['aria-current'],undefined);
-  assert.equal(link(menus,'/services/add')['aria-current'],'page');
+function activeTabs(view) {
+  const groups=view.element.querySelector('.rf-workspace').querySelectorAll('.pl-section-tabs');
+  assert.equal(groups.length,1);
+  const [tabs]=groups;
+  assert.equal(tabs.tag,'nav');
+  assert.ok(!tabs.hidden);
+  assert.ok(tabs.querySelectorAll('button').every(button=>button.classList.contains('pl-tab-scroll')));
+  assert.equal(tabs.querySelectorAll('select').length,0);
+  return tabs;
+}
+const selected=root=>root.querySelectorAll('a').filter(a=>a['aria-current']==='page').map(a=>a.href);
+function expectedTabs(group){
+  const paths=group.children.map(child=>child.path);
+  if(group.label==='Users')paths.push('/users?status=online');
+  if(group.label==='Services')paths.push('/services/table');
+  return paths.map(path=>'#ref'+path).sort();
+}
+
+test('Pulse keeps one direct sidebar link for every section with no dropdown navigation',t=>{
+  const {sidebar,view}=shell(t);
+  const nav=sidebar.querySelector('.rf-navigation');
+  assert.equal(nav.querySelectorAll('button').length,0);
+  assert.equal(nav.querySelectorAll('select').length,0);
+  for(const className of ['.rf-nav-children','.rf-nav-group','.pl-menus','.pl-menu-toggle'])
+    assert.equal(view.element.querySelectorAll(className).length,0);
+  const landing={'Users':'/users','Services':'/services','Resellers':'/resellers/list','Readonly Users':'/readonly-users/list'};
+  for(const group of groups){
+    const anchors=nav.querySelectorAll('a').filter(a=>a.textContent===group.label);
+    assert.equal(anchors.length,1,group.label);
+    const path=anchors[0].href;
+    assert.ok(group.children.some(child=>'#ref'+child.path===path),group.label);
+    if(landing[group.label])assert.equal(path,'#ref'+landing[group.label]);
+  }
+  assert.deepEqual(selected(activeTabs(view)),['#ref/users']);
 });
 
-test('Pulse opens one group at a time, handles Escape and follows ordinary links',t=>{
-  const {menus,sidebar,visited}=shell(t);
-  const toggleFor=path=>menus.querySelectorAll('.pl-menu-toggle').find(b=>link(panel(menus,b),path));
-  const users=toggleFor('/users'),services=toggleFor('/services');
-  users.emit('click');
-  assert.equal(users['aria-expanded'],'true');
-  assert.equal(panel(menus,users).hidden,false);
-  services.emit('click');
-  assert.equal(users['aria-expanded'],'false');
-  assert.equal(services['aria-expanded'],'true');
-  const add=link(menus,'/services/add');
-  add.focus();add.emit('keydown',{key:'Escape'});
-  assert.equal(services['aria-expanded'],'false');
-  assert.ok(document.activeElement===services);
-  services.emit('click');
-  sidebar.emit('pointerdown');
-  assert.equal(services['aria-expanded'],'false');
-  services.emit('click');
-  assert.equal(add.emit('click',{ctrlKey:true}).defaultPrevented,undefined);
+test('Every Pulse section exposes just its own page links and highlights the selected tab',t=>{
+  const {view}=shell(t);
+  for(const group of groups){
+    const expected=expectedTabs(group);
+    for(const destination of expected){
+      view.setRoute(destination);
+      const tabs=activeTabs(view);
+      assert.deepEqual(tabs.querySelectorAll('a').map(a=>a.href).sort(),expected,destination);
+      assert.deepEqual(selected(tabs),[destination],destination);
+    }
+  }
+});
+
+test('Pulse follows section and tab links without intercepting modified clicks',t=>{
+  const {view,sidebar,visited}=shell(t);
+  const services=link(sidebar,'/services');
+  assert.equal(services.emit('click',{metaKey:true}).defaultPrevented,undefined);
   assert.deepEqual(visited,[]);
   services.emit('click');
-  add.emit('click');
-  assert.deepEqual(visited,['/services/add']);
-  assert.equal(services['aria-expanded'],'false');
+  assert.deepEqual(visited,['/services']);
+  view.setRoute('/services');
+  const editor=link(activeTabs(view),'/services/table');
+  assert.equal(editor.textContent,'Table editor');
+  assert.equal(editor.emit('click',{ctrlKey:true}).defaultPrevented,undefined);
+  assert.deepEqual(visited,['/services']);
+  editor.emit('click');
+  assert.deepEqual(visited,['/services','/services/table']);
 });
 
-test('Pulse compact controls support keyboard navigation, dismissal and route changes',t=>{
-  const {menus,view}=shell(t);
-  const compact=menus.querySelector('.pl-menu-compact');
-  const users=menus.querySelectorAll('.pl-menu-toggle').find(b=>link(panel(menus,b),'/users'));
-  const links=panel(menus,users).querySelectorAll('a');
-  const key=key=>document.activeElement.emit('keydown',{key});
-  compact.emit('click');
-  assert.equal(compact['aria-expanded'],'true');
-  users.focus();key('ArrowDown');
-  assert.ok(document.activeElement===links[0]);
-  key('ArrowUp');
-  assert.ok(document.activeElement===links.at(-1));
-  key('Home');
-  assert.ok(document.activeElement===links[0]);
-  key('End');
-  assert.ok(document.activeElement===links.at(-1));
-  key('Escape');
-  assert.ok(document.activeElement===users);
-  key('Escape');
-  assert.ok(document.activeElement===compact);
-  assert.equal(compact['aria-expanded'],'false');
-  compact.emit('click');users.emit('click');
-  view.setRoute('/users?status=online');
-  assert.equal(compact['aria-expanded'],'false');
-  assert.equal(users['aria-expanded'],'false');
-  assert.equal(link(view.element,'/users?status=online')['aria-current'],'page');
+test('Pulse tab keys move focus without changing the selected page',t=>{
+  const {view,visited}=shell(t);
+  const tabs=activeTabs(view),links=tabs.querySelectorAll('a');
+  const first=links[0],last=links.at(-1);
+  first.focus();
+  for(const [key,target] of [['ArrowLeft',last],['ArrowRight',first],['End',last],['Home',first]]){
+    assert.equal(document.activeElement.emit('keydown',{key}).defaultPrevented,true);
+    assert.ok(document.activeElement===target,key);
+  }
+  assert.equal(first.emit('keydown',{key:'ArrowRight',ctrlKey:true}).defaultPrevented,undefined);
+  assert.ok(document.activeElement===first);
+  assert.deepEqual(selected(tabs),['#ref/users']);
+  assert.deepEqual(visited,[]);
 });
 
-test('Pulse hides restricted destinations for read-only operators',t=>{
-  const {view}=shell(t,{actor:{role:'admin',read_only:true}});
-  for(const path of ['/pppoe-clients','/radius-logs','/updates'])assert.equal(link(view.element,path),undefined);
+test('Pulse resolves filters and edit pages, then clears stale tabs on standalone or unknown routes',t=>{
+  const {view}=shell(t);
+  for(const [route,tab] of [
+    ['/users?line_type=fiber&status=online','/users?status=online'],
+    ['/users?status=1','/users?status=online'],
+    ['/users?status=offline','/users'],
+    ['/resellers/edit/sample','/resellers/list'],
+    ['/settings/backups','/settings/backups']
+  ]){
+    view.setRoute(route);
+    assert.deepEqual(selected(activeTabs(view)),['#ref'+tab],route);
+  }
+  for(const route of ['/not-a-section','/nases','#ref/overview']){
+    view.setRoute('/users');
+    view.setRoute(route);
+    const tabs=view.element.querySelector('.pl-section-tabs');
+    assert.ok(!tabs||tabs.hidden||!tabs.querySelectorAll('a').length,route);
+  }
 });
+
+for(const actor of [{role:'admin',read_only:true},{role:'reseller'}]){
+  test('Pulse hides restricted destinations for '+(actor.read_only?'read-only operators':'resellers'),t=>{
+    const {view}=shell(t,{actor,route:'/services'});
+    assert.ok(link(activeTabs(view),'/services'));
+    for(const path of ['/pppoe-clients','/radius-logs','/updates','/services/table'])
+      assert.equal(link(view.element,path),undefined,path);
+  });
+}
 
 test('Reference keeps its original sidebar groups and active submenu',t=>{
-  const {sidebar,menus}=shell(t,{pulse:false});
-  assert.equal(menus,undefined);
+  const {sidebar,view}=shell(t,{pulse:false});
+  assert.equal(view.element.querySelector('.pl-section-tabs'),undefined);
   const buttons=sidebar.querySelectorAll('.rf-nav-group');
   assert.equal(buttons.length,groups.length);
   const users=buttons.find(b=>b.textContent==='Users');
