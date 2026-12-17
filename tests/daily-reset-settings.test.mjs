@@ -34,11 +34,11 @@ test('schema7 migration inherits one legacy quota timezone without rewriting rec
     const settings=JSON.parse(row.service_settings_json);settings.quota.timezone='America/New_York';delete settings.billing.timezone;
     s.db.prepare('UPDATE plans SET service_settings_json=? WHERE id=?').run(JSON.stringify(settings),row.id);
   }
-  s.db.prepare('INSERT INTO policy_monthly_usage VALUES(?,?,?)').run(customer.id,'2026-11',1000000000);
+  s.db.prepare('INSERT INTO policy_monthly_usage(subscriber_id,month,chargeable_bytes) VALUES(?,?,?)').run(customer.id,'2026-11',1000000000);
   const before=snapshot(s,['plans','subscribers','invoices','payments','plan_policies','policy_monthly_usage']);
   removeReferenceExtensions(s.db);s.db.exec('DROP TABLE operator_preferences; ALTER TABLE billing_settings DROP COLUMN daily_reset_timezone; PRAGMA user_version=7;');s.close();
   const migrated=createService({...base,dbPath:path});handles.push(migrated);
-  assert.equal(migrated.db.prepare('PRAGMA user_version').get().user_version,21);assert.equal(migrated.getBillingSettings(f.actor).daily_reset_timezone,'America/New_York');
+  assert.equal(migrated.db.prepare('PRAGMA user_version').get().user_version,25);assert.equal(migrated.getBillingSettings(f.actor).daily_reset_timezone,'America/New_York');
   assert.deepEqual(snapshot(migrated,Object.keys(before)),before);
   assert.equal(migrated.listSubscribers(f.actor).find(row=>row.id===customer.id).monthly_fup,true);
   migrated.updateBillingSettings(f.actor,{currency:'USD',quota_bytes_per_mb:1000000,daily_reset_timezone:'Asia/Beirut',revision:0});

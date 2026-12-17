@@ -1,4 +1,5 @@
 import {indexLiveTraffic} from './live-traffic.mjs';
+import {createPppoeDirectory} from './pppoe-directory.mjs';
 
 const empty=value=>value&&typeof value==='object'&&!Array.isArray(value)&&Object.getPrototypeOf(value)===Object.prototype&&!Object.keys(value).length;
 const disabled=()=>({configured:false,radius_enabled:false,nas_enabled:null,nas_reachable:false,status:'not_configured',interval_seconds:1,has_credentials:false});
@@ -7,6 +8,7 @@ export function createReferenceLiveTraffic(ctx){
  const get=ctx.get||((sql,...args)=>db.prepare(sql).get(...args));
  const all=ctx.all||((sql,...args)=>db.prepare(sql).all(...args));
  const now=ctx.now||Date.now;
+ const pppoeDirectory=createPppoeDirectory(ctx);
  let active=0;const cooldowns=new Map();
  function admin(actor){if(actor?.role!=='admin'||actor.read_only)fail(403,'Administrator access is required');}
  async function status(){if(!client)return disabled();try{return await client.status();}catch(error){if(!client.snapshot().configured)return disabled();throw error;}}
@@ -46,6 +48,12 @@ export function createReferenceLiveTraffic(ctx){
   }finally{active--;}
  }
  return{handle({actor,method,path,query={},body={}}){
+  if(path==='/pppoe-clients'){
+   admin(actor);
+   if(method!=='GET')fail(405,'The PPPoE client list is read-only');
+   if(!empty(body))fail(400,'Use an empty request body');
+   return pppoeDirectory(actor,query);
+  }
   if(path==='/settings/live-traffic'){
    admin(actor);if(!empty(query))fail(400,'Live Traffic settings do not accept query parameters');
    if(method==='GET'){if(!empty(body))fail(400,'Use an empty settings read');return status().then(data=>({data}));}

@@ -4,11 +4,94 @@ const SOURCES={radius_accounting_interval:{freshness:180,maximumInterval:180},na
 const validRate=value=>typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=Number.MAX_SAFE_INTEGER;
 const validTime=value=>typeof value==='string'&&value.length<=32&&Number.isFinite(Date.parse(value));
 const PRESENCE_FIELDS=['presence_source','presence_observed_at','last_accounting_at','accounting_fresh'];
-const freshNasPresence=(row,now)=>row?.presence_source==='nas_api'&&validTime(row.presence_observed_at)&&now>=Date.parse(row.presence_observed_at)&&now-Date.parse(row.presence_observed_at)<4000;
+export const PPPOE_ONLY_HELP='Live PPPoE username match. No current accounting on this RADIUS server.';
+const fromNas=row=>row?.presence_source==='nas_api'||row?.presence_source==='pppoe_only';
+const freshNasPresence=(row,now)=>fromNas(row)&&validTime(row.presence_observed_at)&&now>=Date.parse(row.presence_observed_at)&&now-Date.parse(row.presence_observed_at)<4000;
 const freshAccounting=(row,now)=>row?.accounting_fresh===true&&validTime(row.last_accounting_at)&&now>=Date.parse(row.last_accounting_at)&&now-Date.parse(row.last_accounting_at)<180000;
-const presenceHelp=(row,now)=>row?.presence_source==='nas_api'?` ${row.online&&freshNasPresence(row,now)?'Presence verified by NAS API.':'NAS presence is not currently verified.'} Last accounting: ${validTime(row.last_accounting_at)?new Date(row.last_accounting_at).toLocaleString():'unknown'} (${freshAccounting(row,now)?'fresh':'stale'}).`:'';
+function presenceHelp(row,now){
+ if(row?.presence_source==='pppoe_only')return row.online&&freshNasPresence(row,now)?' '+PPPOE_ONLY_HELP:' PPPoE presence is not currently verified.';
+ return row?.presence_source==='nas_api'?` ${row.online&&freshNasPresence(row,now)?'Presence verified by NAS API.':'NAS presence is not currently verified.'} Last accounting: ${validTime(row.last_accounting_at)?new Date(row.last_accounting_at).toLocaleString():'unknown'} (${freshAccounting(row,now)?'fresh':'stale'}).`:'';
+}
 const withheldRate=(row,online)=>({...row,online,download_bps:null,upload_bps:null,traffic:{...row.traffic,status:row.traffic?.status==='restricted'?'restricted':online?'unavailable':'offline',complete:false,observed_at:null,interval_seconds_min:null,interval_seconds_max:null}});
 export const ONLINE_TRAFFIC_HELP='Live rates use PPP interface byte counters when available. Accounting rates are interval averages from RADIUS updates. Missing, disabled or stale measurements show —.';
+
+// The NAS expires samples after four seconds. Keep all live display intervals
+// below that deadline. Only the interval is persisted, never a subscriber list.
+const INTERVALS=[1,2,3];
+// Count the request itself toward the interval. Allow time for the next
+// response to arrive before the current sample expires, even on a slow link.
+export function trafficPollDelay(intervalMs,elapsedMs,remainingMs=Infinity){
+ return Math.max(500,Math.min(intervalMs-Math.max(0,elapsedMs),remainingMs-550));
+}
+const intervalKey=actorId=>'nexus.traffic.seconds.'+actorId;
+export function trafficInterval(actorId){
+ try{const seconds=Number(globalThis.localStorage.getItem(intervalKey(actorId)));if(INTERVALS.includes(seconds))return seconds;}catch{}
+ return 2;
+}
+export function trafficIntervalField(element,actorId,onChange=()=>{}){
+ const select=element('select',{'aria-label':'Live traffic refresh interval',class:'rf-input control',onchange:()=>{
+  const seconds=Number(select.value);if(!INTERVALS.includes(seconds))return;
+  try{globalThis.localStorage.setItem(intervalKey(actorId),String(seconds));}catch{}
+  onChange(seconds);
+ }},...INTERVALS.map(seconds=>element('option',{value:String(seconds)},seconds+' s')));
+ select.value=String(trafficInterval(actorId));
+ Object.assign(select.style,{width:'auto',minWidth:'66px',height:'30px',minHeight:'30px',paddingBlock:'0'});
+ const label=element('label',{title:'Refresh live traffic in this browser. The NAS samples shared interface counters once per second.'},'Refresh',select);
+ Object.assign(label.style,{display:'inline-flex',alignItems:'center',gap:'6px',margin:'0'});
+ return label;
+}
+export function createTrafficWatch({element,actorId,onChange=()=>{}}){
+ const selected=new Set(),listeners=new Set([onChange]),inputs=new Map();
+ let seconds=trafficInterval(actorId);
+ const count=element('span',{'aria-live':'polite'});
+ const clear=element('button',{type:'button',class:'rf-button btn small','aria-label':'Clear live traffic selection',onclick:()=>{selected.clear();notify();}},'Clear');
+ const controls=element('div',{role:'group','aria-label':'Live traffic'},trafficIntervalField(element,actorId,value=>{seconds=value;notify();}),count,clear);
+ Object.assign(controls.style,{display:'inline-flex',flexWrap:'wrap',gap:'8px',alignItems:'center',fontSize:'12px',whiteSpace:'nowrap'});
+ Object.assign(clear.style,{minHeight:'30px',height:'30px',paddingBlock:'0'});
+ function paint(){
+  const label=selected.size===100?'100 watching · limit reached':selected.size+' watching';
+  if(count.textContent!==label)count.textContent=label;
+  if(clear.disabled!==!selected.size)clear.disabled=!selected.size;
+  for(const [input,entry] of inputs){
+   if(!input.isConnected){inputs.delete(input);continue;}
+   sync(input,entry);
+  }
+ }
+ function notify(){paint();for(const fn of listeners)fn();}
+ function sync(input,{id,restricted,offline}){
+  input.checked=selected.has(id);
+  const limit=!input.checked&&selected.size>=100;
+  input.disabled=restricted||limit||offline&&!input.checked;
+  input.title=restricted?'Requires permission to view user graphs.':limit?'Clear a selection to watch another user.':input.checked?'Stop watching live traffic':offline?'No current online session.':'Watch download and upload';
+ }
+ function checkbox(row){
+  const entry={id:row.id,restricted:row.traffic?.status==='restricted',offline:row.online===false};
+  const input=element('input',{type:'checkbox','aria-label':'Watch traffic for '+row.username+(row.ifname?' on '+row.ifname:''),onchange:()=>{
+   if(input.checked&&!entry.restricted&&!entry.offline&&selected.size<100)selected.add(row.id);else selected.delete(row.id);
+   notify();
+  }});
+  Object.assign(input.style,{width:'16px',height:'16px',verticalAlign:'middle',cursor:'pointer',margin:'0'});
+  sync(input,entry);inputs.set(input,entry);return input;
+ }
+ paint();
+ return{controls,checkbox,has:id=>selected.has(id),get seconds(){return seconds;},get size(){return selected.size;},
+  get query(){return '?watch='+[...selected].join(',');},
+  mask(row){
+   if(selected.has(row.id))return row;
+   const masked=withheldRate(row,row.online);
+   if(masked.traffic.status!=='restricted'&&row.online)masked.traffic.status='unwatched';
+   masked.traffic.measured_sessions=null;return masked;
+  },
+  subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn);},
+  prune(ids){
+   const before=selected.size;
+   for(const id of selected)if(!ids.has(id))selected.delete(id);
+   if(before!==selected.size)paint();
+   else for(const input of inputs.keys())if(!input.isConnected)inputs.delete(input);
+  },
+  destroy(){inputs.clear();listeners.clear();selected.clear();}
+ };
+}
 
 export function formatTrafficRate(value){
  if(!validRate(value))return '—';
@@ -21,9 +104,11 @@ export function trafficRateView(row,direction,{now=Date.now()}={}){
  const traffic=row?.traffic,download=direction==='download',name=download?'Download':'Upload';
  let reason='Waiting for a fresh, valid measurement.';
  if(traffic?.status==='restricted')reason='Traffic measurements require permission to view user graphs.';
+ else if(traffic?.status==='unwatched')reason='Select Live to monitor download and upload.';
  else if(traffic?.status==='disabled')reason='Live traffic monitoring is disabled.';
  else if(!row?.online||traffic?.status==='offline')reason='No current online session.';
- else if(row?.presence_source==='nas_api'&&!freshNasPresence(row,now))reason='NAS presence confirmation is stale or unavailable.';
+ else if(fromNas(row)&&!freshNasPresence(row,now))reason='NAS presence confirmation is stale or unavailable.';
+ else if(row?.presence_source==='pppoe_only'&&traffic?.source!=='nas_interface_counters')reason='Waiting for live PPPoE counters.';
  else if(traffic?.status==='partial')reason='Not all online sessions have a fresh, valid measurement.';
  else if(traffic?.status==='measured'){
   const rule=SOURCES[traffic.source],observed=Date.parse(traffic.observed_at),fresh=rule&&traffic.complete===true&&Number.isFinite(observed)&&now>=observed&&now-observed<rule.freshness*1000&&validRate(row.download_bps)&&validRate(row.upload_bps)&&Number.isFinite(traffic.interval_seconds_min)&&traffic.interval_seconds_min>0&&Number.isFinite(traffic.interval_seconds_max)&&traffic.interval_seconds_max>=traffic.interval_seconds_min&&traffic.interval_seconds_max<=rule.maximumInterval;
@@ -36,8 +121,14 @@ export function trafficRateView(row,direction,{now=Date.now()}={}){
  return{value:null,text:'—',title:name+': '+reason+presenceHelp(row,now),available:false};
 }
 
-export function unavailableOnlineTraffic(rows,{now=Date.now()}={}){return rows.map(row=>row.presence_source==='nas_api'?{...withheldRate(row,Boolean(row.online)&&freshAccounting(row,now)),presence_observed_at:null}:withheldRate(row,row.online));}
-export function expireNasPresence(rows,{now=Date.now()}={}){return rows.map(row=>row.presence_source==='nas_api'&&!freshNasPresence(row,now)?withheldRate(row,Boolean(row.online)&&freshAccounting(row,now)):row);}
+// A username-only match has no accounting fallback. Explicitly clear metadata
+// so retaining the existing table row cannot preserve an earlier live badge.
+function withdrawPresence(row,now){
+ if(row.presence_source==='pppoe_only')return {...withheldRate(row,false),presence_source:undefined,presence_observed_at:null,last_accounting_at:null,accounting_fresh:false};
+ return {...withheldRate(row,Boolean(row.online)&&freshAccounting(row,now)),presence_observed_at:null};
+}
+export function unavailableOnlineTraffic(rows,{now=Date.now()}={}){return rows.map(row=>fromNas(row)?withdrawPresence(row,now):withheldRate(row,row.online));}
+export function expireNasPresence(rows,{now=Date.now()}={}){return rows.map(row=>fromNas(row)&&!freshNasPresence(row,now)?withdrawPresence(row,now):row);}
 
 export function validateOnlineTrafficSnapshot(value){
  if(!value||!Array.isArray(value.items)||value.items.length>100000||value.complete!==true||value.truncated!==false||value.total!==value.items.length||!validTime(value.observed_at)||![1,10].includes(value.poll_min_interval_seconds??10)||Object.hasOwn(value,'reader_status')&&!READER_STATES.includes(value.reader_status))throw Error('Invalid online traffic response');
@@ -45,7 +136,12 @@ export function validateOnlineTrafficSnapshot(value){
  return{...value,items:value.items.map(row=>{
   if(!row||typeof row.id!=='string'||!/^[-A-Za-z0-9_]{1,128}$/.test(row.id)||seen.has(row.id)||row.online!==true||!['none','fiber','dsl'].includes(row.line_type)||typeof row.archived!=='boolean'||!row.traffic||!Object.hasOwn(SOURCES,row.traffic.source)||!STATES.includes(row.traffic.status)||![row.download_bps,row.upload_bps].every(rate=>rate===null||validRate(rate)))throw Error('Invalid online traffic item');
   const presence=PRESENCE_FIELDS.some(key=>Object.hasOwn(row,key));
-  if(presence&&(row.presence_source!=='nas_api'||!validTime(row.presence_observed_at)||!validTime(row.last_accounting_at)||typeof row.accounting_fresh!=='boolean'))throw Error('Invalid online presence metadata');
+  if(presence){
+   const accounting=row.presence_source==='nas_api'&&validTime(row.last_accounting_at)&&typeof row.accounting_fresh==='boolean';
+   const usernameOnly=row.presence_source==='pppoe_only'&&row.accounting_fresh===false&&row.last_accounting_at===null
+     &&(row.traffic.source==='nas_interface_counters'||(row.download_bps===null&&row.upload_bps===null&&row.traffic.status!=='measured'));
+   if(!validTime(row.presence_observed_at)||!(accounting||usernameOnly))throw Error('Invalid online presence metadata');
+  }
   seen.add(row.id);return{id:row.id,online:true,line_type:row.line_type,archived:row.archived,download_bps:row.download_bps,upload_bps:row.upload_bps,traffic:row.traffic,...(presence?Object.fromEntries(PRESENCE_FIELDS.map(key=>[key,row[key]])):{})};
  })};
 }
@@ -55,7 +151,7 @@ export function mergeOnlineTraffic(rows,items,{onlineOnly=false,now=Date.now()}=
  return rows.filter(row=>!onlineOnly||byId.has(row.id)).map(row=>{
   const current=byId.get(row.id);
   if(current){const merged={...row,online:true,download_bps:current.download_bps,upload_bps:current.upload_bps,traffic:current.traffic,...Object.fromEntries(PRESENCE_FIELDS.map(key=>[key,current[key]]))};return expireNasPresence([merged],{now})[0];}
-  return{...row,online:false,download_bps:null,upload_bps:null,traffic:{source:'radius_accounting_interval',status:'offline',complete:false,observed_at:null,active_sessions:0,measured_sessions:0,interval_seconds_min:null,interval_seconds_max:null,freshness_seconds:180}};
+  return{...row,presence_source:undefined,presence_observed_at:undefined,last_accounting_at:undefined,accounting_fresh:undefined,online:false,download_bps:null,upload_bps:null,traffic:{source:'radius_accounting_interval',status:'offline',complete:false,observed_at:null,active_sessions:0,measured_sessions:0,interval_seconds_min:null,interval_seconds_max:null,freshness_seconds:180}};
  });
 }
 
@@ -63,57 +159,100 @@ export function retainTrafficRows(previous,next){const byId=new Map(previous.map
 export function sameTrafficDirectory(previous,next){return previous.length===next.length&&previous.every((row,index)=>row.id===next[index]?.id&&row.online===next[index].online);}
 export function createTrafficCellBindings(element,{clock=Date.now}={}){
  const bindings=new Map();
- const paint=(node,row,direction)=>{const value=trafficRateView(row,direction,{now:clock()});if(node.textContent!==value.text)node.textContent=value.text;node.title=value.title;node.setAttribute('aria-label',value.title+' '+value.text);};
- return{render(row,direction){const node=element('span',{});if(node.style)Object.assign(node.style,{whiteSpace:'nowrap',fontVariantNumeric:'tabular-nums'});paint(node,row,direction);bindings.set(node,{id:row.id,direction});return node;},update(rows){const byId=new Map(rows.map(row=>[row.id,row]));for(const[node,binding]of bindings){if(!node.isConnected){bindings.delete(node);continue;}const row=byId.get(binding.id);if(row)paint(node,row,binding.direction);}},clear(){bindings.clear();}};
+ const paint=(node,row,direction)=>{
+  const value=trafficRateView(row,direction,{now:clock()});
+  if(node.textContent===value.text&&node.title===value.title)return;
+  if(node.textContent!==value.text)node.textContent=value.text;
+  if(node.title!==value.title)node.title=value.title;
+  node.setAttribute('aria-label',value.title+' '+value.text);
+ };
+ return{render(row,direction){const node=element('span',{});if(node.style)Object.assign(node.style,{display:'inline-block',width:'15ch',whiteSpace:'nowrap',fontVariantNumeric:'tabular-nums'});paint(node,row,direction);bindings.set(node,{id:row.id,direction});return node;},update(rows){const byId=new Map(rows.map(row=>[row.id,row]));for(const[node,binding]of bindings){if(!node.isConnected){bindings.delete(node);continue;}const row=byId.get(binding.id);if(row)paint(node,row,binding.direction);}},clear(){bindings.clear();}};
 }
 
 /** One bounded list request per refresh. The full directory reloads only when online membership changes. */
-export function createOnlineUsersPoller({initialRows=[],loadTraffic,reloadRows,onRows=()=>{},onState=()=>{},isActive=()=>true,eligible=()=>true,onlineOnly=false,requireCompleteMembership=onlineOnly,documentRef=globalThis.document,schedule=setTimeout,cancel=clearTimeout,intervalMs=10000,startImmediately=false,clock=Date.now}={}){
+export function createOnlineUsersPoller({watch,initialRows=[],loadTraffic,reloadRows,onRows=()=>{},onState=()=>{},isActive=()=>true,eligible=()=>true,onlineOnly=false,requireCompleteMembership=onlineOnly,documentRef=globalThis.document,schedule=setTimeout,cancel=clearTimeout,intervalMs=10000,startImmediately=false,clock=Date.now}={}){
  if(typeof loadTraffic!=='function'||typeof reloadRows!=='function'||!Number.isFinite(intervalMs)||intervalMs<1000)throw new TypeError('Invalid online traffic poller');
  let rows=initialRows,stopped=false,busy=false,timer=null,presenceTimer=null,controller=null,epoch=0,resumeRequested=false,cadenceMs=intervalMs,lastDirectoryAttempt=-Infinity,readerStatus,source=initialRows.length&&initialRows.every(row=>row.traffic?.source==='nas_interface_counters')?'nas_interface_counters':'radius_accounting_interval';
  let membership=new Set(rows.filter(row=>row.online).map(row=>row.id));
  const active=()=>!stopped&&isActive(),hidden=()=>Boolean(documentRef?.hidden);
- const state=value=>{if(active())onState(value,{source,poll_interval_seconds:cadenceMs/1000,reader_status:readerStatus});};
- function queue(){cancel(timer);timer=null;if(active()&&!hidden())timer=schedule(()=>void refresh(),cadenceMs);}
- function queuePresenceExpiry(){
-  cancel(presenceTimer);presenceTimer=null;if(!active()||hidden())return;const at=clock();let deadline=Infinity;
-  for(const row of rows)if(row.online&&row.presence_source==='nas_api'){
-   if(freshNasPresence(row,at))deadline=Math.min(deadline,Date.parse(row.presence_observed_at)+4000);
-   else if(freshAccounting(row,at))deadline=Math.min(deadline,Date.parse(row.last_accounting_at)+180000);
+ if(watch){rows=rows.map(watch.mask);cadenceMs=watch.seconds*1000;}
+ const state=value=>{if(active())onState(value,{source,poll_interval_seconds:cadenceMs/1000,reader_status:readerStatus,watching:watch?.size});};
+ let nasDeadline=Infinity;
+ function queue(startedAt=clock()){
+  cancel(timer);timer=null;if(!active()||hidden())return;
+  let delay=cadenceMs;
+  if(watch&&cadenceMs<10000&&Number.isFinite(nasDeadline)){
+   const at=clock(),elapsed=Math.max(0,at-startedAt);
+   // The registered users endpoint allows at most one scheduled start per second.
+   delay=Math.max(1000-elapsed,trafficPollDelay(cadenceMs,elapsed,nasDeadline-at));
   }
-  if(Number.isFinite(deadline))presenceTimer=schedule(()=>{presenceTimer=null;if(!active()||hidden())return;rows=expireNasPresence(rows,{now:clock()});onRows(rows,null);queuePresenceExpiry();},Math.max(1,deadline-at));
+  timer=schedule(()=>void refresh(),delay);
+ }
+ function watchedObservation(row){
+  const traffic=row.traffic;
+  return traffic?.source==='nas_interface_counters'&&traffic.status==='measured'&&traffic.complete&&watch?.has(row.id)?Date.parse(traffic.observed_at):NaN;
+ }
+ function queuePresenceExpiry(){
+  cancel(presenceTimer);presenceTimer=null;if(!active()||hidden())return;const at=clock();let accountingDeadline=Infinity;
+  nasDeadline=Infinity;
+  for(const row of rows)if(row.online){
+   if(freshNasPresence(row,at))nasDeadline=Math.min(nasDeadline,Date.parse(row.presence_observed_at)+4000);
+   else if(row.presence_source==='nas_api'&&freshAccounting(row,at))accountingDeadline=Math.min(accountingDeadline,Date.parse(row.last_accounting_at)+180000);
+   const observed=watchedObservation(row);
+   if(at>=observed&&at-observed<4000)nasDeadline=Math.min(nasDeadline,observed+4000);
+  }
+  const deadline=Math.min(nasDeadline,accountingDeadline);
+  if(Number.isFinite(deadline))presenceTimer=schedule(()=>{
+   presenceTimer=null;if(!active()||hidden())return;
+   const now=clock();
+   rows=expireNasPresence(rows,{now}).map(row=>now-watchedObservation(row)>=4000?withheldRate(row,row.online):row);
+   onRows(rows,null);queuePresenceExpiry();
+  },Math.max(1,deadline-at));
  }
  async function refresh(){
   if(!active()||busy)return;if(hidden()){state('paused');return;}
-  busy=true;cancel(timer);timer=null;const ticket=++epoch;controller=new AbortController();state('refreshing');
+  busy=true;cancel(timer);timer=null;const ticket=++epoch,startedAt=clock();controller=new AbortController();if(!watch||ticket===1)state('refreshing');
   const current=()=>active()&&!hidden()&&ticket===epoch;
   try{
-   const snapshot=validateOnlineTrafficSnapshot(await loadTraffic({signal:controller.signal}));if(!current())return;
-   const fastPolling=snapshot.poll_min_interval_seconds===1,items=snapshot.items.filter(eligible),sources=new Set(items.map(row=>row.traffic.source));
-   cadenceMs=fastPolling?1000:10000;readerStatus=snapshot.reader_status;source=sources.size>1?'mixed':sources.size===1?[...sources][0]:'none';
+   const snapshot=validateOnlineTrafficSnapshot(await loadTraffic({signal:controller.signal,query:watch?.query??''}));if(!current())return;
+   const fastPolling=snapshot.poll_min_interval_seconds===1,items=snapshot.items.filter(eligible);
+   if(watch){
+    const permitted=new Set(items.filter(row=>row.traffic.status!=='restricted').map(row=>row.id));
+    if(!fastPolling||snapshot.reader_status==='live')watch.prune(permitted);
+    snapshot.items=snapshot.items.map(watch.mask);
+   }
+   const sources=new Set(items.filter(row=>!watch||watch.has(row.id)).map(row=>row.traffic.source));
+   cadenceMs=fastPolling?(watch?.seconds??1)*1000:10000;readerStatus=snapshot.reader_status;source=sources.size>1?'mixed':sources.size===1?[...sources][0]:'none';
    const next=new Set(items.map(row=>row.id)),known=new Set(rows.map(row=>row.id)),unknown=items.some(row=>!known.has(row.id));let directory=rows,pending=false;
    if(fastPolling?unknown:next.size!==membership.size||[...next].some(id=>!membership.has(id))){
     if(fastPolling&&clock()-lastDirectoryAttempt<10000)pending=true;
     else{
     lastDirectoryAttempt=clock();
-    if(fastPolling){rows=mergeOnlineTraffic(rows,items,{onlineOnly,now:clock()});onRows(rows,snapshot);queuePresenceExpiry();state('list_pending');}
+    if(fastPolling&&!watch){rows=mergeOnlineTraffic(rows,items,{onlineOnly,now:clock()});onRows(rows,snapshot);queuePresenceExpiry();state('list_pending');}
     const fresh=await reloadRows({signal:controller.signal});if(!current())return;
     if(!Array.isArray(fresh))throw Error('Invalid user directory response');directory=fresh;
     }
    }
    const merged=mergeOnlineTraffic(directory,items,{onlineOnly,now:clock()}),resolved=new Set(merged.map(row=>row.id));
    if(requireCompleteMembership&&items.some(row=>!resolved.has(row.id))){if(fastPolling)pending=true;else throw Error('Online membership changed during refresh');}
-   rows=merged;membership=next;onRows(rows,snapshot);queuePresenceExpiry();state(pending?'list_pending':'live');
+   rows=watch?merged.map(watch.mask):merged;membership=next;onRows(rows,snapshot);queuePresenceExpiry();state(pending?'list_pending':'live');
   }catch{
    if(current()){rows=unavailableOnlineTraffic(rows,{now:clock()});onRows(rows,null);queuePresenceExpiry();state('unavailable');}
-  }finally{busy=false;controller=null;if(resumeRequested&&active()&&!hidden()){resumeRequested=false;void refresh();}else queue();}
+  }finally{busy=false;controller=null;if(resumeRequested&&active()&&!hidden()){resumeRequested=false;void refresh();}else queue(startedAt);}
  }
  function visibility(){if(!active())return;if(hidden()){++epoch;resumeRequested=false;cancel(timer);timer=null;cancel(presenceTimer);presenceTimer=null;controller?.abort();rows=unavailableOnlineTraffic(rows,{now:clock()});onRows(rows,null);state('paused');}else{const expired=expireNasPresence(rows,{now:clock()});if(expired.some((row,index)=>row!==rows[index])){rows=expired;onRows(rows,null);}queuePresenceExpiry();state('live');if(busy)resumeRequested=true;else void refresh();}}
+ const unsubscribe=watch?.subscribe(()=>{
+  if(!active())return;
+  ++epoch;controller?.abort();cancel(timer);timer=null;rows=rows.map(watch.mask);onRows(rows,null);
+  if(hidden())return;
+  if(busy)resumeRequested=true;else void refresh();
+ });
  documentRef?.addEventListener('visibilitychange',visibility);if(hidden())visibility();else{const expired=expireNasPresence(rows,{now:clock()});if(expired.some((row,index)=>row!==rows[index])){rows=expired;onRows(rows,null);}queuePresenceExpiry();if(startImmediately)void refresh();else{queue();state('live');}}
- return{refresh,stop(){if(stopped)return;stopped=true;++epoch;cancel(timer);cancel(presenceTimer);controller?.abort();documentRef?.removeEventListener('visibilitychange',visibility);},get busy(){return busy;}};
+ return{refresh,stop(){if(stopped)return;stopped=true;unsubscribe?.();++epoch;cancel(timer);cancel(presenceTimer);controller?.abort();documentRef?.removeEventListener('visibilitychange',visibility);},get busy(){return busy;}};
 }
 
-export function onlineTrafficStateLabel(state,{source='radius_accounting_interval',poll_interval_seconds=10,reader_status}={}){
+export function onlineTrafficStateLabel(state,{source='radius_accounting_interval',poll_interval_seconds=10,reader_status,watching}={}){
+ if(watching===0&&['refreshing','live'].includes(state)&&(!reader_status||['live','not_configured'].includes(reader_status)))return 'Select Live to watch traffic';
  const interval=`${poll_interval_seconds} second${poll_interval_seconds===1?'':'s'}`,neutral=`Rates · refresh every ${interval}`;
  const readerLabels={credentials_required:'NAS API login required',disabled:'RADIUS collector disabled',connecting:'Connecting to NAS',stale:'NAS measurements stale',nas_disabled:'NAS reader disabled',unreachable:'NAS unreachable',authentication_failed:'NAS API authentication failed',protocol_error:'NAS API response unavailable',configuration_error:'NAS API configuration required'};
  const label=Object.hasOwn(readerLabels,reader_status)?`${readerLabels[reader_status]} · refresh every ${interval}`:!reader_status||source==='none'?neutral:reader_status==='live'&&source==='nas_interface_counters'?`Live · every ${interval}`:reader_status==='live'&&source==='mixed'?`Live + accounting · every ${interval}`:source==='radius_accounting_interval'?`Accounting · ${poll_interval_seconds===10?'every':'refresh every'} ${interval}`:neutral;

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createReferenceTelemetry, REFERENCE_TELEMETRY_SCHEMA } from '../src/reference-telemetry.mjs';
+import { directionSchema } from '../src/flow-directions.mjs';
 const HOUR=3600000,DAY=86400000;
 function fixture(t,{timezone='UTC'}={}){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec(`PRAGMA foreign_keys=ON;
@@ -15,7 +16,8 @@ function fixture(t,{timezone='UTC'}={}){
  CREATE TABLE reference_settings(section TEXT PRIMARY KEY,payload_json TEXT);
  CREATE TABLE daily_usage(subscriber_id TEXT,day TEXT,chargeable_bytes INTEGER,bypass_bytes INTEGER,PRIMARY KEY(subscriber_id,day));
  CREATE TABLE telemetry_audit(action TEXT,detail TEXT);
- ${REFERENCE_TELEMETRY_SCHEMA}`);
+ ${REFERENCE_TELEMETRY_SCHEMA}
+ ${directionSchema('reference_hourly_usage')}`);
  const clock={now:Date.parse('2026-12-15T12:00:00.000Z')},state={auditFailure:false,snapshotReads:0};
  const get=(sql,...args)=>db.prepare(sql).get(...args),all=(sql,...args)=>db.prepare(sql).all(...args).map(r=>({...r})),run=(sql,...args)=>db.prepare(sql).run(...args);
  run('INSERT INTO billing_settings VALUES(1,?)',timezone);const tx=fn=>{db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result;}catch(error){db.exec('ROLLBACK');throw error;}};

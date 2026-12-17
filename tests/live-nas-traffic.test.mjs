@@ -11,6 +11,29 @@ const measurement=(extra={})=>({instance:13,sid:'fixture-session',username:'fixt
 const snapshot=(extra={})=>({configured:true,host:'127.0.0.2',port:8443,radius_enabled:true,nas_enabled:true,nas_reachable:true,status:'live',has_credentials:true,interval_seconds:1,observed_at:iso(AT),items:[measurement()],...extra});
 const session=(extra={})=>({nas_ip:'127.0.0.2',acct_session_id:'fixture-session',username:'fixture-user',...extra});
 
+test('old readings are refreshed once from the local collector while concurrent directory requests share delivery',async t=>{
+ let at=AT,reads=0,delay;
+ const client=createLiveTrafficClient({now:()=>at,setTimer:(_,ms)=>{delay=ms;return 1;},clearTimer:()=>{},request:async path=>{
+  if(path!=='/snapshot')return snapshot();
+  reads++;
+  const observed=iso(at-1100);
+  at+=40;
+  return snapshot({observed_at:observed,items:[measurement({observed_at:observed})]});
+ }});
+ t.after(()=>client.close());
+ client.start(()=>null);await client.refresh();
+ await client.currentSnapshot();assert.equal(reads,0);
+ client.demand();const first=await client.currentSnapshot();
+ assert.equal(first.status,'live');assert.equal(reads,1);assert.equal(delay,960);
+ at+=400;await client.currentSnapshot();assert.equal(reads,1);
+ at+=300;
+ const pair=await Promise.all([client.currentSnapshot(),client.currentSnapshot()]);
+ assert.equal(reads,2);assert.equal(pair[0],pair[1]);assert.notEqual(pair[0].observed_at,first.observed_at);
+ at=Date.parse(pair[0].observed_at)+4000;
+ assert.equal(client.snapshot().status,'stale');
+ at+=5000;await client.currentSnapshot();assert.equal(reads,2);
+});
+
 test('one-second rates require exact NAS/session/username identity and every simultaneous session',()=>{
  const result=summarizeNasTraffic([session()],snapshot(),AT);assert.equal(result.download_bps,8000000);assert.equal(result.upload_bps,80000);assert.equal(result.traffic.source,'nas_interface_counters');assert.equal(result.traffic.interval_seconds_min,1.007);
  for(const value of [session({nas_ip:'127.0.0.3'}),session({acct_session_id:'other'}),session({username:'other'})])assert.equal(summarizeNasTraffic([value],snapshot(),AT).download_bps,null);

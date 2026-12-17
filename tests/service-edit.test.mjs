@@ -41,7 +41,7 @@ function fixture(t,dbPath){
 test('full service edits rebuild every effective field while preserving source provenance and issued invoices',t=>{
   const {service:s,actor,plan,subscriber,paid,pending,account,current}=fixture(t);account();
   for(const action of s.pendingActions())s.completeAction(action.id,true,'Initial policy applied');
-  s.db.prepare('INSERT INTO daily_usage VALUES(?,?,?,?)').run(subscriber.id,'2026-01-01',321,123);
+  s.db.prepare('INSERT INTO daily_usage(subscriber_id,day,chargeable_bytes,bypass_bytes) VALUES(?,?,?,?)').run(subscriber.id,'2026-01-01',321,123);
   const settings=clone(plan.service_settings);settings.billing.unit='day';settings.billing.count=45;settings.quota.bytes_per_mb=1048576;settings.quota.timezone='America/New_York';
   Object.assign(settings.base,{download_kbps:9000,framed_pool:'Edited Base Pool',dns_primary:'192.0.2.55',address_list:'Edited access'});
   settings.base.custom[0].value=settings.base.custom[0].value.replace('Real=2000k','Real=2500k');settings.base.custom[4].value='QOS-INTERNATIONAL;total=2500k';
@@ -79,7 +79,7 @@ test('rate and FUP-only edits send updated CoA and allow adding or removing leve
   const {service:s,actor,plan,subscriber,account,current}=fixture(t);account();for(const action of s.pendingActions())s.completeAction(action.id,true,'Initial policy applied');
   const settings=clone(plan.service_settings);settings.base.download_kbps=6000;
   let edited=s.updatePlan(actor,plan.id,{service_settings:settings,edit_revision:0});let actions=s.pendingActions();assert.equal(actions.length,1);assert.equal(actions[0].disconnect,false);assert.ok(actions[0].radius_attributes.some(a=>a.value==='0k/6000k'));s.completeAction(actions[0].id,true,'Rate CoA acknowledged');
-  const today=new Date().toISOString().slice(0,10);s.db.prepare('INSERT INTO daily_usage VALUES(?,?,?,0)').run(subscriber.id,today,10000000000);
+  const today=new Date().toISOString().slice(0,10);s.db.prepare('INSERT INTO daily_usage(subscriber_id,day,chargeable_bytes,bypass_bytes) VALUES(?,?,?,0)').run(subscriber.id,today,10000000000);
   const levels=clone(edited.service_settings);levels.daily_fup=[levels.daily_fup[0],{kind:'daily',level:3,threshold_mb:9000,upload_kbps:0,download_kbps:10000,custom:clone(levels.base.custom)}];
   edited=s.updatePlan(actor,plan.id,{service_settings:levels,expected_revision:edited.edit_revision});assert.equal(edited.service_settings.daily_fup.length,2);assert.equal(edited.service_settings.daily_fup[1].level,3);assert.equal(edited.service_settings.daily_fup[1].local,true);
   actions=s.pendingActions();assert.equal(actions.length,1);assert.equal(actions[0].disconnect,false);assert.ok(actions[0].radius_attributes.some(a=>a.value==='0k/10000k'));assert.equal(current().edit_revision,2);
@@ -90,7 +90,7 @@ test('schema v4 migration adds edit metadata without changing imported services 
   const path=join(folder,'test.sqlite');const {service:s,actor,plan,paid}=fixture(t,path);
   removeReferenceExtensions(s.db);s.db.exec('DROP TABLE operator_preferences; DROP TABLE billing_settings; ALTER TABLE plans DROP COLUMN edit_revision; ALTER TABLE plans DROP COLUMN local_override; PRAGMA user_version=4;');s.close();
   const reopened=createService({dbPath:path,encryptionKey:key,adminEmail:'admin',adminPassword,timezone:'UTC'});
-  try{const migrated=reopened.listPlans(actor).find(p=>p.id===plan.id);assert.equal(migrated.edit_revision,0);assert.equal(migrated.local_override,false);assert.equal(migrated.source_hash,plan.source_hash);assert.deepEqual(migrated.service_settings,plan.service_settings);assert.equal(reopened.listInvoices(actor).find(i=>i.id===paid.id).status,'paid');assert.equal(reopened.db.prepare('PRAGMA user_version').get().user_version,21);}finally{reopened.close();}
+  try{const migrated=reopened.listPlans(actor).find(p=>p.id===plan.id);assert.equal(migrated.edit_revision,0);assert.equal(migrated.local_override,false);assert.equal(migrated.source_hash,plan.source_hash);assert.deepEqual(migrated.service_settings,plan.service_settings);assert.equal(reopened.listInvoices(actor).find(i=>i.id===paid.id).status,'paid');assert.equal(reopened.db.prepare('PRAGMA user_version').get().user_version,25);}finally{reopened.close();}
 });
 
 test('schema v4 migration recognizes previous local billing or name overrides without marking untouched imports',t=>{

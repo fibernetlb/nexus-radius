@@ -1,20 +1,20 @@
 /* Optional reference interface. All navigation uses public, source-shaped paths. */
+import { passwordField } from './password-visibility.js';
 const NAV = (label, path, icon) => ({ label, path, icon });
 const GROUP = (label, icon, entries) => ({ label, icon, children: entries.map(([name, path]) => NAV(name, path)) });
 export const REFERENCE_NAVIGATION = [
   { label: '', items: [NAV('Dashboard', '/', 'grid')] },
   { label: 'SUBSCRIBERS', items: [
     GROUP('Users', 'users', [['List Users', '/users'], ['Users Locations', '/users/locations'], ['Add User', '/users/add'], ['Archived Users', '/users/archived'], ['Cancel Line Requests', '/users/cancel-line'], ['Add Bulk', '/users/add-bulk'], ['Update Bulk', '/users/update-bulk'], ['FUP Log', '/users/fup-log'], ['Counter FUP Log', '/users/counter-fup-log'], ['Counter Statistics', '/users/counter-statistics']]),
-    GROUP('IPTV', 'tv', [['ITV Users', '/iptv/users'], ['Durations', '/iptv/durations'], ['Packages', '/iptv/packages']]),
     GROUP('Addons', 'package', [['List Addons', '/addons'], ['Addon Users', '/addons/users']]), NAV('Customers', '/customers', 'contact')
   ] },
   { label: 'SALES & MONEY', items: [
     GROUP('Resellers', 'briefcase', [['Add Reseller', '/resellers/add'], ['List Resellers', '/resellers/list'], ['List Admin Resellers', '/resellers/admin-list']]),
-    GROUP('Money', 'wallet', [['Transfer Money', '/money/transfer'], ['Withdraw Money', '/money/withdraw'], ['Pending Transfers', '/money/pending']])
+    GROUP('Money', 'wallet', [['Transfer Money', '/money/transfer'], ['Withdraw Money', '/money/withdraw'], ['Pending Transfers', '/money/pending'], ['Customer Invoices', '/retail-invoices']])
   ] },
   { label: 'NETWORK', items: [
     GROUP('Services', 'layers', [['Add Service', '/services/add'], ['List Services', '/services'], ['Service Reseller', '/services/reseller'], ['Static IP', '/services/static-ip'], ['Static Price', '/services/static-price'], ['Service Distribution', '/services/distribution'], ['List Counters', '/services/counters'], ['List Adjust Bandwidth', '/services/adjust-bandwidth/list'], ['Traffic Queues', '/services/traffic-queues']]),
-    NAV('Nases', '/nases', 'network'), {...NAV('RADIUS Logs', '/radius-logs', 'activity'),adminOnly:true}, GROUP('CPE Management', 'router', [['CPE Devices', '/cpe/list'], ['Firmware', '/cpe/firmware']]), NAV('LB Detection', '/load-balance/list-reports', 'activity')
+    NAV('Nases', '/nases', 'network'), {...NAV('PPPoE Clients', '/pppoe-clients', 'users'),adminOnly:true}, {...NAV('RADIUS Logs', '/radius-logs', 'activity'),adminOnly:true}, GROUP('CPE Management', 'router', [['CPE Devices', '/cpe/list'], ['Firmware', '/cpe/firmware']]), NAV('LB Detection', '/load-balance/list-reports', 'activity')
   ] },
   { label: 'ENGAGE', items: [
     GROUP('Tickets', 'ticket', [['Dashboard', '/tickets/dashboard'], ['Board', '/tickets/board']]),
@@ -200,7 +200,8 @@ export function referenceForm(fields = [], options = {}) {
     if (field.onChange) input.addEventListener('change', () => field.onChange(type === 'checkbox' ? input.checked : type === 'multiselect' ? [...input.selectedOptions].map(option => option.value) : input.value, input));
     controls.set(field.name, input);
     const label = el('label', { for: id }, field.label || field.name, field.required ? el('span', { class: 'rf-required', 'aria-hidden': 'true' }, ' *') : null);
-    const fieldNode = el('div', { class: `rf-field ${type === 'checkbox' ? 'rf-field--checkbox' : ''} ${field.wide ? 'rf-field--wide' : ''}` }, ...(type === 'checkbox' ? [el('div', { class: 'rf-checkbox-label' }, input, label)] : [label, input]), field.help ? el('small', { id: helpId, class: 'rf-field-help' }, field.help) : null);
+    const control = type === 'password' && field.revealPassword ? passwordField(input, form) : input;
+    const fieldNode = el('div', { class: `rf-field ${type === 'checkbox' ? 'rf-field--checkbox' : ''} ${field.wide ? 'rf-field--wide' : ''}` }, ...(type === 'checkbox' ? [el('div', { class: 'rf-checkbox-label' }, input, label)] : [label, control]), field.help ? el('small', { id: helpId, class: 'rf-field-help' }, field.help) : null);
     form.append(fieldNode);
   });
   if (options.actions) form.append(el('div', { class: 'rf-form-actions' }, options.actions));
@@ -211,13 +212,14 @@ export function referenceForm(fields = [], options = {}) {
 export function referenceDialog(title, content, options = {}) {
   const headingId = `rf-dialog-${++sequence}`, dialog = el('dialog', { class: `rf-dialog ${options.className || ''}`, 'aria-labelledby': headingId });
   const close = referenceButton('Close', () => dialog.close(), { icon: 'close', className: 'rf-icon-button', 'aria-label': 'Close dialog' });
-  dialog.append(el('div', { class: 'rf-dialog-heading' }, el('h2', { id: headingId }, title), close), el('div', { class: 'rf-dialog-content' }, content), options.actions ? el('div', { class: 'rf-dialog-actions' }, options.actions) : null);
+  dialog.append(el('div', { class: 'rf-dialog-heading' }, el('h2', { id: headingId }, title), close), el('div', { class: 'rf-dialog-content' }, content));
+  if(options.actions)dialog.append(el('div', { class: 'rf-dialog-actions' }, options.actions));
   dialog.addEventListener('close', () => options.onClose?.(dialog.returnValue));
   dialog.addEventListener('click', e => { if (e.target === dialog) { const rect = dialog.getBoundingClientRect(); if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) dialog.close(); } });
   return dialog;
 }
 
-export function referenceTable({ columns = [], rows = [], search = false, pagination = true, pageSize = 15, pageSizes = [5, 10, 15, 30, 50, 100, 500], emptyText = 'No records found.', rowKey = row => row.id, selectable = false, onSelectionChange, onRowClick, className = '', caption } = {}) {
+export function referenceTable({ columns = [], rows = [], search = false, pagination = true, pageSize = 15, pageSizes = [5, 10, 15, 30, 50, 100, 500], emptyText = 'No records found.', rowKey = row => row.id, liveRows = false, selectable = false, onSelectionChange, onRowClick, className = '', caption } = {}) {
   let source = [...rows], query = '', filters = {}, sortKey = null, ascending = true, page = 1; const selected = new Set();
   const wrapper = el('div', { class: `rf-table-component ${className}` }), table = el('table', { class: 'rf-table' }), tbody = el('tbody'), thead = el('thead');
   const state = el('div', { class: 'rf-table-status', 'aria-live': 'polite' }), pager = el('div', { class: 'rf-pagination' });
@@ -239,22 +241,63 @@ export function referenceTable({ columns = [], rows = [], search = false, pagina
   wrapper.append(el('div', { class: 'rf-table-scroll', tabindex: '0', role: 'region', 'aria-label': caption || 'Records' }, table), el('div', { class: 'rf-table-footer' }, state, pager));
   function filteredRows() { const output = source.filter(row => (!query || columns.some(column => filterValue(row, column).includes(query))) && columns.every(column => !filters[column.key] || filterValue(row, column).includes(filters[column.key]))); if (sortKey) { const column = columns.find(c => c.key === sortKey); output.sort((a, b) => { const av = value(a, column), bv = value(b, column); return (column.compare ? column.compare(a, b) : typeof av === 'number' && typeof bv === 'number' ? av - bv : String(av ?? '').localeCompare(String(bv ?? ''), undefined, { numeric: true })) * (ascending ? 1 : -1); }); } return output; }
   function visibleRows() { const filtered = filteredRows(); return pagination ? filtered.slice((page - 1) * pageSize, page * pageSize) : filtered; }
-  function render() {
-    const filtered = filteredRows(), pages = Math.max(1, Math.ceil(filtered.length / pageSize)); page = Math.max(1, Math.min(page, pages)); const visible = visibleRows(); tbody.replaceChildren();
+  // Only traffic lists opt in. Their rate cells have independent bindings.
+  // Keep the current page's controls mounted even if another page changes.
+  let mounted = new Map();
+  const emptyRow = el('tr', {}, el('td', { colspan: columns.length + Number(selectable), class: 'rf-empty' },el('span',{class:'rf-empty-text'},emptyText)));
+  function render(patch = false) {
+    const filtered = filteredRows(), pages = Math.max(1, Math.ceil(filtered.length / pageSize)); page = Math.max(1, Math.min(page, pages));
+    const visible = pagination ? filtered.slice((page-1)*pageSize,page*pageSize) : filtered;
+    const next = new Map(), desired = [];
+    if (!patch) tbody.replaceChildren();
     for (const row of visible) {
+      const key = rowKey(row), previous = patch && mounted.get(key);
+      const values = liveRows && columns.map(column => column.liveRate ? null : column.liveKey ? column.liveKey(row) : value(row,column));
+      if (previous) {
+        columns.forEach((column,index) => {
+          if (Object.is(previous.values[index],values[index])) return;
+          const td = previous.tr.children[index+Number(selectable)];
+          td.replaceChildren(column.render ? column.render(row,value(row,column)) : String(values[index] ?? '—'));
+        });
+        next.set(key,{tr:previous.tr,values});desired.push(previous.tr);continue;
+      }
       const tr = el('tr', { class: selected.has(rowKey(row)) ? 'is-selected' : '' });
       if (selectable) tr.append(el('td', { class: 'rf-check-column' }, el('input', { type: 'checkbox', checked: selected.has(rowKey(row)), 'aria-label': `Select ${String(row.username || row.name || rowKey(row))}`, onchange: e => { e.target.checked ? selected.add(rowKey(row)) : selected.delete(rowKey(row)); onSelectionChange?.([...selected]); render(); } })));
       columns.forEach(column => tr.append(el('td', { class: column.className || '', ...(column.align ? { style: { textAlign: column.align } } : {}) }, column.render ? column.render(row, value(row, column)) : value(row, column) ?? '—')));
       if (onRowClick) { tr.tabIndex = 0; tr.classList.add('rf-clickable-row'); const act = e => { if (e.target.closest('button,a,input,select,textarea,label')) return; onRowClick(row); }; tr.addEventListener('click', act); tr.addEventListener('keydown', e => { if (e.target === tr && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onRowClick(row); } }); }
-      tbody.append(tr);
+      if (liveRows) next.set(key,{tr,values});
+      desired.push(tr);
     }
-    if (!visible.length) tbody.append(el('tr', {}, el('td', { colspan: columns.length + Number(selectable), class: 'rf-empty' },el('span',{class:'rf-empty-text'},emptyText))));
-    for (const [key, th] of sortHeaders) th.setAttribute('aria-sort', key !== sortKey ? 'none' : ascending ? 'ascending' : 'descending');
+    if (!visible.length) desired.push(emptyRow);
+    if (patch) {
+      const keep = new Set(desired), focused = document.activeElement;
+      for (const tr of [...tbody.children]) if (!keep.has(tr)) tr.remove();
+      let before=tbody.firstElementChild;
+      for(const tr of desired){
+        if(tr===before){before=tr.nextElementSibling;continue;}
+        if(tr.parentNode===tbody && typeof tbody.moveBefore==='function')tbody.moveBefore(tr,before);
+        else tbody.insertBefore(tr,before);
+      }
+      if(focused?.isConnected && document.activeElement!==focused && tbody.contains(focused))focused.focus({preventScroll:true});
+    } else for(const tr of desired)tbody.append(tr);
+    mounted=next;
+    if(!patch)for (const [key, th] of sortHeaders) th.setAttribute('aria-sort', key !== sortKey ? 'none' : ascending ? 'ascending' : 'descending');
     if (selectAll) { const count = visible.filter(row => selected.has(rowKey(row))).length; selectAll.checked = !!visible.length && count === visible.length; selectAll.indeterminate = count > 0 && count < visible.length; selectAll.disabled = !visible.length; }
-    state.textContent = filtered.length ? `${pagination ? (page - 1) * pageSize + 1 : 1}–${pagination ? Math.min(page * pageSize, filtered.length) : filtered.length} of ${filtered.length.toLocaleString()}` : '0 records';
+    const range=filtered.length ? `${pagination ? (page - 1) * pageSize + 1 : 1}–${pagination ? Math.min(page * pageSize, filtered.length) : filtered.length} of ${filtered.length.toLocaleString()}` : '0 records';
+    if(state.textContent!==range)state.textContent=range;
+    if(patch){
+      if(pagination){
+        const [,prev,number,nextPage]=pager.children, text=page+' / '+pages;
+        if(number.textContent!==text)number.textContent=text;
+        if(prev.disabled!==(page===1))prev.disabled=page===1;
+        if(nextPage.disabled!==(page===pages))nextPage.disabled=page===pages;
+      }
+      return;
+    }
     pager.replaceChildren(); if (pagination) { const size = el('select', { 'aria-label': 'Rows per page', class: 'rf-page-size', onchange: e => { pageSize = Number(e.target.value); page = 1; render(); } }, ...[...new Set([...pageSizes, pageSize])].sort((a,b)=>a-b).map(n => el('option', { value: n }, n))); size.value = String(pageSize); pager.append(el('label', {}, 'Rows per page:', size), referenceButton('Previous', () => { page--; render(); }, { icon: 'chevron', className: 'rf-page-previous', 'aria-label': 'Previous page', disabled: page === 1 }), el('span', { class: 'rf-page-number' }, `${page} / ${pages}`), referenceButton('Next', () => { page++; render(); }, { icon: 'chevron', 'aria-label': 'Next page', disabled: page === pages })); }
   }
-  wrapper.setRows = next => { source = [...next]; for (const key of selected) if (!source.some(row => rowKey(row) === key)) selected.delete(key); render(); };
+  wrapper.setRows = next => { source = [...next]; for (const key of selected) if (!source.some(row => rowKey(row) === key)) selected.delete(key); render(liveRows); };
+  wrapper.hasLiveQuery = () => Boolean(query || columns.some(c=>c.liveRate&&(sortKey===c.key||filters[c.key])));
   wrapper.getSelected = () => [...selected]; wrapper.clearSelection = () => { selected.clear(); onSelectionChange?.([]); render(); }; render(); return wrapper;
 }
 
@@ -294,7 +337,7 @@ export function renderReferenceDashboard(main, data = {}, { navigate, refresh } 
     ['Resellers', number(metrics.resellers), 'Balance', outstanding, '/resellers/list', 'briefcase', 'purple']
   ];
   const metricGrid = el('div', { class: 'rf-metric-grid' }, ...cards.map(([label, value, secondary, detail, path, icon, tone]) => {
-    const link = dashboardLink('', path, navigate, `rf-metric rf-tone-${tone}`); link.append(el('div', { class: 'rf-metric-top' }, el('span', { class: 'rf-metric-icon' }, referenceIcon(icon)), el('span', { class: 'rf-metric-label' }, label), el('strong', {}, value)), el('div', { class: 'rf-metric-bottom' }, el('span', {}, secondary), el('span', {}, detail))); return link;
+    const link = dashboardLink('', path, navigate, `rf-metric rf-tone-${tone}`); if(label==='Unpaid invoices'&&metrics.billing_by_currency?.length)link.title=metrics.billing_by_currency.map(x=>'Gross '+money(x.gross_cents,x.currency)+' · Manual '+money(x.manual_cents,x.currency)+' · Wallet '+money(x.wallet_cents,x.currency)+' · Refunded '+money(x.refund_cents,x.currency)+' · Net '+money(x.net_cents,x.currency)).join('\n');link.append(el('div', { class: 'rf-metric-top' }, el('span', { class: 'rf-metric-icon' }, referenceIcon(icon)), el('span', { class: 'rf-metric-label' }, label), el('strong', {}, value)), el('div', { class: 'rf-metric-bottom' }, el('span', {}, secondary), el('span', {}, detail))); return link;
   }));
   const range=data.growth?.length?`${data.growth[0].month}–${data.growth.at(-1).month}`:'';
   const growth = referencePanel({ title: 'Growth', className: 'rf-growth-panel' }, el('div', { class: 'rf-chart-legend' }, el('span', { class: 'rf-legend-new' }, 'New users'), el('span', { class: 'rf-legend-expired' }, 'Expired users')), growthChart(data.growth),el('p',{class:'rf-chart-caption',title:data.growth_basis},`Current creation and expiry dates${range?' · '+range:''}`));

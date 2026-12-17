@@ -74,10 +74,36 @@ test('archive/restore and cancellation decisions preserve expiry/history and sto
   const decided=f.api.decideLineRequest(f.actor,request.id,'approve',{revision:request.revision});assert.equal(decided.status,'approved');assert.equal(f.api.getUser(who,created.user.id).user.line_cancelled,true);assert.equal(f.api.referenceAccessAllowed({id:created.user.id}),false);assert.equal(f.get('SELECT valid_until FROM subscribers WHERE id=?',created.user.id).valid_until,before);assert.equal(f.s.listInvoices(who).find(row=>row.id===invoice.id).status,'paid');
 });
 
+test('subscriber passwords can be deferred or one printable character, with blank edits preserving the previous credential',t=>{
+  const f=fixture(t),s=f.s,admin=f.actor;
+  const nas=s.createNas(admin,{name:'Test gate',ip:'192.0.2.41',exporter_ip:'192.0.2.41',secret:randomId()});
+  const details={name:'Subscriber awaiting setup',username:'no-credential',plan_id:f.plan.id};
+  const pending=s.createSubscriber(admin,details);
+  assert.equal(pending.provisioning_required,true);
+  const second=f.api.createUser(admin,{...details,username:'setup-later',password:''});
+  assert.equal(s.listSubscribers(admin).filter(x=>x.provisioning_required).length,2);
+  const invoice=s.listInvoices(admin).find(r=>r.subscriber_id===second.user.id);
+  s.recordPayment(admin,invoice.id,{amount_cents:invoice.amount_cents,reference:randomId()});
+  const attributes={'User-Name':'setup-later','NAS-IP-Address':nas.ip};
+  assert.throws(()=>s.authorize(attributes),{status:403});
+  let revision=second.revision;
+  for(const password of ['0','#','أ','👋',' test ']){
+    const update=f.api.updateUser(admin,second.user.id,{revision,password});
+    assert.equal(update.user.secret,undefined);
+    const saved=f.api.updateUser(admin,second.user.id,{revision:update.revision,password:''});
+    revision=saved.revision;
+    s.updateSubscriber(admin,second.user.id,{password:''});
+    assert.equal(s.authorize(attributes)['control:Cleartext-Password'].value[0],password);
+  }
+  for(const password of ['\0','\n','   ',false,1,null,'x'.repeat(257)])assert.throws(()=>s.updateSubscriber(admin,second.user.id,{password}),{status:400});
+  assert.throws(()=>s.createReseller(admin,{name:'Operator',email:'example@test.test',password:'a'}),{status:400});
+  assert.equal(s.listSubscribers(admin).filter(x=>x.provisioning_required).length,1);
+});
+
 test('bulk dry-run, invalid/stale later rows and idempotent apply remain atomic across nested core transactions',t=>{
   const f=fixture(t),who=f.partners[0],row=n=>({name:`Bulk ${n}`,username:`reference-bulk-${n}`,password:pppPassword,plan_id:f.plan.id,note:'Synthetic bulk'}),before=snapshot(f);
   const dry=f.api.bulkUsers(who,{mode:'create',dry_run:true,rows:[row(1),row(2)]});assert.equal(dry.total,2);assert.equal(dry.dry_run,true);assert.deepEqual(snapshot(f),before);
-  assert.throws(()=>f.api.bulkUsers(who,{mode:'create',dry_run:false,request_id:'bulk-invalid-rows',rows:[row(1),{...row(2),password:'short'}]}),{status:400});assert.deepEqual(snapshot(f),before);
+  assert.throws(()=>f.api.bulkUsers(who,{mode:'create',dry_run:false,request_id:'bulk-invalid-rows',rows:[row(1),{...row(2),password:'bad\u0000value'}]}),{status:400});assert.deepEqual(snapshot(f),before);
   const payload={mode:'create',dry_run:false,request_id:'bulk-valid-rows',rows:[row(1),row(2)]},saved=f.api.bulkUsers(who,payload),replay=f.api.bulkUsers(who,payload);assert.deepEqual(replay,saved);assert.equal(f.api.listUsers(who).total,2);
   const after=snapshot(f),updates=[{id:saved.items[0].id,revision:saved.items[0].revision,note:'First update'},{id:saved.items[1].id,revision:0,note:'Stale second'}];assert.throws(()=>f.api.bulkUsers(who,{mode:'update',dry_run:false,request_id:'bulk-stale-update',rows:updates}),{status:409});assert.deepEqual(snapshot(f),after);
   assert.throws(()=>f.api.bulkUsers(who,{...payload,rows:[{...row(1),name:'Changed operation'}]}),{status:409});assert.ok(!JSON.stringify(f.all('SELECT * FROM reference_operations')).includes(pppPassword));
@@ -159,8 +185,8 @@ test('reference reports contain only recorded scoped events and actual counter/p
   assert.equal(f.api.report(who,'fup-log').total,0);assert.equal(f.api.report(who,'fup-log').historical_backfill,false);
   const eventId='fixture-policy-event';assert.equal(f.api.recordPolicyEvent({subscriber_id:created.user.id,type:'fup',level:1,policy_kind:'daily',event_id:eventId}).recorded,true);assert.equal(f.api.recordPolicyEvent({subscriber_id:created.user.id,type:'fup',level:1,policy_kind:'daily',event_id:eventId}).recorded,false);
   f.api.recordPolicyEvent({subscriber_id:other.user.id,type:'fup',level:2,policy_kind:'monthly'});const report=f.api.report(who,'fup-log');assert.equal(report.total,1);assert.equal(report.items[0].subscriber_id,created.user.id);assert.equal(report.items[0].level,1);assert.throws(()=>f.api.report(who,'fup-log',{reseller_id:f.partners[1].reseller_id}),{status:404});
-  const counter=f.s.createCounter(f.actor,{name:'Fixture report counter',subnets:['198.18.0.0/16'],action:'statistics',enabled:true,free_percent:0,plan_ids:[]});f.run('INSERT INTO service_counter_usage VALUES(?,?,?,?,?,?,?)',counter.id,created.user.id,today,100,50,120,30);
-  const stats=f.api.report(who,'counter-statistics',{period:'monthly'});assert.equal(stats.total,1);assert.equal(stats.items[0].quota_bytes,120);assert.equal(stats.items[0].free_quota_bytes,30);assert.equal(stats.items[0].peak_quota_bytes,null);assert.equal(stats.peak_quota_supported,false);
+  const counter=f.s.createCounter(f.actor,{name:'Fixture report counter',subnets:['198.18.0.0/16'],action:'statistics',enabled:true,free_percent:0,plan_ids:[]});f.run('INSERT INTO service_counter_usage(counter_id,subscriber_id,day,download_bytes,upload_bytes,chargeable_bytes,bypass_bytes) VALUES(?,?,?,?,?,?,?)',counter.id,created.user.id,today,100,50,120,30);
+  const stats=f.api.report(who,'counter-statistics',{period:'monthly'});assert.equal(stats.total,1);assert.equal(stats.items[0].quota_bytes,120);assert.equal(stats.items[0].free_quota_bytes,30);assert.equal(stats.items[0].peak_quota_bytes,null);assert.equal(stats.peak_quota_supported,true);
   assert.throws(()=>f.api.report(who,'counter-statistics',{from:'2020-01-01',to:'2030-01-01'}),{status:400});assert.throws(()=>f.api.report(who,'counter-statistics',{from:'2026-02-30'}),{status:400});
 });
 

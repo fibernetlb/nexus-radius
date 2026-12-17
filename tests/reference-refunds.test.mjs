@@ -31,7 +31,7 @@ function fixture(t,{payer='cash',paid=true,file=false}={}){
   ref('POST','/money/wallet/pay-invoice',{owner_kind:ownerKind,owner_id:ownerId,invoice_id:invoice.id,request_id:randomUUID()});
   account=get('SELECT * FROM reference_wallet_accounts WHERE owner_kind=? AND owner_id=? AND currency=?',ownerKind,ownerId,'USD');
  }else if(paid)s.recordPayment(admin,invoice.id,{amount_cents:1000,reference:'SYNTHETIC-ORIGINAL-PAYMENT'});
- const day=new Date().toISOString().slice(0,10);run('INSERT INTO daily_usage VALUES(?,?,?,?)',sub.id,day,3456,789);run('INSERT INTO policy_monthly_usage VALUES(?,?,?)',sub.id,day.slice(0,7),4567);
+ const day=new Date().toISOString().slice(0,10);run('INSERT INTO daily_usage(subscriber_id,day,chargeable_bytes,bypass_bytes) VALUES(?,?,?,?)',sub.id,day,3456,789);run('INSERT INTO policy_monthly_usage(subscriber_id,month,chargeable_bytes) VALUES(?,?,?)',sub.id,day.slice(0,7),4567);
  const state={failAudit:false},fail=(status,message)=>{throw Object.assign(new Error(message),{status});};
  const ctx={db,get,all,run,tx:work=>transaction(db,work),check:(actor,administrator=false)=>{if(!actor||!['admin','reseller'].includes(actor.role))fail(401,'Sign in');if(administrator&&actor.role!=='admin')fail(403,'Admin required');},audit:(actor,action,detail,resellerId)=>{if(state.failAudit)throw new Error('Synthetic audit failure');run('INSERT INTO audit VALUES(?,?,?,?,?,?)',randomId(),actor.id,resellerId??actor.reseller_id??null,action,detail,new Date().toISOString());},randomId,iso:()=>new Date().toISOString(),operationKey,fail};
  const refunds=createReferenceRefunds(ctx);

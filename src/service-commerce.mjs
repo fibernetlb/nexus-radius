@@ -264,8 +264,9 @@ export function createServiceCommerce({ db, check, audit, subscriber, plan, invo
       const lease = get('SELECT l.*,i.ip FROM static_ip_leases l JOIN static_ips i ON i.id=l.static_ip_id WHERE l.subscriber_id=? AND l.released_at IS NULL', sub.id);
       return !!lease && (Date.parse(lease.valid_until) > Date.now() ? !!session.framed_ip && session.framed_ip !== lease.ip : session.framed_ip === lease.ip);
     },
-    reconcile() {
-      const expired = all('SELECT l.*,i.ip FROM static_ip_leases l JOIN static_ips i ON i.id=l.static_ip_id WHERE l.released_at IS NULL AND (l.valid_until IS NULL OR l.valid_until<=?)', iso());
+    reconcile(targets = null) {
+      const scope = targets ? ' AND l.subscriber_id IN (SELECT value FROM json_each(?))' : '';
+      const expired = all('SELECT l.*,i.ip FROM static_ip_leases l JOIN static_ips i ON i.id=l.static_ip_id WHERE l.released_at IS NULL AND (l.valid_until IS NULL OR l.valid_until<=?)' + scope, iso(), ...(targets ? [JSON.stringify(targets)] : []));
       if (!expired.length) return;
       tx(() => { for (const lease of expired) {
         clearLeaseAddress(lease, { ip: lease.ip });

@@ -1,3 +1,4 @@
+import { passwordField } from './password-visibility.js';
 import { createDraft as createMatrixDraft, buildPayload as buildMatrixPayload, parseQos as parseMatrixQos, setQosEntry as setMatrixQosEntry, getCustomText as getMatrixCustomText, setCustomText as setMatrixCustomText, addFup as addMatrixFup, removeFup as removeMatrixFup, removeQosFamilies as removeMatrixQosFamilies, groupKey as matrixGroupKey, SERVICE_GROUPS as matrixGroups } from './service-matrix.js';
 import { mountServicesWorkspace, resetServicesWorkspace } from './services-workspace.js';
 import { pendingGroups as matrixPendingGroups, addPendingGroup as addMatrixPendingGroup, removePendingGroup as removeMatrixPendingGroup, setPendingGroup as setMatrixPendingGroup } from './service-matrix.js';
@@ -6,13 +7,16 @@ import { fetchJsonWithTimeout } from './api-request.js';
 import { createReferenceShell } from './reference-layout.js';
 import { createReferencePages } from './reference-pages.js';
 import { createRadiusLogs } from './radius-logs.js';
-import { createOnlineUsersPoller, onlineTrafficStateLabel, onlineUsersStyleRoute, createTrafficCellBindings, retainTrafficRows, sameTrafficDirectory, ONLINE_TRAFFIC_HELP } from './online-traffic.js';
+import { createOnlineUsersPoller, createTrafficWatch, onlineTrafficStateLabel, onlineUsersStyleRoute, createTrafficCellBindings, retainTrafficRows, sameTrafficDirectory, ONLINE_TRAFFIC_HELP } from './online-traffic.js';
 import { createLiveTrafficSettings } from './live-traffic-settings.js';
 
 const $ = (selector, base = document) => base.querySelector(selector);
 const app = $('#app');
 document.querySelector('.skip-link')?.addEventListener('click',event=>{event.preventDefault();$('#main')?.focus({preventScroll:true});});
-const state = { actor: null, settings: { timezone: 'UTC', demo: false, version: '1.0.0', billing_currency: 'USD', quota_bytes_per_mb: 1000000 }, page: 'overview', data: {}, query: '', filter: 'all', busy: false, planTab: 'basic', planEditors: new Set(), planTableEditing: false, planTableDrafts: new Map(), planPageTabs: null, matrixDrafts: new Map() };
+const defaultSettings = { timezone: 'UTC', demo: false, version: '1.0.0', billing_currency: 'USD', quota_bytes_per_mb: 1000000 };
+const state = { actor: null, settings: { ...defaultSettings }, page: 'overview', data: {}, query: '', filter: 'all', busy: false, planTab: 'basic', planEditors: new Set(), planTableEditing: false, planTableDrafts: new Map(), planPageTabs: null, matrixDrafts: new Map() };
+let runtimeActor=null,startingActor=null,navigationTurn=0,editorTurn=0;
+const editorChoices=new Map();
 let updatesView = null, updateIntent = null, navigationView = null, nasView = null, nasIntent = null;
 let referenceShell=null, referencePages=null;
 let radiusLogsView=null;
@@ -24,22 +28,28 @@ const referencePaths={overview:'/',subscribers:'/users',services:'/services','se
 function referencePathForLegacy(page,query='') {if(page==='service-edit'){const p=new URLSearchParams(query);return '/services/edit/'+encodeURIComponent(p.get('id')||'');}return(referencePaths[page]||'/')+(query?'?'+query:'');}
 async function changeDashboardStyle(style) {
   if(!['clearline','reference'].includes(style))return;
+  const actor=state.actor;
   try{
-    state.appearance=await api('/ui-preferences',{method:'PATCH',body:{dashboard_style:style}});
+    const appearance=await api('/ui-preferences',{method:'PATCH',body:{dashboard_style:style}});
+    if(!actor||actor!==state.actor)return;
+    state.appearance=appearance;
     const current=location.hash.slice(1);
     const onlineRoute=onlineUsersStyleRoute(location.hash,style);
     if(onlineRoute)location.hash=onlineRoute;
     else if(style==='reference'){const [page,query='']=current.split('?');location.hash='#ref'+referencePathForLegacy(page||'overview',query);}
     else {const path=current.startsWith('ref')?current.slice(3).split('?')[0]:null;const legacyPage=Object.keys(referencePaths).find(key=>referencePaths[key]===path)||'overview';location.hash='#'+legacyPage;}
-    await loadPage();
-  }catch(error){toast(error.message,true);}
+    // A changed hash already schedules a navigation.
+    if(location.hash.slice(1)===current)await loadPage();
+  }catch(error){if(actor===state.actor)toast(error.message,true);}
 }
-async function renderReferenceWorkspace({focusMain=false}={}) {
-  const actorId=state.actor.id;
-  try{const runtime=await api('/settings');if(!state.actor||state.actor.id!==actorId)return;Object.assign(state.settings,runtime);}catch(error){if(!state.actor)return;toast(error.message,true);}
+async function renderReferenceWorkspace({focusMain,current,runtimeReady}) {
+  const hash=location.hash.slice(1),[page,query='']=hash.split('?');const route=hash.startsWith('ref')?hash.slice(3):referencePathForLegacy(page||'overview',query);
+  if(!runtimeReady && !(runtimeActor===state.actor && route.split('?')[0]==='/users')){
+    try{await refreshRuntime(current);}catch(error){if(!current())return;toast(error.message,true);}
+  }
+  if(!current())return;
   navigationView?.dispose();navigationView=null;referenceShell?.destroy();
   document.documentElement.dataset.dashboardStyle='reference';document.documentElement.dataset.referenceTheme=state.appearance.reference_theme;
-  const hash=location.hash.slice(1),[page,query='']=hash.split('?');const route=hash.startsWith('ref')?hash.slice(3):referencePathForLegacy(page||'overview',query);
   referenceShell=createReferenceShell({actor:state.actor,version:state.settings.version,route,theme:state.appearance.reference_theme,onNavigate:(path)=>{const hash='#ref'+(path==='/'?'/overview':path);if(location.hash===hash)loadPage();else location.hash=hash;},onStyleChange:changeDashboardStyle,onThemeChange:async theme=>{try{state.appearance=await api('/ui-preferences',{method:'PATCH',body:{reference_theme:theme}});referenceShell?.setTheme(state.appearance.reference_theme);}catch(error){referenceShell?.setTheme(state.appearance.reference_theme);toast(error.message,true);}},onAccountAction:action=>{
     if(action==='fullscreen'){if(document.fullscreenElement)document.exitFullscreen();else document.documentElement.requestFullscreen().catch(e=>toast(e.message,true));}
     else if(action==='assistant'){toast('The assistant requires a configured provider in Preferences.');}
@@ -47,17 +57,19 @@ async function renderReferenceWorkspace({focusMain=false}={}) {
   },onSignOut:signOut});
   const main=referenceShell.main;main.id='main';const refSkip=referenceShell.element.querySelector('a[href="#reference-main"]');if(refSkip&&document.querySelector('.skip-link'))refSkip.remove();app.replaceChildren(referenceShell.element);
   if(state.settings.demo)referenceShell.element.querySelector('.rf-header-location')?.append(e('span',{class:'environment demo','aria-label':'Demonstration data'},e('span',{class:'rf-demo-wide'},'Demonstration data'),e('span',{class:'rf-demo-short','aria-hidden':'true'},'Demo')));
-  if(!referencePages)referencePages=createReferencePages({api,actor:state.actor,settings:new Proxy({},{get:(_,key)=>state.settings[key]}),toast,navigate:(route,{reload=false}={})=>{const target='#ref'+(route==='/'?'/overview':route);if(reload||location.hash===target)loadPage();else location.hash=target;},legacy:renderReferenceLegacy});
-  await referencePages.render(route,main);if(!state.actor||!referencePages||!main.isConnected)return;focusMainAfterNavigation(main,focusMain);app.setAttribute('aria-busy','false');
+  if(!referencePages)referencePages=createReferencePages({api,actor:state.actor,onlineBack:()=>state.appearance.dashboard_style==='clearline'?'#subscribers?filter=online':'#ref/users?status=online',settings:new Proxy({},{get:(_,key)=>state.settings[key]}),toast,navigate:(route,{reload=false}={})=>{const target='#ref'+(route==='/'?'/overview':route);if(reload||location.hash===target)loadPage();else location.hash=target;},legacy:renderReferenceLegacy});
+  await referencePages.render(route,main);if(!current()||!referencePages||!main.isConnected)return;focusMainAfterNavigation(main,focusMain);app.setAttribute('aria-busy','false');
   const pending=referencePages.pendingActions();if(pending.length)referenceShell?.element.querySelector('.rf-header-tools')?.prepend(button(`${pending.length} pending`,()=>referencePages.reviewPending(pending[0]),'','clock'));
 }
 async function renderReferenceLegacy(page,main,query=new URLSearchParams()) {
+  const turn=navigationTurn,actor=state.actor;
   state.page=page;state.query='';state.filter=query.get('filter')||'all';state.invoiceFocus=query.get('id');
   if(pages[page]?.admin&&!isAdmin())throw Error('Administrator access is required');
   if(pages[page]?.service){main.classList.add('services-content');return mountServicesWorkspace(main,{route:page,query,actor:state.actor,settings:state.settings,api,navigate:(route,params={})=>{location.hash='#ref'+referencePathForLegacy(route,new URLSearchParams(params).toString());},help,toast,loading,openBulk:()=>{location.hash='#ref/services/table';}});}
-  if(page==='updates'){state.data.updates=await api('/updates');state.updatesLoadError='';}
-  else if(page==='settings')state.data.billingSettings=await api('/billing-settings');
-  else {state.data[page]=await api('/'+page);if(page==='invoices')state.data.subscribers=await api('/subscribers');}
+  const result=await api(page==='settings'?'/billing-settings':'/'+page);
+  if(turn!==navigationTurn||state.actor!==actor||!main.isConnected)return;
+  state.data[page==='settings'?'billingSettings':page]=result;
+  if(page==='updates')state.updatesLoadError='';
   renderPage(main);
 }
 const paths = {
@@ -185,10 +197,19 @@ document.addEventListener('close', () => closeHelp(), true);
 window.addEventListener('resize', () => closeHelp());
 new MutationObserver(() => { if (activeHelp && !activeHelp.trigger.isConnected) closeHelp(); }).observe(app, { childList: true, subtree: true });
 function num(v) { const n = Number(v); return Number.isFinite(n) ? n : 0; }
-function count(v) { return new Intl.NumberFormat().format(num(v)); }
-function bytes(v) { const n = Math.max(0, num(v)); if (n < 1024) return `${count(n)} B`; const i = Math.min(4, Math.floor(Math.log(n) / Math.log(1024))); return `${(n / 1024 ** i).toLocaleString(undefined, { maximumFractionDigits: i > 2 ? 2 : 1 })} ${['B', 'KiB', 'MiB', 'GiB', 'TiB'][i]}`; }
+const countFormat=new Intl.NumberFormat(),byteFormats=[1,2].map(maximumFractionDigits=>new Intl.NumberFormat(undefined,{maximumFractionDigits}));
+const dateFormats=new Map();
+function count(v) { return countFormat.format(num(v)); }
+function bytes(v) { const n = Math.max(0, num(v)); if (n < 1024) return `${count(n)} B`; const i = Math.min(4, Math.floor(Math.log(n) / Math.log(1024))); return `${byteFormats[i>2?1:0].format(n / 1024 ** i)} ${['B', 'KiB', 'MiB', 'GiB', 'TiB'][i]}`; }
 function money(v, currency = 'USD') { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(num(v) / 100); } catch { return `${(num(v) / 100).toFixed(2)} ${currency}`; } }
-function date(v, withTime = false) { if (!v) return '—'; const d = new Date(v); if (Number.isNaN(d.getTime())) return String(v); return d.toLocaleString(undefined, { timeZone: state.settings.timezone, year: 'numeric', month: 'short', day: 'numeric', ...(withTime ? { hour: '2-digit', minute: '2-digit' } : {}) }); }
+function date(v, withTime = false) {
+  if (!v) return '—';
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return String(v);
+  const timeZone=state.settings.timezone, key=timeZone+(withTime?'/time':'/date');
+  if(!dateFormats.has(key))dateFormats.set(key,new Intl.DateTimeFormat(undefined,{timeZone,year:'numeric',month:'short',day:'numeric',...(withTime?{hour:'2-digit',minute:'2-digit'}:{})}));
+  return dateFormats.get(key).format(d);
+}
 function dailyResetTimezone() { return state.settings.daily_reset_timezone || state.settings.timezone; }
 function dailyDate(value) { return new Intl.DateTimeFormat(undefined, { timeZone: dailyResetTimezone(), year: 'numeric', month: 'short', day: 'numeric' }).format(new Date(value)); }
 function syncDailyResetContext() { const label = $('.sidebar-context .caption-5'); if (label) label.textContent = dailyResetTimezone(); }
@@ -203,12 +224,14 @@ function notice(title, body, variant = '') { return variant === 'warning' ? e('d
 function cell(primary, secondary, cls = '') { return e('div', { class: cls }, e('span', { class: 'cell-primary' }, primary ?? '—'), secondary ? e('span', { class: 'cell-secondary' }, secondary) : null); }
 function toast(message, error = false) { const n = e('div', { class: `toast${error ? ' error' : ''}` }, e('span', {}, message), e('button', { type: 'button', 'aria-label': 'Dismiss notification', onclick: () => n.remove() }, icon('close'))); $('#notifications').append(n); setTimeout(() => n.remove(), 6500); }
 async function api(path, { method = 'GET', body, timeoutMs = 30000 } = {}) {
+  const actor=state.actor;
   const { response, payload } = await fetchJsonWithTimeout(`/api${path}`, { method, credentials: 'same-origin', headers: { 'X-Requested-With': 'accel-radius', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, timeoutMs);
   if (!response.ok) {
-    if (response.status === 401 && state.actor) { state.actor = null; state.matrixDrafts.clear(); state.planTableDrafts.clear(); renderLogin('Your session expired. Sign in to continue.'); }
+    if (response.status === 401 && actor && actor===state.actor) { state.actor = null; state.matrixDrafts.clear(); state.planTableDrafts.clear(); renderLogin('Your session expired. Sign in to continue.'); }
     const message = payload.error === 'Source DNS must be IPv4' ? 'DNS must be IPv4' : payload.error;
     throw Object.assign(new Error(message || `Request failed (${response.status}). Try again.`), { status: response.status, ...(typeof payload.code==='string'?{code:payload.code}:{}), ...(typeof payload.plan_id === 'string' ? { plan_id: payload.plan_id } : {}), ...(typeof payload.field === 'string' ? { field: payload.field } : {}) });
   }
+  if(actor && actor===state.actor && method!=='GET' && (path==='/billing-settings'||path==='/reference/settings/preferences/currency'))runtimeActor=null;
   return payload.data;
 }
 const pages = {
@@ -292,6 +315,7 @@ function mountNavigation(shellNode, sidebar, workspace, trigger, close, overlay)
   return { close: () => setOpen(false, true), dispose() { document.removeEventListener('keydown', keydown); mobile.removeEventListener('change', resize); workspace.inert = false; sidebar.inert = false; shellNode.classList.remove('menu-open'); } };
 }
 function renderLogin(errorMessage = '') {
+  navigationTurn++;runtimeActor=null;startingActor=null;editorChoices.clear();state.data={};
   stopOnlineUsersView();
   liveTrafficSettingsView?.destroy();liveTrafficSettingsView=null;
   radiusLogsView?.destroy();radiusLogsView=null;
@@ -363,10 +387,35 @@ function shell() {
 async function signOut(event) { const control = event?.currentTarget; if (control?.ariaBusy === 'true') return; if (control) { control.disabled = true; control.ariaBusy = 'true'; } try { await api('/auth/logout', { method: 'POST' }); state.actor = null; state.data = {}; state.matrixDrafts.clear(); state.planTableDrafts.clear(); renderLogin(); } catch (err) { toast(err.message, true); } finally { if (control) { control.disabled = false; control.ariaBusy = null; } } }
 function heading(actions = []) { const p = pages[state.page]; return e('div', { class: 'page-heading' }, helpHeading('h1', 'heading-4', p.title, pageHelp()), e('div', { class: 'page-actions' }, button('Refresh', () => loadPage(), '', 'refresh'), actions)); }
 function loading() { return e('div', { class: 'loading-page', role: 'status', 'aria-live': 'polite' }, e('span', { class: 'sr-only' }, 'Loading workspace…'), e('div', { class: 'skeleton', 'aria-hidden': 'true' }), e('div', { class: 'skeleton', 'aria-hidden': 'true' }), e('div', { class: 'skeleton', 'aria-hidden': 'true' })); }
-async function startWorkspace() { try { state.settings = { ...state.settings, ...await api('/settings') }; } catch {} try{state.appearance=await api('/ui-preferences');}catch{state.appearance={dashboard_style:'clearline',reference_theme:'light'};} if(state.actor.read_only&&!state.actor.permissions.includes('view_dashboard_active')&&['','#overview','#ref/overview','#ref/'].includes(location.hash))location.hash=state.appearance.dashboard_style==='reference'?'#ref/users':'#subscribers';await loadPage(); }
+async function refreshRuntime(current) {
+  const runtime=await api('/settings');
+  if(!current())return;
+  Object.assign(state.settings,runtime);
+  runtimeActor=state.actor;
+}
+async function startWorkspace() {
+  const actor=state.actor;
+  startingActor=actor;runtimeActor=null;
+  state.settings={...defaultSettings};
+  // Settings require authentication. Fetch once alongside this login's UI preferences.
+  const [runtime,appearance]=await Promise.all([
+    api('/settings').catch(()=>null),
+    api('/ui-preferences').catch(()=>({dashboard_style:'clearline',reference_theme:'light'}))
+  ]);
+  if(!actor||actor!==state.actor)return;
+  startingActor=null;
+  if(runtime){Object.assign(state.settings,runtime);runtimeActor=actor;}
+  state.appearance=appearance;
+  if(actor.read_only&&!actor.permissions.includes('view_dashboard_active')&&['','#overview','#ref/overview','#ref/'].includes(location.hash))
+    history.replaceState(null,'',appearance.dashboard_style==='reference'?'#ref/users':'#subscribers');
+  await loadPage({runtimeReady:runtimeActor===actor});
+}
 function focusMainAfterNavigation(main, requested) { if (requested && main.isConnected && !main.contains(document.activeElement)) main.focus({ preventScroll: true }); }
-async function loadPage({ focusMain = false } = {}) {
-  if (!state.actor) return;
+async function loadPage({ focusMain = false, runtimeReady = false } = {}) {
+  if (!state.actor || startingActor===state.actor) return;
+  const actor=state.actor,turn=++navigationTurn,hash=location.hash;
+  const current=()=>turn===navigationTurn&&actor===state.actor&&hash===location.hash;
+  editorChoices.clear();
   stopOnlineUsersView();
   liveTrafficSettingsView?.destroy();liveTrafficSettingsView=null;
   radiusLogsView?.destroy();radiusLogsView=null;referencePages?.stopLiveView();
@@ -374,7 +423,7 @@ async function loadPage({ focusMain = false } = {}) {
   stopNasView();
   clearMatrixColumnFit();
   closeHelp();
-  if(state.appearance.dashboard_style==='reference'||location.hash.startsWith('#ref/'))return renderReferenceWorkspace({focusMain});
+  if(state.appearance.dashboard_style==='reference'||location.hash.startsWith('#ref/'))return renderReferenceWorkspace({focusMain,current,runtimeReady});
   const [pageName, search = ''] = location.hash.slice(1).split('?');
   state.page = pageName || 'overview'; state.query = '';
   const requestedFilter = new URLSearchParams(search).get('filter');
@@ -402,9 +451,8 @@ async function loadPage({ focusMain = false } = {}) {
     return;
   }
   try {
-    const runtimeSettings = await api('/settings');
-    if (page !== state.page || !state.actor) return;
-    state.settings = { ...state.settings, ...runtimeSettings };
+    if(!runtimeReady && !(runtimeActor===actor && page==='subscribers'))await refreshRuntime(current);
+    if(!current()||!main.isConnected)return;
     syncDailyResetContext();
     if (pages[page].service) {
       main.classList.add('services-content');
@@ -412,21 +460,13 @@ async function loadPage({ focusMain = false } = {}) {
       focusMainAfterNavigation(main, focusMain);
       return;
     }
-    if (page === 'overview') state.data.overview = await api('/overview');
-    else if (page === 'settings') state.data.billingSettings = await api('/billing-settings');
-    else {
-      const requests = [api(`/${page}`)];
-      if (page === 'subscribers') requests.push(state.actor.read_only&&!state.actor.permissions.includes('list_services')?Promise.resolve([]):api('/plans'), isAdmin() ? api('/resellers') : Promise.resolve([]));
-      if (page === 'invoices') requests.push(api('/subscribers'));
-      const results = await Promise.all(requests); state.data[page] = results[0] || [];
-      if (page === 'subscribers') { state.data.plans = results[1] || []; state.data.resellers = results[2] || []; }
-      if (page === 'invoices') state.data.subscribers = results[1] || [];
-    }
-    if (page !== state.page || !state.actor) return;
+    const value=await api(page==='settings'?'/billing-settings':'/'+page);
+    if(!current()||!main.isConnected)return;
+    state.data[page==='settings'?'billingSettings':page]=value??[];
     renderPage(main);
     focusMainAfterNavigation(main, focusMain);
   } catch (err) {
-    if (!state.actor || page !== state.page) return;
+    if (!current()||!main.isConnected) return;
     main.replaceChildren(heading(), e('div', { class: 'panel' }, e('div', { class: 'empty' }, icon('info'), e('h2', { class: 'heading-6' }, 'This view could not be loaded'), e('p', {}, err.message), button('Try again', () => loadPage(), 'primary', 'refresh'))));
     focusMainAfterNavigation(main, focusMain);
   }
@@ -445,6 +485,7 @@ function renderPage(main = $('#main')) {
   const actionMap = { subscribers: ['Add subscriber', () => editSubscriber()], plans: ['Create plan', () => editPlan()], resellers: ['Create reseller', () => editReseller()], invoices: ['Create invoice', () => editInvoice()], bypasses: ['Add bypass subnet', () => editBypass()], nas: ['Add access server', () => editNas()] };
   const a = actionMap[state.page]; const editable = !state.actor.read_only && (!['plans', 'bypasses', 'resellers', 'nas'].includes(state.page) || isAdmin());
   const pageActions = a && editable ? [button(a[0], a[1], 'primary', 'plus')] : [];
+  if(state.page==='invoices'&&!state.actor.read_only)pageActions.unshift(button('Customer invoices',()=>{location.hash='#ref/retail-invoices';},'quiet','receipt'));
   main.append(heading(pageActions));
   if (state.page === 'overview') return renderOverview(main);
   if (state.page === 'settings') return renderSettings(main);
@@ -452,22 +493,60 @@ function renderPage(main = $('#main')) {
   const editorHost = e('div', { id: 'editor-host' }), records = listPanel();
   state.planPageTabs = null;
   main.append(editorHost, records);
-  if(state.page==='subscribers')syncOnlineUsersView(records);
+  if(state.page==='subscribers'){
+    syncOnlineUsersView(records);
+    renderTable($('#table-content',records));
+  }
   if (state.page === 'invoices' && state.invoiceFocus) {
     const selected = state.data.invoices?.find(row => row.id === state.invoiceFocus);
     if (selected?.status === 'pending') editPayment(selected);
   }
 }
 function stopNasView() { nasView?.dispose(); nasView = null; }
-function stopOnlineUsersView(){if(onlineUsersView)onlineTrafficCells.clear();onlineUsersView?.poller.stop();onlineUsersView=null;}
-function onlineRateCell(row,direction){return onlineTrafficCells.render(row,direction);}
+function stopOnlineUsersView(){
+  if(!onlineUsersView)return;
+  const {poller,watch,clients}=onlineUsersView;
+  onlineUsersView=null;
+  poller?.stop();clients?.remove();watch.controls.remove();watch.destroy();onlineTrafficCells.clear();
+}
+function onlineRateCell(row,direction){
+  const cell=onlineTrafficCells.render(row,direction);
+  cell.style.textAlign='right';
+  return cell;
+}
+function onlineIdentityChanged(previous,row){
+  return previous.username!==row.username||previous.ifname!==row.ifname||
+    (previous.traffic?.status==='restricted')!==(row.traffic?.status==='restricted');
+}
 function syncOnlineUsersView(panel){
   const indicator=$('.online-traffic-state',panel),enabled=state.page==='subscribers'&&state.filter==='online';
   if(indicator)indicator.hidden=!enabled;
   if(!enabled){stopOnlineUsersView();return;}if(onlineUsersView?.panel===panel)return;
-  stopOnlineUsersView();const actorId=state.actor?.id;
-  const poller=createOnlineUsersPoller({initialRows:state.data.subscribers||[],startImmediately:true,loadTraffic:()=>api('/reference/users/online-traffic',{timeoutMs:3000}),reloadRows:()=>api('/subscribers',{timeoutMs:3000}),requireCompleteMembership:true,onRows:rows=>{const stable=sameTrafficDirectory(state.data.subscribers||[],rows);state.data.subscribers=retainTrafficRows(state.data.subscribers||[],rows);onlineTrafficCells.update(state.data.subscribers);if(!stable||state.query)renderTable($('#table-content',panel));},onState:(value,context)=>{if(indicator)indicator.textContent=onlineTrafficStateLabel(value,context);},isActive:()=>state.actor?.id===actorId&&state.page==='subscribers'&&state.filter==='online'&&panel.isConnected&&!location.hash.startsWith('#ref/')});
-  onlineUsersView={panel,poller};
+  stopOnlineUsersView();
+  const actorId=state.actor.id,watch=createTrafficWatch({element:e,actorId});
+  const toolbar=$('.table-toolbar',panel);
+  const clients=isAdmin()&&!state.actor.read_only?e('a',{class:'btn small',href:'#ref/pppoe-clients'},'All PPPoE clients'):null;
+  if(clients)toolbar.append(clients);
+  toolbar.style.flexWrap='wrap';toolbar.append(watch.controls);
+  state.data.subscribers=(state.data.subscribers||[]).map(row=>watch.mask(row));
+  const view=onlineUsersView={panel,watch,clients};
+  view.poller=createOnlineUsersPoller({
+    watch,initialRows:state.data.subscribers,startImmediately:true,requireCompleteMembership:true,
+    loadTraffic:({query})=>api('/reference/users/online-traffic'+query,{timeoutMs:3000}),
+    reloadRows:()=>api('/subscribers',{timeoutMs:3000}),
+    onRows:rows=>{
+      const previous=state.data.subscribers;
+      const changed=!sameTrafficDirectory(previous,rows)||rows.some((row,i)=>onlineIdentityChanged(previous[i],row)||previous[i].presence_source!==row.presence_source);
+      state.data.subscribers=retainTrafficRows(previous,rows);
+      if(changed)view.updateDirectory?.();
+      onlineTrafficCells.update(state.data.subscribers);
+    },
+    onState:(value,context)=>{
+      const label=onlineTrafficStateLabel(value,context);
+      if(indicator&&indicator.textContent!==label)indicator.textContent=label;
+    },
+    isActive:()=>state.actor?.id===actorId&&state.page==='subscribers'&&state.filter==='online'&&panel.isConnected&&!location.hash.startsWith('#ref/')
+  });
 }
 function nasJobBusy(value) { return Boolean(value?.busy || updateJobBusy(value?.job)); }
 function adoptNasStatus(value, actor) {
@@ -712,7 +791,7 @@ function renderSettings(main){
   if(!isAdmin()||state.actor.read_only)return renderBillingSettings(main);
   const actorId=state.actor.id,billing=e('div'),live=e('div');let viewTabs;
   renderBillingSettings(billing);
-  const widget=createLiveTrafficSettings({request:api,element:e,button:(label,action)=>button(label,action,'small'),panel:(title,...contents)=>e('section',{class:'panel'},e('div',{class:'panel-head'},e('h2',{class:'heading-6'},title)),e('div',{class:'panel-body'},...contents)),noteClass:'caption-2 muted',isActive:()=>state.actor?.id===actorId&&state.page==='settings'&&main.isConnected&&viewTabs?.active==='live-traffic'});
+  const widget=createLiveTrafficSettings({actorId,request:api,element:e,button:(label,action)=>button(label,action,'small'),panel:(title,...contents)=>e('section',{class:'panel'},e('div',{class:'panel-head'},e('h2',{class:'heading-6'},title)),e('div',{class:'panel-body'},...contents)),noteClass:'caption-2 muted',isActive:()=>state.actor?.id===actorId&&state.page==='settings'&&main.isConnected&&viewTabs?.active==='live-traffic'});
   live.append(widget.element);liveTrafficSettingsView=widget;
   const initial=new URLSearchParams(location.hash.split('?')[1]||'').get('tab')==='live-traffic'?'live-traffic':'billing';
   viewTabs=settingsTabs('Settings sections',[{key:'billing',label:'Billing & quota',content:billing},{key:'live-traffic',label:'Live Traffic',content:live}],{active:initial,onChange:key=>{if(key==='live-traffic')void widget.load();}});main.append(viewTabs.element);if(initial==='live-traffic')void widget.load();
@@ -794,7 +873,7 @@ function renderOverview(main) {
     group(overviewMetric('Online', count(m.online), definition('online', 'Subscribers with a current accounting session updated within the last 180 seconds.'), '#subscribers?filter=online'), overviewMetric('Offline', count(m.offline ?? Math.max(0, num(m.subscribers) - num(m.online))), definition('offline', 'Subscribers without a current accounting session updated within the last 180 seconds.'), '#subscribers?filter=offline')),
     group(overviewMetric('Active', count(m.active), definition('active', 'Enabled subscriber accounts with a future prepaid expiry and an enabled reseller, when assigned.'), '#subscribers?filter=active'), overviewMetric('Inactive', count(m.inactive), definition('inactive', 'Subscribers without active access, including unpaid, expired, suspended or reseller-disabled accounts.'), '#subscribers?filter=inactive')),
     group(overviewMetric('Stopped', count(m.stopped), definition('stopped', 'Subscriber accounts explicitly suspended.'), '#subscribers?filter=stopped'), overviewMetric('Expiring soon', count(m.expiring_soon), definition('expiring_soon', `Active subscribers whose prepaid service expires within the next ${days} days.`), '#subscribers?filter=expiring_soon')),
-    group(overviewMetric('Unpaid invoices', count(m.unpaid_invoices), definition('unpaid_invoices', 'Issued invoices still awaiting payment.'), '#invoices?filter=pending'), overviewMetric('Income', overviewFinancial(m.income_by_currency, m.income_cents, m.income_currency), definition('income', 'Recorded payments received during the current calendar month, shown separately by currency.'), '#invoices?filter=paid_this_month', period)),
+    group(overviewMetric('Unpaid invoices', count(m.unpaid_invoices), definition('unpaid_invoices', 'Issued invoices still awaiting payment.'), '#invoices?filter=pending'), overviewMetric('Income', overviewFinancial(m.income_by_currency, m.income_cents, m.income_currency), definition('income', 'Gross payments received during the current calendar month, shown separately by currency.'), '#invoices?filter=paid_this_month', period)),
     group(overviewMetric('New this month', count(m.new_this_month), definition('new_this_month', 'Subscriber accounts created during the current calendar month in the policy timezone.'), '#subscribers?filter=new_this_month'), overviewMetric('Total', count(m.subscribers), 'All subscriber accounts in your workspace.', '#subscribers?filter=all')),
     group(isAdmin() ? overviewMetric('Resellers', count(m.resellers), 'Registered reseller accounts.', '#resellers') : null, overviewMetric('Outstanding balance', overviewFinancial(m.outstanding_by_currency, m.outstanding_cents, m.currency), definition('outstanding', 'The sum of unpaid invoices, shown separately by currency.'), '#invoices?filter=pending'))
   ));
@@ -832,42 +911,95 @@ function listPanel() {
   const page = state.page, rows = state.data[page] || [];
   const input = e('input', { type: 'search', class: 'control', placeholder: `Search ${pages[page].nav.toLowerCase()}…`, 'aria-label': `Search ${pages[page].nav.toLowerCase()}`, oninput: ev => { state.query = ev.target.value.toLowerCase(); renderTable($('#table-content')); } });
   const toolbar = e('div', { class: 'table-toolbar' }, e('div', { class: 'search' }, icon('search'), input));
-  if (recordFilters[page]) toolbar.append(e('select', { class: 'control filter-select', 'aria-label': `Filter ${page}`, onchange: ev => { state.filter = ev.target.value; history.replaceState(null, '', `#${page}${state.filter === 'all' ? '' : `?filter=${encodeURIComponent(state.filter)}`}`); renderTable($('#table-content'));if(page==='subscribers')syncOnlineUsersView(panel); } }, recordFilters[page].map(([value, label]) => e('option', { value, selected: value === state.filter }, label))));
+  if (recordFilters[page]) toolbar.append(e('select', { class: 'control filter-select', 'aria-label': `Filter ${page}`, onchange: ev => { state.filter = ev.target.value; history.replaceState(null, '', `#${page}${state.filter === 'all' ? '' : `?filter=${encodeURIComponent(state.filter)}`}`); if(page==='subscribers')syncOnlineUsersView(panel);renderTable(tableContent); } }, recordFilters[page].map(([value, label]) => e('option', { value, selected: value === state.filter }, label))));
   else toolbar.append(e('span', { class: 'caption-5 muted' }, plural(rows.length, 'record')));
   const tableContent = e('div', { id: 'table-content' });
   const panel = e('section', { class: 'panel', 'aria-label': pages[page].nav }, toolbar, tableContent, e('div', { class: 'panel-footer' }, e('span', { id: 'result-count' }, plural(rows.length, 'record')), page === 'subscribers' ? e('span', {}, `Daily usage · ${dailyResetTimezone()}`) : help('Values reflect the last refresh.', 'Record freshness')));
   if(page==='subscribers')$('.panel-footer',panel).append(e('span',{class:'online-traffic-state',title:ONLINE_TRAFFIC_HELP,hidden:state.filter!=='online'},'Checking rates…'));
-  renderTable(tableContent); return panel;
+  // Subscriber rows need the active view's Live controls before first paint.
+  if(page!=='subscribers')renderTable(tableContent);
+  return panel;
+}
+const trafficSampleFields=new Set(['download_bps','upload_bps','presence_source','presence_observed_at','last_accounting_at','accounting_fresh']);
+function visibleListRows(host) {
+  const page=state.page,online=page==='subscribers'&&state.filter==='online';
+  let rows=state.data[page]||[];
+  if (page === 'subscribers' && state.filter !== 'all') rows = rows.filter(r => state.filter === 'expired' ? expired(r) : state.filter === 'suspended' ? r.status === 'suspended' : state.filter === 'offline' ? !r.online : Boolean(r[state.filter]));
+  if (page === 'invoices' && state.filter !== 'all') rows = rows.filter(r => state.filter === 'paid_this_month' ? r.paid_this_month : r.status === state.filter);
+  // Subscriber search should not start matching a timestamp or a passing bit rate.
+  if(state.query)rows=rows.filter(row=>{
+    const values=online?Object.keys(row).filter(key=>!trafficSampleFields.has(key)).map(key=>row[key]):Object.values(row);
+    return (values.filter(value=>typeof value!=='object').join(' ')+' '+(state.matrixDrafts.get(row.id)?.draft.fields.name||'')).toLowerCase().includes(state.query);
+  });
+  const countNode=$('#result-count',host.closest('.panel')||document),label=plural(rows.length,'record');
+  if(countNode&&countNode.textContent!==label)countNode.textContent=label;
+  return rows;
+}
+function onlineDirectoryUpdater(host,body,columns){
+  const entries=new Map();
+  const empty=e('tr',{},e('td',{colspan:columns.length},'No matching records'));
+  // Only changes to these fields need a new cell. The rate bindings and the
+  // Manage handler remain attached to the subscriber for its entire lifetime.
+  const fields={
+    Subscriber:['name','username'],'Service plan':['plan_name','reseller_name'],
+    'Daily quota':['quota_bytes','used_bytes','bypass_bytes','fup'],
+    Access:['status','reseller_status','valid_until','fup','monthly_fup','fup_level','online','presence_source'],
+    'Service until':['valid_until']
+  };
+  return function updateDirectory(rows=visibleListRows(host)){
+    const visible=new Set(rows.map(row=>row.id));
+    for(const [id,entry] of entries)if(!visible.has(id)){entry.node.remove();entries.delete(id);}
+    if(!rows.length){if(!empty.parentNode)body.append(empty);return;}
+    empty.remove();
+    let cursor=body.firstElementChild;
+    for(const row of rows){
+      let entry=entries.get(row.id);
+      if(!entry){
+        const node=e('tr',{'data-traffic-id':row.id},columns.map(([,render])=>e('td',{},render(row))));
+        entry={node};entries.set(row.id,entry);
+      }else{
+        const before=entry.before;
+        columns.forEach(([label,render],i)=>{
+          const changed=label==='Live'?onlineIdentityChanged(before,row):fields[label]?.some(key=>before[key]!==row[key]);
+          if(changed)entry.node.cells[i].replaceChildren(render(row));
+        });
+      }
+      entry.before={...row};
+      if(entry.node===cursor)cursor=cursor.nextElementSibling;
+      else if(entry.node.parentNode&&body.moveBefore)body.moveBefore(entry.node,cursor);
+      else body.insertBefore(entry.node,cursor);
+    }
+  };
 }
 function renderTable(host) {
   if (!host) return;
+  const page=state.page,view=page==='subscribers'&&state.filter==='online'?onlineUsersView:null;
+  if(view?.updateDirectory)return view.updateDirectory();
   const scrollLeft=$('.table-wrap',host)?.scrollLeft??0;
-  const focused=state.page==='subscribers'&&state.filter==='online'&&host.contains(document.activeElement)?document.activeElement:null,focusedRow=focused?.closest('tr[data-traffic-id]'),focusedId=focusedRow?.dataset.trafficId,focusedButton=focusedRow?[...focusedRow.querySelectorAll('button')].indexOf(focused):-1,focusedWrap=focused?.classList.contains('table-wrap');
-  const page = state.page; let rows = state.data[page] || [];
-  rows = rows.filter(r => !state.query || (Object.values(r).filter(v => typeof v !== 'object').join(' ') + ' ' + (state.matrixDrafts.get(r.id)?.draft.fields.name || '')).toLowerCase().includes(state.query));
-  if (page === 'subscribers' && state.filter !== 'all') rows = rows.filter(r => state.filter === 'expired' ? expired(r) : state.filter === 'suspended' ? r.status === 'suspended' : state.filter === 'offline' ? !r.online : Boolean(r[state.filter]));
-  if (page === 'invoices' && state.filter !== 'all') rows = rows.filter(r => state.filter === 'paid_this_month' ? r.paid_this_month : r.status === state.filter);
-  const countNode = $('#result-count', host.closest('.panel') || document); if (countNode) countNode.textContent = plural(rows.length, 'record');
+  const rows=visibleListRows(host);
   if (page === 'plans') return renderServiceMatrix(host, rows);
-  if (!rows.length) {
+  if (!rows.length&&!view) {
     const messages = { subscribers: ['Your subscriber directory starts here', 'Create a plan, then add a subscriber. Issue an invoice and record payment to activate their service.'], plans: ['Create your first service plan', 'Define the prepaid price, normal speed, daily allowance and FUP speed for your subscribers.'], resellers: ['Give resellers their own workspace', 'Each reseller receives a separate login and can manage only their assigned subscribers and invoices.'], invoices: ['No invoices to show', 'Create an invoice for a subscriber, then record a payment to activate or renew service.'], bypasses: ['Choose which traffic is free of quota', 'Add a remote IPv4 or IPv6 subnet. Matching traffic will appear as bypass usage.'], sessions: ['Waiting for RADIUS accounting', 'Sessions will appear when accel-ppp sends Start or Interim accounting records for a registered subscriber.'], nas: ['Connect your access network', 'Register the NAS address, CoA secret and flow exporter address of your accel-ppp server.'] };
     const [title, desc] = state.query || state.filter !== 'all' ? ['No matching records', 'Try another search or change the current filter.'] : messages[page]; host.replaceChildren(emptyState(title, desc, pages[page].icon)); return;
   }
   const definitions = {
-    subscribers: [['Subscriber', r => cell(r.name, r.username)], ['Service plan', r => cell(r.plan_name, r.reseller_name || 'Direct account')], ...(state.filter==='online'?[['Download',r=>onlineRateCell(r,'download')],['Upload',r=>onlineRateCell(r,'upload')]]:[]), ['Daily quota', quotaCell], ['Access', subscriberStatus], ['Service until', r => cell(date(r.valid_until), expired(r) ? 'Payment required' : null)], ['', r => rowActions(button('Manage', () => editSubscriber(r), 'small', 'edit'))]],
+    subscribers: [['Subscriber', r => cell(r.name, r.provisioning_required ? r.username + ' · PPP password needed' : r.username)], ['Service plan', r => cell(r.plan_name, r.reseller_name || 'Direct account')], ...(state.filter==='online'?[['Live',r=>onlineUsersView.watch.checkbox(r)],['Download',r=>onlineRateCell(r,'download')],['Upload',r=>onlineRateCell(r,'upload')]]:[]), ['Daily quota', quotaCell], ['Access', subscriberStatus], ['Service until', r => cell(date(r.valid_until), expired(r) ? 'Payment required' : null)], ['', r => rowActions(button('Manage', () => editSubscriber(r), 'small', 'edit'))]],
     plans: planColumns(),
-    resellers: [['Reseller', r => cell(r.name, r.email)], ['Subscribers', r => count(r.subscriber_count)], ['Outstanding', r => r.currency ? money(r.outstanding_cents, r.currency) : r.outstanding_cents ? `${(num(r.outstanding_cents) / 100).toLocaleString()} · see invoices` : '—'], ['Account', r => badge(r.status || 'Active', r.status === 'suspended' ? 'danger' : 'success')], ['Created', r => date(r.created_at)]],
+    resellers: [['Reseller', r => cell(r.name, r.email)], ['Subscribers', r => count(r.subscriber_count)], ['Outstanding', r => overviewFinancial(r.outstanding_by_currency,r.outstanding_cents,r.currency)], ['Account', r => badge(r.status || 'Active', r.status === 'suspended' ? 'danger' : 'success')], ['Created', r => date(r.created_at)]],
     invoices: [['Invoice', r => cell(r.number || r.id, date(r.created_at))], ['Subscriber', r => cell(r.subscriber_name || r.username, r.username)], ['Item', r => cell(r.plan_name, r.kind === 'refill' ? 'Daily quota refill' : servicePeriod(r))], ['Amount', r => money(r.amount_cents, r.currency)], ['Status', r => badge(r.status === 'paid' ? 'Paid' : r.status === 'cancelled' ? 'Cancelled' : 'Awaiting payment', r.status === 'paid' ? 'success' : r.status === 'cancelled' ? '' : 'warning')], ['', r => rowActions(r.status === 'pending' ? button('Record payment', () => editPayment(r), 'small', 'receipt') : e('span', { class: 'caption-5 muted' }, r.status === 'paid' ? r.payment_reference || 'Payment recorded' : 'Cancelled'))]],
     bypasses: [['Subnet name', r => cell(r.name)], ['Remote subnet', r => e('span', { class: 'mono' }, r.cidr)], ['Scope', () => badge('All subscribers', 'success')], ['Added', r => date(r.created_at)], ...(isAdmin() ? [['', r => rowActions(button('Remove', () => deleteBypass(r), 'small danger', 'trash'))]] : [])],
     sessions: [['Subscriber', r => cell(r.subscriber_name || r.name || r.username, r.username)], ['Address', r => e('span', { class: 'mono' }, r.framed_ip || '—')], ['Access server', r => cell(r.nas_name || r.nas_ip, r.session_id || r.acct_session_id)], ['Accounting traffic', r => hintedCell(`${bytes(r.input_bytes)} up / ${bytes(r.output_bytes)} down`, 'Accounting totals include bypass traffic.', 'Accounting traffic')], ['Status', r => r.ended_at || r.stopped_at || r.status === 'stopped' ? badge('Ended') : r.online === false ? badge('Stale accounting', 'warning') : badge('Online', 'success')], ['Policy delivery', r => r.ended_at || r.online === false ? '—' : r.coa_error ? cell(badge('Retrying CoA', 'warning'), `${count(r.coa_attempts)} attempts · ${r.coa_error}`) : r.applied_policy ? badge('Acknowledged', 'success') : badge('Pending')], ['Last update', r => date(r.updated_at || r.last_seen, true)]],
     nas: [['Access server', r => cell(r.name, r.ip)], ['Flow exporter', r => e('span', { class: 'mono' }, r.exporter_ip)], ['Shaper profile', r => badge(r.rate_profile === 'dashboard-split' ? 'Dashboard split' : 'Standard Filter-Id')], ['CoA port', r => String(r.coa_port)], ['Added', r => date(r.created_at)], ['', r => rowActions(planAction('Settings', `Settings for ${r.name}`, () => editNas(r), 'sliders'))]],
   };
   const columns = definitions[page];
-  const table = e('table', { class: 'data-table', 'data-page': page }, e('caption', { class: 'sr-only' }, pages[page].nav), e('thead', {}, e('tr', {}, columns.map(([label]) => e('th', { scope: 'col' }, label || e('span', { class: 'sr-only' }, 'Actions'))))), e('tbody', {}, rows.map(row => e('tr', page==='subscribers'&&state.filter==='online'?{'data-traffic-id':row.id}:{}, columns.map(([, render]) => e('td', {}, render(row)))))));
+  const body=e('tbody',{},view?[]:rows.map(row=>e('tr',{},columns.map(([,render])=>e('td',{},render(row))))));
+  if(view){
+    view.updateDirectory=onlineDirectoryUpdater(host,body,columns);
+    view.updateDirectory(rows);
+  }
+  const table = e('table', { class: 'data-table', 'data-page': page }, e('caption', { class: 'sr-only' }, pages[page].nav), e('thead', {}, e('tr', {}, columns.map(([label]) => e('th', { scope: 'col' }, label || e('span', { class: 'sr-only' }, 'Actions'))))),body);
   host.replaceChildren(e('div', { class: 'table-wrap', role: 'region', tabindex: '0', 'aria-label': `${pages[page].nav} table; scroll horizontally for more columns` }, table));
   const wrap=$('.table-wrap',host);wrap.scrollLeft=scrollLeft;
-  if(focusedId&&focusedButton>=0)[...table.querySelectorAll('tr[data-traffic-id]')].find(row=>row.dataset.trafficId===focusedId)?.querySelectorAll('button')[focusedButton]?.focus({preventScroll:true});
-  else if(focusedWrap)wrap.focus({preventScroll:true});
 }
 function serviceMatrixEntry(row) {
   let entry = state.matrixDrafts.get(row.id);
@@ -1640,7 +1772,19 @@ function planColumns() {
 }
 function rowActions(...actions) { return e('div', { class: 'row-actions' }, actions); }
 function quotaCell(r) { const quota = num(r.quota_bytes), used = num(r.used_bytes); return e('div', { class: 'usage' }, e('div', { class: 'usage-label' }, e('span', {}, bytes(used)), e('span', { class: 'muted' }, quota ? bytes(quota) : 'Unlimited')), e('progress', { class: `quota-progress${r.fup ? ' warning' : ''}`, max: quota || Math.max(used, 1), value: Math.min(used, quota || Math.max(used, 1)), 'aria-label': `${bytes(used)} of ${quota ? bytes(quota) : 'unlimited'} daily allowance used` }), e('span', { class: 'cell-secondary' }, `${bytes(r.bypass_bytes)} bypass`)); }
-function subscriberStatus(r) { if (r.status === 'suspended') return badge('Suspended', 'danger'); if (r.reseller_status === 'suspended') return badge('Reseller suspended', 'danger'); if (expired(r)) return badge('Expired', 'warning'); if (r.fup) return badge(r.monthly_fup ? 'Monthly FUP' : r.fup_level ? `FUP level ${r.fup_level}` : 'FUP speed', 'warning'); return badge(r.online ? 'Online' : 'Offline', r.online ? 'success' : ''); }
+function subscriberStatus(r) {
+  let access;
+  if (r.status === 'suspended') access=badge('Suspended','danger');
+  else if (r.reseller_status === 'suspended') access=badge('Reseller suspended','danger');
+  else if (expired(r)) access=badge('Expired','warning');
+  else if (r.fup) access=badge(r.monthly_fup?'Monthly FUP':r.fup_level?`FUP level ${r.fup_level}`:'FUP speed','warning');
+  if (r.online && r.presence_source==='pppoe_only' && isAdmin() && !state.actor.read_only) {
+    const title='Live PPPoE username match. No current accounting on this RADIUS server.';
+    const presence=e('span',{class:'badge warning',title,'aria-label':'PPPoE only. '+title},'PPPoE only');
+    return access?e('div',{class:'row-actions'},presence,access):presence;
+  }
+  return access||badge(r.online?'Online':'Offline',r.online?'success':'');
+}
 function field(spec) {
   const id = `field-${spec.name}`, hint = spec.help ? help(spec.help, spec.label) : null;
   const wrap = e('div', { class: `field${spec.full ? ' full' : ''}` }, e('div', { class: 'field-label-line' }, e('label', { for: id }, spec.label), hint));
@@ -1651,13 +1795,16 @@ function field(spec) {
   return wrap;
 }
 function editor(title, description, fields, submitLabel, onSubmit, options = {}) {
+  editorTurn++;
   const host = options.host || $('#editor-host'); if (!host) return;
   if (!options.embedded) state.planEditors.clear();
   const form = e('form', options.planTabs ? { novalidate: true } : {});
   let tabs;
   const cancel = () => { if (tabs) state.planEditors.delete(tabs); if (options.onCancel) options.onCancel(); else host.replaceChildren(); };
   const unique = `editor-${++settingsTabSequence}`;
-  const buildField = spec => { const wrapper = field(spec), control = $('input,select', wrapper), label = $('label', wrapper); const id = `${unique}-${control.id}`; control.id = id; label.htmlFor = id; return wrapper; };
+  const buildField = spec => { const wrapper = field(spec), control = $('input,select', wrapper), label = $('label', wrapper); const id = `${unique}-${control.id}`; control.id = id; label.htmlFor = id;
+    if (spec.type === 'password' && spec.revealPassword) wrapper.append(passwordField(control, form));
+    return wrapper; };
   if (options.planTabs) {
     const basic = e('div', { class: 'form-grid' }), fup = e('div', { class: 'form-grid' });
     for (const spec of fields) (spec.name === 'quota_gib' || spec.name.startsWith('fup_') ? fup : basic).append(buildField(spec));
@@ -1680,10 +1827,49 @@ function editor(title, description, fields, submitLabel, onSubmit, options = {})
   return tabs;
 }
 async function save(path, method, data, message) { await api(path, { method, body: data }); await loadPage(); toast(message); }
-function editSubscriber(r) {
-  if (!state.data.plans?.length) { toast('Create a service plan before adding a subscriber.'); location.hash = 'plans'; return; }
-  const fields = [{ name: 'name', label: 'Full name', required: true, value: r?.name, maxlength: 120 }, ...(!r ? [{ name: 'username', label: 'PPP username', required: true, maxlength: 64, autocomplete: 'off', help: 'The login used on the subscriber’s router.' }] : []), { name: 'password', label: r ? 'New PPP password' : 'PPP password', type: 'password', required: !r, minlength: 8, autocomplete: 'new-password', help: r ? 'Leave blank to keep the current password.' : 'At least 8 characters. Store it safely for router configuration.' }, { name: 'plan_id', label: 'Service plan', type: 'select', value: r?.plan_id, options: state.data.plans.map(p => [p.id, `${p.name} · ${money(p.price_cents, p.currency)}`]), required: true, help: r ? 'The plan can change after the current paid service period ends.' : undefined }, { name: 'framed_ip', label: 'Static subscriber IPv4 (optional)', value: r?.configured_framed_ip || '', autocomplete: 'off', placeholder: '10.20.0.15', help: 'Leave blank to use an address pool or the NAS default.' }, { name: 'framed_pool', label: 'NAS address pool (optional)', value: r?.framed_pool || '', autocomplete: 'off', placeholder: 'subscribers', help: 'Use a pool name configured on accel-ppp. Choose either a static IP or a pool.' }, ...(!r && isAdmin() ? [{ name: 'reseller_id', label: 'Account owner', type: 'select', options: [['', 'Direct account'], ...(state.data.resellers || []).map(p => [p.id, p.name])], value: '' }] : []), ...(r ? [{ name: 'status', label: 'Account access', type: 'select', options: [['active', 'Active'], ['suspended', 'Suspended']], value: r.status }] : [{ name: 'email', label: 'Subscriber email', type: 'email', autocomplete: 'email' }])];
-  editor(r ? `Manage ${r.username}` : 'Add subscriber', r ? 'Changes to access and speed are reconciled with active sessions.' : 'New subscribers need a paid invoice before they can connect.', fields, r ? 'Save subscriber' : 'Create subscriber', async d => { const data = Object.fromEntries(d); if (!data.password) delete data.password; if (!data.reseller_id) delete data.reseller_id; if (!data.email) delete data.email; data.framed_ip = data.framed_ip || null; data.framed_pool = data.framed_pool || null; if (data.framed_ip && data.framed_pool) throw new Error('Choose a static subscriber IP or a NAS pool. Clear the other field to continue.'); await save(`/subscribers${r ? `/${encodeURIComponent(r.id)}` : ''}`, r ? 'PATCH' : 'POST', data, r ? 'Subscriber updated.' : 'Subscriber created with a pending invoice. Record payment in Billing to activate service.'); });
+async function assignedPurchase(data,id=null){
+  const view=createReferencePages({api,actor:state.actor,settings:state.settings,toast,navigate:path=>{location.hash='#ref'+path;}});
+  try{
+    const owner=isAdmin()?data.reseller_id:state.actor.reseller_id;
+    const base=id?'/users/'+encodeURIComponent(id):'/users';
+    const quote=id?await view.request(base+'/renewal-quote'):await view.request('/user-purchase-quote',{method:'POST',body:{plan_id:data.plan_id,reseller_id:owner}});
+    if(quote.payment_mode!=='reseller_wallet')throw Error('Subscriber assignment changed. Reload and review billing again.');
+    const body=id?{expected_valid_until:quote.expected_valid_until??null}:{...data,reseller_id:owner};
+    const intent=crypto.randomUUID();
+    await view.confirmPurchase(quote,()=>view.request(id?base+'/renew':base,{method:'POST',body:{...body,quote_token:quote.quote_token,request_id:intent}}),id?'renew':'add user');
+    await loadPage();toast('Service purchased from the reseller wallet.');
+  }finally{view.dispose();}
+}
+// The lists already contain the labels they display. Only request potentially
+// large option lists when opening an editor, and share them on this page only.
+async function loadEditorChoices(paths) {
+  const actor=state.actor,host=$('#editor-host'),page=navigationTurn,turn=++editorTurn;
+  if(!actor||actor.read_only||!host)return;
+  const active=()=>actor===state.actor&&page===navigationTurn&&turn===editorTurn&&host.isConnected;
+  const status=e('p',{role:'status',class:'caption-2 muted'},'Loading options…');
+  host.append(status);
+  try{
+    const choices=await Promise.all(paths.map(path=>{
+      if(!editorChoices.has(path)){
+        const entry=api(path).catch(error=>{
+          if(editorChoices.get(path)===entry)editorChoices.delete(path);
+          throw error;
+        });
+        editorChoices.set(path,entry);
+      }
+      return editorChoices.get(path);
+    }));
+    if(active())return choices;
+  }catch(error){if(active())toast(error.message,true);}
+  finally{status.remove();}
+}
+async function editSubscriber(r) {
+  const options=await loadEditorChoices(!r&&isAdmin()?['/plans','/resellers']:['/plans']);
+  if(!options)return;
+  const [plans,resellers]=options;
+  if (!plans?.length) { toast('Create a service plan before adding a subscriber.'); location.hash = 'plans'; return; }
+  const fields = [{ name: 'name', label: 'Full name', required: true, value: r?.name, maxlength: 120 }, ...(!r ? [{ name: 'username', label: 'PPP username', required: true, maxlength: 64, autocomplete: 'off', help: 'The login used on the subscriber’s router.' }] : []), { name: 'password', label: r ? 'New PPP password' : 'PPP password', type: 'password', revealPassword: true, minlength: 1, autocomplete: 'new-password', help: r ? 'Leave blank to keep the current password.' : 'Optional. PPP login stays off until a password is set.' }, { name: 'plan_id', label: 'Service plan', type: 'select', value: r?.plan_id, options: plans.map(p => [p.id, `${p.name} · ${money(p.price_cents, p.currency)}`]), required: true, help: r ? 'The plan can change after the current paid service period ends.' : undefined }, { name: 'framed_ip', label: 'Static subscriber IPv4 (optional)', value: r?.configured_framed_ip || '', autocomplete: 'off', placeholder: '10.20.0.15', help: 'Leave blank to use an address pool or the NAS default.' }, { name: 'framed_pool', label: 'NAS address pool (optional)', value: r?.framed_pool || '', autocomplete: 'off', placeholder: 'subscribers', help: 'Use a pool name configured on accel-ppp. Choose either a static IP or a pool.' }, ...(!r && isAdmin() ? [{ name: 'reseller_id', label: 'Account owner', type: 'select', options: [['', 'Direct account'], ...(resellers || []).map(p => [p.id, p.name])], value: '' }] : []), ...(r ? [{ name: 'status', label: 'Account access', type: 'select', options: [['active', 'Active'], ['suspended', 'Suspended']], value: r.status }] : [{ name: 'email', label: 'Subscriber email', type: 'email', autocomplete: 'email' }])];
+  editor(r ? `Manage ${r.username}` : 'Add subscriber', r ? 'Changes to access and speed are reconciled with active sessions.' : 'Assigned accounts use a reviewed reseller wallet charge. Direct accounts activate after manual payment.', fields, r ? 'Save subscriber' : 'Create subscriber', async d => { const data = Object.fromEntries(d); if (!data.password) delete data.password; if (!data.reseller_id) delete data.reseller_id; if (!data.email) delete data.email; data.framed_ip = data.framed_ip || null; data.framed_pool = data.framed_pool || null; if (data.framed_ip && data.framed_pool) throw new Error('Choose a static subscriber IP or a NAS pool. Clear the other field to continue.'); if(!r&&(data.reseller_id||!isAdmin()))return assignedPurchase(data); await save(`/subscribers${r ? `/${encodeURIComponent(r.id)}` : ''}`, r ? 'PATCH' : 'POST', data, r ? 'Subscriber updated.' : 'Subscriber created with a pending invoice. Record payment in Billing to activate service.'); });
 }
 function editPlan(r, options = {}) {
   if (importedPlan(r)) return editImportedService(r, options);
@@ -1759,8 +1945,8 @@ function viewImportedPlan(row, options = {}) {
   const settings = row.service_settings; if (!settings?.base) return;
   const billing = settings.billing || {}, quota = settings.quota || {};
   const { dialog, body, actions } = detailsDialog(row.name, 'Current billing, daily FUP, traffic limits and network settings.');
-  const activation = billing.unit === 'month' && num(billing.count) === 1 ? 'one full calendar month' : `one full service period (${servicePeriod(row)})`;
-  const basic = e('div', {}, e('section', { class: 'settings-section' }, helpHeading('h3', 'heading-6', 'Billing and service period', `Activation grants ${activation} at the listed price. The first period is not prorated.`), definitionList([['Prepaid invoice price', money(row.price_cents, row.currency)], ['Service period', servicePeriod(row)]])), importedStage(settings.base, settings, true));
+  const activation = billing.unit === 'month' ? 'The listed price covers a full period. Billing cycle settings determine the renewal date and any first-period proration. Check the quote before purchase.' : 'The listed price covers a full service period.';
+  const basic = e('div', {}, e('section', { class: 'settings-section' }, helpHeading('h3', 'heading-6', 'Billing and service period', activation), definitionList([['Full-period price', money(row.price_cents, row.currency)], ['Service period', servicePeriod(row)]])), importedStage(settings.base, settings, true));
   const fup = e('section', { class: 'settings-section' }, e('h3', { class: 'heading-6' }, 'Daily FUP policy'), definitionList([['Reset timezone', dailyResetTimezone()], ['Reset time', quota.reset === 'daily' ? 'Midnight' : quota.reset], ['Threshold unit', quota.unit || 'MB'], ['Bytes per MB', quota.bytes_per_mb ? count(quota.bytes_per_mb) : '—']]), settings.daily_fup.length ? settings.daily_fup.map(stage => importedStage(stage, settings)) : e('p', { class: 'caption-2 muted' }, 'No FUP levels. The base profile applies throughout the day.'));
   const tabs = settingsTabs(`${row.name} settings`, [{ key: 'basic', label: 'Basic settings', content: basic }, { key: 'fup', label: 'FUP settings', content: fup }], { active: options.initialTab || state.planTab }); body.append(tabs.element);
   if (isAdmin() && options.allowEdit !== false) actions.prepend(button('Edit service', () => { dialog.close(); editImportedService(row, { initialTab: tabs.active }); }, '', 'edit'));
@@ -1789,7 +1975,7 @@ function editImportedService(row, options = {}) {
   const identity = e('div', { class: 'form-grid' });
   for (const spec of [{ name: 'service_name', label: 'Service name', value: row.name, required: true, maxlength: 120 }, { name: 'service_price', label: 'Prepaid price', type: 'number', value: num(row.price_cents) / 100, min: 0, max: 10000000, step: '0.01', required: true }]) { const wrapper = field({ ...spec, name: `${editorId}_${spec.name}` }); top[spec.name] = $('input,select', wrapper); identity.append(wrapper); }
   identity.append(bind({ name: 'period_unit', label: 'Service period unit', type: 'select', value: draft.billing.unit === 'days' ? 'day' : draft.billing.unit, options: [['month', 'Calendar months'], ['day', 'Days']] }, value => draft.billing.unit = value), bind({ name: 'period_count', label: 'Service period length', type: 'number', value: draft.billing.count, min: 1, max: 3660, step: 1, required: true }, value => draft.billing.count = Number(value)));
-  basicPanel.append(section('Billing and validity', 'The listed price buys one complete service period. The first period is not prorated. Existing issued invoices keep their original price and period.', identity));
+  basicPanel.append(section('Billing and validity', 'Enter the full-period price. Billing cycle settings control first-period proration for monthly plans. Existing invoices keep their original terms.', identity));
   const stagesHost = e('div', { class: 'service-edit-stages' });
   const openStages = new Set(options.embedded ? [] : [draft.base]), stageNodes = new Map();
   function familyName(attribute) { return String(attribute.value || '').split(';')[0]; }
@@ -1927,10 +2113,17 @@ function editImportedService(row, options = {}) {
 function editAllServices() {
   beginPlanTableEditing();
 }
-function editReseller() { editor('Create reseller account', 'This login can manage only subscribers assigned to this reseller.', [{ name: 'name', label: 'Reseller name', required: true, maxlength: 120 }, { name: 'email', label: 'Login email', type: 'email', required: true, autocomplete: 'off' }, { name: 'password', label: 'Login password', type: 'password', required: true, minlength: 12, autocomplete: 'new-password', help: 'At least 12 characters. Share through a secure channel.' }], 'Create reseller', d => save('/resellers', 'POST', Object.fromEntries(d), 'Reseller account created.')); }
-function editInvoice() {
-  if (!state.data.subscribers?.length) { toast('Add a subscriber before creating an invoice.'); location.hash = 'subscribers'; return; }
-  editor('Create renewal invoice', 'An existing unpaid renewal invoice is reused. Service starts or extends after payment is recorded.', [{ name: 'subscriber_id', label: 'Subscriber', type: 'select', required: true, options: state.data.subscribers.map(s => [s.id, `${s.name} · ${s.username} · ${s.plan_name}`]), full: true }], 'Create invoice', d => save('/invoices', 'POST', Object.fromEntries(d), 'Renewal invoice is ready.'));
+function editReseller() { editor('Create reseller account', 'This login can manage only subscribers assigned to this reseller.', [{ name: 'name', label: 'Reseller name', required: true, maxlength: 120 }, { name: 'email', label: 'Login email', type: 'email', required: true, autocomplete: 'off' }, { name: 'password', label: 'Login password', type: 'password', revealPassword: true, required: true, minlength: 12, autocomplete: 'new-password', help: 'At least 12 characters. Share through a secure channel.' }], 'Create reseller', d => save('/resellers', 'POST', Object.fromEntries(d), 'Reseller account created.')); }
+async function editInvoice() {
+  const options=await loadEditorChoices(['/subscribers']);
+  if(!options)return;
+  const [subscribers]=options;
+  if (!subscribers?.length) { toast('Add a subscriber before creating an invoice.'); location.hash = 'subscribers'; return; }
+  editor('Create renewal invoice', 'Review assigned reseller charges before renewing. Direct accounts use manual payment.', [{ name: 'subscriber_id', label: 'Subscriber', type: 'select', required: true, options: subscribers.map(s => [s.id, `${s.name} · ${s.username} · ${s.plan_name}`]), full: true }], 'Create invoice', d => {
+    const data=Object.fromEntries(d),subscriber=subscribers.find(s=>s.id===data.subscriber_id);
+    if(subscriber?.reseller_id||!isAdmin())return assignedPurchase(data,data.subscriber_id);
+    return save('/invoices','POST',data,'Renewal invoice is ready.');
+  });
 }
 function editPayment(r) {
   const type = r.kind || 'service';
@@ -1974,6 +2167,8 @@ function editNas(row) {
     await requestNasApply({ afterSave: true });
   }, { onCancel() { if (state.nasEditorSession === session) state.nasEditorSession = null; host?.replaceChildren(); } });
 }
-window.addEventListener('hashchange', () => { if (state.actor) loadPage({ focusMain: true }); });
-async function boot() { try { state.settings = { ...state.settings, ...await api('/settings') }; } catch {} try { const actor = await api('/auth/me'); state.actor = actor.actor || actor; await startWorkspace(); } catch { renderLogin(); } }
+window.addEventListener('hashchange', event => {
+  if (state.actor && (!event.newURL || event.newURL===location.href)) loadPage({ focusMain: true });
+});
+async function boot() { try { const actor = await api('/auth/me'); state.actor = actor.actor || actor; await startWorkspace(); } catch { state.actor=null;renderLogin(); } }
 boot();

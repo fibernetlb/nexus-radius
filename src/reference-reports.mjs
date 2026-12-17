@@ -1,3 +1,4 @@
+import { TRANSFER_BALANCES_SQL } from './transfer-settlements.mjs';
 const DAY = 86400000, LIMIT = 10000;
 const failDefault = (status, message) => { throw Object.assign(new Error(message), { status }); };
 const DEFINITIONS = [
@@ -11,7 +12,7 @@ const DEFINITIONS = [
   ['overdue-days','Overdue Days',[],[], 'Overdue-day grants and their renewal accounting are not modeled; complimentary Add Days is a separate recorded action.'],
   ['addons','Addons',['reference_resources'],['service_id']], ['change-service','Change Service',['reference_user_events'],['service_id']],
   ['itv','ITV',['reference_resources'],['service_id']],
-  ['comisson','Comisson',[],[], 'No commission accrual or settlement ledger is modeled.'],
+  ['comisson','Commissions',['reseller_commissions'],['service_id']],
   ['fup-logs','FUP Logs',['reference_user_events'],['service_id','counter_id']],
   ['average-consumption','Average Consumption',['daily_usage'],['service_id','counter_id','min_gb','max_gb']],
   ['consumption-range','Consumption Range',['daily_usage'],['service_id','counter_id','min_gb','max_gb']],
@@ -21,6 +22,26 @@ const DEFINITIONS = [
   ['transaction-payments','Transaction Payments',['payments','invoices'],['service_id']]
 ].map(([value,label,tables,filters,reason])=>({value,label,tables,filters,reason}));
 export const REFERENCE_REPORT_TYPES = Object.freeze(DEFINITIONS.map(({value,label})=>Object.freeze({value,label})));
+
+// One row per receipt, even when an imported ledger has multiple entries for
+// an invoice. Refund credits, top-ups and withdrawals are separate movements.
+// These fragments expect the aliases pay (payment), i (invoice), s (subscriber).
+export const paymentSource = {
+  join: `LEFT JOIN reference_wallet_entries debit ON debit.invoice_id=pay.invoice_id AND debit.type='invoice_payment'
+         LEFT JOIN reference_wallet_accounts payer ON payer.id=debit.account_id`,
+  method: `CASE
+    WHEN pay.amount_cents<>i.amount_cents OR pay.amount_cents<0 THEN 'unverified'
+    WHEN COUNT(debit.id)=0 AND pay.amount_cents=0 THEN 'no_charge'
+    WHEN COUNT(debit.id)=0 THEN
+      CASE WHEN length(pay.reference)=71 AND substr(pay.reference,1,7)='wallet:' AND substr(pay.reference,8) NOT GLOB '*[^0-9a-f]*'
+           THEN 'unverified' ELSE 'manual' END
+    WHEN COUNT(debit.id)=1 AND debit.amount_cents=-pay.amount_cents AND pay.amount_cents>0
+         AND debit.operator_id=pay.operator_id AND payer.currency=i.currency
+         AND ((payer.owner_kind='reseller' AND payer.owner_id=s.reseller_id)
+           OR (payer.owner_kind='subscriber' AND payer.owner_id=s.id)
+           OR payer.owner_kind='customer') THEN payer.owner_kind||'_wallet'
+    ELSE 'unverified' END`
+};
 
 export function createReferenceReports(ctx) {
   const {db,check,fail=failDefault}=ctx;
@@ -68,10 +89,28 @@ export function createReferenceReports(ctx) {
     const selected=descriptor(def),catalogue=types();
     const result=(items,columns,basis,extra={})=>({data:{items,total:items.length,type:def.value,label:def.label,available:true,types:catalogue,columns,basis,range:period,range_applied:true,limit:LIMIT,local_only:true,...extra}});
     if(!selected.available)return{data:{items:[],total:0,type:def.value,label:def.label,available:false,reason:selected.reason,types:catalogue,columns:[],basis:'This report dataset is unavailable; an empty list is not a claim of no activity.',range:period,range_applied:false,limit:LIMIT,local_only:true}};
+    if(def.value==='comisson'){
+      const f=scope(actor,q,'x.parent_id','x.plan_id');
+      return result(rows(`SELECT x.id,x.created_at,x.kind,p.name service,r.name reseller,c.name selling_reseller,
+        x.gross_cents,x.base_cents,x.commission_cents,x.currency,x.wallet_entry_id
+        FROM reseller_commissions x JOIN resellers r ON r.id=x.parent_id JOIN resellers c ON c.id=x.reseller_id JOIN plans p ON p.id=x.plan_id
+        WHERE x.created_at>=? AND x.created_at<? AND x.commission_cents<>0${f.sql} ORDER BY x.created_at DESC,x.seq DESC LIMIT 10001`,
+        [period.from,period.to,...f.args]),['created_at','kind','reseller','selling_reseller','service','gross_cents','base_cents','commission_cents','currency','wallet_entry_id'],
+        'Signed commission paid to the parent reseller. Negative amounts reverse commission on a downgrade or refund. Dates use UTC.');
+    }
     if(['transfer','withdraw'].includes(def.value)){
       const clauses=['x.kind=?','x.requested_at>=?','x.requested_at<?'],args=[def.value==='transfer'?'transfer':'withdrawal',period.from,period.to];
       if(actor.role!=='admin'){clauses.push('(x.from_reseller_id=? OR x.to_reseller_id=?)');args.push(actor.reseller_id,actor.reseller_id);}if(q.reseller_id){clauses.push('(x.from_reseller_id=? OR x.to_reseller_id=?)');args.push(q.reseller_id,q.reseller_id);}
-      return result(rows(`SELECT x.id,x.requested_at,x.from_reseller_id,fr.name from_reseller,x.to_reseller_id,tr.name to_reseller,x.amount_cents,x.currency,x.method,x.payment_status,x.status,x.posted_at FROM reference_money_transfers x LEFT JOIN resellers fr ON fr.id=x.from_reseller_id LEFT JOIN resellers tr ON tr.id=x.to_reseller_id WHERE ${clauses.join(' AND ')} ORDER BY x.requested_at DESC,x.id LIMIT 10001`,args),['requested_at','from_reseller','to_reseller','amount_cents','currency','method','payment_status','status','posted_at'],'Native local transfer/withdrawal requests by UTC requested time. Approval/payment/posting state is current; external money delivery is not performed.',{external_execution:false});
+      const detailed=exists('reference_transfer_funding')&&exists('reference_transfer_settlements');
+      const source=detailed?`(${TRANSFER_BALANCES_SQL})`:'reference_money_transfers';
+      const amounts=detailed?'x.paid_cents,x.remaining_cents,x.funding_mode,':'';
+      return result(rows(`SELECT x.id,x.requested_at,x.from_reseller_id,fr.name from_reseller,x.to_reseller_id,tr.name to_reseller,
+        x.amount_cents,${amounts}x.currency,x.method,x.payment_status,x.status,x.posted_at
+        FROM ${source} x LEFT JOIN resellers fr ON fr.id=x.from_reseller_id LEFT JOIN resellers tr ON tr.id=x.to_reseller_id
+        WHERE ${clauses.join(' AND ')} ORDER BY x.requested_at DESC,x.id LIMIT 10001`,args),
+        ['requested_at','from_reseller','to_reseller','amount_cents',...(detailed?['paid_cents','remaining_cents']:[]),'currency','method','payment_status','status','posted_at'],
+        'Requests by UTC request time with current payment, approval and posting status. Wallet funding and payment collection can happen at different times.',
+        {external_execution:false});
     }
     if(def.value==='account-summary'){
       const filter=scope(actor,q,'s.reseller_id','x.plan_id');
@@ -121,7 +160,13 @@ export function createReferenceReports(ctx) {
     }
     if(def.value==='transaction-payments'){
       const filter=scope(actor,q,'s.reseller_id','i.plan_id');
-      return result(rows(`SELECT x.id,x.created_at,x.invoice_id,i.plan_id,i.plan_name service,i.kind,s.id subscriber_id,s.username,s.reseller_id,r.name reseller,x.amount_cents,i.currency,x.reference,x.operator_id FROM payments x JOIN invoices i ON i.id=x.invoice_id JOIN subscribers s ON s.id=i.subscriber_id LEFT JOIN resellers r ON r.id=s.reseller_id WHERE x.created_at>=? AND x.created_at<?${filter.sql} ORDER BY x.created_at DESC,x.id LIMIT 10001`,[period.from,period.to,...filter.args]),['created_at','username','reseller','service','kind','invoice_id','amount_cents','currency','reference'],'Actual native manual payment receipts by UTC payment-recording time; currencies remain separate and provider settlements are not inferred.');
+      const source=exists('reference_wallet_entries')&&exists('reference_wallet_accounts')?paymentSource:{join:'',method:"'unverified'"};
+      return result(rows(`SELECT pay.id,pay.created_at,pay.invoice_id,i.plan_id,i.plan_name service,i.kind,s.id subscriber_id,s.username,s.reseller_id,r.name reseller,pay.amount_cents,i.currency,pay.reference,pay.operator_id,${source.method} payment_method
+        FROM payments pay JOIN invoices i ON i.id=pay.invoice_id JOIN subscribers s ON s.id=i.subscriber_id LEFT JOIN resellers r ON r.id=s.reseller_id ${source.join}
+        WHERE pay.created_at>=? AND pay.created_at<?${filter.sql}
+        GROUP BY pay.id ORDER BY pay.created_at DESC,pay.id LIMIT 10001`,[period.from,period.to,...filter.args]),
+        ['created_at','username','reseller','service','kind','invoice_id','payment_method','amount_cents','currency','reference'],
+        'Gross invoice payments by UTC receipt time. Wallet payments require a matching debit. Refunds appear separately in the Refund report.');
     }
     fail(500,'Native report type is not implemented');
   }
@@ -130,7 +175,7 @@ export function createReferenceReports(ctx) {
     if(method!=='GET')fail(405,'Use GET for native generated reports');object(body,[]);const current=actorNow(actor);
     if(path==='/report/types'){object(query,[]);return{data:{types:types(),items:[],columns:[],available:true,basis:'Catalogue of native report datasets and explicit unavailable source types.',limit:LIMIT}};}
     object(query,['type','from','to','reseller_id','service_id','counter_id','min_gb','max_gb']);
-    const raw=query.type??'account-summary',def=DEFINITIONS.find(item=>item.value===raw||item.label===raw);if(!def)fail(400,'Choose a supported report type');const q=queryFor(current,query,def),period=range(q);return generate(current,q,def,period);
+    const raw=['commission','commissions','Comisson','Comission'].includes(query.type)?'comisson':query.type??'account-summary',def=DEFINITIONS.find(item=>item.value===raw||item.label===raw);if(!def)fail(400,'Choose a supported report type');const q=queryFor(current,query,def),period=range(q);return generate(current,q,def,period);
   }
   return{handle,types};
 }

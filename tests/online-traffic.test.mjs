@@ -4,9 +4,9 @@ import {createHash} from 'node:crypto';
 import {createService} from '../src/service.mjs';
 import {createReferenceTelemetry} from '../src/reference-telemetry.mjs';
 
-function fixture(t){
+function fixture(t,liveTrafficClient=null){
  let time=Date.parse('2034-06-16T12:00:00.000Z');t.mock.method(Date,'now',()=>time);
- const s=createService({encryptionKey:'a9'.repeat(32),timezone:'UTC',adminEmail:'traffic-fixture-admin',adminPassword:'SyntheticTrafficAdmin!123'});t.after(()=>s.close());
+ const s=createService({encryptionKey:'a9'.repeat(32),timezone:'UTC',adminEmail:'traffic-fixture-admin',adminPassword:'SyntheticTrafficAdmin!123',liveTrafficClient});t.after(()=>s.close());
  const admin=s.login('traffic-fixture-admin','SyntheticTrafficAdmin!123').actor,db=s.db;
  const plan=s.createPlan(admin,{name:'Synthetic traffic service',price_cents:1000,currency:'USD',cycle_days:30,daily_quota_bytes:1000000,down_kbps:30000,up_kbps:10000,fup_down_kbps:4000,fup_up_kbps:2000});
  const nas=s.createNas(admin,{name:'Synthetic traffic NAS',ip:'127.0.0.2',exporter_ip:'127.0.0.2',secret:'SyntheticTrafficRadius!123'});
@@ -41,6 +41,10 @@ test('simultaneous-session totals require every active latest interval and never
 test('stale, future, reset, missing and long latest samples stay unknown without older-good fallback',t=>{
  const f=fixture(t),cases=[];
  for(const[kind,elapsed,age]of[['stale',60,180000],['future',60,-1],['long',181,0],['boundary',180,0]]){const sub=f.user();f.measured(sub,kind,{elapsed,at:f.now()-age});cases.push([sub,kind]);}
+ // Isolate the stale rate sample from session freshness. Old accounting by
+ // itself now correctly leaves the session offline.
+ assert.equal(f.ref().items.some(row=>row.id===cases[0][0].id),false);
+ f.run('UPDATE sessions SET last_seen=? WHERE acct_session_id=?',new Date(f.now()).toISOString(),'stale');
  for(const kind of['reset','missing','zero-interval']){const sub=f.user();f.measured(sub,kind,{at:f.now()-60000});f.account(sub,kind,{'Acct-Status-Type':'Interim-Update','Acct-Session-Time':120,'Acct-Input-Octets':12000,'Acct-Output-Octets':120000});const session=f.get('SELECT id FROM sessions WHERE acct_session_id=?',kind);
   if(kind==='reset')f.run('UPDATE reference_accounting_samples SET counter_reset=1,upload_bps=NULL,download_bps=NULL WHERE id=(SELECT MAX(id) FROM reference_accounting_samples WHERE session_id=?)',session.id);
   if(kind==='missing')f.run('DELETE FROM reference_accounting_samples WHERE session_id=?',session.id);
@@ -66,7 +70,54 @@ test('online membership preserves reseller scope, profile eligibility types and 
  const before=contents(f.db),schema=f.get('PRAGMA user_version').user_version;const own=f.ref('/users/online-traffic',first);assert.equal(own.total,1);assert.equal(own.items[0].id,owned.id);assert.equal(own.items[0].line_type,'fiber');assert.equal(own.items[0].archived,true);assert.equal(own.complete,true);assert.equal(own.truncated,false);assert.equal(own.membership,'fresh_active_sessions');assert.equal(own.poll_min_interval_seconds,10);
  assert.deepEqual(Object.keys(own.items[0]).sort(),['archived','download_bps','id','line_type','online','traffic','upload_bps']);assert.equal(JSON.stringify(own).includes('Synthetic metadata'),false);assert.equal(JSON.stringify(own).includes(foreign.id),false);
  assert.deepEqual(f.ref('/users/online-traffic',{...first,role:'admin',reseller_id:null}).items.map(row=>row.id),[owned.id]);assert.equal(f.ref().total,3);assert.ok(f.ref().items.filter(row=>row.id!==owned.id).every(row=>row.line_type==='none'&&row.archived===false));
- f.s.listSubscribers(first);f.ref('/users/export',first);assert.deepEqual(contents(f.db),before);assert.equal(schema,21);assert.equal(f.get('PRAGMA user_version').user_version,21);
+ f.s.listSubscribers(first);f.ref('/users/export',first);assert.deepEqual(contents(f.db),before);assert.equal(schema,25);assert.equal(f.get('PRAGMA user_version').user_version,25);
+});
+
+test('watch keeps complete membership, skips sample lookups when empty and returns only selected authorized rates',t=>{
+ const f=fixture(t),owner=f.reseller(),a=f.user({reseller_id:owner.reseller_id}),b=f.user({reseller_id:owner.reseller_id}),other=f.user();
+ f.measured(a,'a1');f.measured(a,'a2');f.measured(b,'b');f.measured(other,'other');
+ const readonly=f.readonly(owner,['view_users']).actor,read=(watch,actor=owner)=>f.ref('/users/online-traffic',actor,{watch});
+ const before=contents(f.db),empty=watchSql(f.db,()=>read(''));
+ assert.equal(empty.result.complete,true);assert.equal(empty.result.total,2);
+ assert.ok(empty.queries.every(sql=>!sql.includes('reference_accounting_samples')));
+ for(const row of empty.result.items){
+  assert.equal(row.online,true);assert.equal(row.download_bps,null);assert.equal(row.upload_bps,null);
+  assert.equal(row.traffic.status,'unavailable');assert.equal(row.traffic.complete,false);
+  for(const key of ['measured_sessions','observed_at','interval_seconds_min','interval_seconds_max'])assert.equal(row.traffic[key],null);
+ }
+ const partial=read([other.id,a.id].join(','));
+ assert.equal(partial.total,2);assert.equal(JSON.stringify(partial).includes(other.id),false);
+ assert.equal(partial.items.find(row=>row.id===a.id).download_bps,16000);
+ assert.equal(partial.items.find(row=>row.id===b.id).download_bps,null);
+ assert.deepEqual(read([a.id,b.id].join(',')),f.ref('/users/online-traffic',owner));
+ assert.deepEqual(read(other.id),empty.result);
+ const restricted=watchSql(f.db,()=>read(a.id,readonly));
+ assert.ok(restricted.queries.every(sql=>!sql.includes('reference_accounting_samples')));
+ assert.ok(restricted.result.items.every(row=>row.download_bps===null&&row.traffic.status==='restricted'));
+ assert.deepEqual(contents(f.db),before);
+});
+
+test('an empty watch still discovers exact NAS presence for late accounting without returning rates',t=>{
+ let demand=0,frame={configured:false,items:[]};
+ const f=fixture(t,{snapshot:()=>frame,demand:()=>demand++,invalidate:()=>{}}),a=f.user(),b=f.user();
+ f.account(a,'old');f.advance(21600000);f.account(b,'fresh');
+ const observed_at=new Date(f.now()).toISOString();
+ frame={configured:true,radius_enabled:true,nas_enabled:true,nas_reachable:true,status:'live',host:f.nas.ip,items:[[a,'old'],[b,'fresh']].map(([sub,sid])=>({username:sub.username,sid,observed_at,interval_seconds:1,download_bps:9000,upload_bps:600}))};
+ const read=watch=>f.ref('/users/online-traffic',f.admin,{watch}),empty=read('');
+ assert.equal(demand,1);assert.equal(empty.total,2);
+ assert.ok(empty.items.every(row=>row.online&&row.presence_observed_at===observed_at&&row.download_bps===null&&row.traffic.observed_at===null));
+ const selected=read(a.id),late=selected.items.find(row=>row.id===a.id);
+ assert.equal(late.accounting_fresh,false);assert.equal(late.download_bps,9000);assert.equal(late.upload_bps,600);
+ assert.equal(selected.items.find(row=>row.id===b.id).upload_bps,null);
+ f.advance(4000);assert.equal(read(a.id).total,1,'The watch cannot extend NAS presence freshness');
+});
+
+test('traffic watch lists enforce ID syntax, unique selections, count and total length bounds',t=>{
+ const f=fixture(t),read=watch=>f.ref('/users/online-traffic',f.admin,{watch});
+ const ids=Array.from({length:100},(_,i)=>String(i).padStart(59,'x'));
+ ids[0]+='a';const atLimit=ids.join(',');assert.equal(atLimit.length,6000);
+ assert.doesNotThrow(()=>read(atLimit));
+ for(const invalid of[atLimit+'x',Array.from({length:101},(_,i)=>String(i)).join(','),'x'.repeat(129),',one','a,,b','two,','a,a','a,b!','a, b',null,[],true,undefined])assert.throws(()=>read(invalid),{status:400});
 });
 
 test('readonly graph visibility uses current stored grants and cannot be forged or retained after revocation',t=>{

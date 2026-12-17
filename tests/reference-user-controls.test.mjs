@@ -67,7 +67,7 @@ test('offline rename enforces the180-second freshness boundary and preserves all
 
 test('daily FUP reset grants only effective consumed bytes after paid refill/manual credits and preserves measured history',t=>{
   const f=fixture(t),user=f.users[0],p=f.api.getUserControlState(f.actor,user.id),day=p.day;
-  f.run('INSERT INTO daily_usage VALUES(?,?,?,?)',user.id,day,1000,250);
+  f.run('INSERT INTO daily_usage(subscriber_id,day,chargeable_bytes,bypass_bytes) VALUES(?,?,?,?)',user.id,day,1000,250);
   const extras=f.s.getPlanExtras(f.actor,f.plan.id);extras.settings.refills=[{id:'control-refill',name:'Control refill',enabled:true,quota_mb:0.0002,price_cents:1}];f.s.updatePlanExtras(f.actor,f.plan.id,extras);
   const invoice=f.s.listInvoices(f.partners[0])[0];f.s.recordPayment(f.partners[0],invoice.id,{amount_cents:invoice.amount_cents,reference:'CONTROL-REFILL-SERVICE'});const refill=f.s.createRefillInvoice(f.partners[0],{subscriber_id:user.id,refill_id:'control-refill'});f.s.recordPayment(f.partners[0],refill.id,{amount_cents:refill.amount_cents,reference:'CONTROL-REFILL-PAID'});
   const before=snapshots(f,['daily_usage','policy_monthly_usage','invoices','payments']),body={request_id:randomUUID(),...complimentary},reset=f.api.action(f.actor,user.id,'reset-fup',body);
@@ -81,7 +81,7 @@ test('daily FUP reset grants only effective consumed bytes after paid refill/man
 
 test('monthly reset retains weighted measured usage and subtracts only the latest plan/month baseline',t=>{
   const f=fixture(t),user=f.users[0],month=f.api.getUserControlState(f.actor,user.id).month;
-  f.run('INSERT INTO policy_monthly_usage VALUES(?,?,?)',user.id,month,5000);const before=snapshots(f,['daily_usage','policy_monthly_usage','invoices','payments']);
+  f.run('INSERT INTO policy_monthly_usage(subscriber_id,month,chargeable_bytes) VALUES(?,?,?)',user.id,month,5000);const before=snapshots(f,['daily_usage','policy_monthly_usage','invoices','payments']);
   const first=f.act('reset-monthly-quota',complimentary);assert.equal(first.baseline_bytes,5000);assert.equal(f.api.monthlyChargeable(user.id,month,f.plan.id,5000),0);assert.deepEqual(snapshots(f,['daily_usage','policy_monthly_usage','invoices','payments']),before);
   f.run('UPDATE policy_monthly_usage SET chargeable_bytes=6200 WHERE subscriber_id=? AND month=?',user.id,month);assert.equal(f.api.monthlyChargeable(user.id,month,f.plan.id,6200),1200);
   const second=f.act('reset-monthly-quota',complimentary);assert.equal(second.baseline_bytes,6200);assert.equal(f.api.monthlyChargeable(user.id,month,f.plan.id,6500),300);assert.equal(f.api.monthlyChargeable(user.id,'2000-01',f.plan.id,6500),6500);assert.equal(f.api.monthlyChargeable(user.id,month,f.plan.id+'other',6500),6500);
@@ -91,7 +91,7 @@ test('monthly reset retains weighted measured usage and subtracts only the lates
 test('policy-day and monthly windows follow their actual configured timezones without rewriting billing periods',t=>{
   const f=fixture(t,{now:Date.parse('2030-03-01T01:00:00.000Z')}),settings=f.s.getBillingSettings(f.actor);f.s.updateBillingSettings(f.actor,{currency:settings.currency,quota_bytes_per_mb:settings.quota_bytes_per_mb,daily_reset_timezone:'America/New_York',revision:settings.revision});
   const state=f.api.getUserControlState(f.actor,f.users[0].id);assert.equal(state.day,'2030-02-28');assert.equal(state.month,'2030-03');assert.equal(state.daily_timezone,'America/New_York');assert.equal(state.monthly_timezone,'UTC');
-  f.run('INSERT INTO daily_usage VALUES(?,?,?,?)',f.users[0].id,state.day,900,0);const reset=f.act('reset-fup',complimentary);assert.equal(reset.day,state.day);assert.equal(reset.credit_bytes,900);assert.equal(f.api.extraDailyCredit(f.users[0].id,'2030-03-01',f.plan.id),0);
+  f.run('INSERT INTO daily_usage(subscriber_id,day,chargeable_bytes,bypass_bytes) VALUES(?,?,?,?)',f.users[0].id,state.day,900,0);const reset=f.act('reset-fup',complimentary);assert.equal(reset.day,state.day);assert.equal(reset.credit_bytes,900);assert.equal(f.api.extraDailyCredit(f.users[0].id,'2030-03-01',f.plan.id),0);
 });
 
 test('complimentary day grants are admin-confirmed, exact-once and preserve all invoice/payment terms',t=>{
@@ -121,7 +121,7 @@ test('HMAC UUID replay is scoped per operator and rejects conflicting actions wi
 });
 
 test('a late reconciliation failure rolls back binding, rename, credits, complimentary expiry, audit and idempotency together',t=>{
-  const f=fixture(t),state=f.api.getUserControlState(f.actor,f.users[0].id);f.run('INSERT INTO daily_usage VALUES(?,?,?,?)',f.users[0].id,state.day,700,0);f.run('INSERT INTO policy_monthly_usage VALUES(?,?,?)',f.users[0].id,state.month,7000);const before=snapshots(f);f.delivery.reconcile=()=>{throw Object.assign(new Error('Synthetic late failure'),{status:409});};
+  const f=fixture(t),state=f.api.getUserControlState(f.actor,f.users[0].id);f.run('INSERT INTO daily_usage(subscriber_id,day,chargeable_bytes,bypass_bytes) VALUES(?,?,?,?)',f.users[0].id,state.day,700,0);f.run('INSERT INTO policy_monthly_usage(subscriber_id,month,chargeable_bytes) VALUES(?,?,?)',f.users[0].id,state.month,7000);const before=snapshots(f);f.delivery.reconcile=()=>{throw Object.assign(new Error('Synthetic late failure'),{status:409});};
   for(const[name,body]of[['bind-mac',{mac_address:'AA:BB:CC:DD:EE:FF'}],['rename',{username:'rollback-rename'}],['reset-fup',complimentary],['reset-monthly-quota',complimentary],['add-days',{days:2,...complimentary}]]){assert.throws(()=>f.act(name,body),{status:409});assert.deepEqual(snapshots(f),before);}
 });
 

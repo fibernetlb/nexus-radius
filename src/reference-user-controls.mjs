@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import { managedSession } from './accounting-recovery.mjs';
 
 export const REFERENCE_USER_CONTROLS_SCHEMA = `
 CREATE TABLE reference_mac_bindings(subscriber_id TEXT PRIMARY KEY REFERENCES subscribers(id),mac_address TEXT CHECK(mac_address IS NULL OR length(mac_address)=17),revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),updated_by TEXT NOT NULL REFERENCES operators(id),updated_at TEXT NOT NULL);
@@ -118,17 +119,67 @@ export function createReferenceUserControls(ctx) {
     if (bound && stationId(attributes)!==bound) error(403,'The device MAC does not match this account binding');
     return true;
   }
+  function dailyResetCharge(actor,sub,day,credit,manual,refill) {
+    if (!sub.reseller_id || service.invoiceCycleSettings?.()?.charge_daily_reset !== true) return null;
+    const plan=get('SELECT service_settings_json FROM plans WHERE id=?',sub.plan_id);
+    const price=plan?.service_settings_json ? JSON.parse(plan.service_settings_json).billing?.reset_fup_price : null;
+    if (price == null || price === 0) return null;
+    // Imported reset fees are decimal USD. Reject fractional cents and never
+    // convert the source fee silently after a global currency change.
+    const cents=Math.round(price*100);
+    const valid=Number.isSafeInteger(cents) && cents>0 && cents<=1_000_000_000 && cents/100===price;
+    const reseller=get(`SELECT r.name,r.status,p.deleted_at FROM resellers r
+      LEFT JOIN reference_reseller_profiles p ON p.reseller_id=r.id WHERE r.id=?`,sub.reseller_id);
+    const wallet=get(`SELECT a.id,COALESCE(SUM(e.amount_cents),0) balance FROM reference_wallet_accounts a
+      LEFT JOIN reference_wallet_entries e ON e.account_id=a.id
+      WHERE a.owner_kind='reseller' AND a.owner_id=? AND a.currency='USD' GROUP BY a.id`,sub.reseller_id);
+    const profile=get('SELECT archived_at,settings_json FROM reference_subscriber_profiles WHERE subscriber_id=?',sub.id);
+    let reason=null;
+    if (!valid || get('SELECT currency FROM billing_settings WHERE id=1').currency!=='USD') reason='Daily reset charges require a valid USD fee and USD billing.';
+    else if (reseller?.status!=='active'||reseller.deleted_at) reason='An active assigned reseller is required.';
+    else if (sub.status!=='active' || !(Date.parse(sub.valid_until)>now()) || profile?.archived_at ||
+             (profile && JSON.parse(profile.settings_json).line_cancelled)) reason='The subscriber must have active paid service.';
+    else if (!credit) reason='No daily usage remains to reset.';
+    else if (!Number.isSafeInteger(wallet?.balance) || wallet.balance<cents || wallet.balance>9_000_000_000_000) reason='Insufficient available reseller wallet balance.';
+    const quote={reseller_id:sub.reseller_id,reseller_name:reseller?.name??null,plan_id:sub.plan_id,day,
+      amount_cents:valid?cents:null,currency:'USD',can_reset:!reason,unavailable_reason:reason};
+    // More traffic may arrive while the confirmation is open. A different
+    // reset or refill, however, invalidates that review even in another tab.
+    quote.quote_token=reason?null:createHmac('sha256',key).update('daily-fup-reset-v1\0')
+      .update(JSON.stringify([actor.id,sub.id,wallet.id,quote,manual,refill])).digest('hex');
+    return {quote,wallet};
+  }
+  function debitDailyReset(actor,sub,charge,requestId,body) {
+    if (!charge) {
+      if (body.confirm_charge) error(409,'Daily reset terms changed. Reload the subscriber.');
+      return {};
+    }
+    const {quote,wallet}=charge;
+    if (!quote.can_reset) error(409,quote.unavailable_reason);
+    if (body.confirm_charge!==true || body.confirm_amount_cents!==quote.amount_cents ||
+        body.reseller_id!==quote.reseller_id || body.plan_id!==quote.plan_id || body.currency!==quote.currency ||
+        body.day!==quote.day || body.quote_token!==quote.quote_token) error(409,'Review and confirm the current daily reset charge.');
+    const entryId=randomId();
+    run(`INSERT INTO reference_wallet_entries
+      (id,account_id,amount_cents,balance_after_cents,type,operation_id,note,operator_id,created_at)
+      VALUES(?,?,?,?,'daily_fup_reset',?,?,?,?)`,entryId,wallet.id,-quote.amount_cents,wallet.balance-quote.amount_cents,
+      actor.id+':'+requestId,'Daily FUP reset for '+sub.username+' on '+quote.day,actor.id,iso());
+    run('UPDATE reference_wallet_accounts SET revision=revision+1 WHERE id=?',wallet.id);
+    return {charged_amount_cents:quote.amount_cents,currency:quote.currency,reseller_id:sub.reseller_id,wallet_entry_id:entryId};
+  }
   function getUserControlState(actor,subscriberId) {
     const sub=subscriber(actor,subscriberId,false,false),p=policyPeriods(sub),binding=get('SELECT mac_address,revision,updated_at FROM reference_mac_bindings WHERE subscriber_id=?',sub.id),measuredDaily=amount(get('SELECT COALESCE(chargeable_bytes,0) n FROM daily_usage WHERE subscriber_id=? AND day=?',sub.id,p.day)?.n??0),refill=amount(get('SELECT COALESCE(SUM(quota_bytes),0) n FROM policy_refill_credits WHERE subscriber_id=? AND day=? AND plan_id=?',sub.id,p.day,sub.plan_id).n),manual=extraDailyCredit(sub.id,p.day,sub.plan_id),measuredMonthly=amount(get('SELECT COALESCE(chargeable_bytes,0) n FROM policy_monthly_usage WHERE subscriber_id=? AND month=?',sub.id,p.month)?.n??0),baseline=monthlyBaseline(sub.id,p.month,sub.plan_id);
-    return {subscriber_id:sub.id,mac_address:getMacBinding(sub.id),mac_binding_active:!!binding?.mac_address,binding_revision:binding?.revision??0,binding_updated_at:binding?.updated_at??null,...p,daily:{measured_bytes:measuredDaily,paid_refill_credit_bytes:refill,manual_credit_bytes:manual,effective_bytes:Math.max(0,measuredDaily-refill-manual)},monthly:{measured_bytes:measuredMonthly,manual_baseline_bytes:baseline,effective_bytes:Math.max(0,measuredMonthly-baseline)},actions:isReadonly(actor)?[]:ACTIONS.filter(action=>!ADMIN_ACTIONS.has(action)||actor.role==='admin'),complimentary_grants_require_admin:true,measured_history_preserved:true};
+    const readonly=isReadonly(actor),effective=Math.max(0,measuredDaily-refill-manual);
+    const charge=actor.role==='admin'&&!readonly?dailyResetCharge(actor,sub,p.day,effective,manual,refill):null;
+    return {subscriber_id:sub.id,mac_address:getMacBinding(sub.id),mac_binding_active:!!binding?.mac_address,binding_revision:binding?.revision??0,binding_updated_at:binding?.updated_at??null,...p,daily:{measured_bytes:measuredDaily,paid_refill_credit_bytes:refill,manual_credit_bytes:manual,effective_bytes:effective},monthly:{measured_bytes:measuredMonthly,manual_baseline_bytes:baseline,effective_bytes:Math.max(0,measuredMonthly-baseline)},daily_reset_charge:charge?.quote??null,actions:readonly?[]:ACTIONS.filter(action=>!ADMIN_ACTIONS.has(action)||actor.role==='admin'),complimentary_grants_require_admin:true,measured_history_preserved:true};
   }
-  function complimentary(body) {
-    if (body.confirm_complimentary!==true) error(400,'Confirm that this is an intentional complimentary grant');
+  function grantReason(body,paid) {
+    if (!paid && body.confirm_complimentary!==true) error(400,'Confirm that this is an intentional complimentary grant');
     if (typeof body.reason!=='string' || body.reason.trim().length<3 || body.reason.length>1000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(body.reason)) error(400,'A reason of3–1000 characters is required');
     return body.reason.trim();
   }
   function queueReconnect(subscriberId) {
-    const count=run(`UPDATE sessions SET force_disconnect=1 WHERE subscriber_id=? AND ended_at IS NULL AND ${ctx.activeNasSession?.('sessions')??'1=1'} AND last_seen>=?`,subscriberId,iso(now()-180000)).changes;
+    const count=run(`UPDATE sessions SET force_disconnect=1 WHERE subscriber_id=? AND ended_at IS NULL AND ${ctx.activeNasSession?.('sessions')??'1=1'} AND ${managedSession} AND last_seen>=?`,subscriberId,iso(now()-180000)).changes;
     service.reconcile();
     return Number(count);
   }
@@ -147,16 +198,17 @@ export function createReferenceUserControls(ctx) {
   function action(actor,subscriberId,name,body) {
     if(!ACTIONS.includes(name))error(404,'User action not found');
     const sub=subscriber(actor,subscriberId,ADMIN_ACTIONS.has(name));
+    const paid=name==='reset-fup' && body?.confirm_charge===true;
     const fields={
       'bind-mac':['request_id','mac_address'], 'reset-mac':['request_id'],
-      rename:['request_id','username'], 'reset-fup':['request_id','reason','confirm_complimentary'],
+      rename:['request_id','username'], 'reset-fup':paid?['request_id','reason','confirm_charge','confirm_amount_cents','reseller_id','plan_id','currency','day','quote_token']:['request_id','reason','confirm_complimentary'],
       'reset-monthly-quota':['request_id','reason','confirm_complimentary'],
       'add-days':['request_id','days','reason','confirm_complimentary']
     };
     allowed(body,fields[name]);
     const mac=name==='bind-mac'?normalizeMac(body.mac_address):null;
     let reason=null,days=null,username=null;
-    if(['reset-fup','reset-monthly-quota','add-days'].includes(name))reason=complimentary(body);
+    if(['reset-fup','reset-monthly-quota','add-days'].includes(name))reason=grantReason(body,paid);
     if(name==='add-days')days=integer(body.days,'Complimentary days',1,366);
     if(name==='rename'){
       if(typeof body.username!=='string'||body.username.trim().length<1||body.username.trim().length>64||!/^[A-Za-z0-9._@:-]+$/.test(body.username.trim()))error(400,'PPP username must contain1–64 letters, digits, dot, underscore, @, colon or dash');
@@ -182,9 +234,13 @@ export function createReferenceUserControls(ctx) {
       const p=policyPeriods(current);
       if(name==='reset-fup'){
         const measured=amount(get('SELECT chargeable_bytes n FROM daily_usage WHERE subscriber_id=? AND day=?',current.id,p.day)?.n??0),refill=amount(get('SELECT COALESCE(SUM(quota_bytes),0) n FROM policy_refill_credits WHERE subscriber_id=? AND day=? AND plan_id=?',current.id,p.day,current.plan_id).n),prior=extraDailyCredit(current.id,p.day,current.plan_id),credit=Math.max(0,measured-refill-prior);
+        const charge=dailyResetCharge(actor,current,p.day,credit,prior,refill);
+        const receipt=debitDailyReset(actor,current,charge,requestId,body);
         run('INSERT INTO reference_manual_daily_credits VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',randomId(),current.id,current.plan_id,p.day,credit,measured,refill,prior,reason,actor.id,requestId,iso());
-        service.reconcile();audit(actor,'Complimentary daily FUP reset',`${current.username}; ${credit} bytes; ${reason}`,current.reseller_id);
-        return {subscriber_id:current.id,plan_id:current.plan_id,day:p.day,credit_bytes:credit,measured_bytes:measured,manual_credit_bytes:prior+credit,effective_bytes:0,monthly_quota_unchanged:true,complimentary:true,policy_delivery_confirmed:false};
+        service.reconcile([current.id]);
+        const cost=charge?` ${receipt.charged_amount_cents} USD cents, entry ${receipt.wallet_entry_id}.`:'';
+        audit(actor,charge?'Paid daily FUP reset':'Complimentary daily FUP reset',`${current.username}, ${credit} bytes.${cost} ${reason}`,current.reseller_id);
+        return {subscriber_id:current.id,plan_id:current.plan_id,day:p.day,credit_bytes:credit,measured_bytes:measured,manual_credit_bytes:prior+credit,effective_bytes:0,monthly_quota_unchanged:true,complimentary:!charge,...receipt,policy_delivery_confirmed:false};
       }
       if(name==='reset-monthly-quota'){
         const measured=amount(get('SELECT chargeable_bytes n FROM policy_monthly_usage WHERE subscriber_id=? AND month=?',current.id,p.month)?.n??0),prior=monthlyBaseline(current.id,p.month,current.plan_id);

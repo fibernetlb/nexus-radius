@@ -28,11 +28,11 @@ const history=f=>Object.fromEntries(['invoices','payments','daily_usage','policy
 
 test('Reference NAS reads are seed-free, preserve the schema and expose unknown existing types without credentials',t=>{
   const f=fixture(t),before=f.all('SELECT * FROM nas'),audits=f.get('SELECT COUNT(*) n FROM audit').n;
-  assert.equal(f.get('PRAGMA user_version').user_version,21);
+  assert.equal(f.get('PRAGMA user_version').user_version,25);
   const list=f.request('/nases').data,row=list.items[0];
   assert.deepEqual(list.summary,{nases:1,online_sessions:0,mikrotik:0,linux:0,unknown:1,counters_on:1});
   assert.equal(row.type,null);assert.equal(row.metadata_revision,0);assert.equal(row.counters_enabled,true);assert.equal(row.has_secret,true);assert.equal(row.has_api_password,false);assert.equal(row.can_delete,true);
-  assert.equal(list.collector.port,29999);assert.equal(list.collector.target,null);assert.deepEqual(list.collector.versions,[5,9,'IPFIX']);
+  assert.equal(list.collector.port,29999);assert.equal(list.collector.target,null);assert.deepEqual(list.collector.versions,[5,7,9,'IPFIX']);
   assert.equal(list.capabilities.remote_api,false);assert.equal(list.capabilities.ip_accounting,false);assert.equal(list.capabilities.device_telemetry,false);
   assert.deepEqual(f.detail(f.nas.id),row);assert.equal(f.get("SELECT COUNT(*) n FROM reference_settings WHERE section LIKE 'nas:%'").n,0);
   assert.deepEqual(f.all('SELECT * FROM nas'),before);assert.equal(f.get('SELECT COUNT(*) n FROM audit').n,audits);
@@ -126,7 +126,8 @@ test('Counters Off freezes raw daily service-counter thresholds while ordinary s
   const reply=()=>f.s.authorize({'NAS-IP-Address':f.nas.ip,'User-Name':sub.username});
   assert.equal(f.flow(400).accepted,1);assert.equal(reply()['reply:Mikrotik-Address-List'],undefined);
   const oldCounter=f.all('SELECT * FROM service_counter_usage'),oldMonthly=f.all('SELECT * FROM policy_monthly_usage');f.update(f.nas.id,{counters_enabled:false});
-  assert.equal(f.flow(10000).accepted,1);assert.deepEqual(f.all('SELECT * FROM service_counter_usage'),oldCounter);assert.deepEqual(f.all('SELECT * FROM policy_monthly_usage'),oldMonthly);
+  assert.equal(f.flow(10000).accepted,1);assert.deepEqual(f.all('SELECT * FROM service_counter_usage'),oldCounter);
+  assert.deepEqual(f.all('SELECT * FROM policy_monthly_usage'),oldMonthly.map(row=>({...row,bypass_download_bytes:row.bypass_download_bytes+10000})));
   assert.equal(reply()['reply:Mikrotik-Address-List'],undefined);assert.equal(f.get('SELECT bypass_bytes FROM daily_usage').bypass_bytes,10000);
   f.s.createBypass(f.actor,{name:'Synthetic ordinary subnet bypass',cidr:'203.0.113.0/24'});f.update(f.nas.id,{counters_enabled:true});
   assert.equal(f.flow(599).accepted,1);assert.equal(reply()['reply:Mikrotik-Address-List'],undefined);

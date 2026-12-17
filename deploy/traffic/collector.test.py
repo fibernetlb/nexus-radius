@@ -26,6 +26,13 @@ def snapshot(sequence=1,ns=1_000_000_000,rx=9007199254740993,tx=9007199254741993
  entries[12]['sessions']=[{'ifname':'ppp42','ifindex':index,'sid':'aabb00112233','username':'synthetic-user','ip':'100.64.1.2','rx_bytes':str(rx),'tx_bytes':str(tx)}]
  return {'schema':1,'epoch':epoch,'sequence':sequence,'enabled':True,'frame_age_ns':str(age_ns),'instances':entries}
 
+def sources():
+ rows=[{'instance':i,'target':'192.0.2.1','local_known':True,'local':[]} for i in range(1,39)]
+ rows[0].update(target=None,local_known=False)
+ rows[1].update(target='2001:db8::1')
+ rows[12]['local']=[{'sid':'aabb00112233','username':'synthetic-user'}]
+ return {'instances':rows}
+
 class Flag:
  def __init__(self,enabled=True):self.enabled=enabled;self.writes=[]
  def read(self):return self.enabled
@@ -39,6 +46,7 @@ class Remote:
   if path.endswith('/settings'):self.enabled=body['enabled']
   if path.endswith('/status') or path.endswith('/settings'):return {'enabled':self.enabled,'interval_seconds':1,'health':{}}
   if path.endswith('/counters'):return copy.deepcopy(self.value)
+  if path.endswith('/sources'):return sources()
   return {'at':'2035-01-01T00:00:00.000Z','reachable':True,'rtt_ms':1.2,'bytes':64,'ttl':64}
  def close(self):pass
 
@@ -100,6 +108,87 @@ class Tests(unittest.TestCase):
  def test_failed_instance_cannot_preserve_old_baseline(self):
   cache=self.cache();cache.consume(snapshot());missing=snapshot(2,2_000_000_000);missing['instances'][12].update(status='unavailable',error_code='CLI_TIMEOUT',sessions=[]);cache.consume(missing)
   self.assertEqual(cache.items,[]);cache.consume(snapshot(3,3_000_000_000));self.assertIsNone(cache.items[0]['upload_bps'])
+
+ def test_snapshot_includes_validated_address_and_fresh_instance_coverage(self):
+  value,remote=self.collector()
+  self.assertEqual(value.snapshot()['instances_ok'],0)
+  value.poll_once();result=value.snapshot()
+  self.assertEqual(result['instances_ok'],38);self.assertEqual(result['items'][0]['ip'],'100.64.1.2')
+  remote.value=snapshot(2,2_000_000_000)
+  remote.value['instances'][0].update(status='unavailable',error_code='CLI_TIMEOUT')
+  value.poll_once();self.assertEqual(value.snapshot()['instances_ok'],37)
+  self.clock+=4;self.assertEqual(value.snapshot()['instances_ok'],0)
+  value.set_radius(False);self.assertEqual(value.snapshot()['instances_ok'],0)
+
+ def test_source_inventory_requires_exact_ordered_servers_and_unique_local_proofs(self):
+  result=sources();self.assertEqual(c.source_inventory(result),sources())
+  # Two instances can issue the same local SID independently.
+  result['instances'][8]['local']=copy.deepcopy(result['instances'][12]['local'])
+  self.assertEqual(c.source_inventory(result),result)
+  for field,bad in [('target','example.test'),('target','192.0.2.1:1812'),('target','fe80::1%ppp1'),('target',True),('target','0.0.0.0'),('target','ff02::1'),('local_known',False),('local_known',1),('instance',14),('password',SECRET),('local',None)]:
+   result=sources();result['instances'][12][field]=bad
+   with self.assertRaises(c.CollectorError):c.source_inventory(result)
+  for field,bad in [('username','u\n'),('sid','bad|delimiter'),('sid',''),('password',SECRET)]:
+   result=sources();result['instances'][12]['local'][0][field]=bad
+   with self.assertRaises(c.CollectorError):c.source_inventory(result)
+  result=sources();result['instances'][12]['local'].append({'sid':'aabb00112233','username':'other'})
+  with self.assertRaises(c.CollectorError):c.source_inventory(result)
+  for bad in [dict(sources(),secret=SECRET),{'instances':sources()['instances'][:-1]},{'instances':sources()['instances'][::-1]}]:
+   with self.assertRaises(c.CollectorError):c.source_inventory(bad)
+  total=sources();markers=[{'sid':str(i),'username':'synthetic'} for i in range(5000)]
+  total['instances'][3]['local']=markers;total['instances'][8]['local']=markers
+  with self.assertRaises(c.CollectorError):c.source_inventory(total)
+
+ def test_source_reads_require_current_enabled_monitoring_and_recent_contact(self):
+  value,remote=self.collector()
+  with self.assertRaises(c.CollectorError):value.sources()
+  value.poll_once();value.set_radius(False)
+  with self.assertRaises(c.CollectorError):value.sources()
+  value.set_radius(True);remote.enabled=False;value.poll_once()
+  with self.assertRaises(c.CollectorError):value.sources()
+  remote.enabled=True;value.poll_once();self.clock+=15
+  with self.assertRaises(c.CollectorError):value.sources()
+  value.poll_once();value.clear_credentials()
+  with self.assertRaises(c.CollectorError):value.sources()
+  self.assertFalse(any(path.endswith('/sources') for _,path,_ in remote.calls))
+
+ def test_source_reads_drop_late_results_on_rotation_disable_and_timeout(self):
+  for mutation in (lambda v:v.set_credentials(dict(CREDS,revision='new')),lambda v:v.set_radius(False),lambda v:setattr(self,'clock',self.clock+c.SOURCES_TIMEOUT)):
+   value,remote=self.collector();value.poll_once()
+   def delayed(*args,**kwargs):mutation(value);return sources()
+   with patch.object(remote,'request',side_effect=delayed):
+    with self.assertRaises(c.CollectorError):value.sources()
+   self.assertFalse(value.source_read.locked())
+
+ def test_slow_source_read_does_not_block_counter_stream_and_cannot_overlap(self):
+  value,remote=self.collector();value.poll_once();self.assertIsNone(value.demand)
+  entered,release=threading.Event(),threading.Event();result=[];request=remote.request
+  def isolated(method,path,*args,**kwargs):
+   if path.endswith('/sources'):
+    self.assertEqual(method,'GET');self.assertTrue(kwargs['diagnostic'])
+    entered.set();release.wait(3)
+   return request(method,path,*args,**kwargs)
+  with patch.object(remote,'request',side_effect=isolated):
+   thread=threading.Thread(target=lambda:result.append(value.sources()));thread.start()
+   try:
+    self.assertTrue(entered.wait(1));self.assertIsNone(value.demand)
+    with self.assertRaises(c.CollectorError) as busy:value.sources()
+    self.assertEqual(busy.exception.status,429)
+    value.snapshot();value.poll_once();self.assertEqual(value.snapshot()['instances_ok'],38)
+    self.assertTrue(thread.is_alive())
+   finally:release.set();thread.join(3)
+  self.assertEqual(result,[sources()])
+
+ def test_sources_ipc_is_a_fixed_bodyless_get(self):
+  value,remote=self.collector();value.poll_once()
+  handler=object.__new__(c.Handler);handler.server=type('Server',(),{'collector':value})()
+  replies=[];handler.reply=lambda status,body:replies.append((status,body))
+  for method,path,body,expected in [('GET','/sources',b'',200),('GET','/sources?a=b',b'',404),('POST','/sources',b'{}',405),('GET','/sources',b'{}',400)]:
+   handler.command,handler.path,handler.rfile=method,path,io.BytesIO(body)
+   handler.headers={'Content-Length':str(len(body)),'Content-Type':'application/json'}
+   handler.dispatch();self.assertEqual(replies[-1][0],expected)
+  self.assertEqual(replies[0][1],{'data':sources()});self.assertNotIn(SECRET,json.dumps(replies))
+  self.assertEqual([call for call in remote.calls if call[1].endswith('/sources')],[('GET','/nexus-api/v1/sources',None)])
 
  def test_strict_protocol_rejects_extra_fields_duplicates_bad_identity_and_counter(self):
   invalid=[]
@@ -164,6 +253,12 @@ class Tests(unittest.TestCase):
   with patch.object(c.ssl,'create_default_context',return_value=Context()),patch.object(c,'NamedHTTPSConnection',side_effect=connection):
    client=c.NASHTTP(CONFIG);self.assertTrue(client.context.check_hostname);self.assertEqual(client.context.verify_mode,ssl.CERT_REQUIRED)
    client.request('GET','/nexus-api/v1/status',CREDS);self.assertTrue(made[0].requests[0][1]['headers']['Authorization'].startswith('Basic '))
+   client.request('GET','/nexus-api/v1/sources',CREDS,diagnostic=True)
+   self.assertEqual(len(made),2);self.assertIsNone(made[1].sock);self.assertIs(client.connection,made[0])
+   self.assertTrue(made[1].requests[0][1]['headers']['Authorization'].startswith('Basic '))
+   with patch.object(Response,'read',return_value=b'x'*(c.MAX_BYTES+1)):
+    with self.assertRaises(c.CollectorError):client.request('GET','/nexus-api/v1/sources',CREDS,diagnostic=True)
+   self.assertIsNotNone(made[0].sock)
    bad=c.NASHTTP(dict(CONFIG,certificate_sha256='0'*64))
    with self.assertRaises(c.CollectorError):bad.request('GET','/nexus-api/v1/status',CREDS)
    self.assertEqual(made[-1].requests,[])

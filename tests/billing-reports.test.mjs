@@ -1,0 +1,156 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { createService } from '../src/service.mjs';
+
+function fixture(t) {
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2030-01-31T21:59:00Z')});
+  const password=randomUUID();
+  const s=createService({dbPath:':memory:',encryptionKey:'dd'.repeat(32),timezone:'Asia/Beirut',adminEmail:'receipts',adminPassword:password});
+  t.after(()=>s.close());
+  const actor=s.login('receipts',password).actor;
+  const get=(path,query={},who=actor)=>s.referenceRequest({actor:who,method:'GET',path,query,body:{}}).data;
+  const write=(path,body,method='POST')=>s.referenceRequest({actor,method,path,query:{},body}).data;
+  const plan=s.createPlan(actor,{name:'Billing fixture',price_cents:1000,currency:'USD',cycle_days:30,
+    daily_quota_bytes:1000000,down_kbps:5000,up_kbps:2000,fup_down_kbps:500,fup_up_kbps:200});
+  function reseller(name) {
+    const row=s.createReseller(actor,{name,email:name+'@example.test',password});
+    return {...row,actor:s.login(row.email,password).actor};
+  }
+  function fund(owner_id,owner_kind='reseller') {
+    write('/money/wallet',{owner_kind,owner_id,direction:'add',amount_cents:5000,confirm_amount_cents:5000,request_id:randomUUID()});
+  }
+  function walletPurchase(id) {
+    fund(id);
+    const data={plan_id:plan.id,reseller_id:id};
+    const quote=write('/user-purchase-quote',data);
+    return write('/users',{...data,quote_token:quote.quote_token,request_id:randomUUID(),name:'Wallet client',username:randomUUID(),password});
+  }
+  function pending(reseller_id=null) {
+    const sub=s.createSubscriber(actor,{name:'Billing client',username:randomUUID(),password,plan_id:plan.id,reseller_id});
+    return s.listInvoices(actor).find(i=>i.subscriber_id===sub.id);
+  }
+  function refund(invoice,method,amount_cents) {
+    return write('/users/'+invoice.subscriber_id+'/actions/refund',{invoice_id:invoice.id,method,amount_cents,
+      confirm_amount_cents:amount_cents,reference:randomUUID(),reason:'Synthetic return',keep_service:true,request_id:randomUUID()});
+  }
+  function currency(code) {
+    const current=s.getBillingSettings(actor);
+    s.updateBillingSettings(actor,{currency:code,quota_bytes_per_mb:current.quota_bytes_per_mb,revision:current.revision});
+  }
+  const transfer=id=>write('/money/transfers',{to_reseller_id:id,payment_status:'not_paid',amount_cents:200,confirm_amount_cents:200,request_id:randomUUID()});
+  const decide=(row,action)=>write('/money/transfers/'+row.id+'/'+action,{revision:row.revision,request_id:randomUUID()});
+  const archive=id=>write('/resellers/'+id,{revision:0},'DELETE');
+  return {s,actor,plan,get,write,reseller,fund,walletPurchase,pending,refund,currency,transfer,decide,archive};
+}
+
+test('gross, wallet, manual and refund totals use the receipt month, currency and reseller scope',t=>{
+  const f=fixture(t),a=f.reseller('alpha'),b=f.reseller('bravo');
+  const invoice=f.walletPurchase(a.id).purchase.invoice;
+  f.refund(invoice,'original_wallet',300);
+  f.currency('EUR');
+  const other=f.pending();
+  f.s.recordPayment(f.actor,other.id,{amount_cents:1000,reference:'wallet:manual-reference'});
+  f.refund(other,'manual_cash',100);
+  const usd={currency:'USD',gross_cents:1000,manual_cents:0,wallet_cents:1000,unverified_cents:0,refund_cents:300,manual_refund_cents:0,wallet_refund_cents:300,net_cents:700};
+  const eur={currency:'EUR',gross_cents:1000,manual_cents:1000,wallet_cents:0,unverified_cents:0,refund_cents:100,manual_refund_cents:100,wallet_refund_cents:0,net_cents:900};
+  assert.deepEqual(f.get('/overview').metrics.billing_by_currency,[eur,usd]);
+  assert.deepEqual(f.s.overview(a.actor).metrics.billing_by_currency,[usd]);
+  assert.deepEqual(f.s.overview(b.actor).metrics.billing_by_currency,[]);
+  assert.deepEqual(f.s.overview(f.actor).metrics.income_by_currency,[{currency:'EUR',amount_cents:1000},{currency:'USD',amount_cents:1000}]);
+  for(const data of [f.get('/reports/payments'),f.get('/report',{type:'transaction-payments'})]){
+    assert.deepEqual(data.items.map(i=>i.payment_method).sort(),['manual','reseller_wallet']);
+  }
+  t.mock.timers.tick(60000); // February in Beirut, still January UTC.
+  f.refund(invoice,'original_wallet',25);
+  const next=f.s.overview(a.actor).metrics;
+  assert.deepEqual(next.income_by_currency,[]);
+  assert.deepEqual(next.billing_by_currency,[{...usd,gross_cents:0,wallet_cents:0,refund_cents:25,wallet_refund_cents:25,net_cents:-25}]);
+});
+
+test('transaction and wallet filters use invoice services and only disclose scoped entries',t=>{
+  const f=fixture(t),a=f.reseller('alpha'),b=f.reseller('bravo');
+  const {user,purchase}=f.walletPurchase(a.id);
+  f.refund(purchase.invoice,'original_wallet',200);
+  const other=f.s.createPlan(f.actor,{name:'Replacement service',price_cents:500,currency:'USD',cycle_days:30,
+    daily_quota_bytes:100,down_kbps:3000,up_kbps:1000,fup_down_kbps:300,fup_up_kbps:100});
+  f.s.db.prepare('UPDATE subscribers SET plan_id=? WHERE id=?').run(other.id,user.id);
+  const query={service_id:f.plan.id,reseller_id:a.id};
+  assert.equal(f.get('/transactions',query).total,1);
+  assert.equal(f.get('/transactions',{reseller_id:b.id}).total,0);
+  assert.equal(f.get('/transactions',{service_id:other.id}).total,0);
+  assert.equal(f.get('/transactions',{...query,status:'paid',from:'2030-01-31',to:'2030-01-31'}).total,1);
+  assert.equal(f.get('/transactions',{...query,status:'pending'}).total,0);
+  assert.throws(()=>f.get('/transactions',{from:'2030-02-30'}),{status:400});
+  assert.throws(()=>f.get('/transactions',{unexpected:'field'}),{status:400});
+  assert.throws(()=>f.get('/transactions',{service_id:['multiple']}),{status:400});
+  assert.throws(()=>f.get('/transactions',query,b.actor),{status:404});
+  const rows=f.get('/reports/wallet',query,a.actor).items;
+  assert.deepEqual(rows.map(r=>r.type).sort(),['invoice_payment','refund']);
+  assert.ok(rows.every(r=>r.username===user.username&&r.plan_id===f.plan.id&&r.reseller_id===a.id));
+  assert.equal(f.get('/reports/wallet',{service_id:f.plan.id},b.actor).total,0);
+  assert.equal(f.get('/reports/wallet',{service_id:other.id}).total,0);
+});
+
+test('ambiguous invoice debits never multiply gross receipts or masquerade as confirmed wallet activity',t=>{
+  const f=fixture(t),invoice=f.pending(),owner={owner_kind:'subscriber',owner_id:invoice.subscriber_id};
+  f.fund(owner.owner_id,owner.owner_kind);
+  f.write('/money/wallet/pay-invoice',{...owner,invoice_id:invoice.id,request_id:randomUUID()});
+  assert.equal(f.get('/reports/payments').items[0].payment_method,'subscriber_wallet');
+  f.s.db.prepare(`INSERT INTO reference_wallet_entries
+    SELECT ?,account_id,amount_cents,balance_after_cents,type,?,transfer_id,invoice_id,note,operator_id,created_at
+    FROM reference_wallet_entries WHERE invoice_id=?`).run(randomUUID(),randomUUID(),invoice.id);
+  const [summary]=f.s.overview(f.actor).metrics.billing_by_currency;
+  assert.equal(summary.gross_cents,1000);
+  assert.equal(summary.unverified_cents,1000);
+  assert.equal(summary.manual_cents+summary.wallet_cents,0);
+  const rows=f.get('/reports/payments').items;
+  assert.equal(rows.length,1);assert.equal(rows[0].payment_method,'unverified');
+});
+
+test('archival excludes retired resellers and protects open and already archived wallets',t=>{
+  const f=fixture(t),a=f.reseller('alpha'),b=f.reseller('bravo');
+  const first=f.transfer(a.id);
+  assert.throws(()=>f.archive(a.id),{status:409});
+  const approved=f.decide(first,'approve');
+  assert.throws(()=>f.archive(a.id),{status:409});
+  f.decide(approved,'reject');
+  f.archive(a.id);
+  assert.equal(f.s.overview(f.actor).metrics.resellers,1);
+  assert.deepEqual(f.s.listResellers(f.actor).map(row=>row.id),[b.id]);
+  assert.deepEqual(f.get('/resellers').items.map(row=>row.id),[b.id]);
+  assert.throws(()=>f.transfer(a.id),{status:409});
+  assert.throws(()=>f.fund(a.id),{status:409});
+  // Simulate an old approved request whose owner was archived before this fix.
+  const old=f.decide(f.transfer(b.id),'approve');
+  f.s.db.prepare('UPDATE reference_money_transfers SET to_reseller_id=? WHERE id=?').run(a.id,old.id);
+  assert.throws(()=>f.decide(old,'mark-paid'),{status:409});
+  assert.equal(f.get('/money/transfers/'+old.id).posted_at,null);
+  assert.equal(f.get('/reports/wallet').total,0);
+});
+
+test('recent and older open requests stay actionable, dated transfer views retain their interval and scope',t=>{
+  const f=fixture(t),a=f.reseller('alpha'),b=f.reseller('bravo');
+  f.transfer(a.id);f.decide(f.transfer(a.id),'approve');f.decide(f.transfer(a.id),'reject');f.transfer(b.id);
+  t.mock.timers.tick(40*86400000);
+  assert.equal(f.get('/money/transfers').total,3);
+  assert.equal(f.get('/money/pending',{},a.actor).total,2);
+  assert.equal(f.get('/money/transfers',{reseller_id:b.id}).total,1);
+  assert.equal(f.get('/money/transfers',{from:'2030-03-01',to:'2030-03-10'}).total,0);
+  assert.equal(f.get('/money/transfers',{from:'2030-01-31',to:'2030-01-31'}).total,4);
+  assert.equal(f.get('/report',{type:'transfer',from:'2030-03-01',to:'2030-03-10'}).total,0);
+});
+
+test('one reseller row despite extra operators and separate unpaid balances across currencies',t=>{
+  const f=fixture(t),a=f.reseller('alpha');
+  const group=f.write('/permissions/groups',{name:'View users',permissions:['view_users']});
+  const profile=f.write('/readonly-users',{name:'Reader',username:'reader',disabled:false,reseller_ids:[a.id],permission_group_ids:[group.id]});
+  f.write('/readonly-users/'+profile.id+'/activate',{revision:profile.revision,password:randomUUID(),reseller_id:a.id});
+  f.pending(a.id);f.currency('EUR');f.pending(a.id);
+  const rows=f.s.listResellers(f.actor);
+  assert.equal(rows.length,1);assert.equal(rows[0].email,a.email);assert.equal(rows[0].currency,'MULTI');
+  assert.equal(rows[0].outstanding_cents,null);
+  const expected=[{currency:'EUR',amount_cents:1000},{currency:'USD',amount_cents:1000}];
+  assert.deepEqual(rows[0].outstanding_by_currency.map(({amount,...row})=>row),expected);
+  assert.deepEqual(f.get('/resellers').items[0].outstanding_by_currency,expected);
+});

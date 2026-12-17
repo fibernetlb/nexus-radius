@@ -46,7 +46,7 @@ function fixture(t,{refunds=true}={}){
 }
 
 test('exact22 source Type labels are exposed and unsupported types are explicit rather than fake empty successes',t=>{
- const f=fixture(t),types=f.api.handle({actor:f.admin,method:'GET',path:'/report/types'}).data.types;assert.equal(types.length,22);assert.equal(REFERENCE_REPORT_TYPES.length,22);assert.ok(types.some(x=>x.label==='Comisson'));for(const type of['overdue-days','comisson']){const result=f.call(type);assert.equal(result.available,false);assert.ok(result.reason);assert.deepEqual(result.items,[]);assert.match(result.basis,/unavailable/);}assert.equal(f.call('Transfer').type,'transfer');
+ const f=fixture(t),types=f.api.handle({actor:f.admin,method:'GET',path:'/report/types'}).data.types;assert.equal(types.length,22);assert.equal(REFERENCE_REPORT_TYPES.length,22);assert.ok(types.some(x=>x.label==='Commissions'));for(const type of['overdue-days','comisson']){const result=f.call(type);assert.equal(result.available,false);assert.ok(result.reason);assert.deepEqual(result.items,[]);assert.match(result.basis,/unavailable/);}assert.equal(f.call('Transfer').type,'transfer');
 });
 
 test('all implemented datasets execute as actual scoped native facts and never expose raw JSON or other-owner rows',t=>{

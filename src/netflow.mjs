@@ -50,6 +50,7 @@ export class NetflowDecoder {
     const version = buffer.readUInt16BE(0);
     const batch_id = createHash('sha256').update(exporter).update('\0').update(buffer).digest('hex');
     if (version === 5) return { batch_id, ...this.decodeV5(buffer) };
+    if (version === 7) return { batch_id, ...this.decodeV7(buffer) };
     if (version !== 9 && version !== 10) fail(`unsupported export version ${version}`);
     const headerSize = version === 9 ? 20 : 16;
     if (buffer.length < headerSize) fail('truncated export header');
@@ -134,6 +135,39 @@ export class NetflowDecoder {
       if (bytes) records.push({ src: ipv4(record.subarray(0, 4)), dst: ipv4(record.subarray(4, 8)), bytes, started_at: iso(start), ended_at: iso(end) });
     }
     return { version: 5, domain_id: buffer.readUInt16BE(20), sequence: buffer.readUInt32BE(16), records, warnings: [] };
+  }
+
+  decodeV7(buffer) {
+    // Cisco CNS NetFlow Collection Engine, Appendix B, tables B-5 and B-6.
+    // The wire version selects this Catalyst format, never the NAS OS version.
+    if (buffer.length < 24) fail('truncated v7 header');
+    const count = buffer.readUInt16BE(2);
+    if (count < 1 || count > 27 || buffer.length !== 24 + count * 52) fail('v7 flow count does not match datagram');
+    const seconds = buffer.readUInt32BE(8), nanos = buffer.readUInt32BE(12);
+    if (!seconds || nanos >= 1_000_000_000) fail('invalid v7 export timestamp');
+    if (buffer.readUInt32BE(20) !== 0) fail('nonzero v7 reserved header bytes');
+    const uptime = buffer.readUInt32BE(4), exportMs = seconds * 1000 + Math.floor(nanos / 1e6);
+    const records = [];
+    for (let offset = 24; offset < buffer.length; offset += 52) {
+      const record = buffer.subarray(offset, offset + 52);
+      // A destination-only aggregate lacks the remote endpoint needed for
+      // bypass rules. Skip any validity flags or undocumented field layouts
+      // because they make the accounting fields uncertain.
+      if (!record.readUInt32BE(0) || !record.readUInt32BE(4) || !zeros(record.subarray(8, 14)) ||
+          record[36] || record[37] || !zeros(record.subarray(40, 48))) continue;
+      const packets = record.readUInt32BE(16), bytes = record.readUInt32BE(20);
+      if (!packets || !bytes) continue;
+      const first = record.readUInt32BE(24), last = record.readUInt32BE(28);
+      if (!first && !last) continue;
+      const start = uptimeTime(exportMs, uptime, first);
+      const end = uptimeTime(exportMs, uptime, last);
+      if (start < 0 || end < start) continue;
+      records.push({ src: ipv4(record.subarray(0, 4)), dst: ipv4(record.subarray(4, 8)),
+        bytes, started_at: iso(start), ended_at: iso(end) });
+    }
+    const skipped = count - records.length;
+    const warnings = skipped ? [`NetFlow v7 skipped ${skipped} incomplete, flagged or invalid flow records`] : [];
+    return { version: 7, domain_id: 0, sequence: buffer.readUInt32BE(16), records, warnings };
   }
 
   readTemplates(data, state, version, now, options) {
