@@ -23,12 +23,12 @@ function requireCapacity(size){
   requireSafe(Number.isSafeInteger(size)&&size>=512&&size<=LIMIT,'Snapshot size outside the supported range (512 bytes to 1 GiB).');
   requireSafe(Math.min(process.availableMemory(),freemem())>=3*size+128*MiB,'Insufficient spare memory to safely verify a snapshot.');
 }
-function privateRoot(path){
+function privateRoot(path,create=true){
   const parent=dirname(path),info=lstatSync(parent);
   requireSafe(realpathSync(path)===path&&lstatSync(path).isFile()&&info.isDirectory()&&
     (typeof process.getuid!=='function'||(info.uid===process.getuid()&&(info.mode&0o022)===0)));
   const root=join(parent,'secure-backups');
-  try{mkdirSync(root,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
+  if(create)try{mkdirSync(root,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
   requireSafe(privateEntry(lstatSync(root),true)&&realpathSync(root)===root);
   return root;
 }
@@ -250,21 +250,26 @@ if(!isMainThread&&workerData?.job==='snapshot-sql'){
   const digest=createHash('sha256').update(bytes).digest('hex');
   parentPort.postMessage({ok:true,bytes,sha256:digest},[bytes.buffer]);
 }
-const active=new Set();
-function snapshotWorker(path,job){
+const active=new Set(),schedulers=new Map();
+export async function withBackupLock(path,action){
   const dbPath=resolve(path);
-  if(active.has(dbPath))throw Object.assign(new Error('A database backup is already running.'),{status:409});
+  if(active.has(dbPath))throw Object.assign(new Error('A backup operation is already running.'),{status:409});
+  active.add(dbPath);
+  try{return await action();}finally{active.delete(dbPath);}
+}
+function snapshotWorker(path,job){
   if(!supported)throw Object.assign(new Error('Compact snapshots require Node.js 24.16 or newer with SQLite serialization.'),{status:503});
+  return withBackupLock(path,()=>workerTask(job));
+}
+function workerTask(job){
   return new Promise((done,reject)=>{
     const worker=new Worker(new URL(import.meta.url),{workerData:job,env:{},execArgv:[]});
-    active.add(dbPath);
     const timer=setTimeout(()=>worker.terminate(),900000);
     let result;
     worker.once('message',message=>{result=message;});
     worker.once('error',()=>{result=null;});
     worker.once('exit',code=>{
       clearTimeout(timer);
-      active.delete(dbPath);
       if(code===0&&result?.ok)done(result);
       else reject(new Error('Could not produce a compact snapshot.'));
     });
@@ -276,6 +281,67 @@ export function writeCompactSnapshot(path,fd){
 export function exportSnapshotSQL(path,fd,size,sha256){
   return snapshotWorker(path,{job:'snapshot-sql',fd,size,sha256});
 }
+
+// Listing reads a fixed-size header and authentication tag only. Bind the
+// opaque selection to the private file identity and its authenticated metadata.
+function envelope(fd,filename){
+  const m=NAME.exec(filename),info=fstatSync(fd);
+  requireSafe(m&&privateEntry(info)&&info.size>=HEADER+TAG+512&&info.size<=LIMIT+HEADER+TAG);
+  const header=Buffer.alloc(HEADER),tag=Buffer.alloc(TAG),created=Number(m[1]);
+  readExact(fd,header,0);readExact(fd,tag,info.size-TAG);
+  requireSafe(header.subarray(0,8).equals(MAGIC)&&header.readBigUInt64BE(8)===BigInt(created)&&
+    header.readUInt32BE(16)===info.size-HEADER-TAG);
+  const fingerprint=createHash('sha256').update(JSON.stringify([filename,info.dev,info.ino,info.size,info.mtimeMs,info.ctimeMs]))
+    .update(header).update(tag).digest('hex');
+  return {header,tag,item:{id:'nxb-'+fingerprint,filename,revision:parseInt(fingerprint.slice(0,12),16),
+    created_at:new Date(created).toISOString(),size:info.size,encrypted:true,state:'ready'}};
+}
+export function encryptedItems(dbPath){
+  if(!dbPath||dbPath===':memory:')return [];
+  const rows=[];
+  let root;
+  try{root=privateRoot(resolve(dbPath),false);}catch{return [];}
+  for(const name of readdirSync(root).filter(n=>NAME.test(n)).sort().reverse().slice(0,256)){
+    let fd;
+    try{
+      const path=join(root,name);
+      const before=lstatSync(path);
+      if(!privateEntry(before)||realpathSync(path)!==path)continue;
+      fd=openSync(path,constants.O_RDONLY|NOFOLLOW);
+      const after=fstatSync(fd);
+      if(after.ino===before.ino&&after.dev===before.dev)rows.push(envelope(fd,name).item);
+    }catch{}finally{if(fd!==undefined)closeSync(fd);}
+  }
+  return rows;
+}
+if(!isMainThread&&workerData?.job==='verify-archive'){
+  const {fd,filename,key,id}=workerData;
+  const {header,tag,item}=envelope(fd,filename);
+  requireSafe(item.id===id);
+  // Authenticate all ciphertext without retaining the decrypted database.
+  const decipher=createDecipheriv('aes-256-gcm',deriveKey(key,header),header.subarray(52));
+  decipher.setAAD(header);decipher.setAuthTag(tag);
+  const chunk=Buffer.allocUnsafe(CHUNK);
+  for(let i=HEADER;i<item.size-TAG;i+=CHUNK){
+    const part=chunk.subarray(0,item.size-TAG-i);
+    readExact(fd,part,i);decipher.update(part).fill(0);
+  }
+  decipher.final();
+  parentPort.postMessage({ok:true});
+}
+export async function verifyEncryptedItem(dbPath,fd,row){
+  const scheduler=schedulers.get(resolve(dbPath));
+  requireSafe(scheduler&&active.has(resolve(dbPath))&&envelope(fd,row.filename).item.id===row.id);
+  await workerTask({job:'verify-archive',fd,filename:row.filename,key:scheduler.key,id:row.id});
+  requireSafe(!scheduler.stopped&&envelope(fd,row.filename).item.id===row.id);
+}
+export function encryptedRemoved(dbPath,row,remaining){
+  const state=schedulers.get(resolve(dbPath))?.state;
+  if(state){
+    state.retained=remaining;
+    if(state.last_verified_at===row.created_at)state.last_verified_at=null;
+  }
+}
 if(!isMainThread&&workerData?.job==='secure-snapshot'){
   try{parentPort.postMessage(runSecureBackup(workerData));}
   catch(error){parentPort.postMessage({error:error instanceof BackupError?error.message:'Snapshot failed. Check SQLite, file permissions and available storage.'});}
@@ -283,6 +349,8 @@ if(!isMainThread&&workerData?.job==='secure-snapshot'){
 
 export function startSecureBackups({dbPath,key,enabled=true,delay=60000}){
   const state={enabled:enabled&&dbPath!==':memory:',running:false,last_verified_at:null,next_run_at:null,last_error:null,retained:0,retention:KEEP,interval_hours:24};
+  const scheduler={state,key,stopped:false};
+  if(state.enabled)schedulers.set(resolve(dbPath),scheduler);
   let stopped=false,timer,worker;
   function schedule(ms){
     if(stopped||!state.enabled)return;
@@ -324,7 +392,11 @@ export function startSecureBackups({dbPath,key,enabled=true,delay=60000}){
   schedule(delay);
   return {
     status:()=>({...state}),
-    stop(){stopped=true;clearTimeout(timer);state.next_run_at=null;worker?.terminate();}
+    stop(){
+      scheduler.stopped=stopped=true;
+      if(state.enabled&&schedulers.get(resolve(dbPath))===scheduler)schedulers.delete(resolve(dbPath));
+      clearTimeout(timer);state.next_run_at=null;worker?.terminate();
+    }
   };
 }
 if(import.meta.main&&isMainThread){

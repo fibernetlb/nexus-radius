@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
-import { writeCompactSnapshot, exportSnapshotSQL } from './secure-backups.mjs';
+import { writeCompactSnapshot, exportSnapshotSQL, withBackupLock, encryptedItems,
+  verifyEncryptedItem, encryptedRemoved } from './secure-backups.mjs';
 import { Readable } from 'node:stream';
-import { constants } from 'node:fs';
+import { constants, existsSync, fstatSync, lstatSync, realpathSync, renameSync, unlinkSync } from 'node:fs';
 import { mkdir, lstat, realpath, open, chmod, unlink, rmdir } from 'node:fs/promises';
 import { dirname, resolve, relative, isAbsolute, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -75,7 +76,7 @@ function inspectInWorker(path,maxVersion,timeout=8000) {
 
 export function createReferenceSystem(ctx) {
  const {db,get,all,run,tx,check,audit,iso,fail}=ctx;
- if(!WORKLOADS.has(db))WORKLOADS.set(db,{snapshots:new Map(),validating:false,downloading:false});
+ if(!WORKLOADS.has(db))WORKLOADS.set(db,{snapshots:new Map(),validating:false,downloading:false,deleting:false});
  const workload=WORKLOADS.get(db),inFlight=workload.snapshots;
  const available=typeof ctx.dbPath==='string'&&ctx.dbPath!==':memory:'&&ctx.dbPath.length>0;
  const snapshotLimit=ctx.maxSnapshotBytes??MAX_SNAPSHOT;
@@ -113,6 +114,7 @@ export function createReferenceSystem(ctx) {
  async function digest(handle,size){if(!Number.isSafeInteger(size)||size<1||size>MAX_SNAPSHOT)fail(413,'Snapshot exceeds its checksum size bound');const hash=createHash('sha256'),buffer=Buffer.alloc(64*1024);let position=0;while(position<size){const {bytesRead}=await handle.read(buffer,0,Math.min(buffer.length,size-position),position);if(!bytesRead)fail(409,'Backup file changed while checksumming');hash.update(buffer.subarray(0,bytesRead));position+=bytesRead;}return hash.digest('hex');}
  function reserve(actor,requestId,created){return tx(()=>{const existing=get('SELECT * FROM reference_backups WHERE request_id=?',requestId);if(existing)return {existing};const id=randomUUID(),filename=`nexus-radius-${created.replace(/[:.]/g,'-')}-${id}.sqlite`;run('INSERT INTO reference_backups(id,request_id,state,filename,application_version,created_by,created_at) VALUES(?,?,?,?,?,?,?)',id,requestId,'creating',filename,version,actor.id,created);return {row:snapshotRow(id)};});}
  async function createSnapshot(actor,requestId,created=time()) {
+  if(workload.deleting)fail(409,'Backup deletion is in progress.');
   if(inFlight.has(requestId))return inFlight.get(requestId);
   const known=get('SELECT * FROM reference_backups WHERE request_id=?',requestId);
   if(known){if(known.state==='ready')return {data:publicBackup(known),status:200};if(inFlight.has(requestId))return inFlight.get(requestId);fail(409,known.state==='creating'?'Snapshot creation is already in progress':'This request previously failed; use a new request_id');}
@@ -142,6 +144,88 @@ export function createReferenceSystem(ctx) {
  }
  async function performDownload(id){const row=snapshotRow(id);if(row.state!=='ready')fail(409,'Backup is not ready');if(row.size>MAX_DOWNLOAD)fail(413,'Backup exceeds the download limit');const {root}=await storage(),directory=join(root,row.id);let handle;try{await secureDirectory(directory,false);const path=join(directory,'snapshot.sqlite');handle=await safeOpen(path);const info=await handle.stat();if(info.size!==row.size||info.size>MAX_DOWNLOAD)fail(409,'Backup file size does not match its recorded snapshot');const data=await handle.readFile();await verifyIdentity(path,handle);const sha256=createHash('sha256').update(data).digest('hex');if(sha256!==row.sha256)fail(409,'Backup file checksum does not match its recorded snapshot');return {filename:row.filename,media_type:'application/vnd.sqlite3',base64:data.toString('base64'),sha256,size:data.length,encryption_key_included:false};}catch(error){if(error.status)throw error;fail(503,'Backup file is unavailable or unsafe');}finally{await handle?.close();}}
  async function download(id){if(workload.downloading)fail(409,'Another backup download is being prepared; retry after it finishes');workload.downloading=true;try{return await performDownload(id);}finally{workload.downloading=false;}}
+ async function deleteBackup(actor,id,body){
+  object(body,['revision','confirm']);
+  if(body.confirm!==true||!Number.isSafeInteger(body.revision))fail(400,'Confirm deletion of one backup and supply its revision.');
+  if(!available)fail(501,'Deleting backups requires an installed database.');
+  const encrypted=/^nxb-[a-f0-9]{64}$/.test(id);
+  if(!encrypted)uuid(id);
+  if(workload.downloading||workload.validating||workload.deleting||inFlight.size)fail(409,'A backup operation is already in progress.');
+  workload.deleting=workload.downloading=true;
+  try{
+   return await withBackupLock(ctx.dbPath,async()=>{
+    const source=resolve(ctx.dbPath),location=db.location?.('main');
+    if(!location||await realpath(location)!==source||await realpath(source)!==source)fail(503,'Unable to verify the active database.');
+    const entries=encrypted?encryptedItems(source):[];
+    const row=encrypted?entries.find(entry=>entry.id===id):snapshotRow(id);
+    if(!row)fail(404,'The selected backup is no longer available.');
+    revision(body,row);
+    if(row.state!=='ready'||!Number.isSafeInteger(row.size)||row.size<1||row.size>MAX_SNAPSHOT+(encrypted?80:0))fail(409,'Only verified, ready backups can be deleted.');
+    if(!encrypted&&(time(row.created_at)!==row.created_at||row.filename!==`nexus-radius-${row.created_at.replace(/[:.]/g,'-')}-${row.id}.sqlite`))
+      fail(409,'Backup metadata changed. Reload the list.');
+    const base=join(dirname(source),encrypted?'secure-backups':'backups');
+    const root=!encrypted&&ctx.backupDir?resolve(ctx.backupDir):base;
+    const directory=encrypted?root:join(root,row.id);
+    if(!inside(base,directory))fail(503,'The backup directory is unavailable.');
+    const path=join(directory,encrypted?row.filename:'snapshot.sqlite');
+    const checkDirectory=()=>{
+     for(const folder of new Set([base,root,directory])){
+      const info=lstatSync(folder);
+      if(!info.isDirectory()||realpathSync(folder)!==folder||typeof process.getuid==='function'&&
+        (info.uid!==process.getuid()||(info.mode&0o077)!==0))fail(503,'The backup directory is unsafe.');
+     }
+    };
+    checkDirectory();
+    const handle=await safeOpen(path);
+    try{
+     const before=await handle.stat(),live=lstatSync(source);
+     if(before.size!==row.size||live.dev===before.dev&&live.ino===before.ino)fail(409,'Backup file identity or size changed.');
+     if(encrypted)await verifyEncryptedItem(source,handle.fd,row);
+     else if(await digest(handle,row.size)!==row.sha256)fail(409,'Backup file checksum does not match the recorded snapshot.');
+     // Stage the selected inode under the same directory until the audit and
+     // catalog transaction commits. A rollback must leave the file available.
+     const held=join(directory,'.delete-'+randomUUID());
+     let staged=false,committed=false;
+     try{
+      tx(()=>{
+       checkDirectory();
+       const after=fstatSync(handle.fd);
+       if(!sameFile(before,after)||!sameFile(after,lstatSync(path))||before.mtimeMs!==after.mtimeMs||
+          before.ctimeMs!==after.ctimeMs||after.size!==row.size||existsSync(held))fail(409,'The selected file changed during verification.');
+       if(!encrypted){
+        const changed=run("DELETE FROM reference_backups WHERE id=? AND revision=? AND state='ready' AND size=? AND sha256=? AND created_at=? AND filename=?",
+          row.id,row.revision,row.size,row.sha256,row.created_at,row.filename);
+        if(changed.changes!==1)fail(409,'Backup metadata changed. Reload the list.');
+       }
+       audit(actor,'Database backup deleted',(encrypted?'Encrypted archive ':'SQLite snapshot ')+row.id);
+       renameSync(path,held);staged=true;
+       if(!sameFile(after,lstatSync(held)))fail(409,'Backup identity changed.');
+      });
+      committed=true;
+      checkDirectory();
+      const stagedInfo=lstatSync(held);
+      if(!sameFile(before,stagedInfo)||!sameFile(stagedInfo,fstatSync(handle.fd))||
+         before.mtimeMs!==stagedInfo.mtimeMs||before.size!==stagedInfo.size)fail(409,'Backup identity changed.');
+      unlinkSync(held);
+     }catch(error){
+      if(staged&&!existsSync(path)&&sameFile(before,lstatSync(held))){
+       renameSync(held,path);
+       if(committed)tx(()=>{
+        if(!encrypted)run('INSERT INTO reference_backups(id,request_id,state,filename,application_version,size,sha256,schema_version,revision,created_by,created_at,completed_at,archived_at,error_code) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+          row.id,row.request_id,row.state,row.filename,row.application_version,row.size,row.sha256,row.schema_version,row.revision,row.created_by,row.created_at,row.completed_at,row.archived_at,row.error_code);
+        audit(actor,'Database backup deletion reversed','File retained '+row.id);
+       });
+      }
+      throw error;
+     }
+    }finally{await handle.close();}
+    if(encrypted)encryptedRemoved(source,row,entries.length-1);
+    else try{await rmdir(directory);}catch{} // Leave unrelated files alone.
+    return {data:{id,encrypted,deleted:true}};
+   });
+  }catch(error){if(error.status)throw error;fail(503,'Unable to verify or delete the selected backup.');}
+  finally{workload.deleting=workload.downloading=false;}
+ }
  async function streamDownload(id,sqlActor=null){
   if(workload.downloading)fail(409,'Another backup download is active; retry after it closes');
   workload.downloading=true;let handle;
@@ -181,6 +265,7 @@ export function createReferenceSystem(ctx) {
  function schedule(){const row=get('SELECT * FROM reference_backup_schedule WHERE id=1');return {enabled:Boolean(row.enabled),interval_hours:row.interval_hours,retention_days:row.retention_days,revision:row.revision,updated_at:row.updated_at,last_run_at:row.last_run_at,last_success_at:row.last_success_at,last_error:row.last_error,retention_mode:'soft_archive_only',timer_installed:typeof ctx.timerInstalled==='function'&&ctx.timerInstalled()===true};}
  function saveSchedule(actor,body){object(body,['revision','enabled','interval_hours','retention_days']);if(body.enabled!==undefined&&typeof body.enabled!=='boolean'||body.interval_hours!==undefined&&(!Number.isSafeInteger(body.interval_hours)||body.interval_hours<1||body.interval_hours>24)||body.retention_days!==undefined&&(!Number.isSafeInteger(body.retention_days)||body.retention_days<0||body.retention_days>36500))fail(400,'Invalid backup schedule value');if(body.enabled&&!available)fail(501,'Scheduled snapshots require a persistent database file');return tx(()=>{const before=schedule();revision(body,before);run('UPDATE reference_backup_schedule SET enabled=?,interval_hours=?,retention_days=?,revision=revision+1,configured_by=?,updated_at=? WHERE id=1',body.enabled===undefined?Number(before.enabled):Number(body.enabled),body.interval_hours??before.interval_hours,body.retention_days??before.retention_days,actor.id,time());audit(actor,'Backup schedule updated','Retention soft-archives only; no backup files purged');return schedule();});}
  async function tick(at=Date.now()){
+  if(workload.deleting)return {ran:false,reason:'busy'};
   if(!Number.isSafeInteger(at)||at<0||at>8640000000000000)throw new TypeError('Invalid schedule timestamp');
   const claimed=tx(()=>{const current=get('SELECT * FROM reference_backup_schedule WHERE id=1');if(!current.enabled)return {skip:'disabled'};if(current.last_run_at&&at-Date.parse(current.last_run_at)<current.interval_hours*3600000)return {skip:'not_due'};const actor=get("SELECT id,role,status FROM operators WHERE id=? AND role='admin' AND status='active'",current.configured_by);if(!actor)return {skip:'configured_operator_unavailable'};run('UPDATE reference_backup_schedule SET last_run_at=?,last_error=NULL WHERE id=1',time(at));return {current,actor};});
   if(claimed.skip)return {ran:false,reason:claimed.skip};
@@ -209,11 +294,16 @@ export function createReferenceSystem(ctx) {
    const supported=path==='/settings/network'||path==='/settings/services'||path==='/settings/backups'||path.startsWith('/settings/backups/');if(!supported)return undefined;admin(actor);object(query,[]);method=String(method).toUpperCase();
    if(path==='/settings/network'){if(method==='GET')return {data:network()};fail(501,'Network configuration requires a privileged broker; no changes applied');}
    if(path==='/settings/services'){if(method==='GET')return {data:{application:{version,node_version:process.version,uptime_seconds:Math.floor(process.uptime()),platform:platform(),architecture:arch(),running:true},radius:{status:'not_observed',managed:false},system_power_control:false,observed_at:time()}};fail(501,'System service changes require a privileged broker; no changes applied');}
-   if(path==='/settings/backups'&&method==='GET')return {data:{items:all('SELECT * FROM reference_backups ORDER BY created_at DESC,id').map(publicBackup),tabs:TABS,capabilities:{create:available,download:available,streaming_download:available,validate_upload:available,restore:false,external_storage:false,scheduling:'tick_hook',soft_archive:true,max_snapshot_bytes:snapshotLimit,max_download_bytes:MAX_DOWNLOAD,max_upload_bytes:MAX_UPLOAD},notice:KEY_NOTICE}};
+   if(path==='/settings/backups'&&method==='GET')return {data:{items:all('SELECT * FROM reference_backups ORDER BY created_at DESC,id').map(publicBackup),encrypted_items:encryptedItems(ctx.dbPath),tabs:TABS,capabilities:{create:available,download:available,streaming_download:available,validate_upload:available,restore:false,external_storage:false,scheduling:'tick_hook',soft_archive:true,max_snapshot_bytes:snapshotLimit,max_download_bytes:MAX_DOWNLOAD,max_upload_bytes:MAX_UPLOAD},notice:KEY_NOTICE}};
+   if(workload.deleting)fail(409,'Backup deletion is in progress.');
    if(path==='/settings/backups/create'&&method==='POST'){object(body,['request_id']);return createSnapshot(actor,uuid(body.request_id));}
    if(path==='/settings/backups/validate-upload'&&method==='POST')return {data:await validateUpload(actor,body)};
    if(path==='/settings/backups/schedule'){if(method==='GET')return {data:schedule()};if(method==='PATCH')return {data:saveSchedule(actor,body)};return undefined;}
-   const action=path.match(/^\/settings\/backups\/([^/]+)\/(download|file|archive|unarchive|sql-export)$/);
+   const action=path.match(/^\/settings\/backups\/([^/]+)\/(download|file|archive|unarchive|sql-export|delete)$/);
+   if(action&&action[2]==='delete'){
+    if(method!=='POST')fail(405,'Use POST to confirm deletion of one backup.');
+    return deleteBackup(actor,action[1],body);
+   }
    if(action&&action[2]==='sql-export'){
     if(method!=='POST')fail(405,'Use POST to confirm a private SQL export.');
     object(body,['confirm']);

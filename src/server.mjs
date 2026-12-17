@@ -19,6 +19,8 @@ import {createLiveTrafficClient} from './live-traffic-client.mjs';
 import {createSecurityAlerts} from './security-alerts.mjs';
 import {hostSecurity} from './host-security.mjs';
 import {protectConnection} from './sql-policy.mjs';
+import {createProradiusImport} from './proradius-import.mjs';
+import {tokenHash} from './security.mjs';
 import { startSecureBackups } from './secure-backups.mjs';
 
 const {version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
@@ -47,6 +49,7 @@ const secureBackups=startSecureBackups({dbPath:env.DATABASE_PATH || resolve('dat
 const root = resolve(dirname(fileURLToPath(import.meta.url)),'../public');
 const alerts=createSecurityAlerts(service.db);
 const sqlControls=protectConnection(service.db);
+const importBackup=createProradiusImport({dbPath:env.DATABASE_PATH||resolve('data/nexus.sqlite')});
 const collector = {packets:0,decode_errors:0,ingest_errors:0,last_packet:null,last_error:null};
 const decoder = new NetflowDecoder();
 let lastFlowLog=0;
@@ -95,6 +98,16 @@ function protectMutation(req){
 }
 const cookie=(token,clear=false)=>`ar_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${clear?0:43200}${tls || env.PUBLIC_ORIGIN?.startsWith('https:')?'; Secure':''}`;
 const webHandler=async(req,res)=>{
+  // Give the authenticated gzip upload path additional transfer time.
+  // All other requests keep their original body deadline.
+  let limitTimer;
+  if(!req.complete){
+    const upload=req.method==='POST'&&['/api/security/proradius/preview','/api/security/proradius/apply'].includes(req.url);
+    limitTimer=setTimeout(()=>{if(!req.complete)req.destroy();},upload?120000:15000);
+    limitTimer.unref();
+    req.once('close',()=>clearTimeout(limitTimer));
+    req.once('end',()=>clearTimeout(limitTimer));
+  }
   try{
     const url=new URL(req.url,'http://localhost');
     const path=url.pathname;
@@ -118,6 +131,12 @@ const webHandler=async(req,res)=>{
       if(path.startsWith('/api/security/')){
         admin();
         if(url.search)throw fail(400,'No query settings allowed.');
+        if(path==='/api/security/proradius/preview'||path==='/api/security/proradius/apply'){
+          if(closing)throw fail(503,'Service is stopping.');
+          if(actor.read_only)throw fail(403,'Administrator access is required.');
+          const data=await importBackup(req,actor,tokenHash(token),path.endsWith('/apply'));
+          return json(res,200,{data});
+        }
         if(req.method==='GET'&&(req.headers['transfer-encoding']||Number(req.headers['content-length'])))throw fail(400,'No request body allowed.');
         if(path==='/api/security/host'){
           return json(res,200,{data:await hostSecurity({service,actor,req,demo,tls,port,flowPort,env,fail,input:req.method==='POST'?await body(req,4096):undefined})});
@@ -285,7 +304,7 @@ const internal=http.createServer(async(req,res)=>{
   }catch(error){const status=error.status||500;if([400,404,405,413,415].includes(status))service.logRadiusOperationalEvent('RADIUS_HTTP_BAD_REQUEST',{source:'node_service',http_status:status});if(status>=500)console.error('RADIUS policy request failed:',error.message);json(res,status,{error:status>=500?'Policy backend failed.':error.message});}
 });
 const web=tls?https.createServer({cert:readFileSync(env.TLS_CERT_PATH),key:readFileSync(env.TLS_KEY_PATH),minVersion:'TLSv1.2'},webHandler):http.createServer(webHandler);
-for(const server of [web,internal]){server.requestTimeout=15000;server.headersTimeout=10000;server.maxHeadersCount=64;server.on('error',err=>{service.logRadiusOperationalEvent('LISTENER_FAILED',{source:'node_service'});console.error('Listener failed:',err.message);process.exitCode=1;shutdown();});}
+for(const server of [web,internal]){server.requestTimeout=server===web?120000:15000;server.headersTimeout=10000;server.maxHeadersCount=64;server.on('error',err=>{service.logRadiusOperationalEvent('LISTENER_FAILED',{source:'node_service'});console.error('Listener failed:',err.message);process.exitCode=1;shutdown();});}
 const udp=dgram.createSocket('udp4');
 udp.on('message',(packet,rinfo)=>{
   if(closing)return;
