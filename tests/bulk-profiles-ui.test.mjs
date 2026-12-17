@@ -17,6 +17,10 @@ class Element {
   removeAttribute(key){delete this[key];}
   addEventListener(type,action){this.events[type]=action;}
   focus(){}
+  reportValidity(){return true;}
+  showModal(){this.open=true;}
+  close(){this.open=false;this.fire('close');}
+  remove(){this.replaceChildren();}
   get textContent(){return this.children.map(n=>n instanceof Element?n.textContent:String(n)).join('');}
   set textContent(text){this.replaceChildren(text);}
   find(test){
@@ -27,14 +31,14 @@ class Element {
   }
   field(label){return this.find(n=>n['aria-label']===label);}
   button(text){return this.find(n=>n.tag==='button'&&n.textContent===text);}
-  fire(type){assert.ok(!this.disabled);return this.events[type]({target:this,currentTarget:this});}
+  fire(type){assert.ok(!this.disabled);return this.events[type]({target:this,currentTarget:this,preventDefault(){}});}
   input(value){
     if(this.type==='checkbox')this.checked=value;else this.value=value;
     return this.fire(this.type==='checkbox'||this.tag==='select'?'change':'input');
   }
 }
 
-async function render(t,{count=3,actor={role:'admin'},selectedIds=[],rejectPreview=false}={}) {
+async function render(t,{count=3,actor={role:'admin'},selectedIds=[],rejectPreview=false,patch}={}) {
   const createElement=tag=>new Element(tag);
   const document={createElement,createElementNS:(_,tag)=>createElement(tag),createTextNode:s=>s};
   for(const [key,value] of Object.entries({Node:Element,Element,document})){
@@ -43,7 +47,10 @@ async function render(t,{count=3,actor={role:'admin'},selectedIds=[],rejectPrevi
     t.after(()=>old?Object.defineProperty(globalThis,key,old):delete globalThis[key]);
   }
   const records=Array.from({length:count},(_,i)=>account(i+1)),calls=[],alerts=[];
+  records[0].provisioning_required=true;
+  if(records[2])records[2].line_cancelled=true;
   async function request(path,options={}){
+    if(options.method==='PATCH')return patch(path,options.body);
     calls.push(structuredClone({path,...options}));
     if(!options.body)return {items:records};
     if(rejectPreview)throw Object.assign(new Error('Concurrent edit'),{row_index:0});
@@ -153,4 +160,54 @@ test('read-only viewer gets no editor and no directory request',async t=>{
   assert.match(main.textContent,/Read-only access/);
   assert.equal(main.button('Review changes'),undefined);
   assert.deepEqual(calls,[]);
+});
+
+test('an individual PPP change is independent of selection, fill, review and other pending edits',async t=>{
+  let submitted=0;
+  const sample=crypto.randomUUID();
+  const {main,calls,alerts,click}=await render(t,{selectedIds:['sub-1','sub-2'],patch:(path,body)=>{
+    submitted++;
+    assert.equal(path,'/users/sub-1');
+    assert.deepEqual(body,{expected_username:'line1',revision:1,password:sample});
+    return {user:{id:'sub-1',username:'line1'},revision:2};
+  }});
+  assert.doesNotMatch(main.field('Field to fill').textContent,/password/i);
+  assert.equal(main.find(n=>n.type==='password'),undefined);
+  main.field('Customer name for line1').input('Profile edit');
+  main.field('Set PPP password for line1').fire('click');
+  const form=main.find(n=>n.tag==='form'),first=form.controls.get('password'),second=form.controls.get('confirm');
+  assert.equal(first.type,'password');assert.equal(first.value,'');
+  first.value=sample;second.value='different';
+  form.fire('submit');
+  assert.equal(submitted,0);assert.match(main.textContent,/same new password/);
+  first.value=sample;second.value=sample;
+  form.fire('submit');form.fire('submit');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(submitted,1);assert.equal(first.value,'');assert.equal(second.value,'');
+  assert.ok(main.field('Change PPP password for line1'));
+  assert.equal(main.field('Select line2').checked,true);
+  assert.equal(alerts.length,1);
+  await click('Review changes');
+  assert.deepEqual(calls.at(-1).body.rows,[{id:'sub-1',revision:2,original_username:'line1',name:'Profile edit'}]);
+  assert.ok(!JSON.stringify([calls,alerts,main.textContent]).includes(sample));
+});
+
+test('PPP form blocks pending renames and cancelled lines, clears on cancel, and handles stale records safely',async t=>{
+  let submitted=0;
+  const {main,alerts,click}=await render(t,{patch:()=>{submitted++;throw Object.assign(Error('untrusted detail'),{status:409});}});
+  assert.equal(main.field('Change PPP password for line3'),undefined);
+  const open=()=>main.field('Set PPP password for line1').fire('click');
+  main.field('New PPP username for line1').input('draft');
+  open();assert.match(main.textContent,/Save or undo/);assert.equal(main.find(n=>n.tag==='dialog'),undefined);
+  main.field('New PPP username for line1').input('line1');
+  open();
+  const first=main.find(n=>n.name==='password');
+  first.value=crypto.randomUUID();await click('Cancel');assert.equal(first.value,'');assert.equal(submitted,0);
+  open();
+  const form=main.find(n=>n.tag==='form');
+  for(const field of form.controls.values())field.value='a';
+  form.fire('submit');await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(submitted,1);assert.equal(alerts.length,0);
+  assert.match(main.textContent,/account changed/);assert.doesNotMatch(main.textContent,/untrusted detail/);
+  assert.ok(main.field('Set PPP password for line1'));
 });

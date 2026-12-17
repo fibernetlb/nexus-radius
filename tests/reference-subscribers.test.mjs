@@ -100,6 +100,76 @@ test('subscriber passwords can be deferred or one printable character, with blan
   assert.equal(s.listSubscribers(admin).filter(x=>x.provisioning_required).length,1);
 });
 
+test('single PPP edit changes one login for the next authorization and leaves live policy and billing alone',t=>{
+  const f=fixture(t),{s,actor,api}=f;
+  const nas=s.createNas(actor,{name:'Fixture gateway',ip:'192.0.2.42',exporter_ip:'192.0.2.42',secret:randomId()});
+  const {user,revision}=f.user(),other=f.user().user;
+  const invoice=s.listInvoices(actor).find(row=>row.subscriber_id===user.id);
+  s.recordPayment(actor,invoice.id,{amount_cents:invoice.amount_cents,reference:randomId()});
+  const attrs={'NAS-IP-Address':nas.ip,'User-Name':user.username};
+  s.accounting({...attrs,'Acct-Status-Type':'Start','Acct-Session-Id':randomId(),'Framed-IP-Address':'192.0.2.43'});
+  const sessions=()=>f.all('SELECT * FROM sessions WHERE ended_at IS NULL');
+  const policy=reply=>Object.fromEntries(Object.entries(reply).filter(([key])=>key.startsWith('reply:')&&key!=='reply:Session-Timeout'));
+  const before=snapshot(f),live=sessions(),rates=policy(s.authorize(attrs));
+  assert.equal(live.length,1);
+  const reconcile=t.mock.method(s,'reconcile'),password=randomId();
+  const saved=api.updateUser(actor,user.id,{revision,expected_username:user.username,password});
+  assert.equal(reconcile.mock.callCount(),0);
+  assert.deepEqual(Object.keys(saved.user).sort(),['id','provisioning_required','revision','username']);
+  assert.deepEqual(saved,{user:{id:user.id,username:user.username,revision:revision+1,provisioning_required:false},revision:revision+1});
+  const reply=s.authorize(attrs),after=snapshot(f);
+  assert.ok(reply['control:Cleartext-Password'].value[0]===password);
+  assert.deepEqual(policy(reply),rates);
+  assert.deepEqual(sessions(),live);
+  for(const table of ['invoices','payments','coa_actions','reference_wallet_accounts','reference_wallet_entries','reference_money_transfers','reference_operations']){
+    assert.deepEqual(after[table],before[table],table);
+  }
+  const account=(state,id)=>state.subscribers.find(row=>row.id===id);
+  const old=account(before,user.id),current=account(after,user.id);
+  assert.ok(current.secret!==old.secret&&!current.secret.includes(password));
+  assert.deepEqual({...current,secret:undefined},{...old,secret:undefined});
+  assert.deepEqual(account(after,other.id),account(before,other.id));
+  assert.equal(after.reference_user_events.length,before.reference_user_events.length+1);
+  assert.ok(after.audit.length>before.audit.length);
+  const output=JSON.stringify([saved,after.audit,after.reference_user_events]);
+  for(const value of [password,pppPassword,current.secret,old.secret])assert.ok(!output.includes(value));
+  assert.throws(()=>api.updateUser(actor,user.id,{revision,expected_username:user.username,password:randomId()}),{status:409});
+  assert.deepEqual(snapshot(f),after);
+});
+
+test('single PPP edit rejects stale identity, stale revision, invalid passwords and mixed changes atomically',t=>{
+  const f=fixture(t),{user,revision}=f.user(),before=snapshot(f);
+  const body={expected_username:user.username,password:randomId()};
+  const save=data=>f.api.updateUser(f.actor,user.id,data);
+  assert.throws(()=>save(body),{status:428});
+  assert.throws(()=>save({...body,revision:revision-1}),{status:409});
+  assert.throws(()=>save({...body,revision,expected_username:user.username.toUpperCase()}),{status:409});
+  for(const patch of [{expected_username:''},{expected_username:42},{password:''},{password:null},{password:'\n'},{status:'suspended'},{note:'Other edit'}]){
+    assert.throws(()=>save({...body,revision,...patch}),{status:400});
+  }
+  assert.deepEqual(snapshot(f),before);
+});
+
+test('single PPP edit enforces reseller scope, read-only access, archive and cancellation guards',t=>{
+  const f=fixture(t),[owner,other]=f.partners,{user,revision}=f.user(owner,{password:''});
+  assert.equal(user.provisioning_required,true);
+  const save=(actor,record,version)=>f.api.updateUser(actor,record.id,{revision:version,expected_username:record.username,password:randomId()});
+  const before=snapshot(f);
+  assert.throws(()=>save(other,user,revision),{status:404});
+  assert.throws(()=>save({...owner,read_only:true},user,revision),{status:403});
+  assert.deepEqual(snapshot(f),before);
+  const saved=save(owner,user,revision);
+  assert.equal(saved.revision,revision+1);
+  assert.ok(!f.api.getUser(owner,user.id).user.provisioning_required);
+  const archived=f.api.archiveUser(owner,user.id,{revision:saved.revision,reason:'Fixture archive'});
+  const second=f.user(owner).user,request=f.api.createLineRequest(owner,second.id,{reason:'Fixture cancellation'});
+  f.api.decideLineRequest(f.actor,request.id,'approve',{revision:request.revision});
+  const cancelled=f.api.getUser(owner,second.id),blocked=snapshot(f);
+  assert.throws(()=>save(f.actor,user,archived.revision),{status:409});
+  assert.throws(()=>save(f.actor,second,cancelled.revision),{status:409});
+  assert.deepEqual(snapshot(f),blocked);
+});
+
 test('bulk dry-run, invalid/stale later rows and idempotent apply remain atomic across nested core transactions',t=>{
   const f=fixture(t),who=f.partners[0],row=n=>({name:`Bulk ${n}`,username:`reference-bulk-${n}`,password:pppPassword,plan_id:f.plan.id,note:'Synthetic bulk'}),before=snapshot(f);
   const dry=f.api.bulkUsers(who,{mode:'create',dry_run:true,rows:[row(1),row(2)]});assert.equal(dry.total,2);assert.equal(dry.dry_run,true);assert.deepEqual(snapshot(f),before);

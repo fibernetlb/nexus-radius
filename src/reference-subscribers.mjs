@@ -219,9 +219,23 @@ export function createReferenceSubscribers(ctx) {
     return Object.hasOwn(data,'request_id')?operation(actor,data.request_id,'create-user',data,work):tx(work);
   };
   api.updateUser=(actor,subscriberId,data)=>{
-    keys(data,[...CORE_UPDATE,...USER_FIELDS,'email','revision']);
+    const guarded=Object.hasOwn(object(data),'expected_username');
+    keys(data,guarded?['revision','expected_username','password']:[...CORE_UPDATE,...USER_FIELDS,'email','revision']);
     return tx(()=>{
       const sub=scopedSub(actor,subscriberId),p=profile(sub.id);revision(data,p.revision);
+      if(guarded){
+        if(actor.read_only)fail(403,'This account is read-only');
+        text(data.expected_username,'Expected username',128);
+        if(data.expected_username!==sub.username)fail(409,'The username changed. Reload the subscriber list');
+        if(p.archived_at||p.settings.line_cancelled)fail(409,'Restore the archived or cancelled line before setting a PPP password');
+        if(typeof data.password!=='string'||!data.password.trim())fail(400,'Enter a new PPP password');
+        service.updateSubscriber(actor,sub.id,{password:data.password},{returnDetails:false});
+        if(p.created_at)run('UPDATE reference_subscriber_profiles SET revision=revision+1,updated_at=? WHERE subscriber_id=?',iso(),sub.id);
+        else saveProfile(sub,p,p.settings);
+        event(actor,sub,'updated','PPP password changed');
+        const user={id:sub.id,username:sub.username,revision:p.revision+1,provisioning_required:false};
+        return{user,revision:user.revision};
+      }
       if((p.archived_at||p.settings.line_cancelled)&&data.status==='active')fail(409,'Restore the archive or resolve the cancelled line before activating this user');
       const settings=normalizedUser(data,p.settings),customerId=Object.hasOwn(data,'customer_id')?customerLink(actor,data.customer_id,sub):p.customer_id;ownPricePermission(actor,data,sub,settings,p.settings);
       saveProfile(sub,p,settings,customerId);
@@ -473,7 +487,10 @@ export function createReferenceSubscribers(ctx) {
       if(action==='documents'&&method==='POST')return respond(api.createUserDocument(actor,userId,body),201);
       if(action==='wallet'&&child==='pay-invoice'&&!final)return only(['POST'],()=>respond(api.payInvoiceFromWallet(actor,{...body,owner_kind:'subscriber',owner_id:userId})));
       if(action==='wallet'&&method==='POST'&&!child)return respond(api.adjustWallet(actor,{...body,owner_kind:'subscriber',owner_id:userId}));
-      if(action==='location'&&method==='PATCH'&&!child)return respond(api.updateUser(actor,userId,body));
+      if(action==='location'&&method==='PATCH'&&!child){
+        if(Object.hasOwn(object(body),'expected_username'))fail(400,'Use the individual subscriber editor');
+        return respond(api.updateUser(actor,userId,body));
+      }
       if(TABS.includes(action.replaceAll('-','_'))&&!child)return only(['GET'],()=>respond(api.getUser(actor,userId).tabs[action.replaceAll('-','_')]));
       if(['archive','restore','disconnect','renew','refills','line-requests'].includes(action)&&!child)return only(['POST'],()=>respond(({archive:api.archiveUser,restore:api.restoreUser,disconnect:api.disconnectUser,renew:api.renewUser,refills:api.refillUser,'line-requests':api.createLineRequest})[action](actor,userId,body)));
     }

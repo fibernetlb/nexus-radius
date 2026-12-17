@@ -1,4 +1,4 @@
-import {referenceElement as el,referenceButton as button,referenceHeading as heading,referencePanel as panel,referenceIcon as icon} from './reference-layout.js';
+import {referenceElement as el,referenceButton as button,referenceHeading as heading,referencePanel as panel,referenceIcon as icon,referenceDialog as dialog,referenceForm as form} from './reference-layout.js';
 
 const columns={
   username:'New PPP username',name:'Customer name',mobile:'Mobile',
@@ -153,6 +153,51 @@ export async function showBulkProfiles(main,{request,actor,toast,navigate,select
     for(const r of visible)if(box.checked)selected.add(r.id);else selected.delete(r.id);
     alert('');render();
   });
+  // This action has its own confirmation and request. It never uses the selection or profile draft.
+  function editPassword(row,trigger){
+    if(phase!=='edit'||!active())return;
+    if(edits.get(row.id)?.username){alert('Save or undo the username change first.');return;}
+    alert('');
+    const {id,username,revision}=row;
+    const message=el('p',{role:'alert',class:'rf-message error',hidden:true});
+    const savePassword=button('Save password',null,{variant:'primary',type:'submit'});
+    const field={type:'password',required:true,wide:true,autocomplete:'new-password',revealPassword:true,props:{maxlength:256}};
+    const editor=form([
+      {...field,name:'password',label:'New PPP password'},
+      {...field,name:'confirm',label:'Confirm new password'}
+    ],{actions:[button('Cancel',()=>modal.close()),savePassword],onSubmit:submit});
+    const clear=()=>{for(const input of editor.controls.values()){input.value='';input.type='password';}};
+    const modal=dialog('Set PPP password',[
+      el('div',{class:'cb-account'},icon('lock'),el('b',{dir:'auto'},username),el('span',{dir:'auto'},row.name)),
+      el('p',{class:'cb-instructions'},'This saves immediately for this user only. Update the password on their router before it reconnects.'),
+      message,editor
+    ],{className:'cb-password',onClose:()=>{clear();modal.remove();if(active())trigger.focus();}});
+    modal.addEventListener('cancel',event=>{if(savePassword.disabled)event.preventDefault();});
+    root.append(modal);modal.showModal();editor.controls.get('password').focus();
+    async function submit(values){
+      if(savePassword.disabled||!active()||!modal.open)return;
+      clear();
+      if(!values.password||values.password!==values.confirm){
+        message.textContent='Enter the same new password in both fields.';
+        message.hidden=false;editor.controls.get('password').focus();return;
+      }
+      message.hidden=true;savePassword.disabled=true;savePassword.textContent='Saving…';modal.inert=true;
+      try{
+        const result=await request('/users/'+encodeURIComponent(id),{method:'PATCH',body:{expected_username:username,revision,password:values.password}});
+        if(!active())return;
+        if(result?.user?.id!==id||result.user.username!==username||!Number.isSafeInteger(result.revision)||result.revision!==revision+1)throw Error();
+        row.revision=result.revision;row.provisioning_required=false;
+        trigger.setAttribute('aria-label','Change PPP password for '+username);
+        trigger.replaceChildren(icon('lock'),el('span',{},'Change'));
+        toast('PPP password saved for '+username+'.');
+      }catch(error){
+        if(active())alert(error?.status===409?'This account changed. Reload the directory before trying again.':
+          [403,404].includes(error?.status)?'You cannot change the password for this account.':
+          [400,422].includes(error?.status)?'The new password was rejected. Check its length and characters.':
+          'Could not confirm the password change. Reload the directory before trying again.');
+      }finally{clear();modal.inert=false;modal.close();}
+    }
+  }
   function rowView(row,fields){
     const id=row.id;
     const tr=el('tr',{class:edits.has(id)?'is-edited':''});
@@ -164,6 +209,11 @@ export async function showBulkProfiles(main,{request,actor,toast,navigate,select
     });
     const undo=button('Undo',()=>{edits.delete(id);alert('');render();},{variant:'quiet',disabled:!edits.has(id),'aria-label':'Undo edits for '+row.username});
     tr.append(el('td',{},check),el('th',{scope:'row'},el('div',{class:'cb-id'},el('span',{class:row.online?'cb-dot online':'cb-dot',title:row.online?'Online':'Offline','aria-label':row.online?'Online':'Offline',role:'img'}),el('b',{title:row.username},row.username)),el('small',{},row.plan_name||'—')));
+    if(group===0){
+      const action=row.provisioning_required?'Set':'Change';
+      const edit=button(action,()=>editPassword(row,edit),{icon:'lock','aria-label':action+' PPP password for '+row.username,'aria-haspopup':'dialog'});
+      tr.append(el('td',{class:'cb-credential'},row.line_cancelled?el('span',{},'Cancelled'):edit));
+    }
     for(const k of fields){
       const input=control(k,draft.value(id,k),columns[k]+' for '+row.username);
       if(k==='username'&&(!admin||row.online)){
@@ -192,7 +242,7 @@ export async function showBulkProfiles(main,{request,actor,toast,navigate,select
     visible=found.slice(page*pageSize,(page+1)*pageSize);
     nav.replaceChildren(...groups.map(([title],index)=>button(title,()=>{group=index;render();},{variant:'quiet','aria-pressed':String(index===group)})));
     const fields=groups[group][1].filter(k=>admin||k!=='username');
-    const titles=[box,'Current user',...fields.map(k=>columns[k]),''];
+    const titles=[box,'Current user',...(group===0?['PPP password']:[]),...fields.map(k=>columns[k]),''];
     const headerRow=el('tr',{},...titles.map(v=>el('th',{scope:'col'},v)));
     const table=el('table',{class:'cb-table cb-group-'+group,'aria-label':'Edit '+groups[group][0].toLowerCase()},
       el('thead',{},headerRow),el('tbody',{},...visible.map(row=>rowView(row,fields))));
