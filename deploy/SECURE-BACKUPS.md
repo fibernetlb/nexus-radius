@@ -8,6 +8,14 @@ Review new, existing, ignored and conflicting records. Account mappings use the 
 
 Take a verified recovery copy first. Allow sufficient memory and disk space, and choose a quiet period for a large import. The summary is valid for 15 minutes in the same administrator session. Confirm and choose **Apply import** to add the selected rows in one transaction. If the file, selection or matching records change, preview again. After any interrupted request, preview again to see what remains.
 
+### Optional opening balances
+
+Select the backup first. **Reseller wallets** and **Subscriber wallets** are separate choices and **Select all** leaves them alone. Use only a trusted snapshot with USD balances. Check the date and reconcile the preview against your ledger before confirming. Nexus assumes USD and skips non-USD billing installations. It reads reseller funds from `khreseller.money` and subscriber funds from `khclient.wallet`. It excludes customer invoice balances, credit limits and other wallets. Amounts round to cents with ties away from zero.
+
+Only accounts verified through the source profile mapping qualify. Select the corresponding profiles too if you have not imported them yet. The preview lists up to 100 wallets, prioritizing additions. Credit and debt totals cover **all** proposed openings. Confirm live wallet posting separately to include every proposed amount. Credits become usable immediately. Negative reseller openings record outstanding debt without increasing credit limits. Subscriber debt, zero openings, unsupported amounts, prior openings and wallets with any previous activity are skipped.
+
+Each opening is recorded as a single ledger entry. No sale, payment, transfer or commission is created. Existing wallets are never topped up or replaced. If a balance has changed since a previous migration, reconcile it separately. If the reviewed eligible wallets change before applying, preview again.
+
 ## Delete a backup
 
 **Archive** retains a native snapshot on the server. **Delete** removes the selected native snapshot or encrypted daily copy permanently after confirmation. Check the displayed name, date and size. Retain an independent verified copy and the original encryption key in separate protected storage. Active operations, mismatched files or unverified metadata can prevent deletion. The action does not remove the live database, an exported file on a workstation, or another backup.
