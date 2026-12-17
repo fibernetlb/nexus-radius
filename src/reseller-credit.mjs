@@ -1,3 +1,22 @@
+// The opening-balance transaction restores the exact same guard as migrations.
+export const WALLET_CREDIT_GUARD=`CREATE TRIGGER IF NOT EXISTS wallet_reseller_credit BEFORE INSERT ON reference_wallet_entries
+      WHEN NEW.balance_after_cents<0 BEGIN
+        SELECT CASE WHEN NOT EXISTS (
+          SELECT 1 FROM reference_wallet_accounts a
+          LEFT JOIN reference_reseller_profiles p ON p.reseller_id=a.owner_id AND p.deleted_at IS NULL
+          WHERE a.id=NEW.account_id AND a.owner_kind='reseller'
+          AND NEW.balance_after_cents=(SELECT COALESCE(SUM(amount_cents),0) FROM reference_wallet_entries WHERE account_id=a.id)+NEW.amount_cents
+          AND (NEW.amount_cents>0 OR (NEW.type='invoice_payment' AND
+            EXISTS (SELECT 1 FROM invoices i JOIN subscribers s ON s.id=i.subscriber_id
+              WHERE i.id=NEW.invoice_id AND i.kind='service' AND i.status='pending' AND i.currency=a.currency
+              AND i.amount_cents=-NEW.amount_cents AND s.reseller_id=a.owner_id)
+            AND a.currency=(SELECT currency FROM billing_settings WHERE id=1)
+            AND a.currency=json_extract(p.settings_json,'$.credit_limit_currency')
+            AND (SELECT json_extract(payload_json,'$.allow_reseller_credit') FROM reference_settings WHERE section='billing-cycle')=1
+            AND NEW.balance_after_cents>=-COALESCE(json_extract(p.settings_json,'$.credit_limit_cents'),0)))
+        ) THEN RAISE(ABORT,'Reseller credit limit exceeded') END;
+      END;`;
+
 // Credit is reserved for the assigned reseller's service sales. Customer
 // wallets, cash withdrawals and account transfers are always prepaid.
 export function creditLimit(get, resellerId, currency) {
@@ -46,23 +65,7 @@ export function migrateBilling(db, retailSchema, subscriberSchema, refundSchema)
       db.exec('DROP TABLE reference_wallet_entries; ALTER TABLE wallet_schema23 RENAME TO reference_wallet_entries');
       for(const statement of [...indexes,...guards])db.exec(statement);
     }
-    db.exec(`CREATE TRIGGER IF NOT EXISTS wallet_reseller_credit BEFORE INSERT ON reference_wallet_entries
-      WHEN NEW.balance_after_cents<0 BEGIN
-        SELECT CASE WHEN NOT EXISTS (
-          SELECT 1 FROM reference_wallet_accounts a
-          LEFT JOIN reference_reseller_profiles p ON p.reseller_id=a.owner_id AND p.deleted_at IS NULL
-          WHERE a.id=NEW.account_id AND a.owner_kind='reseller'
-          AND NEW.balance_after_cents=(SELECT COALESCE(SUM(amount_cents),0) FROM reference_wallet_entries WHERE account_id=a.id)+NEW.amount_cents
-          AND (NEW.amount_cents>0 OR (NEW.type='invoice_payment' AND
-            EXISTS (SELECT 1 FROM invoices i JOIN subscribers s ON s.id=i.subscriber_id
-              WHERE i.id=NEW.invoice_id AND i.kind='service' AND i.status='pending' AND i.currency=a.currency
-              AND i.amount_cents=-NEW.amount_cents AND s.reseller_id=a.owner_id)
-            AND a.currency=(SELECT currency FROM billing_settings WHERE id=1)
-            AND a.currency=json_extract(p.settings_json,'$.credit_limit_currency')
-            AND (SELECT json_extract(payload_json,'$.allow_reseller_credit') FROM reference_settings WHERE section='billing-cycle')=1
-            AND NEW.balance_after_cents>=-COALESCE(json_extract(p.settings_json,'$.credit_limit_cents'),0)))
-        ) THEN RAISE(ABORT,'Reseller credit limit exceeded') END;
-      END;`);
+    db.exec(WALLET_CREDIT_GUARD);
     const retail=db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('retail_invoices','retail_payments')").all();
     if(!retail.length) db.exec(retailSchema);
     else if(needsRebuild||retail.length!==2) throw new Error('Conflicting retail tables detected');

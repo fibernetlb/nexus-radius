@@ -25,6 +25,8 @@ const REQUIRED={
 const names=items=>items.map(name=>[Buffer.from(name),name]);
 const TABLES=names(Object.keys(PROFILES));
 const COLUMNS=Object.fromEntries(Object.entries(PROFILES).map(([key,value])=>[key,names(value.split(' '))]));
+const RESELLER_COLUMNS=names((PROFILES.khreseller+' money').split(' '));
+const SUBSCRIBER_COLUMNS=names((PROFILES.khclient+' wallet').split(' '));
 const decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
 class ReaderError extends Error {
  constructor(message,status=400){super(message);this.status=status;}
@@ -74,7 +76,7 @@ function declaration(line,i,schema){
   if(space(c)){i++;continue;}
   if(schema.depth===1&&c===44){schema.first=true;i++;continue;}
   if(schema.first&&c===96){
-   const [end,key]=identifier(line,i,COLUMNS[schema.table]);
+   const [end,key]=identifier(line,i,schema.allowed);
    bounded(schema.columns.length<MAX_COLUMNS);
    valid(!key||!schema.columns.includes(key));
    schema.columns.push(key);schema.first=false;i=end;continue;
@@ -158,7 +160,7 @@ function value(line,i,key,record){
  if(key)record[key]=line.toString('ascii',i,end);
  return end;
 }
-function parser(onRow,counts){
+function parser(onRow,counts,sections){
  const definitions=new Map();
  let pending=null,footer=false,total=0,firstLine=true;
  function consume(raw){
@@ -187,7 +189,9 @@ function parser(onRow,counts){
   i=ws(line,after);
   if(create){
    valid(!definitions.has(table)&&line[i]===40);
-   pending={table,columns:[],depth:1,first:true};
+   const allowed=table==='khreseller'&&sections.wallets===true?RESELLER_COLUMNS:
+     table==='khclient'&&sections.subscriberWallets===true?SUBSCRIBER_COLUMNS:COLUMNS[table];
+   pending={table,columns:[],depth:1,first:true,allowed};
    definitions.set(table,pending.columns);
    if(declaration(line,i+1,pending))pending=null;
    return;
@@ -223,10 +227,10 @@ function parser(onRow,counts){
 
 // Callbacks stage records synchronously. Consumers must not commit them until
 // the complete gzip stream, trailer and source marker have all been checked.
-export async function readProradius(input,{onRow}={}){
+export async function readProradius(input,{onRow,sections={}}={}){
  valid((Buffer.isBuffer(input)||typeof input?.pipe==='function')&&typeof onRow==='function');
  const hash=createHash('sha256'),counts=Object.fromEntries(TABLES.map(([,name])=>[name,0]));
- const parse=parser(onRow,counts);
+ const parse=parser(onRow,counts,sections);
  let compressed_bytes=0,expanded_bytes=0,used=0,line=Buffer.allocUnsafe(64*KiB);
  function append(chunk){
   bounded(used+chunk.length<=MAX_LINE);
