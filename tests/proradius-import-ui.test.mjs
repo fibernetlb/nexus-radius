@@ -58,7 +58,9 @@ function ui(t,respond=(path)=>pass({applied:path.endsWith('/apply')}),actor={rol
   const choose=file=>{picker.files=[file];picker.fire('change');};
   const section=name=>root.find('input',i=>i.value===name);
   const accept=root.find('label',el=>el.textContent.startsWith('I reviewed'))?.find('input');
-  return {root,dispose,calls,picker,choose,section,accept,notices,preview:root.button('Preview import'),apply:root.button('Apply import')};
+  const approve=root.find('label',el=>el.textContent.startsWith('I authorize'))?.find('input');
+  const all=root.find('label',el=>el.textContent==='Select all')?.find('input');
+  return {root,dispose,calls,picker,choose,section,accept,approve,all,notices,preview:root.button('Preview import'),apply:root.button('Apply import')};
 }
 
 test('the PROradius import panel is unavailable to non-admin and read-only actors',t=>{
@@ -97,6 +99,107 @@ test('preview and apply send only the selected sections and the same raw file, w
   await settle();
   assert.ok(f.apply.disabled);assert.equal(f.picker.files.length,0);
   assert.match(f.root.textContent,/4 new records added/);assert.equal(f.notices.length,1);
+});
+
+const walletPreview={
+  ...summary,
+  wallets:{total:3,add:2,existing:0,conflicts:0,ignored:1},
+  subscriberWallets:{total:2,add:1,existing:0,conflicts:1,ignored:0},
+  walletRows:[
+    {kind:'reseller',username:'<fixture>',ref:'2',status:'add',amount_cents:123456},
+    {kind:'reseller',username:'debt',ref:'3',status:'add',amount_cents:-725},
+    {kind:'subscriber',username:'sub1',ref:'4',status:'add',amount_cents:11},
+    {kind:'subscriber',username:'sub2',ref:'5',status:'conflicts',amount_cents:-3,reason:'Subscriber debt is unsupported.'},
+    {kind:'reseller',ref:'1',status:'ignored',amount_cents:null,reason:'Reserved account.'}
+  ],
+  walletTotals:{credit_cents:123467,debt_cents:725}
+};
+
+test('wallet balances require independent opt-in and explicit authorization for live postings',async t=>{
+  const f=ui(t,path=>pass({summary:walletPreview,applied:path.endsWith('/apply')}));
+  f.choose(sample());
+  f.all.check(false);f.all.check(true);
+  assert.equal(f.section('wallets').checked,false);
+  assert.equal(f.section('subscriberWallets').checked,false);
+  f.section('wallets').check(true);
+  f.section('subscriberWallets').check(true);
+  f.all.check(false);
+  assert.ok(!f.all.indeterminate&&!f.preview.disabled);
+  f.preview.click();await settle();
+  const first=f.calls[0].headers;
+  assert.equal(first['X-Import-Sections'],'wallets,subscriberWallets');
+  assert.ok(!('X-Import-Confirm-Wallets' in first));
+  const text=f.root.textContent;
+  assert.match(text,/Proposed opening balances \(USD\)/);
+  assert.match(text,/Credit \+\$1,234\.67/);assert.match(text,/Debt −\$7\.25/);
+  assert.match(text,/\+\$1,234\.56/);assert.match(text,/\+\$0\.11/);
+  assert.match(text,/Subscriber debt is unsupported/);
+  assert.equal(f.root.find('bdi').textContent,'<fixture>');
+  f.accept.check(true);assert.ok(f.apply.disabled);
+  f.approve.check(true);assert.ok(!f.apply.disabled);
+  f.approve.check(false);assert.ok(f.apply.disabled);
+  f.approve.check(true);f.apply.click();await settle();
+  assert.equal(f.calls[1].headers['X-Import-Confirm-Wallets'],'yes');
+  assert.equal(f.calls[1].headers['X-Import-Sections'],'wallets,subscriberWallets');
+  assert.match(f.root.textContent,/Opening balances added/);
+  assert.ok(!f.approve.checked&&!f.section('wallets').checked&&!f.section('subscriberWallets').checked);
+});
+
+test('changing the backup clears financial selections before and after preview',async t=>{
+  const f=ui(t,()=>pass({summary:walletPreview}));
+  f.choose(sample());f.section('wallets').check(true);
+  f.choose(sample());assert.ok(!f.section('wallets').checked);
+  f.section('wallets').check(true);f.section('subscriberWallets').check(true);
+  f.preview.click();await settle();f.accept.check(true);f.approve.check(true);
+  assert.ok(!f.apply.disabled);
+  f.choose(sample());
+  assert.ok(!f.section('wallets').checked&&!f.section('subscriberWallets').checked);
+  assert.ok(!f.accept.checked&&!f.approve.checked&&f.apply.disabled);
+  assert.equal(f.root.find('table'),undefined);
+});
+
+test('wallet-only proposals show truncation, clear both consents on edits and cannot reuse approval',async t=>{
+  const rows=Array.from({length:100},(_,i)=>({kind:'subscriber',ref:i+1,username:'demo'+i,status:'add',amount_cents:1}));
+  const data={subscriberWallets:{total:104,add:104,existing:0,conflicts:0,ignored:0},walletRows:rows,
+    walletTotals:{credit_cents:104,debt_cents:0}};
+  const f=ui(t,()=>pass({summary:data}));
+  f.choose(sample());f.all.check(false);f.section('subscriberWallets').check(true);
+  f.preview.click();await settle();
+  assert.equal(f.calls[0].headers['X-Import-Sections'],'subscriberWallets');
+  assert.match(f.root.textContent,/Showing 100 of 104 wallet records/);
+  assert.match(f.root.textContent,/Credit \+\$1\.04/);
+  f.approve.check(true);f.accept.check(true);assert.ok(!f.apply.disabled);
+  f.section('wallets').check(true);
+  assert.ok(f.apply.disabled&&!f.approve.checked&&!f.accept.checked);
+  f.section('wallets').check(false);f.preview.click();await settle();
+  f.accept.check(true);f.apply.fire('click');
+  assert.equal(f.calls.length,2);
+  f.root.button('Reset').click();assert.ok(!f.section('subscriberWallets').checked);
+});
+
+test('existing reseller wallets do not require additional consent or post any amounts',async t=>{
+  const data={...summary,wallets:{total:1,add:0,existing:1,conflicts:0,ignored:0},
+    walletRows:[{kind:'reseller',username:'demo',status:'existing',ref:2,amount_cents:600}],
+    walletTotals:{credit_cents:0,debt_cents:0}};
+  const f=ui(t,path=>pass({summary:data,applied:path.endsWith('/apply')}));
+  f.choose(sample());f.section('wallets').check(true);f.preview.click();await settle();
+  assert.ok(f.root.find('label',el=>el.textContent.startsWith('I authorize')).hidden);
+  f.accept.check(true);f.apply.click();await settle();
+  assert.equal(f.calls[1].headers['X-Import-Sections'],[...keys,'wallets'].join(','));
+  assert.ok(!('X-Import-Confirm-Wallets' in f.calls[1].headers));
+});
+
+test('missing or inconsistent financial details prevent confirmation',async t=>{
+  const errors=[{walletRows:[]},{walletTotals:{credit_cents:1,debt_cents:725}},
+    {walletTotals:{credit_cents:123467,debt_cents:-725}},
+    {walletRows:walletPreview.walletRows.map(row=>row.username==='sub1'?{...row,amount_cents:-11}:row)}];
+  const f=ui(t,()=>pass({summary:{...walletPreview,...errors.shift()}}));
+  f.choose(sample());f.section('wallets').check(true);f.section('subscriberWallets').check(true);
+  while(errors.length) {
+    f.preview.click();await settle();
+    assert.match(f.root.textContent,/Could not verify the preview/);
+    assert.ok(f.apply.disabled);
+  }
 });
 
 test('file selection rejects empty, oversize and incompatible backups before transfer',t=>{

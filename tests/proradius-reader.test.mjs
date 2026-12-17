@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto';
 import {Readable} from 'node:stream';
 import {gzipSync} from 'node:zlib';
 import {readProradius} from '../src/proradius-reader.mjs';
+import {openingCents} from '../src/proradius-wallets.mjs';
 
 const tableOrder=['invoices','khclient','khreseller','servicequota','translog','translog_payment'];
 const schema={
@@ -54,6 +55,27 @@ test('data-only reader uses declared column order, exact decimal and date string
  assert.deepEqual(received.translog,[{id:'3',amount:'.1200',oldbalance:'0',newbalance:'-1.20',transdate:'2026-01-02'}]);
  assert.deepEqual(received.translog_payment,[{id:'4',amount:'1.2',translog_id:'3',paid_on:null}]);
  assert.equal(JSON.stringify(received).includes('omit'),false);
+});
+test('only explicitly selected wallet amounts are projected and source credit limits stay excluded',async()=>{
+ const columns={...schema,khclient:schema.khclient.map(k=>k==='new_field'?'wallet':k)};
+ const data={...values,khclient:values.khclient.replace("'omit',8,110","6.25,8,110").replace("0x00AB,'omit',0","0x00AB,0,0")};
+ const input=gzipSync(fixture({columns,data}));
+ for(const sections of [{},{wallets:true},{subscriberWallets:true},{wallets:true,subscriberWallets:true}]){
+  const rows={};
+  await readProradius(input,{sections,onRow:(t,r)=>{rows[t]??=r;}});
+  assert.equal(rows.khreseller.money,sections.wallets?'7':undefined);
+  assert.equal(rows.khclient.wallet,sections.subscriberWallets?'6.25':undefined);
+  assert.equal(rows.khclient.balance,undefined);
+  assert.equal(rows.khreseller.credit,undefined);
+  assert.ok(!JSON.stringify(rows).includes('omit'));
+ }
+});
+test('opening amounts use bounded decimal rounding, including negative ties',()=>{
+ for(const [s,n] of [['0',0],['-0.00499',0],['0.005',1],['1.005',101],['-1.005',-101],
+   ['-23456e-4',-235],['10.032222',1003],['1E7',1000000000],['-10000000',-1000000000]])
+  assert.equal(openingCents(s),n);
+ for(const s of ['10000000.01','-10000000.01','1e999','-Inf','',null,undefined,'5ab',' 10','1,000',0,'1'.repeat(81)])
+  assert.equal(openingCents(s),null);
 });
 test('split chunks, CRLF, quoted punctuation, MySQL escapes, non-UTF8 ignored fields and long rows',async()=>{
  const mixed=String.raw`a\\b\nc\td\re\0f\Zg\bh\"i\%j\_k`;
