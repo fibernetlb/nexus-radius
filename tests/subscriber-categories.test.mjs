@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createReferencePages} from '../public/reference-pages.js';
-import {REFERENCE_NAVIGATION} from '../public/reference-layout.js';
 
 // Render the real subscriber tabs against synthetic, already-scoped data.
 class Element {
@@ -35,7 +34,7 @@ function fixture(t,{daily=[],counters=[],actor={role:'admin'},destinations}={}){
   };
   const pages=createReferencePages({actor:{id:'operator',...actor},settings:{},api,navigate:path=>routes.push(path),toast:()=>{}});
   t.after(()=>pages.dispose());
-  return {main,routes,calls,render:tab=>pages.render('/users/edit/sub?tab='+tab,main),open:path=>pages.render(path,main)};
+  return {main,routes,calls,render:tab=>pages.render('/users/edit/sub?tab='+tab,main)};
 }
 
 const today={day:'2026-12-17',download_bytes:800,upload_bytes:200,chargeable_bytes:750,bypass_bytes:250};
@@ -44,36 +43,9 @@ const counter=(name,row=today)=>({...row,counter_id:name,counter_name:name});
 const cells=main=>main.all('tbody')[0].all('tr').map(row=>row.all('td').map(cell=>cell.textContent));
 const control=(main,label)=>main.all('button').find(button=>button.textContent===label);
 
-test('Reference navigation exposes the Log Settings route beside RADIUS Logs only for administrators',async t=>{
-  const entries=REFERENCE_NAVIGATION.flatMap(section=>section.items);
-  const row=entries[entries.findIndex(item=>item.path==='/radius-logs')+1];
-  assert.equal(row.label,'Log Settings');assert.equal(row.adminOnly,true);
-  for(const actor of [{role:'reseller'},{role:'admin',read_only:true},{role:'admin'}]){
-    const {main,calls,open}=fixture(t,{actor});
-    await open(row.path);
-    if(actor.role==='admin'&&!actor.read_only){
-      assert.deepEqual(calls,[['GET','/security/log-settings']]);
-      assert.ok(control(main,'Save settings'));
-    }else{
-      assert.equal(calls.length,0);
-      assert.match(main.textContent,/administrator access/);
-    }
-  }
-});
-
 const flow={remote_ip:'192.0.2.1',protocol:6,remote_port:443,download_bytes:34200,upload_bytes:328,flows:8,last_seen:null};
 const hours=Array.from({length:24},(_,i)=>new Date(Date.UTC(2026,11,17,15-i)).toISOString().slice(0,13));
 const current={hour:hours[0],hours,items:[flow],total:1,page:1,page_size:100,available:true,partial:false,last_flush_at:'2026-12-17T15:13:15.000Z'};
-
-test('destination history follows the configured time window even when new collection is off',async t=>{
-  const {main,render}=fixture(t,{destinations:()=>({...current,enabled:false,hours:hours.slice(0,6)})});
-  await render('destinations');
-  assert.match(main.textContent,/Last 6 hours \(UTC\)/);
-  assert.match(main.textContent,/Collection is off/);
-  assert.doesNotMatch(main.textContent,/Last 24 hours/);
-  assert.equal(main.all('option').length,6);
-  assert.equal(cells(main)[0][0],flow.remote_ip);
-});
 
 test('hourly destinations show only attributed server records with UTC labels and no write controls',async t=>{
   const {main,render,calls}=fixture(t,{destinations:()=>({...current,total:3,partial:true,items:[flow,

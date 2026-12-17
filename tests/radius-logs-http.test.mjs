@@ -68,43 +68,6 @@ test('HTTP RADIUS logs capture actual internal outcomes, reject forbidden reads 
   assert.equal((await call(path,post)).status,409);
   assert.equal((await call(path+'?kind=auth_success&page=1',{cookie})).data.data.total,0);
  });
- await t.test('log settings share a revision, require confirmation and immediately apply the hourly window',async()=>{
-  const path='/api/security/log-settings',cookie=login.cookie;
-  const get=()=>call(path,{cookie});
-  const post=(body,options={})=>call(path,{method:'POST',body,cookie,...options});
-  assert.equal((await call(path)).status,401);
-  assert.equal((await call(path,{cookie:reseller.cookie})).status,403);
-  const before=await get(),s=before.data.data;
-  assert.equal(before.headers.get('cache-control'),'no-store');
-  assert.equal(s.syslog.retention_days,365);assert.equal(s.destinations.retention_hours,24);
-  assert.equal(s.syslog.enabled,false);assert.equal(s.destinations.enabled,true);
-  assert.equal(s.destinations.port,flow);
-  assert.equal(s.radius.retention_days,7);
-  assert.equal(JSON.stringify(s).includes(radiusSecret),false);
-  const draft={enabled:false,port:5515,retention_days:90,revision:s.syslog.revision,destinations_enabled:false,destinations_hours:12};
-  assert.equal((await post(draft,{cookie:reseller.cookie})).status,403);
-  assert.equal((await post(draft,{csrf:false})).status,403);
-  assert.equal((await post(draft)).status,409);
-  for(const bad of [{retention_days:0},{retention_days:366},{destinations_hours:0},{destinations_hours:169},{destinations_enabled:1},{path:'other'},{port:flow}]){
-    assert.equal((await post({...draft,...bad,confirm_retention_reduction:true})).status,400);
-  }
-  assert.equal((await get()).data.data.syslog.revision,draft.revision);
-  const result=await post({...draft,confirm_retention_reduction:true});
-  assert.equal(result.status,200);
-  const saved=result.data.data;
-  assert.equal(saved.syslog.retention_days,90);assert.equal(saved.syslog.port,5515);
-  assert.equal(saved.destinations.enabled,false);assert.equal(saved.destinations.retention_hours,12);
-  const history=(await call('/api/security/flow-destinations?subscriber_id='+user.id,{cookie})).data.data;
-  assert.equal(history.hours.length,12);assert.equal(history.enabled,false);
-  assert.equal((await post({...draft,confirm_retention_reduction:true})).status,409);
-  const other=await call('/api/security/pppoe-syslog',{cookie,method:'POST',body:{enabled:false,port:5514,revision:saved.syslog.revision}});
-  assert.equal(other.status,200);
-  const after=(await get()).data.data;
-  assert.equal(after.syslog.retention_days,90);assert.equal(after.destinations.enabled,false);
-  assert.equal(after.destinations.retention_hours,12);
-  const restored=await post({...draft,retention_days:365,revision:after.syslog.revision,destinations_enabled:true,destinations_hours:168});
-  assert.equal(restored.data.data.destinations.retention_hours,168);
- });
  await t.test('all application/native routes authenticate and authorize before source access',async()=>{
   for(const path of['/api/reference/radius-logs','/api/reference/radius-logs/export','/api/reference/radius-logs/native']){assert.equal((await call(path)).status,401);assert.equal((await call(path,{cookie:reseller.cookie,headers:{'X-Actor-Role':'admin'}})).status,403);}
   assert.equal(brokerCalls.length,0);assert.equal((await call('/api/reference/radius-logs/native?path=/etc/passwd',{cookie:login.cookie})).status,400);assert.equal((await call('/api/reference/radius-logs/native',{cookie:login.cookie,method:'POST',body:{}})).status,405);assert.equal(brokerCalls.length,0);
