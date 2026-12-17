@@ -34,6 +34,12 @@ export const actionAllowed=`(guard.session_id IS NULL OR (
 ))`;
 export const guardJoin='LEFT JOIN accounting_recovery guard ON guard.session_id=a.session_id';
 export const managedSession='NOT EXISTS (SELECT 1 FROM accounting_recovery guard WHERE guard.session_id=sessions.id)';
+// A locally recorded Access-Accept can be claimed once, by a matching Start.
+// Keep the binding after log retention removes the original reply.
+export function localAdmission(alias='t'){
+  if(!['t','s','sessions','online'].includes(alias))throw new TypeError('Invalid internal session alias');
+  return `EXISTS (SELECT 1 FROM accounting_admissions admission WHERE admission.session_id=${alias}.id)`;
+}
 
 // Preserve source snapshots. Only a committed, administrator-authored rename
 // for this same subscriber can bridge a different login to the original name.

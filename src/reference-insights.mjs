@@ -3,6 +3,7 @@ import { statfsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { hashPassword, verifyPassword } from './security.mjs';
 import { normalizeIp } from './ip.mjs';
+import { localAdmission } from './accounting-recovery.mjs';
 
 export function createReferenceInsights({get,all,run,tx,check,audit,service,fail,dbPath}) {
   const cpuTotals=()=>os.cpus().reduce((sum,cpu)=>({idle:sum.idle+cpu.times.idle,total:sum.total+Object.values(cpu.times).reduce((a,b)=>a+b,0)}),{idle:0,total:0});
@@ -53,16 +54,16 @@ export function createReferenceInsights({get,all,run,tx,check,audit,service,fail
       const parsed=Date.parse(value+'T00:00:00.000Z');
       if(!Number.isFinite(parsed)||day(new Date(parsed).toISOString())!==value)fail(400,'Choose valid UTC calendar dates');
     }
-    const now=Date.now(),threshold=new Date(now-180000).toISOString();
-    const online='n.deleted_at IS NULL AND t.ended_at IS NULL AND t.last_seen>?';
+    const now=Date.now(),threshold=new Date(now-180000).toISOString(),stamp=new Date(now).toISOString();
+    const fresh='n.deleted_at IS NULL AND t.ended_at IS NULL AND t.last_seen>? AND t.last_seen<=?';
     const conditions=['t.framed_ip IS NOT NULL','t.started_at<=?'];
     const args=[end+'T23:59:59.999Z'];
     // An unclosed session provides evidence up to its last accounting event.
     // Only a fresh session on an active NAS can extend the interval through now.
     const lower=start+'T00:00:00.000Z';
-    if(lower<=new Date(now).toISOString()){
-      conditions.push(`(COALESCE(t.ended_at,t.last_event)>=? OR (${online}))`);
-      args.push(lower,threshold);
+    if(lower<=stamp){
+      conditions.push(`(COALESCE(t.ended_at,t.last_event)>=? OR (${fresh}))`);
+      args.push(lower,threshold,stamp);
     }else{
       conditions.push('COALESCE(t.ended_at,t.last_event)>=?');
       args.push(lower);
@@ -78,9 +79,9 @@ export function createReferenceInsights({get,all,run,tx,check,audit,service,fail
     const rows=all(`SELECT t.id,t.acct_session_id session_id,t.framed_ip,s.username,s.name subscriber_name,
       t.started_at,t.ended_at,t.last_event,t.last_seen,t.session_time,t.input_bytes,t.output_bytes,
       n.name nas_name,n.ip nas_ip,t.nas_id,s.reseller_id,n.deleted_at nas_deleted_at,
-      (${online}) online,COUNT(*) OVER () match_count
+      (${fresh} AND ${localAdmission('t')}) online,COUNT(*) OVER () match_count
       FROM sessions t JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id
-      WHERE ${conditions.join(' AND ')} ORDER BY t.started_at DESC,t.id DESC LIMIT 1000`,threshold,...args);
+      WHERE ${conditions.join(' AND ')} ORDER BY t.started_at DESC,t.id DESC LIMIT 1000`,threshold,stamp,...args);
     const total=rows[0]?.match_count??0,truncated=total>rows.length;
     const items=rows.map(({match_count,online,...row})=>({...row,online:Boolean(online)}));
     const basis='Retained RADIUS address assignments overlapping the selected UTC dates. Stale sessions without a stop end at the last accounting event.'+
