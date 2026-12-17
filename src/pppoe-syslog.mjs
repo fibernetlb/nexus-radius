@@ -61,24 +61,18 @@ export function createPppoeSyslog({db,dbPath,address='0.0.0.0',flowPort=2055,dem
   let volume=null,monitor=null;
   const reserved=new Set([1645,1646,1812,1813,3799,flowPort]);
   const portOk=p=>Number.isInteger(p)&&(p===514||p>=1024&&p<=65535)&&!reserved.has(p);
-  const daysOk=n=>Number.isInteger(n)&&n>=1&&n<=365;
-  const hoursOk=n=>Number.isInteger(n)&&n>=1&&n<=168;
   const readConfig=()=>{
     const row=db.prepare('SELECT payload_json,revision FROM reference_settings WHERE section=?').get(SECTION);
-    const saved=row?JSON.parse(row.payload_json):{enabled:!demo,port:5514};
-    return {enabled:saved.enabled===true,port:saved.port,revision:row?.revision??0,
-      retention_days:daysOk(saved.retention_days)?saved.retention_days:retentionDays,
-      prune_before:Number.isSafeInteger(saved.prune_before)&&saved.prune_before>0&&saved.prune_before<=8640000000000000?saved.prune_before:0,
-      destinations_enabled:saved.destinations_enabled!==false,
-      destinations_hours:hoursOk(saved.destinations_hours)?saved.destinations_hours:24};
+    if(!row)return {enabled:!demo,port:5514,revision:0};
+    const {enabled,port}=JSON.parse(row.payload_json);
+    return {enabled:enabled===true,port,revision:row.revision};
   };
   let config=readConfig(),state=demo?'demo':'disabled',error_code=null,store,listener,timer,closed=false;
   const queue=[],counts={received:0,accepted:0,rejected:0,dropped:0,last_received_at:null};
   const byIp=db.prepare('SELECT id,name FROM nas WHERE ip=? AND deleted_at IS NULL');
   let limitUntil=0,budget=0,nextPrune=0;
-  const cutoff=()=>new Date(Math.max(config.prune_before,now()-config.retention_days*DAY)).toISOString();
-  const destinationSettings=()=>({enabled:config.destinations_enabled,retention_hours:config.destinations_hours});
-  const status=()=>({enabled:config.enabled,port:config.port,revision:config.revision,state,error_code,...counts,retention_days:config.retention_days,max_rows:maxRows,volume,
+  const cutoff=()=>new Date(now()-retentionDays*DAY).toISOString();
+  const status=()=>({...config,state,error_code,...counts,retention_days:retentionDays,max_rows:maxRows,volume,
     nases:db.prepare('SELECT id,name,ip FROM nas WHERE deleted_at IS NULL ORDER BY name,id').all()});
   function stop(){
     const socket=listener;listener=null;
@@ -170,43 +164,23 @@ export function createPppoeSyslog({db,dbPath,address='0.0.0.0',flowPort=2055,dem
       else volume=next;
     }catch{storageError();}
   }
-  function configure(actor,input,allSettings=false){
+  function configure(actor,input){
     if(actor?.role!=='admin'||actor.read_only)fail(403,'Administrator access is required.');
     if(closed||demo)fail(409,'Receiver settings require a running installation.');
-    const allowed=['enabled','port','revision'];
-    if(allSettings)allowed.push('retention_days','destinations_enabled','destinations_hours','confirm_retention_reduction');
     if(!input||typeof input.enabled!=='boolean'||!portOk(input.port)||
-       !Number.isSafeInteger(input.revision)||Object.keys(input).some(k=>!allowed.includes(k)))
+       !Number.isSafeInteger(input.revision)||Object.keys(input).some(k=>!['enabled','port','revision'].includes(k)))
       fail(400,'Use UDP 514 or an available port from 1024 to 65535 outside RADIUS and NetFlow.');
-    if(allSettings&&(!daysOk(input.retention_days)||typeof input.destinations_enabled!=='boolean'||
-       !hoursOk(input.destinations_hours)||('confirm_retention_reduction' in input&&typeof input.confirm_retention_reduction!=='boolean')))
-      fail(400,'Choose 1–365 days of PPPoE syslog and 1–168 hours of destination history.');
     const {enabled,port,revision}=input;
-    const next={enabled,port,retention_days:config.retention_days,destinations_enabled:config.destinations_enabled,destinations_hours:config.destinations_hours};
-    if(allSettings){
-      next.retention_days=input.retention_days;
-      next.destinations_enabled=input.destinations_enabled;
-      next.destinations_hours=input.destinations_hours;
-    }
-    // Older rows must stay hidden even when the drive is temporarily absent
-    // or a second edit extends retention before background pruning completes.
     const updated=new Date(now()).toISOString();
-    next.prune_before=Math.max(config.prune_before,Date.parse(updated)-Math.min(next.retention_days,config.retention_days)*DAY);
     transaction(db,()=>{
-      if(config.revision!==revision||readConfig().revision!==revision)fail(409,'Settings changed. Refresh before saving.');
-      if((next.retention_days<config.retention_days||next.destinations_hours<config.destinations_hours)&&input.confirm_retention_reduction!==true)
-        fail(409,'Confirm the shorter retention period before removing older records.');
+      if(readConfig().revision!==revision)fail(409,'Settings changed. Refresh before saving.');
       db.prepare(`INSERT INTO reference_settings(section,payload_json,secrets_json,revision,updated_at) VALUES(?,?,'{}',?,?)
         ON CONFLICT(section) DO UPDATE SET payload_json=excluded.payload_json,revision=excluded.revision,updated_at=excluded.updated_at`)
-        .run(SECTION,JSON.stringify(next),revision+1,updated);
-      const detail='PPPoE syslog '+(enabled?'on':'off')+' UDP '+port+', '+next.retention_days+' days. Destination history '+
-        (next.destinations_enabled?'on':'off')+', '+next.destinations_hours+' hours.';
-      db.prepare('INSERT INTO audit VALUES(?,?,?,?,?,?)').run(randomUUID(),actor.id,null,allSettings?'Log settings':'PPPoE syslog settings',detail,updated);
+        .run(SECTION,JSON.stringify({enabled,port}),revision+1,updated);
+      db.prepare('INSERT INTO audit VALUES(?,?,?,?,?,?)').run(randomUUID(),actor.id,null,'PPPoE syslog settings', (enabled?'Enabled':'Disabled')+' UDP '+port,updated);
     });
-    const rebind=enabled!==config.enabled||port!==config.port||state==='error'||!timer;
-    if(next.retention_days!==config.retention_days)nextPrune=0;
-    config={...next,revision:revision+1};
-    if(rebind)start();
+    config={enabled,port,revision:revision+1};
+    start();
     return {status:status()};
   }
   function list(params=new URLSearchParams()){
@@ -237,5 +211,5 @@ export function createPppoeSyslog({db,dbPath,address='0.0.0.0',flowPort=2055,dem
     while(store&&queue.length)flush();
     store?.close();store=null;
   }
-  return {start,close,list,configure,destinationSettings,settings(){checkVolume();return status();}};
+  return {start,close,list,configure};
 }

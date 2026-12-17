@@ -13,10 +13,6 @@ const validHour=value=>typeof value==='string'&&/^\d{4}-\d\d-\d\dT\d\d$/.test(va
 const validId=value=>typeof value==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(value);
 const counter=value=>Number.isSafeInteger(value)&&value>=0;
 const optional=(value,max)=>value===null||counter(value)&&value<=max;
-function checkedHours(value){
-  if(!Number.isInteger(value)||value<1||value>168)throw RangeError('Invalid flow history retention.');
-  return value;
-}
 
 // One clustered key supports expiry by hour and direct range scans by subscriber
 // and IP. Reserve -1 for unknown fields so repeated unknowns also conflict.
@@ -30,9 +26,6 @@ const schema=`CREATE TABLE flow_hours(
   last_seen INTEGER NOT NULL,
   PRIMARY KEY(hour,subscriber_id,remote_ip,protocol,remote_port)
 ) WITHOUT ROWID, STRICT`;
-// Preserve the cutoff across restarts while a bounded purge is still in
-// progress. Increasing retention must never make expired endpoints visible.
-const expirySchema=`CREATE TABLE flow_expiry(id INTEGER PRIMARY KEY CHECK(id=1), cutoff TEXT NOT NULL) STRICT`;
 
 function checkSpace(folder){
   const {bsize,bavail}=fs.statfsSync(folder);
@@ -47,8 +40,7 @@ function privateFile(file){
   return info;
 }
 
-export function createHourStore({dbPath,now=Date.now,retention_hours=24}){
-  let hours=checkedHours(retention_hours);
+export function createHourStore({dbPath,now=Date.now}){
   if(typeof dbPath!=='string'||!dbPath||/^flow-hours\.sqlite(?:-wal|-shm|-journal)?$/i.test(basename(resolve(dbPath))))
     throw Error('Invalid primary database path.');
   const file=dbPath===':memory:'?null:resolve(dirname(dbPath),'flow-hours.sqlite');
@@ -61,15 +53,14 @@ export function createHourStore({dbPath,now=Date.now,retention_hours=24}){
   try{
     db.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=10');
     const version=db.prepare('PRAGMA user_version').get().user_version;
-    const objects=db.prepare("SELECT sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY name DESC LIMIT 3").all();
-    if(version<0||version>2||objects.length!==version||version>0&&objects[0].sql!==schema||
-       version===2&&objects[1].sql!==expirySchema)
+    const objects=db.prepare("SELECT sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 2").all();
+    if(!(version===0&&!objects.length||version===1&&objects.length===1&&objects[0].sql===schema))
       throw Error('Unexpected flow history schema.');
     if(db.prepare('PRAGMA page_size').get().page_size!==4096||db.prepare('PRAGMA page_count').get().page_count>MAX_BYTES/4096)
       throw Error('Unexpected flow history size or page format.');
     db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;
       PRAGMA wal_autocheckpoint=1024; PRAGMA journal_size_limit=8388608; PRAGMA max_page_count=${MAX_BYTES/4096};`);
-    if(version<2)db.exec(`BEGIN IMMEDIATE; ${version===0?schema+';':''} ${expirySchema}; PRAGMA user_version=2; COMMIT;`);
+    if(version===0)db.exec(`BEGIN IMMEDIATE; ${schema}; PRAGMA user_version=1; COMMIT;`);
     protectConnection(db,{events:true});
     const opened=file&&privateFile(file);
     const checkpoint=db.prepare('PRAGMA wal_checkpoint(TRUNCATE)');
@@ -93,13 +84,6 @@ export function createHourStore({dbPath,now=Date.now,retention_hours=24}){
         flows=flows+excluded.flows, last_seen=MAX(last_seen,excluded.last_seen)`);
     const expire=db.prepare(`DELETE FROM flow_hours WHERE (hour,subscriber_id,remote_ip,protocol,remote_port) IN (
       SELECT hour,subscriber_id,remote_ip,protocol,remote_port FROM flow_hours WHERE hour<? ORDER BY hour LIMIT ?)`);
-    const saveCutoff=db.prepare('INSERT OR REPLACE INTO flow_expiry(id,cutoff) VALUES(1,?)');
-    let pendingCutoff=db.prepare('SELECT cutoff FROM flow_expiry WHERE id=1').get()?.cutoff??null;
-    if(pendingCutoff!==null&&!validHour(pendingCutoff))throw Error('Invalid flow history cutoff.');
-    function oldestHour(at){
-      const cutoff=hourKey(at-(hours-1)*HOUR);
-      return pendingCutoff&&pendingCutoff>cutoff?pendingCutoff:cutoff;
-    }
     function statements(filter){
       const where=' FROM flow_hours WHERE hour=? AND subscriber_id=?'+filter;
       return {
@@ -115,7 +99,7 @@ export function createHourStore({dbPath,now=Date.now,retention_hours=24}){
     function write(rows){
       if(!Array.isArray(rows)||rows.length>WRITE_LIMIT)throw RangeError('Invalid flow history batch.');
       if(!rows.length)return 0;
-      const at=now(), oldest=oldestHour(at), newest=hourKey(at);
+      const at=now(), oldest=hourKey(at-23*HOUR), newest=hourKey(at);
       beforeWrite();
       db.exec('BEGIN IMMEDIATE');
       let written=0;
@@ -144,7 +128,7 @@ export function createHourStore({dbPath,now=Date.now,retention_hours=24}){
       if(!validId(subscriber_id)||!validHour(hour)||typeof search!=='string'||
          !Number.isSafeInteger(page)||page<1||!Number.isSafeInteger((page-1)*PAGE))throw TypeError('Invalid flow history query.');
       const at=now(), value=search.trim().toLowerCase();
-      if(hour<oldestHour(at)||hour>hourKey(at)||!/^[a-f0-9.:]{0,45}$/.test(value))return {items:[],total:0};
+      if(hour<hourKey(at-23*HOUR)||hour>hourKey(at)||!/^[a-f0-9.:]{0,45}$/.test(value))return {items:[],total:0};
       let plan=all;
       const args=[hour,subscriber_id];
       if(value){
@@ -163,28 +147,9 @@ export function createHourStore({dbPath,now=Date.now,retention_hours=24}){
     }
     function prune(){
       beforeWrite();
-      const cutoff=oldestHour(now());
-      db.exec('BEGIN IMMEDIATE');
-      try{
-        const removed=expire.run(cutoff,PRUNE_LIMIT).changes;
-        const next=removed===PRUNE_LIMIT?cutoff:null;
-        if(next!==pendingCutoff){
-          if(next)saveCutoff.run(next);
-          else db.exec('DELETE FROM flow_expiry WHERE id=1');
-        }
-        db.exec('COMMIT');
-        pendingCutoff=next;
-        return removed;
-      }catch(error){
-        if(db.isTransaction)db.exec('ROLLBACK');
-        throw error;
-      }
+      return expire.run(hourKey(now()-23*HOUR),PRUNE_LIMIT).changes;
     }
-    function setRetention(value){
-      hours=checkedHours(value);
-      return prune();
-    }
-    return {write,query,prune,setRetention,close(){if(db.isOpen)db.close();}};
+    return {write,query,prune,close(){if(db.isOpen)db.close();}};
   }catch(error){
     db.close();
     throw error;

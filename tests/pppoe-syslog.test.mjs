@@ -139,29 +139,6 @@ test('dedicated storage waits for a mount, resumes and never falls back to the m
   receiver.close();assert.deepEqual(readdirSync(app.dir),[]);
 });
 
-test('settings survive a restart and expanding retention cannot expose expired rows from a detached drive',async t=>{
-  const app=temporary(),disk=temporary();
-  let ready=true,time=Date.UTC(2026,11,17);
-  const inspectVolume=()=>({path:disk.dir,ready,device:ready?'lab-volume':null,reason:ready?null:'not_mounted'});
-  const {receiver,create,register,send,port,db}=await setup(t,app.dir,{inspectVolume,retentionDays:365,now:()=>time});
-  let next;
-  t.after(()=>{next?.close();app.clean();disk.clean();});
-  register();receiver.configure(admin,{enabled:true,port,revision:0});
-  await until(()=>receiver.list().status.state==='listening');
-  await send(sample);await until(()=>receiver.list().total===1);
-  ready=false;time+=31*86400000;
-  assert.equal(receiver.settings().state,'error');
-  const input={enabled:true,port,revision:1,retention_days:30,destinations_enabled:false,destinations_hours:48};
-  assert.throws(()=>receiver.configure(admin,input,true),{status:409});
-  receiver.configure(admin,{...input,confirm_retention_reduction:true},true);
-  receiver.configure(admin,{...input,revision:2,retention_days:365},true);
-  receiver.close();ready=true;next=create();next.start();
-  assert.equal(next.list().total,0);
-  assert.deepEqual(next.destinationSettings(),{enabled:false,retention_hours:48});
-  assert.equal(next.settings().revision,3);
-  assert.equal(db.prepare("SELECT count(*) n FROM audit WHERE action='Log settings'").get().n,2);
-});
-
 test('event pages are bounded and a burst never overfills the writer',async t=>{
   const {receiver,register,send,port}=await setup(t,null,{now:()=>Date.UTC(2026,11,17,12)});
   register();receiver.configure(admin,{enabled:true,port,revision:0});

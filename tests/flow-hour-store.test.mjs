@@ -11,9 +11,9 @@ const key={hour:'2032-01-01T00',subscriber_id:'sub-1'};
 const item={remote_ip:'192.0.2.1',protocol:6,remote_port:443,download_bytes:50,
   upload_bytes:25,flows:1,last_seen:'2032-01-01T00:20:00.000Z'};
 const row={...key,...item};
-function fixture(t,dbPath=':memory:',retention_hours=24){
+function fixture(t,dbPath=':memory:'){
   let time=at;
-  const store=createHourStore({dbPath,now:()=>time,retention_hours});
+  const store=createHourStore({dbPath,now:()=>time});
   t.after(()=>store.close());
   return {store,advance:ms=>time+=ms};
 }
@@ -105,52 +105,6 @@ test('UTC hour rollover immediately hides expired rows and cleanup is bounded pe
   assert.equal(store.query(key).total,1);
   advance(23*HOUR);
   assert.equal(store.prune(),1);
-});
-
-test('live retention ranges from just this UTC hour through the previous 167 hours',t=>{
-  const {store}=fixture(t,':memory:',168);
-  const old={...row,hour:'2031-12-25T01',last_seen:'2031-12-25T01:30:00.000Z'};
-  const expired={...row,hour:'2031-12-25T00',last_seen:'2031-12-25T00:30:00.000Z'};
-  assert.equal(store.write([old,expired,row]),2);
-  assert.equal(store.query(old).total,1);
-  assert.equal(store.prune(),0);
-  assert.equal(store.setRetention(1),1);
-  assert.equal(store.write([old]),0);
-  assert.equal(store.query(key).total,1);
-  store.setRetention(168);
-  assert.equal(store.query(old).total,0);
-  assert.equal(store.write([old]),1);
-  for(const value of [0,169,1.5,'24'])assert.throws(()=>store.setRetention(value),RangeError);
-  assert.equal(store.query(old).total,1);
-});
-
-test('restart and immediate expansion cannot expose rows awaiting bounded cleanup',t=>{
-  const {dbPath}=files(t);
-  const {store}=fixture(t,dbPath,168);
-  const old={...row,hour:'2031-12-28T01',last_seen:'2031-12-28T01:30:00.000Z'};
-  for(let n=0;n<15001;n+=2000)
-    store.write(Array.from({length:Math.min(2000,15001-n)},(_,i)=>({...old,remote_port:n+i+1})));
-  store.write([row]);
-  assert.equal(store.setRetention(1),15000);
-  store.close();
-  const reopened=fixture(t,dbPath,168).store;
-  assert.equal(reopened.query(old).total,0);
-  assert.equal(reopened.prune(),1);
-  assert.equal(reopened.query(key).total,1);
-  reopened.close();
-});
-
-test('an existing version-one history database upgrades without losing valid rows',t=>{
-  const {dbPath,file}=files(t);
-  const {store}=fixture(t,dbPath,168);
-  store.write([row]);
-  store.close();
-  const legacy=new DatabaseSync(file);
-  legacy.exec('DROP TABLE flow_expiry; PRAGMA user_version=1');
-  legacy.close();
-  const reopened=fixture(t,dbPath,168).store;
-  assert.deepEqual(reopened.query(key),{items:[item],total:1});
-  reopened.close();
 });
 
 test('malformed data and overflow roll back the complete batch without corrupting totals',t=>{

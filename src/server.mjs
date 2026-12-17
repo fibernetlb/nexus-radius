@@ -55,14 +55,6 @@ const alerts=createSecurityAlerts(service.db);
 const sqlControls=protectConnection(service.db);
 const syslog=createPppoeSyslog({db:service.db,dbPath:env.DATABASE_PATH||resolve('data/nexus.sqlite'),
   address:env.NETFLOW_BIND_ADDRESS||'0.0.0.0',flowPort,demo,inspectVolume:inspectLogVolume,retentionDays:365});
-flowDestinations.configure(syslog.destinationSettings());
-function logSettings(){
-  const {available,retention_days,interim_retention_hours,stored_events,dropped_events}=service.radiusLogCoverage();
-  const last=service.db.prepare('SELECT last_seen FROM collector_stats WHERE id=1').get();
-  return {syslog:syslog.settings(),
-    destinations:{...flowDestinations.status(),port:flowPort,last_packet_at:last?.last_seen??null},
-    radius:{available,retention_days,interim_retention_hours,stored_events,dropped_events}};
-}
 const importBackup=createProradiusImport({dbPath:env.DATABASE_PATH||resolve('data/nexus.sqlite')});
 const collector = {packets:0,decode_errors:0,ingest_errors:0,last_packet:null,last_error:null};
 const decoder = new NetflowDecoder({transport:true});
@@ -144,20 +136,6 @@ const webHandler=async(req,res)=>{
       const admin=()=>{if(actor.role!=='admin')throw fail(403,'Administrator access is required.');};
       if(path.startsWith('/api/security/')){
         admin();
-        if(path==='/api/security/log-settings'){
-          if(actor.read_only)throw fail(403,'Administrator access is required.');
-          if(closing)throw fail(503,'Service is stopping.');
-          if(url.search)throw fail(400,'No query settings allowed.');
-          if(req.method==='GET'){
-            if(req.headers['transfer-encoding']||Number(req.headers['content-length']))throw fail(400,'No request body allowed.');
-          }else if(req.method==='POST'){
-            const input=await body(req,2048);
-            if(!service.authenticate(token))throw fail(401,'Sign in to continue.');
-            syslog.configure(service.authorizeApi(actor,req.method,path),input,true);
-            flowDestinations.configure(syslog.destinationSettings());
-          }else throw fail(405,'Use GET or POST.');
-          return json(res,200,{data:logSettings()});
-        }
         if(path==='/api/security/flow-destinations'){
           if(closing)throw fail(503,'Service is stopping.');
           if(req.method!=='GET')throw fail(405,'Use GET.');
