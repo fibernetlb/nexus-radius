@@ -5,7 +5,7 @@ import net from 'node:net';
 import http from 'node:http';
 import dgram from 'node:dgram';
 import {randomBytes} from 'node:crypto';
-import {mkdtempSync,realpathSync,rmSync} from 'node:fs';
+import {mkdtempSync,realpathSync,rmSync,writeFileSync,readFileSync,mkdirSync,readdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,dirname,basename} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -25,6 +25,17 @@ test('HTTP RADIUS logs capture actual internal outcomes, reject forbidden reads 
  const user=seed.createSubscriber(admin,{name:'Synthetic HTTP log user',username:'synthetic-http-log-user',password:ppp,plan_id:plan.id,reseller_id:partner.id}),invoice=seed.listInvoices(admin)[0];seed.recordPayment(admin,invoice.id,{amount_cents:invoice.amount_cents,reference:'SYNTHETIC-HTTP-LOG-PAYMENT'});
  const nas=seed.createNas(admin,{name:'Synthetic HTTP log NAS',ip:'127.0.0.2',exporter_ip:'127.0.0.2',secret:radiusSecret});await seed.close();
  const used=new Set();async function distinct(udp=false){let port;do{port=await freePort(udp);}while(used.has(port));used.add(port);return port;}
+ // Simulate an upgrade with existing diagnostic files. The new application
+ // must ignore those files, including when a previous collection was enabled.
+ const logDir=join(directory,'logs'),history=join(directory,'flow-hours.sqlite'),syslogFile=join(logDir,'pppoe-syslog.sqlite');
+ mkdirSync(logDir,{mode:0o700});
+ const marker=randomBytes(128);
+ for(const path of [history,syslogFile])writeFileSync(path,marker,{mode:0o600});
+ const oldSettings=new DatabaseSync(dbPath);
+ try{
+  oldSettings.prepare("INSERT INTO reference_settings(section,payload_json,secrets_json,revision,updated_at) VALUES(?,?,'{}',1,?)")
+    .run('incoming-pppoe-syslog',JSON.stringify({enabled:true,port:await distinct(true),destinations_enabled:true}),new Date().toISOString());
+ }finally{oldSettings.close();}
  const port=await distinct(),internal=await distinct(),flow=await distinct(true),base=`http://127.0.0.1:${port}`,policy=`http://127.0.0.1:${internal}`,socketPath=process.platform==='win32'?`\\\\.\\pipe\\radius-log-${randomBytes(12).toString('hex')}`:join(directory,'broker.sock');
  const brokerCalls=[];broker=http.createServer((req,res)=>{brokerCalls.push({method:req.method,path:req.url});const now=new Date().toISOString();res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({data:{supported:true,observed_at:now,events:[],coverage:{since:new Date(Date.now()-86400000).toISOString(),maximum_events:100,truncated:false,sanitized:true,file:'available',journal:'available',hidden_lines:2}}}));});await new Promise(resolve=>broker.listen(socketPath,resolve));
  child=spawn(process.execPath,['src/server.mjs'],{cwd:root,windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,DEMO:'0',BIND_ADDRESS:'127.0.0.1',PORT:String(port),INTERNAL_BIND_ADDRESS:'127.0.0.1',INTERNAL_PORT:String(internal),NETFLOW_BIND_ADDRESS:'127.0.0.1',NETFLOW_PORT:String(flow),DATABASE_PATH:dbPath,ENCRYPTION_KEY:key,RADIUS_API_TOKEN:token,ADMIN_USERNAME:'radius-http-admin',ADMIN_EMAIL:'',ADMIN_PASSWORD:adminPassword,TIMEZONE:'UTC',TLS_CERT_PATH:'',TLS_KEY_PATH:'',PUBLIC_ORIGIN:base,NEXUS_UPDATE_SOCKET:socketPath}});
@@ -33,40 +44,17 @@ test('HTTP RADIUS logs capture actual internal outcomes, reject forbidden reads 
  async function call(path,{origin=base,method='GET',body,raw,cookie,bearer,csrf=true,headers={}}={}){const encoded=raw??(body===undefined?undefined:JSON.stringify(body));const response=await fetch(origin+path,{method,signal:AbortSignal.timeout(10000),headers:{...(encoded===undefined?{}:{'Content-Type':'application/json'}),...(!['GET','HEAD'].includes(method)&&csrf?{'X-Requested-With':'accel-radius',Origin:base}:{}),...(cookie?{Cookie:cookie}:{}),...(bearer?{Authorization:'Bearer '+bearer}:{}),...headers},...(encoded===undefined?{}:{body:encoded})});const text=await response.text();return{status:response.status,data:text?JSON.parse(text):null,headers:response.headers,cookie:response.headers.get('set-cookie')?.split(';')[0]};}
  const login=await call('/api/auth/login',{method:'POST',body:{username:'radius-http-admin',password:adminPassword}}),reseller=await call('/api/auth/login',{method:'POST',body:{username:partner.email,password:resellerPassword}});assert.equal(login.status,200);assert.equal(reseller.status,200);
  const list=()=>call('/api/reference/radius-logs',{cookie:login.cookie});
- await t.test('hourly NetFlow totals require an administrator and an explicit subscriber',async()=>{
-  const path='/api/security/flow-destinations',cookie=login.cookie,read=path+'?subscriber_id='+user.id;
-  const start={method:'POST',cookie,body:{subscriber_id:user.id,action:'start'}};
-  assert.equal((await call(read)).status,401);
-  assert.equal((await call(read,{cookie:reseller.cookie})).status,403);
-  assert.equal((await call(path,{...start,cookie:reseller.cookie})).status,403);
-  assert.equal((await call(path,{...start,csrf:false})).status,403);
-  assert.equal((await call(read+'&subscriber_id='+user.id,{cookie})).status,400);
-  assert.equal((await call(path,start)).status,405);
-  const result=await call(read,{cookie});
-  assert.equal(result.headers.get('cache-control'),'no-store');
-  assert.equal(result.data.data.available,true);
-  assert.equal(result.data.data.hours.length,24);
-  assert.equal(result.data.data.total,0);
- });
- await t.test('incoming PPPoE syslog is admin only and uses the mutation and revision guards',async()=>{
-  const path='/api/security/pppoe-syslog',cookie=login.cookie;
-  assert.equal((await call(path)).status,401);
-  assert.equal((await call(path,{cookie:reseller.cookie})).status,403);
-  const initial=await call(path,{cookie});
-  assert.equal(initial.status,200);
-  assert.equal(initial.headers.get('cache-control'),'no-store');
-  const {status}=initial.data.data;
-  assert.equal(status.port,5514);
-  assert.equal(status.nases[0].ip,nas.ip);
-  assert.equal(JSON.stringify(initial.data).includes(radiusSecret),false);
-  assert.equal((await call(path+'?kind=invalid',{cookie})).status,400);
-  const post={method:'POST',cookie,body:{enabled:false,port:5514,revision:status.revision}};
-  assert.equal((await call(path,{...post,cookie:reseller.cookie})).status,403);
-  assert.equal((await call(path,{...post,csrf:false})).status,403);
-  assert.equal((await call(path+'?day=2026-01-01',post)).status,400);
-  assert.equal((await call(path,post)).data.data.status.state,'disabled');
-  assert.equal((await call(path,post)).status,409);
-  assert.equal((await call(path+'?kind=auth_success&page=1',{cookie})).data.data.total,0);
+ await t.test('retired log routes are unavailable and existing diagnostic files are untouched',async()=>{
+  for(const path of ['pppoe-syslog','log-settings','flow-destinations']){
+   for(const method of ['GET','POST']){
+    const result=await call('/api/security/'+path,{method,cookie:login.cookie,body:method==='POST'?{}:undefined});
+    assert.equal(result.status,404,path+' '+method);
+   }
+  }
+  for(const path of [history,syslogFile])assert.deepEqual(readFileSync(path),marker);
+  assert.deepEqual(readdirSync(logDir),['pppoe-syslog.sqlite']);
+  assert.deepEqual(readdirSync(directory).filter(name=>name.startsWith('flow-hours')),['flow-hours.sqlite']);
+  assert.equal((await list()).status,200);
  });
  await t.test('all application/native routes authenticate and authorize before source access',async()=>{
   for(const path of['/api/reference/radius-logs','/api/reference/radius-logs/export','/api/reference/radius-logs/native']){assert.equal((await call(path)).status,401);assert.equal((await call(path,{cookie:reseller.cookie,headers:{'X-Actor-Role':'admin'}})).status,403);}

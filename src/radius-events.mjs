@@ -64,7 +64,7 @@ function privateFile(path,{required=false}={}){
  let row;try{row=lstatSync(path);}catch(error){if(error.code==='ENOENT'&&!required)return null;throw error;}
  if(!row.isFile()||row.isSymbolicLink()||row.nlink!==1||process.platform!=='win32'&&(row.uid!==process.getuid()||(row.mode&0o777)!==0o600))throw new Error('Unsafe operational store file');return row;
 }
-export function openPrivate(path){
+function openPrivate(path){
  const parent=dirname(path),row=lstatSync(parent);if(!row.isDirectory()||row.isSymbolicLink()||realpathSync(parent)!==parent||process.platform!=='win32'&&(row.uid!==process.getuid()||(row.mode&0o022)))throw new Error('Unsafe operational store directory');
  for(const suffix of['','-wal','-shm'])privateFile(path+suffix);
  if(!existsSync(path)){const fd=openSync(path,constants.O_RDWR|constants.O_CREAT|constants.O_EXCL|(constants.O_NOFOLLOW||0),0o600);try{const opened=fstatSync(fd);if(!opened.isFile()||opened.nlink!==1)throw new Error('Unsafe operational store descriptor');}finally{closeSync(fd);}}

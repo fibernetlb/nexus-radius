@@ -1,9 +1,7 @@
 import {referenceElement as el,referenceIcon as icon} from './reference-layout.js';
 import {csvCell} from './reference-csv.js';
-import {createPppoeSyslog} from './pppoe-syslog.js';
 
 const CATEGORIES=['all','authentication','accounting','coa','system'];
-const SYSLOG='pppoe-syslog',TABS=[...CATEGORIES,SYSLOG];
 const OUTCOMES=['accepted','rejected','ignored','attempted','acknowledged','failed','warning','info','challenge','observed','unconfirmed'];
 const SEVERITIES=['info','warning','error'];
 const LABELS={credential_mismatch:'Password verification failed',all:'All',authentication:'Authentication',accounting:'Accounting',coa:'CoA',system:'System',info:'Info',warning:'Warning',error:'Error',accepted:'Accepted',rejected:'Rejected',ignored:'Ignored',attempted:'Attempted',acknowledged:'Acknowledged',failed:'Failed',challenge:'Challenge',observed:'Observed',unconfirmed:'Unconfirmed'};
@@ -65,7 +63,7 @@ function control(labelText,callback,{symbol,primary=false,quiet=false,...props}=
  return el('button',{type:'button',class:'rl-button'+(primary?' rl-button--primary':'')+(quiet?' rl-button--quiet':''),onclick:callback,...props},symbol?icon(symbol):null,el('span',{},labelText));
 }
 
-/** Operational event viewer shared by both dashboard shells. */
+/** Read-only, bounded operational event viewer shared by both dashboard shells. */
 export function createRadiusLogs({api,actor={},toast=()=>{},style='clearline'}={}){
  let disposeCurrent=null,generation=0;
  function destroy(){generation++;disposeCurrent?.();disposeCurrent=null;}
@@ -79,31 +77,16 @@ export function createRadiusLogs({api,actor={},toast=()=>{},style='clearline'}={
   if(time(query.get('from'))&&time(query.get('to'))){filters.range='custom';filters.from=localDate(query.get('from'));filters.to=localDate(query.get('to'));}
   const root=el('section',{class:'radius-logs','aria-label':'RADIUS logs'});
   const active=()=>!disposed&&ticket===generation&&main.isConnected;
-  let syslogActive=query.get('category')===SYSLOG;
   const listen=(target,name,callback)=>{target.addEventListener(name,callback);listeners.push(()=>target.removeEventListener(name,callback));};
-  disposeCurrent=()=>{disposed=true;filterTurn++;clearTimeout(timer);syslog.destroy();for(const remove of listeners)remove();for(const id of urlTimers)clearTimeout(id);for(const url of urls)URL.revokeObjectURL(url);urls.clear();expanded.clear();};
+  disposeCurrent=()=>{disposed=true;filterTurn++;clearTimeout(timer);for(const remove of listeners)remove();for(const id of urlTimers)clearTimeout(id);for(const url of urls)URL.revokeObjectURL(url);urls.clear();expanded.clear();};
   const updated=el('span',{class:'rl-updated'}),liveState=el('span',{class:'rl-live-state'}),rangeState=el('span'),warning=el('div',{class:'rl-alert rl-alert--error',role:'alert',hidden:true}),exportState=el('p',{class:'rl-alert',role:'status',hidden:true});
   const pause=control('Pause live',()=>{userPaused=!userPaused;paintState();schedule();},{symbol:'activity'});
   const refresh=control('Refresh',()=>{if(page===1){snapshot=null;rangeFence=null;}void load();},{symbol:'refresh'});
   const download=control('Download logs',()=>void downloadLogs(),{symbol:'download',primary:true,disabled:true,'aria-label':'Download filtered application logs'});
+  const heading=el('div',{class:'rl-heading'},el('div',{class:'rl-heading-copy'},el('h1',{},style==='reference'?'RADIUS LOGS':'RADIUS Logs'),updated),el('div',{class:'rl-actions'},pause,refresh,download));
   const tabbar=el('div',{class:'rl-tabs',role:'tablist','aria-label':'RADIUS log categories'}),tabs=new Map(),panelId='rl-events-'+(++nextId);
-  function selectTab(category){
-   if(category===(syslogActive?SYSLOG:filters.category))return;
-   syslogActive=category===SYSLOG;
-   if(syslogActive){
-    filterTurn++;queued=false;clearTimeout(timer);nativeSection.hidden=true;paintState();void syslog.load();
-   }else{
-    filters.category=category;resetAndLoad();
-   }
-  }
-  for(const category of TABS){
-   const tab=el('button',{type:'button',role:'tab',class:'rl-tab',id:'rl-tab-'+(++nextId),'aria-controls':category===SYSLOG?panelId+'-syslog':panelId,onclick:()=>selectTab(category)},category===SYSLOG?'PPPoE syslog':label(category));
-   tabs.set(category,tab);tabbar.append(tab);
-  }
-  listen(tabbar,'keydown',event=>{const index=TABS.findIndex(c=>tabs.get(c)===event.target);if(index<0||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();const next=event.key==='Home'?0:event.key==='End'?TABS.length-1:(index+(event.key==='ArrowRight'?1:-1)+TABS.length)%TABS.length;tabs.get(TABS[next]).focus();tabs.get(TABS[next]).click();});
-  const syslog=createPppoeSyslog({api,active,control,id:panelId+'-syslog',tabId:tabs.get(SYSLOG).id,query:syslogActive?query:new URLSearchParams()});
-  const actions=el('div',{class:'rl-actions'},pause,refresh,download);
-  const heading=el('div',{class:'rl-heading'},el('div',{class:'rl-heading-copy'},el('h1',{},style==='reference'?'RADIUS LOGS':'RADIUS Logs'),updated),actions,syslog.refresh);
+  for(const category of CATEGORIES){const tab=el('button',{type:'button',role:'tab',class:'rl-tab',id:'rl-tab-'+(++nextId),'aria-controls':panelId,onclick:()=>{if(filters.category!==category){filters.category=category;resetAndLoad();}}},label(category));tabs.set(category,tab);tabbar.append(tab);}
+  listen(tabbar,'keydown',event=>{const index=CATEGORIES.findIndex(c=>tabs.get(c)===event.target);if(index<0||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();const next=event.key==='Home'?0:event.key==='End'?CATEGORIES.length-1:(index+(event.key==='ArrowRight'?1:-1)+CATEGORIES.length)%CATEGORIES.length;tabs.get(CATEGORIES[next]).focus();tabs.get(CATEGORIES[next]).click();});
   const filterForm=el('form',{class:'rl-filters','aria-label':'Filter RADIUS logs'}),inputs={};
   const field=(name,title,node,extra='')=>{inputs[name]=node;const id='rl-field-'+(++nextId);node.id=id;node.classList.add('rl-input');return el('label',{class:'rl-field '+extra,for:id},el('span',{},title),node);};
   const options=(items,empty)=>[el('option',{value:''},empty),...items.map(value=>el('option',{value},label(value)))];
@@ -128,18 +111,15 @@ export function createRadiusLogs({api,actor={},toast=()=>{},style='clearline'}={
   previous.querySelector('svg').style.transform='rotate(180deg)';
   listen(size,'change',()=>{pageSize=Number(size.value);resetAndLoad();});
   const eventPanel=el('div',{id:panelId,role:'tabpanel'},filterForm,statebar,warning,exportState,empty,scroll,footer),nativeSection=el('section',{class:'rl-native',hidden:true,'aria-label':'Recent daemon events'});
-  const workarea=el('div',{class:'rl-workarea'},tabbar,eventPanel,syslog.panel);root.append(heading,workarea,nativeSection);replace(main,root);
+  const workarea=el('div',{class:'rl-workarea'},tabbar,eventPanel);root.append(heading,workarea,nativeSection);replace(main,root);
   listen(document,'visibilitychange',()=>{paintState();schedule();});
 
   function pauseReason(){return userPaused?'Paused by you':document.hidden?'Paused while this tab is hidden':page!==1?'Paused on an older page':expanded.size?'Paused while event details are open':exporting?'Paused during download':'';}
-  function schedule(){clearTimeout(timer);if(active()&&!syslogActive&&!pauseReason()&&!fetching)timer=setTimeout(()=>void load(),10000);}
+  function schedule(){clearTimeout(timer);if(active()&&!pauseReason()&&!fetching)timer=setTimeout(()=>void load(),10000);}
   function paintState(){
    if(!active())return;const reason=pauseReason();replace(liveState,icon(reason?'clock':'activity'),'Application events · '+(fetching?'Refreshing…':reason||'Live · every 10 seconds'));liveState.classList.toggle('is-paused',!!reason);pause.querySelector('span').textContent=userPaused?'Resume live':'Pause live';pause.setAttribute('aria-pressed',String(userPaused));
-   updated.textContent=lastSuccess?'Updated '+formattedTime(lastSuccess):'Waiting for first update';refresh.disabled=fetching;apply.disabled=fetching;size.disabled=fetching;download.disabled=fetching||exporting||!data?.items.length;download.setAttribute('aria-busy',String(exporting));root.setAttribute('aria-busy',String(!syslogActive&&fetching));
-   const selected=syslogActive?SYSLOG:filters.category;
-   updated.hidden=actions.hidden=eventPanel.hidden=syslogActive;
-   syslog.refresh.hidden=syslog.panel.hidden=!syslogActive;
-   for(const [category,tab]of tabs){tab.setAttribute('aria-selected',String(category===selected));tab.tabIndex=category===selected?0:-1;}eventPanel.setAttribute('aria-labelledby',tabs.get(filters.category).id);
+   updated.textContent=lastSuccess?'Updated '+formattedTime(lastSuccess):'Waiting for first update';refresh.disabled=fetching;apply.disabled=fetching;size.disabled=fetching;download.disabled=fetching||exporting||!data?.items.length;download.setAttribute('aria-busy',String(exporting));root.setAttribute('aria-busy',String(fetching));
+   for(const [category,tab]of tabs){tab.setAttribute('aria-selected',String(category===filters.category));tab.tabIndex=category===filters.category?0:-1;}eventPanel.setAttribute('aria-labelledby',tabs.get(filters.category).id);
    previous.disabled=fetching||page<=1;next.disabled=fetching||!data||page*pageSize>=data.total;pageCount.textContent=data?'Page '+page+' of '+Math.max(1,Math.ceil(data.total/pageSize)):'Page —';
    warning.hidden=!loadError;replace(warning,loadError,loadError?control('Try again',()=>void load(),{quiet:true}):null);exportState.hidden=!exportNotice;exportState.textContent=exportNotice;
   }
@@ -185,7 +165,7 @@ export function createRadiusLogs({api,actor={},toast=()=>{},style='clearline'}={
    const selected=inputs.nas_id.value||filters.nas_id;replace(inputs.nas_id,el('option',{value:''},'All NASes'),...data.nas_options.map(n=>el('option',{value:n.id},n.name+' · '+n.ip)));if(selected&&!data.nas_options.some(n=>n.id===selected))inputs.nas_id.append(el('option',{value:selected},'Selected NAS'));inputs.nas_id.value=selected;drawCoverage();paintState();
   }
   function drawNative(){
-   if(!active())return;nativeSection.hidden=syslogActive||!['all','system'].includes(filters.category);if(nativeSection.hidden)return;
+   if(!active())return;nativeSection.hidden=!['all','system'].includes(filters.category);if(nativeSection.hidden)return;
    const c=nativeData?.coverage,header=el('div',{class:'rl-native-heading'},el('div',{},el('h2',{},'Recent daemon diagnostics'),el('p',{},'Up to 100 recognized FreeRADIUS messages from the last 24 hours. Application filters and CSV downloads do not apply to this separate source.')),nativeData?el('span',{class:'rl-updated'},'Observed '+formattedTime(nativeData.observed_at)):null);
    const coverageLine=c?el('div',{class:'rl-statebar'},'File: '+c.file+' · journal: '+c.journal+' · '+number(nativeData.events.length)+' shown'+(c.truncated?' · latest results limited':'')+(integer(c.hidden_lines)&&c.hidden_lines?' · '+number(c.hidden_lines)+' other lines excluded':'')):null;
    const error=nativeError?el('p',{class:'rl-alert rl-alert--error',role:'alert'},nativeError):null;
@@ -196,7 +176,7 @@ export function createRadiusLogs({api,actor={},toast=()=>{},style='clearline'}={
    replace(nativeSection,header,el('div',{class:'rl-workarea'},error,coverageLine,content));
   }
   async function load(){
-   if(!active()||syslogActive)return;if(fetching){queued=true;return;}fetching=true;queued=false;clearTimeout(timer);const turn=filterTurn;paintState();
+   if(!active())return;if(fetching){queued=true;return;}fetching=true;queued=false;clearTimeout(timer);const turn=filterTurn;paintState();
    try{
     const includeNative=['all','system'].includes(filters.category),requests=[api('/reference/radius-logs?'+params(),{timeoutMs:15000})];if(includeNative)requests.push(api('/reference/radius-logs/native',{timeoutMs:15000}));
     const results=await Promise.allSettled(requests);if(!active()||turn!==filterTurn)return;
@@ -212,8 +192,7 @@ export function createRadiusLogs({api,actor={},toast=()=>{},style='clearline'}={
    catch{if(active())exportNotice='The log download could not be completed. Your filters are kept; try again.';}
    finally{exporting=false;if(active()){paintState();schedule();}}
   }
-  paintState();drawNative();scroll.hidden=true;
-  if(syslogActive)await syslog.load();else await load();
+  paintState();drawNative();scroll.hidden=true;await load();
  }
  return{render,destroy};
 }
