@@ -31,20 +31,37 @@ state.appearance={dashboard_style:'clearline',reference_theme:'light'};
 const referencePaths={overview:'/',subscribers:'/users',services:'/services','service-add':'/services/add','service-resellers':'/services/reseller','static-ips':'/services/static-ip','static-prices':'/services/static-price','service-distribution':'/services/distribution','service-counters':'/services/counters','bandwidth-rules':'/services/adjust-bandwidth/list','traffic-queues':'/services/traffic-queues',plans:'/services/table',resellers:'/resellers/list',invoices:'/billing',nas:'/nases','radius-logs':'/radius-logs',settings:'/settings/preferences',updates:'/updates',sessions:'/reports/ip-audit',bypasses:'/services/counters'};
 function referencePathForLegacy(page,query='') {if(page==='service-edit'){const p=new URLSearchParams(query);return '/services/edit/'+encodeURIComponent(p.get('id')||'');}return(referencePaths[page]||'/')+(query?'?'+query:'');}
 async function changeDashboardStyle(style) {
-  if(!['clearline','reference'].includes(style))return;
+  if(!['clearline','reference','pulse'].includes(style))return;
   const actor=state.actor;
   try{
     const appearance=await api('/ui-preferences',{method:'PATCH',body:{dashboard_style:style}});
     if(!actor||actor!==state.actor)return;
     state.appearance=appearance;
     const current=location.hash.slice(1);
-    const onlineRoute=onlineUsersStyleRoute(location.hash,style);
+    const onlineRoute=onlineUsersStyleRoute(location.hash,style==='pulse'?'reference':style);
     if(onlineRoute)location.hash=onlineRoute;
-    else if(style==='reference'){const [page,query='']=current.split('?');location.hash='#ref'+referencePathForLegacy(page||'overview',query);}
+    else if(style!=='clearline'){
+      // Pulse and Reference share deep links, including the current user's filters.
+      if(!current.startsWith('ref/')){
+        const [page,query='']=current.split('?');location.hash='#ref'+referencePathForLegacy(page||'overview',query);
+      }
+    }
     else {const path=current.startsWith('ref')?current.slice(3).split('?')[0]:null;const legacyPage=Object.keys(referencePaths).find(key=>referencePaths[key]===path)||'overview';location.hash='#'+legacyPage;}
     // A changed hash already schedules a navigation.
     if(location.hash.slice(1)===current)await loadPage();
-  }catch(error){if(actor===state.actor)toast(error.message,true);}
+  }catch(error){if(actor===state.actor){
+    const select=document.querySelector('.rf-style-select,.dashboard-style-switch');
+    if(select)select.value=select.classList.contains('rf-style-select')?(state.appearance.dashboard_style==='pulse'?'pulse':'reference'):'clearline';
+    toast(error.message,true);
+  }}
+}
+function pulseColorMode(actor,value){
+  // Keep Pulse's local light/dark choice independent of the Reference preference.
+  try{
+    const key='nexus.pulse.theme.'+actor.id;
+    if(value)localStorage.setItem(key,value);
+    return localStorage.getItem(key)==='dark'?'dark':'light';
+  }catch{return value||'light';}
 }
 async function renderReferenceWorkspace({focusMain,current,runtimeReady}) {
   const hash=location.hash.slice(1),[page,query='']=hash.split('?');const route=hash.startsWith('ref')?hash.slice(3):referencePathForLegacy(page||'overview',query);
@@ -53,8 +70,13 @@ async function renderReferenceWorkspace({focusMain,current,runtimeReady}) {
   }
   if(!current())return;
   navigationView?.dispose();navigationView=null;referenceShell?.destroy();
-  document.documentElement.dataset.dashboardStyle='reference';document.documentElement.dataset.referenceTheme=state.appearance.reference_theme;
-  referenceShell=createReferenceShell({actor:state.actor,version:state.settings.version,route,theme:state.appearance.reference_theme,onNavigate:(path)=>{const hash='#ref'+(path==='/'?'/overview':path);if(location.hash===hash)loadPage();else location.hash=hash;},onStyleChange:changeDashboardStyle,onThemeChange:async theme=>{try{state.appearance=await api('/ui-preferences',{method:'PATCH',body:{reference_theme:theme}});referenceShell?.setTheme(state.appearance.reference_theme);}catch(error){referenceShell?.setTheme(state.appearance.reference_theme);toast(error.message,true);}},onAccountAction:action=>{
+  const pulse=state.appearance.dashboard_style==='pulse';
+  const theme=pulse?pulseColorMode(state.actor):state.appearance.reference_theme;
+  document.documentElement.dataset.dashboardStyle='reference';document.documentElement.dataset.referenceTheme=theme;
+  if(pulse)document.documentElement.dataset.pulse='true';else delete document.documentElement.dataset.pulse;
+  referenceShell=createReferenceShell({actor:state.actor,version:state.settings.version,route,theme,pulse,onNavigate:(path)=>{const hash='#ref'+(path==='/'?'/overview':path);if(location.hash===hash)loadPage();else location.hash=hash;},onStyleChange:changeDashboardStyle,onThemeChange:async theme=>{
+    if(pulse){pulseColorMode(state.actor,theme);return;}
+    try{state.appearance=await api('/ui-preferences',{method:'PATCH',body:{reference_theme:theme}});referenceShell?.setTheme(state.appearance.reference_theme);}catch(error){referenceShell?.setTheme(state.appearance.reference_theme);toast(error.message,true);}},onAccountAction:action=>{
     if(action==='fullscreen'){if(document.fullscreenElement)document.exitFullscreen();else document.documentElement.requestFullscreen().catch(e=>toast(e.message,true));}
     else if(action==='assistant'){toast('The assistant requires a configured provider in Preferences.');}
     else location.hash='#ref'+(action==='password'?'/account/password':'/account');
@@ -355,6 +377,7 @@ function mountNavigation(shellNode, sidebar, workspace, trigger, close, overlay)
   return { close: () => setOpen(false, true), dispose() { document.removeEventListener('keydown', keydown); mobile.removeEventListener('change', resize); workspace.inert = false; sidebar.inert = false; shellNode.classList.remove('menu-open'); } };
 }
 function renderLogin(errorMessage = '') {
+  delete document.documentElement.dataset.pulse;
   securityView?.sessionEnded();
   securitySummary=null;
   navigationTurn++;runtimeActor=null;startingActor=null;editorChoices.clear();state.data={};
@@ -397,6 +420,7 @@ function renderLogin(errorMessage = '') {
   app.append(e('div', { class: 'login' }, e('section', { class: 'login-intro' }, brand(), e('div', { class: 'login-message' }, helpHeading('h1', '', 'Network operations', 'Manage subscriber access, fair usage and prepaid billing across your accel-ppp network.'))), e('main', { class: 'login-form-wrap', id: 'main' }, form)));
 }
 function shell() {
+  delete document.documentElement.dataset.pulse;
   referenceShell?.destroy();referenceShell=null;document.documentElement.dataset.dashboardStyle='clearline';delete document.documentElement.dataset.referenceTheme;
   navigationView?.dispose(); navigationView = null;
   const p = pages[state.page] || pages.overview;
@@ -419,7 +443,7 @@ function shell() {
   const main = e('main', { class: 'content', id: 'main', tabindex: '-1' });
   const menu = e('button', { type: 'button', class: 'icon-button menu-button', 'aria-label': 'Open navigation', 'aria-expanded': 'false', 'aria-controls': sidebar.id, 'aria-haspopup': 'dialog' }, icon('menu'));
   const topbar = e('header', { class: 'topbar' }, e('div', { class: 'topbar-left' }, menu, e('div', { class: 'breadcrumb' }, e('span', {}, p.nav))), e('div', { class: 'topbar-right' }, e('span', { class: 'topbar-date caption-2 muted' }, date(new Date())), state.settings.demo ? e('span', { class: 'environment demo' }, 'Demonstration data') : null, help(`Daily allowances follow the service timezone. NetFlow separates chargeable and bypass traffic; accounting identifies sessions. Reached allowances apply FUP through CoA, expired or suspended accounts disconnect, and a recorded prepaid payment extends service once. Bypass rules affect future flow ingestion; connection speeds still apply. Nexus RADIUS ${state.settings.version}.`, 'How daily policy works')));
-  const styleSelect=e('select',{class:'control dashboard-style-switch','aria-label':'Dashboard style',onchange:async event=>{event.target.disabled=true;await changeDashboardStyle(event.target.value);if(event.target.isConnected)event.target.disabled=false;}},e('option',{value:'clearline'},'Clearline'),e('option',{value:'reference'},'Reference style'));styleSelect.value='clearline';$('.topbar-right',topbar).prepend(styleSelect);
+  const styleSelect=e('select',{class:'control dashboard-style-switch','aria-label':'Dashboard style',onchange:async event=>{event.target.disabled=true;await changeDashboardStyle(event.target.value);if(event.target.isConnected)event.target.disabled=false;}},e('option',{value:'clearline'},'Clearline'),e('option',{value:'reference'},'Reference style'),e('option',{value:'pulse'},'Pulse'));styleSelect.value='clearline';$('.topbar-right',topbar).prepend(styleSelect);
   if(isAdmin())$('.topbar-right',topbar).prepend(securityButton());
   const overlay = e('button', { type: 'button', class: 'mobile-overlay', 'aria-label': 'Close navigation', tabindex: -1, hidden: true });
   const workspace = e('div', { class: 'workspace' }, topbar, main), shellNode = e('div', { class: 'shell' }, sidebar, overlay, workspace);
@@ -452,7 +476,7 @@ async function startWorkspace() {
   if(runtime){Object.assign(state.settings,runtime);runtimeActor=actor;}
   state.appearance=appearance;
   if(actor.read_only&&!actor.permissions.includes('view_dashboard_active')&&['','#overview','#ref/overview','#ref/'].includes(location.hash))
-    history.replaceState(null,'',appearance.dashboard_style==='reference'?'#ref/users':'#subscribers');
+    history.replaceState(null,'',appearance.dashboard_style!=='clearline'?'#ref/users':'#subscribers');
   await loadPage({runtimeReady:runtimeActor===actor});
 }
 function focusMainAfterNavigation(main, requested) { if (requested && main.isConnected && !main.contains(document.activeElement)) main.focus({ preventScroll: true }); }
@@ -468,7 +492,7 @@ async function loadPage({ focusMain = false, runtimeReady = false } = {}) {
   stopNasView();
   clearMatrixColumnFit();
   closeHelp();
-  if(state.appearance.dashboard_style==='reference'||location.hash.startsWith('#ref/'))return renderReferenceWorkspace({focusMain,current,runtimeReady});
+  if(['reference','pulse'].includes(state.appearance.dashboard_style)||location.hash.startsWith('#ref/'))return renderReferenceWorkspace({focusMain,current,runtimeReady});
   const [pageName, search = ''] = location.hash.slice(1).split('?');
   state.page = pageName || 'overview'; state.query = '';
   const requestedFilter = new URLSearchParams(search).get('filter');

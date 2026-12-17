@@ -73,12 +73,35 @@ export function referencePanel(title, ...children) {
 }
 const routePath = value => { const path = String(value || '/').replace(/^#ref\/?/, '/'); return path === '/overview' || path === '' ? '/' : path.startsWith('/') ? path : `/${path}`; };
 const routeHref = path => path === '/' ? '#ref/overview' : `#ref${path}`;
-const flatNavigation = () => REFERENCE_NAVIGATION.flatMap(section => section.items.flatMap(item => item.children ? item.children.map(child => ({ ...child, parent: item.label, section: section.label })) : [{ ...item, section: section.label }]));
+const flatNavigation = (sections=REFERENCE_NAVIGATION) => sections.flatMap(section => section.items.flatMap(item => item.children ? item.children.map(child => ({ ...child, parent: item.label, section: section.label })) : [{ ...item, section: section.label }]));
+// Reuse the route objects so menu permissions and service shortcuts stay in sync.
+export function pulseNavigation(){
+  const items=new Map(REFERENCE_NAVIGATION.flatMap(s=>s.items.map(item=>[item.label,item])));
+  const take=(...labels)=>labels.map(label=>{const item=items.get(label);items.delete(label);return item;});
+  const sections=[
+    {label:'',items:take('Dashboard')},
+    {label:'NETWORK',items:[...take('Users'),NAV('Online users','/users?status=online','activity'),...take('Services'),
+      {...take('Nases')[0],label:'NAS servers'},...take('PPPoE Clients','RADIUS Logs')]},
+    {label:'BUSINESS',items:[NAV('Invoices','/billing','receipt'),...take('Resellers','Money','Customers','Addons')]},
+    {label:'OPERATIONS',items:take('Reports','CPE Management','LB Detection','Tickets','Helpdesk','Notifications')},
+    {label:'SYSTEM',items:[...take('Settings','Readonly Users','Permission Groups'),{...NAV('Updates','/updates','download'),adminOnly:true}]}
+  ];
+  if(items.size)sections.push({label:'OTHER',items:[...items.values()]});
+  return sections;
+}
+function pulseBrand(){
+  const mark=svg('svg',{viewBox:'0 0 36 36',width:34,height:34,'aria-hidden':'true',fill:'none'},
+    svg('rect',{x:0,y:0,width:36,height:36,rx:10,fill:'#356af3'}),
+    svg('path',{d:'M5 20h6l4-11 6 18 4-11h6',stroke:'white','stroke-linejoin':'round','stroke-linecap':'round','stroke-width':2.7}),
+    svg('circle',{cx:30,cy:16,r:3,fill:'#64f4d1'}));
+  return [el('span',{class:'pl-mark'},mark),el('span',{class:'rf-brand-name'},'Nexus',el('span',{},'RADIUS'))];
+}
 function focusable(root) { return [...root.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex="0"]')].filter(node => !node.hidden && node.getClientRects().length); }
 
-export function createReferenceShell({ actor = {}, version = '', route = '/', theme, wallet, onNavigate, onStyleChange, onThemeChange, onAccountAction, onSignOut } = {}) {
+export function createReferenceShell({ actor = {}, version = '', route = '/', theme, wallet, pulse=false, onNavigate, onStyleChange, onThemeChange, onAccountAction, onSignOut } = {}) {
   const administrator=actor.role==='admin'&&!actor.read_only;
-  const handlers = [], links = new Map(), groups = [], allRoutes = flatNavigation().filter(item=>!item.adminOnly||administrator);
+  const sections=pulse?pulseNavigation():REFERENCE_NAVIGATION;
+  const handlers = [], links = new Map(), groups = [], allRoutes = flatNavigation(sections).filter(item=>!item.adminOnly||administrator);
   const listen = (target, event, fn) => { target.addEventListener(event, fn); handlers.push(() => target.removeEventListener(event, fn)); };
   let currentRoute = routePath(route), drawerOpen = false, previousFocus, collapsed = false, destroyed = false;
   let currentTheme = theme || document.documentElement.dataset.referenceTheme || 'light';
@@ -86,12 +109,13 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   const content = el('div', { class: 'rf-content' }, main);
   const brand = el('a', { class: 'rf-brand', href: '#ref/overview', 'aria-label': 'Nexus RADIUS dashboard' }, el('span', { class: 'rf-brand-mark', 'aria-hidden': 'true' }, referenceIcon('network')), el('span', { class: 'rf-brand-name' }, 'NEXUS', el('small', {}, 'RADIUS')));
   const jump = referenceButton('Jump to...', () => openJump(), { icon: 'search', className: 'rf-jump' }); jump.append(el('kbd', {}, 'Ctrl K'));
+  if(pulse){brand.replaceChildren(...pulseBrand());jump.querySelector('span').textContent='Find a page';jump.setAttribute('aria-label','Find a page');}
   const nav = el('nav', { class: 'rf-navigation', 'aria-label': 'Main navigation' });
   const drawerClose = referenceButton('Close navigation', () => closeDrawer(), { icon: 'close', className: 'rf-icon-button rf-drawer-close', 'aria-label': 'Close navigation' });
   const sidebar = el('aside', { class: 'rf-sidebar', id: 'reference-navigation' }, el('div', { class: 'rf-sidebar-top' }, brand, drawerClose), jump, nav);
   const go = (path, event) => { if (event && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button > 0)) return; event?.preventDefault(); closeDrawer(); if (onNavigate) onNavigate(path); else window.location.hash = routeHref(path); };
   listen(brand, 'click', e => go('/', e));
-  for (const section of REFERENCE_NAVIGATION) {
+  for (const section of sections) {
     const block = el('div', { class: 'rf-nav-section' });
     if (section.label) block.append(el('div', { class: 'rf-nav-section-label' }, section.label));
     for (const item of section.items) {
@@ -119,7 +143,13 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   const walletValue = el('span', { class: 'rf-wallet-value' }, wallet == null ? '—' : String(wallet));
   const walletBlock = el('div', { class: 'rf-header-wallet', title: 'Account balance' }, referenceIcon('wallet'), walletValue);
   const styleSelect = el('select', { class: 'rf-style-select', 'aria-label': 'Dashboard style' }, el('option', { value: 'reference' }, 'Reference style'), el('option', { value: 'clearline' }, 'Clearline style'));
-  styleSelect.value = 'reference'; listen(styleSelect, 'change', () => onStyleChange?.(styleSelect.value)); if (!onStyleChange) styleSelect.disabled = true;
+  styleSelect.append(el('option',{value:'pulse'},'Pulse'));
+  styleSelect.value = pulse?'pulse':'reference';
+  listen(styleSelect, 'change', async () => {
+    styleSelect.disabled=true;
+    try{await onStyleChange?.(styleSelect.value);}finally{if(!destroyed)styleSelect.disabled=false;}
+  });
+  if (!onStyleChange) styleSelect.disabled = true;
   const themeButton = referenceButton('Dark mode', () => { currentTheme = currentTheme === 'dark' ? 'light' : 'dark'; setTheme(currentTheme); onThemeChange?.(currentTheme); }, { icon: 'moon', className: 'rf-icon-button', 'aria-label': 'Dark mode' });
   const assistant = referenceButton('Quick Assistant', () => onAccountAction?.('assistant'), { icon: 'sparkles', className: 'rf-assistant', disabled: !onAccountAction });
   const identity = actor.display_name || actor.name || actor.username || 'Account';
@@ -136,15 +166,23 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   const account = el('div', { class: 'rf-account' }, accountButton, accountMenu);
   const header = el('header', { class: 'rf-header' }, el('div', { class: 'rf-header-location' }, mobileButton, breadcrumb), el('div', { class: 'rf-header-tools' }, clock, walletBlock, styleSelect, assistant, themeButton, account));
   const workspace = el('div', { class: 'rf-workspace' }, header, content);
+  if(pulse){
+    if(wallet==null)walletBlock.hidden=true;
+    accountButton.insertBefore(el('span',{class:'pl-identity'},identity),accountButton.lastElementChild);
+    header.querySelector('.rf-header-location').append(jump);
+  }
   const scrim = el('button', { type: 'button', class: 'rf-drawer-scrim', hidden: true, tabindex: '-1', 'aria-label': 'Close navigation', onclick: () => closeDrawer() });
   const element = el('div', { class: 'rf-shell' }, el('a', { class: 'rf-skip-link', href: '#reference-main', onclick: e => { e.preventDefault(); main.focus(); } }, 'Skip to content'), sidebar, scrim, workspace);
   const mobile = window.matchMedia('(max-width: 900px)');
+  if(pulse)element.classList.add('pl-shell');
   function openDrawer() { if (!mobile.matches) return; drawerOpen = true; previousFocus = document.activeElement; sidebar.inert = false; element.classList.add('rf-drawer-open'); sidebar.setAttribute('role', 'dialog'); sidebar.setAttribute('aria-modal', 'true'); sidebar.setAttribute('aria-label', 'Navigation'); workspace.inert = true; scrim.hidden = false; mobileButton.setAttribute('aria-expanded', 'true'); drawerClose.focus(); }
   function closeDrawer() { if (!drawerOpen) return; drawerOpen = false; element.classList.remove('rf-drawer-open'); sidebar.removeAttribute('role'); sidebar.removeAttribute('aria-modal'); sidebar.removeAttribute('aria-label'); workspace.inert = false; sidebar.inert = mobile.matches; scrim.hidden = true; mobileButton.setAttribute('aria-expanded', 'false'); previousFocus?.focus(); }
   function setCollapsed(value) { collapsed = value; element.classList.toggle('rf-sidebar-collapsed', value); collapseButton.setAttribute('aria-label', value ? 'Expand menu' : 'Collapse menu'); collapseButton.title = value ? 'Expand menu' : 'Collapse menu'; collapseButton.querySelector('span').textContent = value ? 'Expand menu' : 'Collapse menu'; }
   function setTheme(value) { currentTheme = value === 'dark' ? 'dark' : 'light'; document.documentElement.dataset.referenceTheme = currentTheme; themeButton.replaceChildren(referenceIcon(currentTheme === 'dark' ? 'sun' : 'moon')); themeButton.setAttribute('aria-label', currentTheme === 'dark' ? 'Light mode' : 'Dark mode'); themeButton.title = currentTheme === 'dark' ? 'Light mode' : 'Dark mode'; }
   function setRoute(value) {
-    currentRoute = routePath(value); const activePath = currentRoute.split('?')[0]; const active = allRoutes.find(item => item.path === activePath) || allRoutes.filter(item => activePath.startsWith(`${item.path}/`) && item.path !== '/').sort((a, b) => b.path.length - a.path.length)[0];
+    currentRoute = routePath(value); const activePath = currentRoute.split('?')[0]; let active = allRoutes.find(item => item.path === activePath) || allRoutes.filter(item => activePath.startsWith(`${item.path}/`) && item.path !== '/').sort((a, b) => b.path.length - a.path.length)[0];
+    const online=pulse&&activePath==='/users'&&['1','online'].includes(new URLSearchParams(currentRoute.split('?')[1]).get('status'));
+    if(online)active=allRoutes.find(item=>item.path==='/users?status=online');
     for (const [path, link] of links) { const selected = path === active?.path; link.classList.toggle('is-active', selected); if (selected) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current'); }
     for (const group of groups) { const selected = group.children.some(child => child.path === active?.path); group.trigger.classList.toggle('is-active-group', selected); group.list.hidden = !(selected || group.manuallyOpen); group.trigger.setAttribute('aria-expanded', String(!group.list.hidden)); }
     breadcrumb.replaceChildren(el('a', { href: '#ref/overview', onclick: e => go('/', e) }, 'Dashboard'));

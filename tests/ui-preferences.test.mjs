@@ -2,7 +2,7 @@ import { removeReferenceExtensions } from './fixtures/migration-tools.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,8 @@ import { spawn } from 'node:child_process';
 import net from 'node:net';
 import dgram from 'node:dgram';
 import { createService } from '../src/service.mjs';
+import { DatabaseSync } from 'node:sqlite';
+import { recoverSnapshot, runSecureBackup } from '../src/secure-backups.mjs';
 
 const options = { encryptionKey:'d6'.repeat(32),adminEmail:'ui-preferences-admin',adminPassword:'PreferencesTestPassword!123',timezone:'UTC' };
 const defaults = { dashboard_style:'clearline',reference_theme:'light',updated_at:null };
@@ -63,6 +65,87 @@ test('admin and reseller preferences are private to their operator and partial p
   s.updateUiPreferences(actor,{dashboard_style:'clearline',reference_theme:'light'});
   assert.equal(s.getUiPreferences(actor).dashboard_style,'clearline');assert.equal(s.getUiPreferences(first).dashboard_style,'reference');
   assert.deepEqual(s.getUiPreferences(second),defaults);assert.equal(preferenceRows(s).length,2);assert.deepEqual(snapshot(s),before);
+});
+
+test('Pulse is private to one operator, preserves Reference themes and clears on either original choice',t=>{
+  const {service:s,actor,partners:[one,two]}=fixture(t),before=snapshot(s);
+  const settings=()=>s.db.prepare('SELECT * FROM reference_settings ORDER BY section').all();
+  const original=settings();
+  const dark=s.updateUiPreferences(actor,{dashboard_style:'reference',reference_theme:'dark'});
+  const pulse=s.updateUiPreferences(one,{dashboard_style:'pulse'});
+  assert.deepEqual(pulse,{...defaults,dashboard_style:'pulse',updated_at:pulse.updated_at});
+  assert.ok(Number.isFinite(Date.parse(pulse.updated_at)));
+  assert.deepEqual(s.updateUiPreferences(one,{}),pulse);
+  assert.deepEqual(s.getUiPreferences(actor),dark);
+  assert.deepEqual(s.getUiPreferences(two),defaults);
+  const changed=s.updateUiPreferences(one,{reference_theme:'dark'});
+  assert.equal(changed.dashboard_style,'pulse');
+  assert.equal(changed.reference_theme,'dark');
+  assert.deepEqual(s.getUiPreferences(one),changed);
+  assert.equal(settings().length,original.length+1);
+  const section=settings().find(row=>!original.some(old=>old.section===row.section)).section;
+  assert.throws(()=>s.referenceRequest({actor,method:'GET',path:'/settings/preferences/'+section}),{status:404});
+  const reference=s.updateUiPreferences(one,{dashboard_style:'reference'});
+  assert.equal(reference.dashboard_style,'reference');
+  assert.equal(reference.reference_theme,'dark');
+  assert.deepEqual(settings(),original);
+  assert.equal(s.updateUiPreferences(actor,{dashboard_style:'pulse'}).reference_theme,'dark');
+  assert.equal(s.updateUiPreferences(actor,{dashboard_style:'clearline'}).reference_theme,'dark');
+  assert.deepEqual(settings(),original);
+  assert.deepEqual(s.getUiPreferences(one),reference);
+  assert.deepEqual(snapshot(s),before);
+});
+
+test('Pulse opens existing schema 25 preferences without migration and survives reload and backup recovery',t=>{
+  const temp=temporary(t),dbPath=join(realpathSync(temp.folder),'upgrade.sqlite');
+  const {service:s,actor,partners:[one,two]}=fixture(t,dbPath);
+  const prior={dashboard_style:'reference',reference_theme:'dark',updated_at:'2026-01-01T00:00:00.000Z'};
+  s.db.prepare('INSERT INTO operator_preferences VALUES(?,?,?,?)').run(actor.id,prior.dashboard_style,prior.reference_theme,prior.updated_at);
+  const schema=s.db.prepare('SELECT sql FROM sqlite_master ORDER BY name').all();
+  s.close();
+  const open=path=>{
+    const instance=createService({...options,dbPath:path});
+    temp.beforeRemoval(()=>{if(instance.db.isOpen)return instance.close();});
+    return instance;
+  };
+  const upgraded=open(dbPath);
+  assert.deepEqual(upgraded.getUiPreferences(actor),prior);
+  const pulse=upgraded.updateUiPreferences(one,{dashboard_style:'pulse',reference_theme:'dark'});
+  assert.equal(pulse.dashboard_style,'pulse');
+  assert.equal(preferenceRows(upgraded).find(p=>p.operator_id===one.id).dashboard_style,'reference');
+  assert.equal(upgraded.db.prepare('PRAGMA user_version').get().user_version,25);
+  assert.deepEqual(upgraded.db.prepare('SELECT sql FROM sqlite_master ORDER BY name').all(),schema);
+  upgraded.close();
+  const verify=instance=>{
+    assert.deepEqual(instance.getUiPreferences(actor),prior);
+    assert.deepEqual(instance.getUiPreferences(one),pulse);
+    assert.deepEqual(instance.getUiPreferences(two),defaults);
+  };
+  verify(open(dbPath));
+  if(typeof DatabaseSync.prototype.serialize==='function'&&typeof DatabaseSync.prototype.deserialize==='function'){
+    const key=options.encryptionKey,directory=join(temp.folder,'secure-backups'),restored=join(temp.folder,'restored.sqlite');
+    runSecureBackup({dbPath,key});
+    const [archive]=readdirSync(directory).filter(name=>name.endsWith('.nxb'));
+    recoverSnapshot(join(directory,archive),key,restored);
+    verify(open(restored));
+  }
+});
+
+test('an old Pulse flag cannot override a legacy update or transfer to a recreated operator',t=>{
+  const {service:s,partners:[one]}=fixture(t);
+  s.updateUiPreferences(one,{dashboard_style:'pulse',reference_theme:'dark'});
+  s.db.prepare('UPDATE operator_preferences SET updated_at=? WHERE operator_id=?').run('2026-01-02T00:00:00.000Z',one.id);
+  assert.equal(s.getUiPreferences(one).dashboard_style,'reference');
+  const saved=s.updateUiPreferences(one,{dashboard_style:'pulse'});
+  const previous=s.db.prepare('SELECT * FROM operators WHERE id=?').get(one.id);
+  s.db.prepare('DELETE FROM login_sessions WHERE operator_id=?').run(one.id);
+  s.db.prepare('DELETE FROM operators WHERE id=?').run(one.id);
+  s.db.prepare('INSERT INTO operators VALUES(?,?,?,?,?,?,?,?)').run(one.id,previous.role,previous.reseller_id,
+    previous.email,previous.name,previous.password_hash,previous.status,'2030-01-01T00:00:00.000Z');
+  assert.deepEqual(s.getUiPreferences(one),defaults);
+  s.db.prepare('INSERT INTO operator_preferences VALUES(?,?,?,?)').run(one.id,'reference','light',saved.updated_at);
+  assert.equal(s.getUiPreferences(one).dashboard_style,'reference');
+  assert.equal(s.updateUiPreferences(one,{reference_theme:'dark'}).dashboard_style,'reference');
 });
 
 test('strict appearance payloads reject account targeting, theme aliases and invalid values atomically',t=>{
@@ -142,4 +225,17 @@ test('HTTP appearance preferences require sign-in and CSRF but permit each resel
   assert.equal((await api(`${endpoint}/${f.actor.id}`,{cookie:partner.cookie})).status,404);
   const adminSaved=await api(endpoint,{method:'PATCH',body:{reference_theme:'dark'},cookie:admin.cookie});assert.equal(adminSaved.status,200);assert.equal(adminSaved.payload.data.dashboard_style,'clearline');
   assert.equal((await api(endpoint,{cookie:partner.cookie})).payload.data.reference_theme,'dark');
+  const patch=body=>api(endpoint,{method:'PATCH',body,cookie:partner.cookie});
+  const pulse=await patch({dashboard_style:'pulse'});
+  assert.equal(pulse.status,200);
+  assert.equal(pulse.payload.data.dashboard_style,'pulse');
+  assert.equal(pulse.payload.data.reference_theme,'dark');
+  assert.equal((await patch({dashboard_style:'Pulse'})).status,400);
+  assert.equal((await patch({dashboard_style:'pulse',operator_id:f.actor.id})).status,400);
+  assert.deepEqual((await api(endpoint,{cookie:partner.cookie})).payload,pulse.payload);
+  assert.deepEqual((await api(endpoint,{cookie:admin.cookie})).payload,adminSaved.payload);
+  assert.deepEqual((await api(endpoint,{cookie:other.cookie})).payload.data,defaults);
+  assert.equal((await patch({reference_theme:'light'})).payload.data.dashboard_style,'pulse');
+  assert.equal((await patch({dashboard_style:'reference'})).payload.data.dashboard_style,'reference');
+  assert.equal((await api(endpoint,{cookie:partner.cookie})).payload.data.reference_theme,'light');
 });
