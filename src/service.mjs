@@ -1017,6 +1017,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   referenceContext.disconnectSessions=recovery.disconnect;
   referenceContext.assertSale=commerce.assertSale;
   referenceContext.plan=plan;
+  referenceContext.currentQuotaDay=at=>planDay(null,at);
   referenceContext.directoryTraffic=(actor,at)=>({
     today:planDay(null,at),
     traffic:referenceTelemetry.currentTraffic(actor,at)

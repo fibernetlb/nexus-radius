@@ -31,6 +31,7 @@ const groups = ['Unlimited', 'Real', 'WhatsApp', 'FBCache', 'GGCache', 'Akamai',
 const groupIds = new Map(groups.map((name, index) => [name, [1120, 1220, 1320, 1420, 1520, 1620, 1720, 1820, 1920][index]]));
 const groupIdentity = name => groupIds.get(name) ?? Number(name);
 const validatedZones = new Set();
+const chargeAtPercent = (bytes, percent) => Number((BigInt(bytes) * BigInt(percent) + 99n) / 100n);
 function object(value, label) { if (!value || typeof value !== 'object' || Array.isArray(value)) fail(`${label} must be an object`); return value; }
 function keys(value, allowed, label) { for (const key of Object.keys(value)) if (!allowed.includes(key)) fail(`Unsupported ${label}: ${key}`); }
 function text(value, label, max = 160, empty = false) { if (typeof value !== 'string' || (!empty && !value.trim()) || Buffer.byteLength(value) > max || /[\u0000-\u001f\u007f]|[%$]\{/.test(value)) fail(`${label} must be printable text, at most ${max} bytes`); return value.trim(); }
@@ -334,8 +335,9 @@ export function createServicePolicies(context) {
       const counters = input.counters_enabled===false?[]:rules.counters(remote).filter(c => !c.plan_ids.length || c.plan_ids.includes(p.id));
       let chargePercent = input.counters_enabled===false||input.base_bypass ? 0 : 100;
       for (const counter of counters) if (counter.action === 'bypass') chargePercent = Math.min(chargePercent, 100 - counter.free_percent);
+      const networkPercent = chargePercent;
       if (settings.free_time.enabled && scheduleActive(settings.free_time, time)) chargePercent = Math.min(chargePercent, settings.free_time[`${direction}_percent`]);
-      const charged = Number((BigInt(bytes) * BigInt(chargePercent) + 99n) / 100n), excluded = bytes - charged;
+      const charged = chargeAtPercent(bytes, chargePercent), excluded = bytes - charged;
       const peak = counters.length ? peakUsage(time, p, charged, rules.window) : null;
       for (const counter of counters) {
         const old = readCounterUsage.get(counter.id, sub.id, day) ?? { download_bytes: 0, upload_bytes: 0, chargeable_bytes: 0, bypass_bytes: 0 };
@@ -348,6 +350,14 @@ export function createServicePolicies(context) {
       }
       const month = policyDay(time, planZone(p)).slice(0, 7), oldMonth = readMonthlyUsage.get(sub.id, month)?.chargeable_bytes ?? 0;
       writeMonthlyUsage.run(sub.id, month, safeSum(oldMonth, charged, 'Monthly usage'), ...directionValues(direction, charged, excluded));
+      if (input.split_usage === true) {
+        // Give subnet/counter bypass priority. Only the further reduction
+        // after per-record rounding belongs to the free-time window.
+        const afterNetwork = networkPercent === chargePercent ? charged :
+          networkPercent === 100 ? bytes : chargeAtPercent(bytes, networkPercent);
+        return { chargeable_bytes: charged, bypass_bytes: excluded, month,
+          free_time_bytes: afterNetwork - charged, network_bypass_bytes: bytes - afterNetwork };
+      }
       return { chargeable_bytes: charged, bypass_bytes: excluded };
     },
     getRefillCredits(subscriberId, day, planId) { const rows = all(`SELECT quota_bytes FROM policy_refill_credits WHERE subscriber_id=? AND day=?${planId ? ' AND plan_id=?' : ''}`, subscriberId, day, ...(planId ? [planId] : [])); const paid=rows.reduce((sum, row) => safeSum(sum, row.quota_bytes, 'Refill credits'), 0);return safeSum(paid,context.manualDailyCredit?.(subscriberId,day,planId)??0,'Quota credits'); },
