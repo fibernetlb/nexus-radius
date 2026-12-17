@@ -1,5 +1,20 @@
 import {referenceElement as el,referenceIcon as icon,referenceButton as button,referenceDialog as dialog} from './reference-layout.js';
 import {csvCell} from './reference-csv.js';
+import {createAdminCells} from './admin-cells.js';
+
+const portField={type:'number',required:true,min:1,max:65535,step:1};
+const inlineFields={
+ name:{name:'name',label:'NAS name',required:true},
+ ip:{name:'ip',label:'NAS address',required:true},
+ type:{name:'type',label:'NAS type',type:'select',options:[{value:'',label:'Not set'},{value:'mikrotik',label:'Mikrotik'},{value:'linux',label:'Linux'}],parse:value=>value||null},
+ api_user:{name:'api_user',label:'API user'},
+ api_port:{name:'api_port',label:'API port',...portField},
+ coa_port:{name:'coa_port',label:'CoA port',...portField},
+ counters_enabled:{name:'counters_enabled',label:'Counters enabled',type:'checkbox'},
+ ping_via_api:{name:'ping_via_api',label:'Ping through API',type:'checkbox'},
+ exporter_ip:{name:'exporter_ip',label:'Flow exporter source IP',required:true},
+ rate_profile:{name:'rate_profile',label:'Shaper profile',type:'select',required:true,options:[{value:'filter-id',label:'Filter-Id'},{value:'dashboard-split',label:'Dashboard split'}]}
+};
 
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const HASH=/^[0-9a-f]{64}$/;
@@ -89,8 +104,25 @@ export function createReferenceNases({api,actor={},toast}={}){
   const reload=action('Refresh',()=>void load(),{variant:'quiet',icon:'refresh','aria-label':'Refresh NAS records'});
   const download=action('Download',()=>downloadCsv(),{variant:'quiet',icon:'download','aria-label':'Download NAS list',className:'rf-nas-download',disabled:true});
   const add=action('Add NAS',()=>openEditor(null),{variant:'primary',nasIcon:'plus',className:'rf-nas-add',disabled:true});
+  // Keep credential rotation in the existing dialog. Apply the saved client
+  // configuration once per batch, including when only some rows succeeded.
+  let syncRequired=false,resetCells=false;
+  const makeCells=()=>createAdminCells({actor,toast,refresh(){resetCells=true;return load();},
+   async save(row,patch){
+    const result=await request('/nases/'+encodeURIComponent(row.id),{method:'PATCH',body:{...patch,revision:row.revision,metadata_revision:row.metadata_revision}});
+    syncRequired ||= result.sync_required;
+    Object.assign(row,result.nas);
+   },
+   async afterSave(){
+    const apply=syncRequired;syncRequired=false;
+    if(!active())return;
+    if(apply)await applySettings(false,true);else await refreshStatus();
+   }
+  });
+  let admin=makeCells();
+  const adminBar=el('div',{},admin.bar());
   pageRoot.append(el('div',{class:'rf-page-heading rf-nas-heading'},el('h1',{},'NASES'),el('div',{class:'rf-heading-actions'},reload,download,add)),cards,syncLine,
-   el('section',{class:'rf-nas-workarea','aria-label':'NAS list'},el('div',{class:'rf-nas-toolbar'},searchWrap),loadError,el('div',{class:'rf-nas-table-scroll',tabindex:0,'aria-label':'NAS table, scroll horizontally for all columns'},table),footer,tableState));
+   el('section',{class:'rf-nas-workarea','aria-label':'NAS list'},el('div',{class:'rf-nas-toolbar'},searchWrap),adminBar,loadError,el('div',{class:'rf-nas-table-scroll',tabindex:0,'aria-label':'NAS table, scroll horizontally for all columns'},table),footer,tableState));
   replace(main,pageRoot);main.setAttribute('aria-busy','true');
   listen(window,'resize',closeMenu);listen(window,'scroll',closeMenu);listen(table.parentElement,'scroll',closeMenu);
 
@@ -144,11 +176,11 @@ export function createReferenceNases({api,actor={},toast}={}){
    const blocks=[['NASes',number(summary.nases),'network','purple','Registered NAS access servers.'],['Online sessions',number(summary.online_sessions),'activity','green',typeof definitions.online_sessions==='string'?definitions.online_sessions:'Fresh accounting sessions reported to this RADIUS server.'],['Mikrotik / Linux',number(summary.mikrotik)+' / '+number(summary.linux),'cpu','orange',summary.unknown?number(summary.unknown)+' NAS records have no assigned type.':'NAS types assigned in their settings.'],['Counters on',number(summary.counters_on)+' of '+number(summary.nases),'chart','purple','NAS traffic counting toward users’ quotas.']];
    replace(cards,...blocks.map(([label,value,name,tone,description])=>el('div',{class:'rf-nas-stat rf-nas-tone-'+tone},el('span',{class:'rf-nas-stat-icon'},icon(name)),el('div',{},el('span',{class:'rf-nas-stat-label'},label),el('strong',{},value)),help(label,description))));
   }
-  const columns=[['id','ID'],['name','NAS'],['type','Type'],['online_sessions','Online'],['secret','Secret'],['api_user','API'],['coa_port','CoA port'],['accounting_method','Accounting'],['counters_enabled','Counters'],['actions','']];
+  const columns=[['id','ID'],['name','NAS'],['type','Type'],['online_sessions','Online'],['secret','Secret'],['api_user','API'],['coa_port','CoA port'],['accounting_method','Accounting'],['counters_enabled','Counters'],['exporter_ip','Exporter IP'],['rate_profile','Shaper'],['ping_via_api','API ping'],['actions','']];
   const headers=new Map(),tr=el('tr');
   for(const [key,label]of columns){const th=el('th',{scope:'col',class:'rf-nas-col-'+key});if(['secret','actions'].includes(key)){th.append(label?el('span',{},label):el('span',{class:'rf-visually-hidden'},'Actions'));}else{const control=action(label,()=>{ascending=sort===key?!ascending:true;sort=key;page=1;drawTable();},{variant:'quiet',className:'rf-nas-sort'});control.append(icon('down'));th.append(control);headers.set(key,th);}tr.append(th);}head.append(tr);
   function matchingRows(){
-   const needle=query.trim().toLocaleLowerCase(),filtered=rows.filter(row=>!needle||[row.id,row.name,row.ip,row.exporter_ip,row.type,row.api_user,row.coa_port,row.accounting_method].some(value=>String(value??'').toLocaleLowerCase().includes(needle)));
+   const needle=query.trim().toLocaleLowerCase(),filtered=rows.filter(row=>!needle||[row.id,row.name,row.ip,row.exporter_ip,row.type,row.api_user,row.api_port,row.coa_port,row.accounting_method,row.rate_profile].some(value=>String(value??'').toLocaleLowerCase().includes(needle)));
    return filtered.sort((a,b)=>{let left=a[sort],right=b[sort];const comparison=typeof left==='number'||typeof right==='number'||typeof left==='boolean'?Number(left||0)-Number(right||0):String(left??'').localeCompare(String(right??''),undefined,{numeric:true,sensitivity:'base'});return(ascending?1:-1)*comparison||String(a.id).localeCompare(String(b.id));});
   }
   function mask(row,field){
@@ -173,7 +205,7 @@ export function createReferenceNases({api,actor={},toast}={}){
   function rowActions(row){
    const menu=el('div',{class:'rf-nas-menu',role:'menu',hidden:true});
    const trigger=action('Actions',()=>{const open=menu.hidden;closeMenu();if(open){menu.hidden=false;const rect=trigger.getBoundingClientRect(),width=menu.offsetWidth,height=menu.offsetHeight;menu.style.left=Math.max(8,Math.min(window.innerWidth-width-8,rect.right-width))+'px';menu.style.top=(rect.bottom+height+8>window.innerHeight?Math.max(8,rect.top-height-4):rect.bottom+4)+'px';trigger.setAttribute('aria-expanded','true');currentMenu={menu,trigger,host};menu.querySelector('button')?.focus();}},{variant:'quiet',className:'rf-nas-menu-trigger','aria-label':'Actions for '+row.name,'aria-haspopup':'menu','aria-expanded':'false',nasIcon:'more'});trigger.querySelector('span')?.remove();
-   menu.append(action('Edit',()=>{closeMenu();openEditor(row);},{variant:'quiet',role:'menuitem',nasIcon:'edit'}),action('Delete',()=>{closeMenu();openDelete(row);},{variant:'quiet',role:'menuitem',nasIcon:'trash',className:'rf-nas-delete-action',disabled:!row.can_delete,title:'Delete NAS and retain its history'}));
+   menu.append(action('Connection settings',()=>{closeMenu();openEditor(row);},{variant:'quiet',role:'menuitem',nasIcon:'edit'}),action('Delete',()=>{closeMenu();openDelete(row);},{variant:'quiet',role:'menuitem',nasIcon:'trash',className:'rf-nas-delete-action',disabled:!row.can_delete,title:'Delete NAS and retain its history'}));
    const host=el('div',{class:'rf-nas-menu-host'},trigger,menu);return host;
   }
   function drawTable(){
@@ -182,15 +214,19 @@ export function createReferenceNases({api,actor={},toast}={}){
    const maxOnline=Math.max(1,...rows.map(row=>Number(row.online_sessions)||0));
    replace(body,...filtered.slice((page-1)*pageSize,page*pageSize).map(row=>{
     const online=Number(row.online_sessions)||0,type=row.type==='mikrotik'?'Mikrotik':row.type==='linux'?'Linux':'Not set';
+    const cell=(key,display)=>admin.cell(row,inlineFields[key],display);
     return el('tr',{},el('td',{class:'rf-nas-col-id',title:'NAS identifier: '+row.id},el('span',{},'#'+String(row.id).slice(0,8))),
-     el('td',{class:'rf-nas-col-name'},el('strong',{},row.name),el('span',{class:'rf-nas-address'},row.ip)),
-     el('td',{},el('span',{class:'rf-nas-type rf-nas-type--'+(row.type||'unknown')},row.type?icon(row.type==='linux'?'cpu':'router'):null,type)),
+     el('td',{class:'rf-nas-col-name'},el('strong',{},cell('name',row.name)),el('span',{class:'rf-nas-address'},cell('ip',row.ip))),
+     el('td',{},cell('type',el('span',{class:'rf-nas-type rf-nas-type--'+(row.type||'unknown')},row.type?icon(row.type==='linux'?'cpu':'router'):null,type))),
      el('td',{class:'rf-nas-online',title:'Last accounting: '+date(row.last_accounting_at)},el('strong',{},number(online)),el('span',{class:'rf-nas-online-track','aria-hidden':'true'},el('span',{style:{width:(online/maxOnline*100)+'%'}}))),
      el('td',{},mask(row,'secret')),
-     el('td',{class:'rf-nas-api'},row.api_user?el('div',{class:'rf-nas-api-user'},el('strong',{},row.api_user),el('span',{},':'+row.api_port)):el('span',{class:'rf-nas-muted'},'Not configured'),mask(row,'api_password')),
-     el('td',{},row.coa_port),
+     el('td',{class:'rf-nas-api'},el('div',{class:'rf-nas-api-user'},el('strong',{},cell('api_user',row.api_user||'Not configured')),el('span',{},':',cell('api_port',row.api_port))),mask(row,'api_password')),
+     el('td',{},cell('coa_port',row.coa_port)),
      el('td',{},el('span',{class:'rf-nas-accounting',title:'NetFlow collector accepts v5, v7, v9 and IPFIX.'},'NetFlow')),
-     el('td',{},el('span',{class:'rf-nas-counter '+(row.counters_enabled?'is-on':'is-off')},row.counters_enabled?icon('check'):null,row.counters_enabled?'On':'Off')),
+     el('td',{},cell('counters_enabled',el('span',{class:'rf-nas-counter '+(row.counters_enabled?'is-on':'is-off')},row.counters_enabled?icon('check'):null,row.counters_enabled?'On':'Off'))),
+     el('td',{},cell('exporter_ip',row.exporter_ip)),
+     el('td',{},cell('rate_profile',row.rate_profile==='dashboard-split'?'Dashboard split':'Filter-Id')),
+     el('td',{},data.capabilities?.ping_via_api===true?cell('ping_via_api',row.ping_via_api?'On':'Off'):el('span',{class:'rf-nas-muted'},'Unavailable')),
      el('td',{class:'rf-nas-col-actions'},rowActions(row)));
    }));
    if(!filtered.length)body.append(el('tr',{},el('td',{colspan:columns.length,class:'rf-nas-empty'},el('strong',{},rows.length?'No matching NAS records':'No NAS records yet'),el('span',{},rows.length?'Try another name or NAS address.':'Add the router or server that sends RADIUS requests.'))));
@@ -198,7 +234,9 @@ export function createReferenceNases({api,actor={},toast}={}){
   }
   async function load(){
    if(!active()||loading)return;loading=true;reload.disabled=true;main.setAttribute('aria-busy','true');
-   try{const response=await request('/nases');if(!active())return;if(!response||!Array.isArray(response.items)||!response.summary)throw Error();data=response;rows=response.items;loadError.hidden=true;drawCards();drawTable();add.disabled=false;}
+   try{const response=await request('/nases');if(!active())return;if(!response||!Array.isArray(response.items)||!response.summary)throw Error();
+    if(resetCells){admin=makeCells();replace(adminBar,admin.bar());resetCells=false;}
+    data=response;rows=response.items;loadError.hidden=true;drawCards();drawTable();add.disabled=false;}
    catch{if(active()){replace(loadError,el('p',{},'NAS records could not be loaded. Check your connection and refresh the list.'),action('Try again',()=>void load(),{variant:'quiet',icon:'refresh'}));loadError.hidden=false;}}
    finally{loading=false;if(active()){reload.disabled=false;main.removeAttribute('aria-busy');}}
   }
