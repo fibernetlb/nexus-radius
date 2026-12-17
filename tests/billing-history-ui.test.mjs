@@ -30,7 +30,11 @@ class Element {
   get firstElementChild(){return this.children[0]??null;}
   get nextElementSibling(){const siblings=this.parent?.children??[];return siblings[siblings.indexOf(this)+1]??null;}
   get form(){return this.tag==='form'?this:this.parent?.form;}
-  addEventListener(key,fn){this.events[key]=fn;}
+  addEventListener(key,fn){
+    // The chart has independent keyboard handlers for navigation and dismissal.
+    const existing=this.events[key];
+    this.events[key]=existing?event=>{existing(event);return fn(event);}:fn;
+  }
   setAttribute(key,value){this[key]=value;}
   removeAttribute(key){delete this[key];}
   emit(key){return this.events[key]?.({target:this,currentTarget:this,preventDefault(){}});}
@@ -444,6 +448,46 @@ test('Used Bytes refreshes without rates, respects a reset, shows missing NetFlo
   t.mock.timers.tick(40000);await setImmediate();
   assert.equal(reads,3);
   assert.ok(!calls.some(c=>c.path.endsWith('/online-traffic')));
+});
+
+test('Used Bytes links to four vertical quota candles per daily reading, navigable by date',async t=>{
+  const {ordinary}=directoryPresence();
+  const item={id:'sub1',used_bytes:1350,bypass_bytes:650,quota_bytes:3000,free_time_bytes:500,network_bypass_bytes:150};
+  const daily=Array.from({length:15},(_,i)=>({day:'2030-01-'+String(i+1).padStart(2,'0'),
+    quota_bytes:i===14?3000:undefined,
+    chargeable_bytes:1350,bypass_bytes:650,free_time_bytes:500,network_bypass_bytes:150}));
+  const {main,render}=fixture(t,{userData:()=>({items:[{...ordinary,...item}]}),quotaData:()=>quotaFrame([item]),
+    profileData:()=>({user:{id:'sub1',username:'test-user'},tabs:{quota:{daily,monthly:[]}}})});
+  await render('/users');await setImmediate();
+  const meter=main.all('a').find(a=>a.className==='qc-link');
+  assert.equal(meter.href,'#ref/users/edit/sub1?tab=quota');
+  assert.match(meter.textContent,/45%/);
+  assert.match(meter['aria-label'],/Free 500 bytes.*Counted.*Bypass 150 bytes/);
+  assert.equal(meter.all('i')[0].style.width,'45%');
+  await render('/users/edit/sub1?tab=quota');await setImmediate();
+  const bars=()=>main.all('button').filter(btn=>btn.className==='qc-bar');
+  assert.equal(bars().length,14);
+  assert.deepEqual(bars()[0].all('i').map(c=>c.className),['qc-stick qc-total','qc-stick qc-free','qc-stick qc-charged','qc-stick qc-bypass']);
+  assert.deepEqual(bars()[0].all('i').map(c=>c.style.height),['100%','25%','67.5%','7.5%']);
+  assert.equal(bars().at(-1)['aria-pressed'],'true');
+  const descriptor=Object.getOwnPropertyDescriptor(globalThis,'window');
+  Object.defineProperty(globalThis,'window',{configurable:true,value:{innerWidth:920,innerHeight:600,addEventListener(){},removeEventListener(){}}});
+  t.after(()=>descriptor?Object.defineProperty(globalThis,'window',descriptor):delete globalThis.window);
+  const box=()=>({left:350,right:400,top:60,bottom:200,width:50,height:140});
+  Object.defineProperty(Element.prototype,'getBoundingClientRect',{configurable:true,value:box});
+  t.after(()=>delete Element.prototype.getBoundingClientRect);
+  const tip=()=>main.all('span').find(node=>node.role==='tooltip');
+  bars().at(-1).emit('pointerenter');
+  assert.match(tip().textContent,/15 Jan 2030.*45%.*Total.*Free500 B.*Counted.*Bypass150 B/);
+  bars()[0].emit('focus');assert.equal(bars()[0]['aria-pressed'],'true');
+  assert.match(tip().textContent,/2 Jan 2030/);assert.doesNotMatch(tip().textContent,/%/);
+  bars()[0].events.keydown({key:'Escape'});assert.equal(tip(),undefined);
+  const totalCell=main.all('span').find(el=>el.classList.contains('qc-hint'));
+  totalCell.emit('pointerenter');assert.match(tip().textContent,/Total.*Free500 B.*Counted.*Bypass150 B/);
+  totalCell.emit('pointerleave');assert.equal(tip(),undefined);
+  main.button('‹').click();assert.equal(bars().length,1);
+  main.button('Latest').click();assert.equal(bars().length,14);
+  main.button('Monthly').click();await setImmediate();assert.equal(bars().length,0);
 });
 
 test('subscriber Overview displays small measurements and Quota rereads daily and monthly totals on entry',async t=>{

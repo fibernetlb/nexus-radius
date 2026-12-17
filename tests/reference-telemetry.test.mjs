@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createReferenceTelemetry, REFERENCE_TELEMETRY_SCHEMA } from '../src/reference-telemetry.mjs';
 import { directionSchema } from '../src/flow-directions.mjs';
+import { HOURLY_USAGE_SPLIT_SCHEMA } from '../src/db.mjs';
 const HOUR=3600000,DAY=86400000;
 function fixture(t,{timezone='UTC'}={}){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec(`PRAGMA foreign_keys=ON;
@@ -17,6 +18,7 @@ function fixture(t,{timezone='UTC'}={}){
  CREATE TABLE daily_usage(subscriber_id TEXT,day TEXT,chargeable_bytes INTEGER,bypass_bytes INTEGER,PRIMARY KEY(subscriber_id,day));
  CREATE TABLE telemetry_audit(action TEXT,detail TEXT);
  ${REFERENCE_TELEMETRY_SCHEMA}
+ ${HOURLY_USAGE_SPLIT_SCHEMA}
  ${directionSchema('reference_hourly_usage')}`);
  const clock={now:Date.parse('2026-12-15T12:00:00.000Z')},state={auditFailure:false,snapshotReads:0};
  const get=(sql,...args)=>db.prepare(sql).get(...args),all=(sql,...args)=>db.prepare(sql).all(...args).map(r=>({...r})),run=(sql,...args)=>db.prepare(sql).run(...args);
