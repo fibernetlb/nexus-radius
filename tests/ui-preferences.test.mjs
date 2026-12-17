@@ -40,7 +40,7 @@ function temporary(t) {
 
 test('appearance defaults and empty patches never seed rows or alter existing business data',t=>{
   const {service:s,actor,partners}=fixture(t),before=snapshot(s),audit=s.db.prepare('SELECT COUNT(*) n FROM audit').get().n;
-  assert.equal(s.db.prepare('PRAGMA user_version').get().user_version,21);
+  assert.equal(s.db.prepare('PRAGMA user_version').get().user_version,25);
   assert.ok(s.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='operator_preferences'").get());
   for(const who of [actor,...partners]){
     assert.deepEqual(s.getUiPreferences(who),defaults);
@@ -110,7 +110,7 @@ test('schema8 to9 adds an empty preferences table and preserves every existing b
   const before=snapshot(s);assert.ok(business.every(name=>before[name].rows.length>0),'Every business table contains a synthetic row for preservation verification');
   removeReferenceExtensions(s.db);s.db.exec('DROP TABLE operator_preferences; PRAGMA user_version=8;');s.close();
   const migrated=createService({...options,dbPath:path});temporaryState.beforeRemoval(()=>migrated.close());
-  assert.equal(migrated.db.prepare('PRAGMA user_version').get().user_version,21);assert.deepEqual(preferenceRows(migrated),[]);assert.deepEqual(snapshot(migrated),before);
+  assert.equal(migrated.db.prepare('PRAGMA user_version').get().user_version,25);assert.deepEqual(preferenceRows(migrated),[]);assert.deepEqual(snapshot(migrated),before);
   assert.equal(migrated.listInvoices(a).find(row=>row.id===serviceInvoice.id).status,'paid');assert.equal(migrated.listSubscribers(a).find(row=>row.id===sub.id).valid_until,before.subscribers.rows[0].valid_until);
   assert.deepEqual(migrated.getUiPreferences(a),defaults);assert.deepEqual(preferenceRows(migrated),[]);
 });

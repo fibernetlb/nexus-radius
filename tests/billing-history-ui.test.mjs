@@ -1,0 +1,419 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {resolveObjectURL} from 'node:buffer';
+import {setImmediate} from 'node:timers/promises';
+import {createReferencePages} from '../public/reference-pages.js';
+import {BILLING_HISTORY_SCHEMA,createBillingHistory} from '../src/billing-history.mjs';
+
+// Render the actual report and user tab with synthetic records. The historical
+// handler runs against a query-only database and all HTTP-like calls are reads.
+class Element {
+  constructor(tag){this.tag=tag;this.children=[];this.events={};this.value='';this.style={};this.isConnected=true;}
+  append(...nodes){for(const n of nodes){if(n instanceof Element)n.parent=this;this.children.push(n);}}
+  insertBefore(node,before){node.parent=this;this.children.splice(before?this.children.indexOf(before):this.children.length,0,node);}
+  prepend(node){this.children.unshift(node);}
+  replaceChildren(...nodes){this.children=[];this.append(...nodes);}
+  remove(){this.isConnected=false;this.parent.children=this.parent.children.filter(n=>n!==this);}
+  get textContent(){return this.children.map(c=>c?.textContent??String(c)).join('');}
+  set textContent(value){this.replaceChildren(value);}
+  get options(){return this.children;}
+  get firstElementChild(){return this.children[0]??null;}
+  get nextElementSibling(){const siblings=this.parent?.children??[];return siblings[siblings.indexOf(this)+1]??null;}
+  get form(){return this.tag==='form'?this:this.parent?.form;}
+  addEventListener(key,fn){this.events[key]=fn;}
+  setAttribute(key,value){this[key]=value;}
+  removeAttribute(key){delete this[key];}
+  emit(key){return this.events[key]?.({target:this,currentTarget:this,preventDefault(){}});}
+  click(){if(this.tag==='a'&&this.download)document.downloads.push({name:this.download,blob:resolveObjectURL(this.href)});else this.emit('click');}
+  showModal(){this.open=true;}
+  close(){this.open=false;this.emit('close');}
+  reportValidity(){return true;}
+  requestSubmit(){this.emit('submit');}
+  focus(){}
+  closest(selector){return selector==='.'+this.className?.trim()?this:this.parent?.closest(selector);}
+  all(tag){return this.children.filter(v=>v instanceof Element).flatMap(c=>[...(c.tag===tag?[c]:[]),...c.all(tag)]);}
+  querySelector(tag){return tag.startsWith('.')?this.all('div').find(el=>el.className===tag.slice(1)):this.all(tag)[0];}
+  button(label){return this.all('button').find(b=>b.textContent===label);}
+}
+
+function fixture(t,{actor={role:'admin'},available=true,beforeRead,provisioning=false,userData}={}) {
+  const main=new Element('main'),body=new Element('body'),calls=[],routes=[],storage=new Map();
+  const downloads=[],alerts=[];
+  const globals={Element,Node:Element,document:{body,downloads,addEventListener(){},removeEventListener(){},createElement:tag=>new Element(tag),
+    createElementNS:(_,tag)=>new Element(tag),createTextNode:s=>s},
+    sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}};
+  for(const [key,value] of Object.entries(globals)){
+    const old=Object.getOwnPropertyDescriptor(globalThis,key);
+    Object.defineProperty(globalThis,key,{value,configurable:true});
+    t.after(()=>old?Object.defineProperty(globalThis,key,old):delete globalThis[key]);
+  }
+  const db=new DatabaseSync(':memory:');
+  const get=(sql,...args)=>db.prepare(sql).get(...args);
+  const all=(sql,...args)=>db.prepare(sql).all(...args);
+  const fail=(status,message)=>{throw Object.assign(Error(message),{status});};
+  const apiHistory=createBillingHistory({db,get,all,check:()=>{},fail});
+  if (available) {
+    db.exec(`CREATE TABLE resellers(id TEXT PRIMARY KEY);
+      CREATE TABLE subscribers(id TEXT PRIMARY KEY,reseller_id TEXT);
+      CREATE TABLE plans(id TEXT PRIMARY KEY);
+      INSERT INTO resellers VALUES ('r1'),('r2');
+      INSERT INTO subscribers VALUES ('sub1','r1'),('sub2','r2');
+      INSERT INTO plans VALUES ('plan');
+      ${BILLING_HISTORY_SCHEMA}`);
+    const insert=db.prepare(`INSERT INTO billing_history(source,history,source_id,occurred_at,category,status,currency,
+      amount,paid,debt,reseller_id,subscriber_id,service_id,reseller_name,username,subscriber_name,product,
+      invoice_ref,transaction_ref,receipt_ref,details_json)
+      VALUES('synthetic',?,?,?,'Monthly','paid',?,?,?,NULL,?,?,'plan','Synthetic partner',?,'Synthetic subscriber','Service',
+        'INV-ABC','TX-123','RECEIPT-456',?)`);
+    const details=JSON.stringify({method:'Voucher',secret:'never-show',raw:'never-show'});
+    for (let i=1;i<=31;i++)insert.run('invoices','source-'+i,'2030-01-10T10:00:00.000Z','USD',
+      i===31?'9007199254740993.2500':'1.00',i===1?null:'1.00','r1','sub1','subscriber-'+i,details);
+    insert.run('invoices','second','2030-01-12T10:00:00.000Z','EUR','-4.290',null,'r2','sub2','other-owner',details);
+    insert.run('transactions','tx1','2030-01-10T12:22:33.000Z','USD','-123.45',null,'r1','sub1','subscriber',details);
+    insert.run('receipts','receipt1',null,'UNKNOWN',null,null,'r1','sub1','subscriber',details);
+  }
+  db.exec('PRAGMA query_only=ON');
+  const writes=get('SELECT total_changes() n').n;
+  const api=async(path,options={})=>{
+    const url=new URL(path,'http://local.invalid');
+    const query=Object.fromEntries(url.searchParams);
+    const method=options.method||'GET';
+    calls.push({path:url.pathname,query,method,body:options.body});
+    if (method!=='GET'||options.body) throw Error('Unexpected write');
+    switch(url.pathname) {
+      case '/plans':return [{id:'plan',name:'Service'}];
+      case '/resellers':return [{id:'r1',name:'Test partner'}];
+      case '/reference/users/directory':
+      case '/reference/users/online-traffic':
+      case '/reference/users/export':
+        return userData?userData(url.pathname,query):{items:[{id:'sub1',username:'restorable',status:'archived'}]};
+      case '/reference/users/sub1':return {user:{id:'sub1',username:'test-user',provisioning_required:provisioning},tabs:{
+        invoices:{items:[{id:'local',number:'LIVE-1',plan_name:'Native',amount_cents:1200,currency:'USD',status:'pending'}]}}};
+      case '/reference/users/sub1/retail-invoices':return {items:[]};
+      case '/reference/transactions': {
+        if (!query.history) return {items:[{number:'LIVE-1',status:'paid'}],total:1};
+        await beforeRead?.(query);
+        if(query.history==='archives') {
+          const total=query.search==='repeat'?2:22957,page=Number(query.page),page_size=Number(query.page_size);
+          const start=(page-1)*page_size;
+          const items=Array.from({length:Math.min(total-start,page_size)},(_,i)=>({
+            source_id:'snapshot-'+(start+i+1),username:start+i<2?'repeat':'old-'+(start+i+1),
+            shortname:'Archived',mobile:'070000000',reseller:'Test partner',service:'Former service',
+            address:'Sample road',service_expiry:'2020-01-05',date_created:'2019-01-05',deleted_date:'2021-01-05',
+            price:'107.250',private_field:'never-show'
+          }));
+          return {items,total,page,page_size};
+        }
+        return apiHistory.handle({path:'/transactions',actor,method,query}).data;
+      }
+      default:throw Error('Unknown endpoint '+path);
+    }
+  };
+  const pages=createReferencePages({actor:{id:'actor',...actor},api,navigate:path=>routes.push(path),settings:{billing_currency:'USD'},toast:msg=>alerts.push(msg)});
+  t.after(()=>{
+    pages.dispose();
+    assert.equal(get('SELECT total_changes() n').n,writes);
+    assert.ok(calls.every(c=>c.method==='GET'&&!c.body));
+    db.close();
+  });
+  return {main,body,calls,routes,downloads,alerts,history:()=>calls.filter(c=>c.query.history),render:async path=>{await pages.render(path,main);await setImmediate();}};
+}
+
+test('report filters, scoped totals, paging and detail view use exact original amounts without export',async t=>{
+  const {main,body,render,history}=fixture(t);
+  await render('/transactions/list?category=imported-invoices&service_id=plan&reseller_id=r1&from=2030-01-10&to=2030-01-10');
+  assert.equal(history().length,1);
+  assert.deepEqual(history()[0].query,{history:'invoices',page:'1',page_size:'30',from:'2030-01-10',to:'2030-01-10',service_id:'plan',reseller_id:'r1'});
+  assert.match(main.textContent,/Page 1 of 2/);
+  assert.match(main.textContent,/9,007,199,254,741,023.2500/);
+  assert.match(main.textContent,/30 of 31 recorded/);
+  assert.match(main.textContent,/9,007,199,254,740,993.2500/);
+  assert.doesNotMatch(main.textContent,/other-owner/);
+  assert.equal(main.button('Download').disabled,true);
+  main.button('View').emit('click');
+  for(const value of ['source-31','TX-123','INV-ABC','RECEIPT-456','Voucher'])assert.ok(body.textContent.includes(value));
+  assert.doesNotMatch(body.textContent,/never-show|Pay invoice|Refund/);
+  body.querySelector('dialog').close();
+  await main.button('Next').emit('click');
+  assert.equal(history().length,2);
+  assert.equal(history()[1].query.page,'2');
+  assert.match(main.textContent,/Page 2 of 2/);
+  assert.equal(main.button('Next').disabled,true);
+  const f=main.querySelector('form');
+  f.setValues({search:'subscriber-31',status:'PAID'});
+  f.emit('submit');await setImmediate();
+  assert.equal(history().at(-1).query.page,'1');
+  assert.match(main.textContent,/1–1 of 1/);
+});
+
+test('switching report categories preserves native invoices and excludes all history filters from native reads',async t=>{
+  const {main,render,calls}=fixture(t);
+  await render('/transactions/list');
+  const f=main.querySelector('form'),category=f.controls.get('category');
+  assert.equal(f.controls.get('search').disabled,true);
+  assert.match(main.textContent,/LIVE-1/);
+  for(const key of ['invoices','transactions','receipts']){
+    category.value='imported-'+key;category.emit('change');await setImmediate();
+    assert.equal(calls.at(-1).query.history,key);
+    assert.equal(main.button('Download').hidden,true);
+    assert.equal(f.controls.get('search').disabled,false);
+    if(key==='invoices')assert.match(main.textContent,/EUR · Amount -4.290/);
+    if(key==='transactions')assert.match(main.textContent,/2030-01-10 12:22:33/);
+    if(key==='receipts')assert.match(main.textContent,/Unknown currency/);
+  }
+  f.setValues({status:'legacy',search:'old'});
+  category.value='invoices';category.emit('change');await setImmediate();
+  assert.equal(main.button('Download').disabled,false);
+  assert.deepEqual(calls.at(-1).query,{});
+  assert.match(main.textContent,/LIVE-1/);
+});
+
+test('the user history tabs pin one subscriber and only native invoices retain the payment action',async t=>{
+  const {main,render,history}=fixture(t);
+  await render('/users/edit/sub1?tab=invoices');
+  assert.equal(main.all('button').filter(b=>b.textContent==='Record payment').length,1);
+  assert.match(main.textContent,/LIVE-1/);
+  assert.doesNotMatch(main.textContent,/other-owner/);
+  main.button('Imported receipts').emit('click');await setImmediate();
+  assert.match(main.textContent,/RECEIPT-456/);
+  const form=main.querySelector('form');
+  form.setValues({from:'2030-01-10',to:'2030-01-10'});form.emit('submit');await setImmediate();
+  assert.match(main.textContent,/No imported records/);
+  main.button('Imported transactions').emit('click');await setImmediate();
+  assert.match(main.textContent,/TX-123/);
+  assert.ok(history().every(c=>c.query.subscriber_id==='sub1'));
+});
+
+test('authorized read-only reseller sees only owned history and no payment controls',async t=>{
+  const actor={role:'reseller',reseller_id:'r1',read_only:true,permissions:['view_users','view_transactions']};
+  const {main,render,history}=fixture(t,{actor});
+  await render('/users/edit/sub1?tab=invoices');
+  assert.match(main.textContent,/INV-ABC/);
+  assert.equal(main.button('Record payment'),undefined);
+  await render('/transactions/list?category=imported-invoices');
+  assert.doesNotMatch(main.textContent,/other-owner|EUR/);
+  await render('/transactions/list?category=imported-invoices&reseller_id=r2');
+  assert.match(main.textContent,/own reseller account/);
+  assert.equal(history().length,2);
+});
+
+test('read-only users without transaction permission never request or expose history',async t=>{
+  const actor={role:'reseller',reseller_id:'r1',read_only:true,permissions:['view_users']};
+  const {main,render,history}=fixture(t,{actor});
+  await render('/users/edit/sub1?tab=invoices');
+  assert.match(main.textContent,/LIVE-1/);
+  assert.doesNotMatch(main.textContent,/Imported invoices/);
+  await render('/transactions/list?category=imported-invoices');
+  assert.match(main.textContent,/do not have access/);
+  await render('/transactions/list?history=receipts');
+  assert.equal(history().length,0);
+});
+
+test('when the archive is absent the original user purchases and native actions are still available',async t=>{
+  const {main,render}=fixture(t,{available:false});
+  await render('/users/edit/sub1?tab=invoices');
+  assert.ok(main.button('Record payment'));
+  assert.match(main.textContent,/LIVE-1/);
+  assert.ok(main.all('section').some(s=>s.hidden&&s.textContent.includes('Billing history')));
+});
+
+test('a late tab response cannot replace a newer history page',async t=>{
+  let release;
+  const wait=new Promise(resolve=>{release=resolve;});
+  const {main,render}=fixture(t,{beforeRead:query=>query.history==='invoices'?wait:null});
+  await render('/users/edit/sub1?tab=invoices');
+  main.button('Imported transactions').emit('click');await setImmediate();
+  release();await setImmediate();
+  assert.match(main.textContent,/TX-123/);
+  assert.doesNotMatch(main.textContent,/INV-ABC/);
+});
+
+test('admin archive keeps duplicate usernames separate and never offers actions on imported snapshots',async t=>{
+  const {main,render,calls,routes,history}=fixture(t);
+  await render('/users/archived');
+  assert.match(main.textContent,/restorable/);
+  assert.equal(history().length,0);
+  main.button('Imported snapshots').emit('click');
+  assert.equal(routes.at(-1),'/users/archived?tab=imported');
+  await render(routes.at(-1));
+  assert.deepEqual(history()[0].query,{history:'archives',page:'1',page_size:'30',search:''});
+  assert.equal(main.button('Imported snapshots')['aria-selected'],'true');
+  assert.equal(main.all('td').filter(cell=>cell.textContent==='repeat').length,2);
+  for(const v of ['snapshot-1','snapshot-2','Archived','070000000','Test partner','Former service',
+    'Sample road','2020-01-05','2019-01-05','2021-01-05','107.250'])assert.ok(main.all('td').some(c=>c.textContent===v));
+  assert.doesNotMatch(main.textContent,/USD|\$|never-show|restorable/);
+  for(const action of ['Add User','Restore','Download','Edit selected','Actions'])assert.equal(main.button(action),undefined);
+  assert.equal(main.all('a').length,0);
+  await main.button('Next').emit('click');
+  assert.equal(history()[1].query.page,'2');
+  assert.match(main.textContent,/snapshot-31/);
+  const search=main.querySelector('form');
+  search.setValues({search:'repeat'});search.emit('submit');await setImmediate();
+  assert.equal(history().at(-1).query.search,'repeat');
+  assert.equal(history().at(-1).query.page,'1');
+  assert.equal(main.all('tbody')[0].children.length,2);
+  assert.equal(main.button('Next').disabled,true);
+  await main.button('Clear').emit('click');
+  assert.equal(history().at(-1).query.search,'');
+  assert.equal(calls.filter(c=>c.path==='/reference/users/directory').length,1);
+  assert.equal(calls.filter(c=>c.path==='/reference/users/export').length,0);
+  main.button('Restorable users').emit('click');
+  assert.equal(routes.at(-1),'/users/archived');
+});
+
+test('resellers cannot access imported snapshots by tab or direct route',async t=>{
+  const {main,render,history}=fixture(t,{actor:{role:'reseller',reseller_id:'r1'}});
+  await render('/users/archived');
+  assert.match(main.textContent,/restorable/);
+  assert.equal(main.button('Imported snapshots'),undefined);
+  await render('/users/archived?tab=imported');
+  assert.match(main.textContent,/Only administrators/);
+  assert.equal(history().length,0);
+});
+
+test('a pending login is identified in user details while invoices stay accessible',async t=>{
+  const {main,render}=fixture(t,{provisioning:true});
+  await render('/users/edit/sub1?tab=invoices');
+  assert.match(main.textContent,/PPP login is off\. Set a password in Info/);
+  assert.match(main.textContent,/LIVE-1/);
+});
+
+test('the user list marks only accounts that still need a PPP password',async t=>{
+  const rows=[{id:'new',username:'pending',provisioning_required:true},{id:'existing',username:'active'}];
+  const {main,render}=fixture(t,{userData:()=>({items:rows})});
+  await render('/users');
+  const users=main.all('tbody')[0].children;
+  assert.match(users.find(row=>row.textContent.includes('pending')).textContent,/PPP password needed/);
+  assert.doesNotMatch(users.find(row=>row.textContent.includes('active')).textContent,/PPP password needed/);
+});
+
+test('user list searches all directory pages, preserves clicked selection and exports full masked records on demand',async t=>{
+  const rows=Array.from({length:22},(_,i)=>({id:'sub'+i,username:'subscriber-'+i,status:'active',line_type:'fiber',online:true,revision:1}));
+  const full=rows.map((row,i)=>({...row,extra_field:'extra-'+i,download_bps:1234567,upload_bps:9876543,traffic:{status:'measured'}}));
+  const loading=Promise.withResolvers(),exporting=Promise.withResolvers();
+  const {main,render,calls,downloads}=fixture(t,{userData:path=>path.endsWith('/directory')?loading.promise:exporting.promise});
+  const pending=render('/users?status=3&line_type=fiber');
+  assert.match(main.textContent,/Loading users/);
+  loading.resolve({items:rows});
+  await pending;
+  assert.equal(main.all('tbody')[0].children.length,15);
+  const select=name=>{
+    const box=main.all('input').find(i=>i['aria-label']==='Select '+name);
+    box.checked=!box.checked;box.emit('change');
+  };
+  select('subscriber-0');
+  const search=main.all('input').find(i=>i.placeholder==='Search users');
+  search.value='subscriber-21';search.emit('input');
+  assert.equal(main.all('tbody')[0].children.length,1);
+  select('subscriber-21');
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].path,'/reference/users/directory');
+  assert.deepEqual(calls[0].query,{status:'active',line_type:'fiber'});
+  const selected=main.button('Download selected').emit('click');
+  assert.equal(main.button('Download').disabled,true);
+  select('subscriber-21');
+  exporting.resolve({items:full});
+  await selected;
+  assert.equal(calls[1].path,'/reference/users/export');
+  assert.deepEqual(calls[1].query,calls[0].query);
+  assert.equal(downloads[0].name,'nexus-selected-users.csv');
+  const csv=await downloads[0].blob.text();
+  assert.equal(csv.split('\r\n').length,3);
+  assert.match(csv,/extra-0/);assert.match(csv,/extra-21/);
+  assert.doesNotMatch(csv,/1234567|9876543/);
+  await main.button('Download').emit('click');
+  assert.equal(downloads[1].name,'nexus-users.csv');
+  assert.equal((await downloads[1].blob.text()).split('\r\n').length,23);
+});
+
+test('read-only list retains permission checks and discards late exports after navigation',async t=>{
+  const late=Promise.withResolvers();
+  let attempts=0;
+  const {main,render,alerts,downloads}=fixture(t,{actor:{role:'reseller',read_only:true},userData:async path=>{
+    if(path.endsWith('/directory'))return {items:[{id:'sub1',username:'user'}]};
+    if(!attempts++)throw Error('Export denied');
+    return late.promise;
+  }});
+  await render('/users');
+  assert.equal(main.button('Edit selected'),undefined);
+  assert.equal(main.button('Download selected'),undefined);
+  assert.equal(main.button('Add User'),undefined);
+  await main.button('Download').emit('click');
+  assert.deepEqual(alerts,['Export denied']);
+  assert.equal(main.button('Download').disabled,false);
+  const pending=main.button('Download').emit('click');
+  await render('/users/archived');
+  late.resolve({items:[{id:'sub1',username:'user'}]});
+  await pending;
+  assert.equal(downloads.length,0);
+});
+
+test('a new online member reloads the compact directory with the same filters',async t=>{
+  const online={id:'sub2',username:'new-user',online:true,archived:false,line_type:'fiber',download_bps:null,upload_bps:null,
+    traffic:{source:'radius_accounting_interval',status:'unavailable'}};
+  let loads=0;
+  const {main,render,calls}=fixture(t,{userData:path=>{
+    if(path.endsWith('/directory'))return {items:loads++?[online]:[]};
+    return {items:[online],complete:true,total:1,truncated:false,observed_at:new Date().toISOString()};
+  }});
+  await render('/users?status=online&line_type=fiber');
+  assert.deepEqual(calls.map(c=>c.path),['/reference/users/directory','/reference/users/online-traffic','/reference/users/directory']);
+  assert.deepEqual(calls[2].query,{status:'online',line_type:'fiber'});
+  assert.match(main.textContent,/new-user/);
+});
+
+function directoryPresence(){
+  const ordinary={id:'session1',username:'synthetic-user',online:true,line_type:'fiber',archived:false,
+    download_bps:null,upload_bps:null,traffic:{source:'radius_accounting_interval',status:'unavailable'}};
+  const pppoe={...ordinary,presence_source:'pppoe_only',presence_observed_at:new Date().toISOString(),
+    last_accounting_at:null,accounting_fresh:false,traffic:{source:'nas_interface_counters',status:'unavailable'}};
+  const frame=row=>({items:[row],total:1,complete:true,truncated:false,observed_at:new Date().toISOString(),
+    reader_status:'live',poll_min_interval_seconds:1});
+  return {ordinary,pppoe,frame};
+}
+
+test('the admin badge is searchable and switches to Online in place without losing the traffic watch',async t=>{
+  const {ordinary,pppoe,frame}=directoryPresence();
+  const {main,render,calls}=fixture(t,{userData:(path,q)=>{
+    if(path.endsWith('/directory'))return {items:[pppoe]};
+    return frame(q.watch?ordinary:pppoe);
+  }});
+  await render('/users?status=online');
+  const badge=main.all('span').find(n=>n.textContent==='PPPoE only');
+  assert.equal(badge.title,'Live PPPoE username match. No current accounting on this RADIUS server.');
+  const search=main.all('input').find(i=>i.placeholder==='Search users');
+  search.value='pppoe only';search.emit('input');
+  assert.match(main.textContent,/synthetic-user/);
+  search.value='';search.emit('input');
+  const check=main.all('input').find(i=>i['aria-label']==='Watch traffic for synthetic-user');
+  assert.equal(check.disabled,false);
+  check.checked=true;check.emit('change');await setImmediate();
+  assert.equal(calls.at(-1).query.watch,'session1');
+  assert.equal(calls.filter(call=>call.path.endsWith('/directory')).length,1);
+  assert.doesNotMatch(main.textContent,/PPPoE only/);
+  assert.ok(main.all('td').some(td=>td.textContent==='Online'));
+  assert.equal(main.all('input').find(i=>i['aria-label']==='Watch traffic for synthetic-user'),check);
+  assert.equal(check.checked,true);
+});
+
+test('a pending first admin frame can update hidden-rate rows without requesting counters',async t=>{
+  const {ordinary,pppoe,frame}=directoryPresence();
+  const {main,render,calls}=fixture(t,{userData:path=>path.endsWith('/directory')
+    ?{items:[{...ordinary,online:false}],pppoe_pending:true}:frame(pppoe)});
+  await render('/users');
+  assert.match(main.textContent,/PPPoE only/);
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[1].query,{watch:''});
+  assert.ok(!main.all('input').some(i=>i['aria-label']==='Watch traffic for synthetic-user'));
+});
+
+test('a restricted directory never starts an admin presence poll or displays a username-only match',async t=>{
+  const {ordinary,pppoe}=directoryPresence();
+  const {main,render,calls}=fixture(t,{actor:{role:'reseller',read_only:true},
+    userData:()=>({items:[ordinary,{...pppoe,id:'extra',username:'hidden'}],pppoe_pending:true})});
+  await render('/users');
+  assert.match(main.textContent,/synthetic-user/);
+  assert.doesNotMatch(main.textContent,/hidden|PPPoE only/);
+  assert.equal(calls.length,1);
+});

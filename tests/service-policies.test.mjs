@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { createServicePolicies, SERVICE_POLICY_SCHEMA, defaultPlanExtras, normalizeSchedule, scheduleActive, decodeServicePolicy, networkServicePolicyChanged } from '../src/service-policies.mjs';
+import { directionSchema } from '../src/flow-directions.mjs';
 import { normalizeCatalogue } from '../src/imported-service.mjs';
 import { buildRatePolicy } from '../src/rate-profile.mjs';
 
@@ -26,6 +27,9 @@ function fixture(t, timezone = 'UTC') {
     INSERT INTO plans VALUES('p1'),('p2'); INSERT INTO resellers VALUES('r1'),('r2');
     INSERT INTO subscribers VALUES('s1','One','user-one','p1','r1','active','2099-01-01T00:00:00Z'),('s2','Two','user-two','p1','r2','active','2099-01-01T00:00:00Z');`);
   db.exec(SERVICE_POLICY_SCHEMA);
+  db.exec(directionSchema('policy_monthly_usage'));
+  db.exec(`ALTER TABLE service_counter_usage ADD COLUMN peak_quota_bytes INTEGER CHECK(peak_quota_bytes BETWEEN 0 AND chargeable_bytes);
+           CREATE TABLE reference_settings(section TEXT PRIMARY KEY,payload_json TEXT NOT NULL);`);
   const grouped = importedPlan(), manual = { id: 'p2', name: 'Manual', price_cents: 1000, currency: 'USD', daily_quota_bytes: 1000000, down_kbps: 4000, up_kbps: 1000, fup_down_kbps: 500, fup_up_kbps: 200, service_settings: null };
   const plans = new Map([['p1', grouped], ['p2', manual]]); let time = Date.parse('2026-12-09T10:00:00Z'); const audits = [];
   const policies = createServicePolicies({ db, timezone, plan: id => structuredClone(plans.get(id)), check: (actor, root) => { if (!actor) throw Object.assign(new Error('Sign in'), { status: 401 }); if (root && actor.role !== 'admin') throw Object.assign(new Error('Admin only'), { status: 403 }); }, audit: (...args) => audits.push(args), now: () => time });

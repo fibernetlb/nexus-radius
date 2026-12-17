@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {formatTrafficRate,trafficRateView,unavailableOnlineTraffic,expireNasPresence,validateOnlineTrafficSnapshot,mergeOnlineTraffic,createOnlineUsersPoller,onlineUsersStyleRoute,onlineTrafficStateLabel,createTrafficCellBindings,retainTrafficRows} from '../public/online-traffic.js';
+import {formatTrafficRate,trafficRateView,trafficPollDelay,unavailableOnlineTraffic,expireNasPresence,validateOnlineTrafficSnapshot,mergeOnlineTraffic,createOnlineUsersPoller,onlineUsersStyleRoute,onlineTrafficStateLabel,createTrafficCellBindings,retainTrafficRows} from '../public/online-traffic.js';
 
 const now=Date.parse('2026-12-16T12:00:00.000Z');
 const row=(id='one',extra={})=>({id,username:'user-'+id,online:true,line_type:'fiber',archived:false,download_bps:12e6,upload_bps:2e6,traffic:{source:'radius_accounting_interval',status:'measured',complete:true,observed_at:new Date(now-10000).toISOString(),active_sessions:1,measured_sessions:1,interval_seconds_min:60,interval_seconds_max:60,freshness_seconds:180},...extra});
@@ -115,9 +115,92 @@ test('stable cell updates retain the existing node and row references for focuse
  assert.equal(next[0],original);bindings.update(next);assert.equal(created.length,1);assert.equal(cell.textContent,'2 Mbit/s');cell.isConnected=false;bindings.update([counterRow('one',{download_bps:3e6})]);assert.equal(cell.textContent,'2 Mbit/s');bindings.clear();
 });
 
+test('identical samples do not write to the DOM, and changing speed does not change the column width',()=>{
+ let text='',writes=0;
+ const node={style:{},isConnected:true,title:'',get textContent(){return text;},set textContent(v){writes++;text=v;},setAttribute(){writes++;}};
+ const bindings=createTrafficCellBindings(()=>node,{clock:()=>now});
+ bindings.render(counterRow(),'download');
+ const width=node.style.width;
+ assert.ok(width);writes=0;
+ bindings.update([counterRow()]);assert.equal(writes,0);
+ bindings.update([counterRow('one',{download_bps:0})]);assert.equal(node.textContent,'0 bit/s');assert.equal(node.style.width,width);
+});
+
+test('watch polls keep the live label steady and apply new directory membership only once',async()=>{
+ const watch={seconds:2,size:1,query:'?watch=one',has:id=>id==='one',mask:r=>r,prune:()=>{},subscribe:()=>()=>{}};
+ let members=[counterRow()];
+ const p=poll({initialRows:members,watch,clock:()=>now,onlineOnly:true,loadTraffic:async()=>({...snapshot(members),poll_min_interval_seconds:1,reader_status:'live'}),reloadRows:async()=>members});
+ await p.controller.refresh();p.states.length=0;p.updates.length=0;
+ await p.controller.refresh();
+ members=[counterRow(),counterRow('joined')];await p.controller.refresh();
+ assert.deepEqual(p.states,['live','live']);assert.deepEqual(p.updates.map(update=>update.rows.length),[1,2]);
+ p.controller.stop();
+});
+
 
 
 const presenceRow=(extra={})=>counterRow('one',{presence_source:'nas_api',presence_observed_at:new Date(now-1000).toISOString(),last_accounting_at:new Date(now-6*3600000).toISOString(),accounting_fresh:false,...extra});
+const pppoeOnlyRow=(extra={})=>presenceRow({presence_source:'pppoe_only',last_accounting_at:null,accounting_fresh:false,...extra});
+test('PPPoE username-only matches require a fresh NAS frame and have no accounting fallback',()=>{
+ const current=validateOnlineTrafficSnapshot(snapshot([pppoeOnlyRow()])).items[0];
+ assert.equal(current.presence_source,'pppoe_only');
+ assert.equal(current.last_accounting_at,null);
+ const rate=trafficRateView(current,'download',{now});
+ assert.equal(rate.value,12e6);
+ assert.match(rate.title,/Live PPPoE username match\. No current accounting on this RADIUS server\./);
+ assert.doesNotMatch(rate.title,/Last accounting/);
+ for(const extra of [{last_accounting_at:new Date(now).toISOString()},{last_accounting_at:undefined},{accounting_fresh:true},
+  {presence_observed_at:null},{traffic:row().traffic}]){
+  assert.throws(()=>validateOnlineTrafficSnapshot(snapshot([pppoeOnlyRow(extra)])),/Invalid online presence/);
+ }
+ assert.equal(expireNasPresence([current],{now:now+2999})[0].online,true);
+ assert.equal(trafficRateView(current,'download',{now:now+3000}).available,false);
+ for(const result of [expireNasPresence([current],{now:now+3000}),unavailableOnlineTraffic([current],{now}),mergeOnlineTraffic([current],[],{now})]){
+  assert.equal(result[0].online,false);assert.equal(result[0].download_bps,null);assert.equal(result[0].presence_source,undefined);
+ }
+ const switched=retainTrafficRows([current],mergeOnlineTraffic([current],[row()],{now}))[0];
+ assert.equal(switched,current);assert.equal(switched.presence_source,undefined);assert.equal(switched.online,true);
+ assert.match(trafficRateView(switched,'download',{now}).title,/RADIUS accounting average/);
+ assert.doesNotMatch(trafficRateView(switched,'download',{now}).title,/username match/);
+});
+test('traffic poll scheduling accounts for request duration, expiry headroom and a bounded retry',()=>{
+ assert.equal(trafficPollDelay(2000,175),1825);
+ assert.equal(trafficPollDelay(2000,175,1700),1150);
+ assert.equal(trafficPollDelay(3000,30,2200),1650);
+ assert.equal(trafficPollDelay(1000,1100,0),500);
+ assert.equal(trafficPollDelay(2000,50,-2000),500);
+});
+const watchingOne=seconds=>({seconds,size:1,query:'?watch=one',has:id=>id==='one',mask:r=>r,prune:()=>{},subscribe:()=>()=>{}});
+test('watched rates and NAS presence renew before expiry without speeding up ordinary accounting',async()=>{
+ for(const [sample,seconds,delay] of [
+  [counterRow(),2,1900],
+  [counterRow('one',{traffic:{...counterRow().traffic,observed_at:new Date(now-2200).toISOString()}}),2,1150],
+  [presenceRow({presence_observed_at:new Date(now-1700).toISOString()}),3,1650],
+  [pppoeOnlyRow({presence_observed_at:new Date(now-1700).toISOString()}),3,1650],
+  [presenceRow({presence_observed_at:new Date(now-3500).toISOString()}),3,900],
+  [row(),3,3000]
+ ]){
+  let at=now;
+  const p=poll({watch:watchingOne(seconds),clock:()=>at,loadTraffic:async()=>{
+   at+=100;return{...snapshot([sample]),poll_min_interval_seconds:1,reader_status:'live'};
+  }});
+  await p.controller.refresh();
+  assert.equal(p.scheduler.delays.at(-1),delay);
+  assert.equal(p.updates.length,1);
+  p.controller.stop();assert.equal(p.scheduler.tasks.size,0);
+ }
+});
+test('a delayed request cannot extend a watched NAS rate past four seconds on an accounting-backed user',async()=>{
+ let at=now,finish;
+ const p=poll({watch:watchingOne(2),clock:()=>at,initialRows:[counterRow()],loadTraffic:()=>new Promise(resolve=>{finish=resolve;})});
+ const pending=p.controller.refresh();at+=3000;await p.scheduler.run();
+ const expired=p.updates.at(-1).rows[0];
+ assert.equal(expired.online,true);assert.equal(expired.download_bps,null);assert.equal(expired.upload_bps,null);
+ const fresh=counterRow('one',{traffic:{...counterRow().traffic,observed_at:new Date(at-200).toISOString()}});
+ finish({...snapshot([fresh]),poll_min_interval_seconds:1,reader_status:'live'});await pending;
+ assert.equal(p.updates.at(-1).rows[0].download_bps,12e6);
+ p.controller.stop();assert.equal(p.scheduler.tasks.size,0);
+});
 test('NAS presence metadata survives scoped snapshots and merge, including graph-restricted unknown rates',()=>{
  const current=presenceRow(),validated=validateOnlineTrafficSnapshot({...snapshot([current]),poll_min_interval_seconds:1}).items[0];
  for(const key of['presence_source','presence_observed_at','last_accounting_at','accounting_fresh'])assert.equal(validated[key],current[key]);

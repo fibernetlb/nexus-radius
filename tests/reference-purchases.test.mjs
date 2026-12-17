@@ -99,7 +99,7 @@ test('stored readonly links deny purchase even when the caller drops all readonl
 });
 
 test('a later purchase preserves all earlier issued invoices, payments, quota usage and credentials',t=>{
- const f=fixture(t);f.topup();const first=f.create(),uid=first.user.id,day=new Date().toISOString().slice(0,10);f.run('INSERT INTO daily_usage VALUES(?,?,?,?)',uid,day,1234,567);f.run('INSERT INTO policy_monthly_usage VALUES(?,?,?)',uid,day.slice(0,7),6789);
+ const f=fixture(t);f.topup();const first=f.create(),uid=first.user.id,day=new Date().toISOString().slice(0,10);f.run('INSERT INTO daily_usage(subscriber_id,day,chargeable_bytes,bypass_bytes) VALUES(?,?,?,?)',uid,day,1234,567);f.run('INSERT INTO policy_monthly_usage(subscriber_id,month,chargeable_bytes) VALUES(?,?,?)',uid,day.slice(0,7),6789);
  const originalInvoice=f.get('SELECT * FROM invoices WHERE id=?',first.purchase.invoice.id),originalPayment=f.get('SELECT * FROM payments WHERE invoice_id=?',originalInvoice.id),secret=f.get('SELECT secret FROM subscribers WHERE id=?',uid),usage=f.all('SELECT * FROM daily_usage'),monthly=f.all('SELECT * FROM policy_monthly_usage'),q=f.purchases.quoteRenewal(f.partners[0],uid);
  f.api.renewUser(f.partners[0],uid,{request_id:randomUUID(),quote_token:q.quote_token});assert.deepEqual(f.get('SELECT * FROM invoices WHERE id=?',originalInvoice.id),originalInvoice);assert.deepEqual(f.get('SELECT * FROM payments WHERE invoice_id=?',originalInvoice.id),originalPayment);assert.deepEqual(f.get('SELECT secret FROM subscribers WHERE id=?',uid),secret);assert.deepEqual(f.all('SELECT * FROM daily_usage'),usage);assert.deepEqual(f.all('SELECT * FROM policy_monthly_usage'),monthly);
 });

@@ -28,17 +28,25 @@ async function legacy(t){
   s.recordRadiusPostAuth({nas_ip:nas.ip,username_hex:Buffer.from(user.username).toString('hex'),reply_code:index?'Access-Reject':'Access-Accept'});
  }
  s.referenceRequest({actor,method:'PATCH',path:'/nases/'+first.id,query:{},body:{revision:first.revision,metadata_revision:0,type:'linux',api_password:'SyntheticEncryptedAPI!'}});
+ const nonNasSchema=definitions(s.db,true),links=foreignKeys(s.db);
+ // A pre-v25 database must acquire both recovery tables through migration.
+ // The fixture's two completed native sessions must not create recovery facts.
+ for(const table of ['accounting_admissions','accounting_recovery']){
+  assert.equal(s.db.prepare(`SELECT COUNT(*) n FROM ${table}`).get().n,0);
+  s.db.exec(`DROP TABLE ${table}`);
+ }
  restoreNasSchema20(s.db);s.db.exec('PRAGMA user_version=20');
- const before=records(s.db),schema=definitions(s.db),nonNasSchema=definitions(s.db,true),links=foreignKeys(s.db);
- assert.equal(tables(s.db).length,65);assert.ok(before.sessions.length>=2);assert.ok(before.reference_auth_reply_events.length>=2);assert.ok(before.reference_accounting_samples.length>=4);
+ const before=records(s.db),schema=definitions(s.db);
+ assert.equal(tables(s.db).length,73);assert.ok(before.sessions.length>=2);assert.ok(before.reference_auth_reply_events.length>=2);assert.ok(before.reference_accounting_samples.length>=4);
  await s.close();return{file,before,schema,nonNasSchema,links,first,second,user,actor,track:connection=>{connections.push(connection);return connection;}};
 }
 
-test('schema21 rebuild preserves every old NAS value, linked accounting/authentication facts and all other 65-table definitions',async t=>{
+test('NAS rebuild through schema 25 preserves linked history and restores all non-NAS definitions',async t=>{
  const f=await legacy(t),d=f.track(openDatabase(f.file));
- assert.equal(d.prepare('PRAGMA user_version').get().user_version,21);assert.equal(d.prepare('PRAGMA foreign_keys').get().foreign_keys,1);assert.deepEqual(d.prepare('PRAGMA foreign_key_check').all(),[]);assert.equal(tables(d).length,65);
+ assert.equal(d.prepare('PRAGMA user_version').get().user_version,25);assert.equal(d.prepare('PRAGMA foreign_keys').get().foreign_keys,1);assert.deepEqual(d.prepare('PRAGMA foreign_key_check').all(),[]);assert.equal(tables(d).length,75);
  assert.deepEqual(definitions(d,true),f.nonNasSchema);assert.deepEqual(foreignKeys(d),f.links);
  const after=records(d);
+ assert.deepEqual(after.accounting_admissions,[]);assert.deepEqual(after.accounting_recovery,[]);
  for(const name of Object.keys(f.before)){
   if(name==='nas')assert.deepEqual(after.nas.map(({deleted_at,...old})=>{assert.equal(deleted_at,null);return old;}),f.before.nas);
   else assert.deepEqual(after[name],f.before[name],`${name} facts must remain byte-for-byte identical`);

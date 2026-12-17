@@ -1,0 +1,191 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {createService} from '../src/service.mjs';
+
+function fixture(t) {
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2031-02-10T12:00:00Z')});
+  const password=randomUUID();
+  const s=createService({dbPath:':memory:',encryptionKey:'3b'.repeat(32),timezone:'UTC',adminEmail:'transfer-tests',adminPassword:password});
+  t.after(()=>s.close());
+  const admin=s.login('transfer-tests',password).actor;
+  function partner(name) {
+    const row=s.createReseller(admin,{name,email:name+'@example.test',password});
+    return {id:row.id,actor:s.login(row.email,password).actor};
+  }
+  const a=partner('first'),b=partner('second');
+  const get=(path,query={},actor=admin)=>s.referenceRequest({actor,path,query,method:'GET',body:{}}).data;
+  const post=(path,body,actor=admin,method='POST')=>s.referenceRequest({actor,path,query:{},method,body}).data;
+  const policies='/settings/preferences/user-policies';
+  const settings=(enabled=true,audit=false)=>post(policies,{revision:get(policies).revision,
+    values:{fund_transfers_on_approval:enabled,audit_transfers:audit}},admin,'PATCH');
+  const base='/money/transfers',path=row=>base+'/'+row.id;
+  const transfer=(values={},actor=admin)=>post(base,{to_reseller_id:a.id,amount_cents:1310,confirm_amount_cents:1310,
+    method:'cash',payment_status:'not_paid',comment:'Example',request_id:randomUUID(),...values},actor);
+  const action=(row,verb,actor=admin)=>post(path(row)+'/'+verb,{revision:row.revision,request_id:randomUUID()},actor);
+  const pay=(row,amount,values={},actor=admin)=>post(path(row)+'/payments',{revision:row.revision,request_id:randomUUID(),
+    amount_cents:amount,confirm_amount_cents:amount,...values},actor);
+  const history=(row,actor=admin)=>get(path(row)+'/payments',{},actor);
+  const wallet=(partner=a,currency='USD')=>get('/money/wallet',{owner_kind:'reseller',owner_id:partner.id,currency});
+  const entries=()=>s.db.prepare('SELECT * FROM reference_wallet_entries ORDER BY rowid').all();
+  return {s,admin,a,b,get,post,settings,base,path,transfer,action,pay,history,wallet,entries};
+}
+
+test('an approved transfer funds once, installments record receipts without moving money again',t=>{
+  const f=fixture(t),saved=f.settings();
+  assert.equal(saved.application,'local_user_policies');
+  assert.ok(saved.active_fields.includes('audit_transfers'));
+  assert.ok(saved.active_fields.includes('pay_parent_commissions'));
+  assert.equal(saved.values.pay_parent_commissions,false);
+  assert.ok(saved.active_fields.includes('fund_transfers_on_approval'));
+  assert.ok(saved.draft_fields.includes('automatic_static_ip'));
+  const fees=f.get('/settings/preferences/fees');
+  assert.deepEqual(fees.active_fields,['upgrade_fee_cents','downgrade_fee_cents']);
+  assert.ok(fees.draft_fields.includes('rename_fee_cents'));
+  const request_id=randomUUID(),row=f.transfer({request_id});
+  assert.deepEqual(f.transfer({request_id}),row);
+  assert.equal(row.funding_mode,'on_approval');assert.equal(row.status,'approved');assert.ok(row.posted_at);
+  assert.equal(row.paid_cents,0);assert.equal(row.remaining_cents,1310);assert.ok(row.can_record_payment);
+  assert.equal(f.wallet().balance_cents,1310);
+  const walletBefore=f.entries(),original=f.s.db.prepare('SELECT * FROM reference_money_transfers WHERE id=?').get(row.id);
+  const first={request_id:randomUUID(),reference:'PAY 1',comment:'First installment'};
+  const partial=f.pay(row,210,first);
+  assert.deepEqual(f.pay(row,210,first),partial);
+  assert.throws(()=>f.pay(row,211,first),{status:409});
+  assert.equal(partial.payment_status,'partial');assert.equal(partial.paid_cents,210);assert.equal(partial.remaining_cents,1100);
+  assert.equal(f.get(f.base,{payment_status:'partial'}).total,1);
+  const [reported]=f.get('/report',{type:'transfer',from:'2031-02-01',to:'2031-02-10'}).items;
+  assert.equal(reported.payment_status,'partial');assert.equal(reported.to_reseller,'first');
+  assert.equal(reported.paid_cents,210);assert.equal(reported.remaining_cents,1100);
+  assert.equal(partial.to_reseller,'first');
+  assert.throws(()=>f.action(row,'mark-paid'),{status:409});
+  assert.equal(f.history(row).transfer.remaining_cents,1100);
+  assert.throws(()=>f.pay(row,100),{status:409});
+  assert.throws(()=>f.pay(partial,1101),{status:409});
+  assert.throws(()=>f.pay(partial,10,{reference:'pay 1'}),{status:409});
+  const final=f.pay(partial,1100,{reference:'PAY 2'});
+  assert.equal(final.payment_status,'paid');assert.equal(final.paid_cents,1310);assert.equal(final.remaining_cents,0);
+  assert.equal(final.can_record_payment,false);assert.equal(f.get(f.base,{payment_status:'partial'}).total,0);
+  assert.equal(f.get('/money/pending').total,0);
+  assert.throws(()=>f.pay(final,1),{status:409});
+  assert.deepEqual(f.history(final).items.map(r=>r.amount_cents),[1100,210]);
+  assert.deepEqual(f.entries(),walletBefore);
+  assert.deepEqual(f.s.db.prepare('SELECT * FROM reference_money_transfers WHERE id=?').get(row.id),original);
+  assert.equal(f.s.db.prepare('SELECT COUNT(*) n FROM payments').get().n,0);
+  assert.throws(()=>f.s.db.exec('UPDATE reference_transfer_settlements SET amount_cents=1'),/immutable/);
+  assert.throws(()=>f.s.db.exec('DELETE FROM reference_transfer_settlements'),/retained/);
+});
+
+test('reseller requests require approval regardless of audit setting, receipts remain party scoped',t=>{
+  const f=fixture(t);f.settings();
+  const row=f.transfer({},f.a.actor);
+  assert.equal(row.status,'pending');assert.equal(row.posted_at,null);assert.equal(f.wallet().balance_cents,0);
+  assert.throws(()=>f.pay(row,100),{status:409});
+  assert.throws(()=>f.action(row,'approve',f.a.actor),{status:403});
+  const approved=f.action(row,'approve');
+  assert.equal(approved.status,'approved');assert.equal(approved.payment_status,'not_paid');
+  assert.equal(f.wallet().balance_cents,1310);
+  assert.throws(()=>f.pay(approved,100,{},f.a.actor),{status:403});
+  assert.throws(()=>f.history(approved,f.b.actor),{status:404});
+  assert.equal(f.get(f.base,{},f.b.actor).total,0);
+  const partial=f.pay(approved,100);
+  const own=f.history(partial,f.a.actor);
+  assert.equal(own.transfer.can_record_payment,false);assert.equal(own.total,1);
+  assert.throws(()=>f.action(partial,'reject'),{status:409});
+  assert.equal(f.action(partial,'mark-paid').paid_cents,1310);
+  assert.equal(f.wallet().balance_cents,1310);
+});
+
+test('only an explicit admin exception permits a direct recipient top-up to skip auditing',t=>{
+  const f=fixture(t);f.settings(true,true);
+  const path='/resellers/'+f.a.id;
+  const update=skip=>f.post(path,{revision:f.get(path).revision,skip_transfer_approval:skip},f.admin,'PATCH');
+  f.s.db.prepare("INSERT INTO reference_reseller_profiles(reseller_id,settings_json,created_at,updated_at) VALUES(?,?,?,?)")
+    .run(f.a.id,JSON.stringify({skip_transfer_approval:true}),new Date().toISOString(),new Date().toISOString());
+  assert.equal(f.get(path).skip_transfer_approval,false);
+  assert.equal(f.transfer().status,'pending');
+  assert.equal(update(true).skip_transfer_approval,true);
+  assert.equal(f.transfer().status,'approved');
+  assert.equal(f.transfer({},f.a.actor).status,'pending');
+  assert.equal(f.transfer({from_reseller_id:f.b.id}).status,'pending');
+  assert.equal(f.wallet().balance_cents,1310);
+  assert.equal(update(false).skip_transfer_approval,false);
+  assert.equal(f.transfer().status,'pending');
+});
+
+test('approval policy follows the original request even after settings change, legacy funding is preserved',t=>{
+  const f=fixture(t),old=f.transfer();
+  f.settings(true,true);
+  const deferred=f.transfer();
+  assert.equal(deferred.status,'pending');
+  f.settings();
+  const approved=f.action(old,'approve');
+  assert.equal(approved.funding_mode,'prepaid');assert.equal(approved.posted_at,null);
+  assert.throws(()=>f.pay(approved,100),{status:409});
+  f.action(approved,'mark-paid');
+  assert.equal(f.history(approved).history_available,false);assert.equal(f.history(approved).total,0);
+  assert.equal(f.wallet().balance_cents,1310);
+  f.settings(false);
+  const posted=f.action(deferred,'approve');
+  assert.equal(posted.funding_mode,'on_approval');assert.ok(posted.posted_at);
+  assert.equal(f.wallet().balance_cents,2620);
+  assert.equal(f.pay(posted,1310).payment_status,'paid');
+  assert.equal(f.wallet().balance_cents,2620);
+});
+
+test('immediate paid transfers, audited approvals and withdrawals retain their distinct rules',t=>{
+  const f=fixture(t);f.settings();
+  const paid=f.transfer({payment_status:'paid',method:'whish'});
+  assert.equal(paid.status,'approved');assert.ok(paid.posted_at);
+  const [receipt]=f.history(paid).items;
+  assert.equal(receipt.method,'whish');assert.equal(receipt.kind,'initial');assert.equal(receipt.amount_cents,1310);
+  f.settings(true,true);
+  const next=f.transfer({payment_status:'paid'});
+  assert.equal(next.status,'pending');assert.equal(next.posted_at,null);
+  assert.equal(f.wallet().balance_cents,1310);
+  assert.ok(f.action(next,'approve').posted_at);
+  assert.equal(f.wallet().balance_cents,2620);
+  const rejected=f.action(f.transfer(),'reject');
+  assert.throws(()=>f.pay(rejected,100),{status:409});
+  const withdrawal=f.post('/money/withdrawals',{from_reseller_id:f.a.id,amount_cents:620,confirm_amount_cents:620,request_id:randomUUID()});
+  assert.equal(withdrawal.funding_mode,'prepaid');assert.ok(withdrawal.posted_at);
+  assert.throws(()=>f.pay(withdrawal,620),{status:409});
+  assert.equal(f.wallet().balance_cents,2000);
+});
+
+test('amount validation, currency separation, open transfers and atomic receipt rollback',t=>{
+  const f=fixture(t);f.settings();
+  const row=f.transfer();
+  for(const value of [0,-1,1.1,'10',null])assert.throws(()=>f.pay(row,value),{status:400});
+  assert.throws(()=>f.pay(row,5,{confirm_amount_cents:6}),{status:400});
+  f.s.updateBillingSettings(f.admin,{revision:0,currency:'EUR',quota_bytes_per_mb:1000000});
+  assert.throws(()=>f.pay(row,5,{currency:'EUR'}),{status:400});
+  f.s.db.exec("CREATE TRIGGER fail_receipt_audit BEFORE INSERT ON audit WHEN NEW.action='Transfer payment recorded' BEGIN SELECT RAISE(ABORT,'late failure'); END");
+  const request_id=randomUUID();
+  assert.throws(()=>f.pay(row,100,{request_id}),/late failure/);
+  assert.equal(f.history(row).total,0);
+  f.s.db.exec('DROP TRIGGER fail_receipt_audit');
+  const partial=f.pay(row,100,{request_id});
+  assert.equal(partial.currency,'USD');
+  t.mock.timers.tick(40*86400000);
+  assert.equal(f.get('/money/pending').total,1);
+  assert.equal(f.get(f.base,{from:'2031-03-01',to:'2031-03-10'}).total,0);
+  f.pay(partial,1210);
+  assert.equal(f.get('/money/pending').total,0);
+  assert.equal(f.wallet().balance_cents,1310);assert.equal(f.wallet(f.a,'EUR').balance_cents,0);
+});
+
+test('reseller-to-reseller transfers debit exactly once and preserve both wallets on rejection',t=>{
+  const f=fixture(t);f.settings();
+  const parties={from_reseller_id:f.a.id,to_reseller_id:f.b.id};
+  assert.throws(()=>f.transfer(parties),{status:409});
+  assert.equal(f.get(f.base).total,0);assert.equal(f.entries().length,0);
+  f.transfer({payment_status:'paid'});
+  const row=f.transfer(parties);
+  const before=f.entries();
+  assert.equal(f.wallet().balance_cents,0);assert.equal(f.wallet(f.b).balance_cents,1310);
+  assert.throws(()=>f.post('/resellers/'+f.a.id,{revision:0},f.admin,'DELETE'),{status:409});
+  f.pay(row,1310);
+  assert.deepEqual(f.entries(),before);
+  assert.deepEqual(f.s.db.prepare('PRAGMA foreign_key_check').all(),[]);
+});

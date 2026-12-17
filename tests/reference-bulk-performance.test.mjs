@@ -51,7 +51,7 @@ test('100-row reference preview/apply/update target each returned user on a 3000
  reset();assert.deepEqual(await ref('/users/bulk',body),applied);checkReads('idempotent replay',0,0);
  reset();const updates=applied.items.map((row,index)=>({id:row.id,revision:row.revision,name:`Updated performance ${index}`,note:'Updated profile metadata'}));started=performance.now();const updated=await ref('/users/bulk',{mode:'update',dry_run:false,request_id:randomUUID(),rows:updates});timings.update=performance.now()-started;checkReads('update');
  assert.ok(updated.items.every((row,index)=>row.name===updates[index].name&&row.note==='Updated profile metadata'&&row.revision===2));
- reset();const beforeFailure=counts(),invalidRows=rows.map((row,index)=>({...row,username:`performance-invalid-${index}`}));invalidRows[99].password='short';
+ reset();const beforeFailure=counts(),invalidRows=rows.map((row,index)=>({...row,username:`performance-invalid-${index}`}));invalidRows[99].password='bad\u0000value';
  await assert.rejects(ref('/users/bulk',{mode:'create',dry_run:true,rows:invalidRows}),failure=>failure.status===400&&failure.row_index===99);assert.deepEqual(counts(),beforeFailure,'A late preview failure rolls back every prior row, invoice, profile, event, wallet debit, payment and operation');checkReads('late failed row');
  t.diagnostic(`Starting scope:3000; rows:100; preview=${timings.preview.toFixed(1)}ms apply=${timings.apply.toFixed(1)}ms update=${timings.update.toFixed(1)}ms; wallet-funded, quote-confirmed batches; all row reads targeted and proportional to batch size; full-list reads:0; replay reads:0.`);
  assert.equal(admin.role,'admin');

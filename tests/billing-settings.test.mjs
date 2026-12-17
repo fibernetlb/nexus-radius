@@ -28,7 +28,7 @@ test('global settings migrate schema6 without rewriting records and survive reop
   const path=join(folder,'test.sqlite'),f=fixture(t,path),plan=f.manual(),subscriber=f.sub(plan),before=snapshot(f.service,['plans','invoices','subscribers']);
   removeReferenceExtensions(f.service.db);f.service.db.exec('DROP TABLE operator_preferences; DROP TABLE billing_settings; PRAGMA user_version=6;');f.service.close();
   const reopened=createService({...options,dbPath:path});
-  assert.equal(reopened.db.prepare('PRAGMA user_version').get().user_version,21);
+  assert.equal(reopened.db.prepare('PRAGMA user_version').get().user_version,25);
   assert.deepEqual(snapshot(reopened,['plans','invoices','subscribers']),before);
   const defaults=reopened.getBillingSettings(f.actor);assert.equal(defaults.currency,'USD');assert.equal(defaults.quota_bytes_per_mb,1000000);assert.equal(defaults.revision,0);
   reopened.updateBillingSettings(f.actor,{currency:'EUR',quota_bytes_per_mb:1048576,revision:0});reopened.close();
@@ -75,7 +75,7 @@ test('global quota convention recomputes imported thresholds and reconciles FUP 
   const refill=s.createRefillInvoice(actor,{subscriber_id:customer.id,refill_id:'global-unit'});
   const threshold=plan.service_settings.daily_fup[0].threshold_mb;
   const used=Math.floor(threshold*1020000),day=new Date().toISOString().slice(0,10);
-  s.db.prepare('INSERT INTO daily_usage VALUES(?,?,?,?)').run(customer.id,day,used,123);
+  s.db.prepare('INSERT INTO daily_usage(subscriber_id,day,chargeable_bytes,bypass_bytes) VALUES(?,?,?,?)').run(customer.id,day,used,123);
   s.accounting({'User-Name':customer.username,'NAS-IP-Address':'192.0.2.99','Acct-Session-Id':'global-unit-session','Acct-Status-Type':'Start','Framed-IP-Address':'100.64.99.1'});
   for(const action of s.pendingActions())s.completeAction(action.id,true,'Initial ACK');
   const before=snapshot(s,['daily_usage','invoices','payments']);settings('USD',1048576);
