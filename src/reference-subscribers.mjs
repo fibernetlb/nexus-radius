@@ -1,6 +1,7 @@
 import { creditLimit } from './reseller-credit.mjs';
 import { createSubscriberDirectory, resellerUsernames } from './subscriber-directory.mjs';
 import { createBulkProfiles } from './bulk-profiles.mjs';
+import { createRenameGuard, writeSingleRename } from './subscriber-rename.mjs';
 import { createTransferSettlements, TRANSFER_BALANCES_SQL, OPEN_TRANSFER_SQL } from './transfer-settlements.mjs';
 import { createHash, createHmac } from 'node:crypto';
 import { directionColumns, withDirections } from './flow-directions.mjs';
@@ -78,8 +79,8 @@ export function createReferenceSubscribers(ctx) {
     for(const field of USER_FIELDS.filter(field=>!['customer_id','latitude','longitude','own_price','own_price_cents','discount_percent','invoice_due_days'].includes(field)))if(Object.hasOwn(data,field))result[field]=text(data[field],field,field==='note'?2000:field==='address'?500:160,true);
     if(Object.hasOwn(data,'discount_percent'))result.discount_percent=discountBps(data.discount_percent)/100;
     if(Object.hasOwn(data,'line_type'))result.line_type=choice(data.line_type,['none','fiber','dsl'],'line type');
-    if(result.line_type==='none')result.line_id='';
-    if(result.mac_address){const compact=result.mac_address.replace(/[:-]/g,'').toUpperCase();if(!/^[0-9A-F]{12}$/.test(compact))fail(400,'MAC must contain six hexadecimal octets');result.mac_address=compact.match(/../g).join(':');}
+    if(result.line_type==='none'&&(Object.hasOwn(data,'line_type')||Object.hasOwn(data,'line_id')))result.line_id='';
+    if(Object.hasOwn(data,'mac_address')&&result.mac_address){const compact=result.mac_address.replace(/[:-]/g,'').toUpperCase();if(!/^[0-9A-F]{12}$/.test(compact))fail(400,'MAC must contain six hexadecimal octets');result.mac_address=compact.match(/../g).join(':');}
     for(const [field,min,max] of [['latitude',-90,90],['longitude',-180,180]])if(Object.hasOwn(data,field)){const value=data[field];if(value!==null&&(typeof value!=='number'||!Number.isFinite(value)||value<min||value>max))fail(400,`Invalid ${field}`);result[field]=value;}
     if((result.latitude===null)!==(result.longitude===null))fail(400,'Latitude and longitude must both be set or both cleared');
     if(Object.hasOwn(data,'own_price'))result.own_price=boolean(data.own_price,'Own price');
@@ -221,12 +222,13 @@ export function createReferenceSubscribers(ctx) {
     return Object.hasOwn(data,'request_id')?operation(actor,data.request_id,'create-user',data,work):tx(work);
   };
   api.updateUser=(actor,subscriberId,data)=>{
+    if(actor?.read_only)fail(403,'This account is read-only');
+    actor=service.authorizeApi?.(actor,'PATCH','/api/reference/users/'+encodeURIComponent(id(subscriberId)))??actor;
     const guarded=Object.hasOwn(object(data),'expected_username');
-    keys(data,guarded?['revision','expected_username','password']:[...CORE_UPDATE,...USER_FIELDS,'email','revision']);
+    keys(data,guarded?['revision','expected_username','password']:[...CORE_UPDATE,...USER_FIELDS,'email','revision','username','original_username']);
     return tx(()=>{
       const sub=scopedSub(actor,subscriberId),p=profile(sub.id);revision(data,p.revision);
       if(guarded){
-        if(actor.read_only)fail(403,'This account is read-only');
         text(data.expected_username,'Expected username',128);
         if(data.expected_username!==sub.username)fail(409,'The username changed. Reload the subscriber list');
         if(p.archived_at||p.settings.line_cancelled)fail(409,'Restore the archived or cancelled line before setting a PPP password');
@@ -238,13 +240,29 @@ export function createReferenceSubscribers(ctx) {
         const user={id:sub.id,username:sub.username,revision:p.revision+1,provisioning_required:false};
         return{user,revision:user.revision};
       }
-      if((p.archived_at||p.settings.line_cancelled)&&data.status==='active')fail(409,'Restore the archive or resolve the cancelled line before activating this user');
+      if(p.archived_at)fail(409,'Restore this archived subscriber before editing');
+      if(p.settings.line_cancelled&&(data.status==='active'||data.password||Object.hasOwn(data,'username')))
+        fail(409,'Restore the cancelled line before changing access');
+      if(Object.hasOwn(data,'original_username')&&data.original_username!==sub.username)
+        fail(409,'Username changed. Reload the subscriber');
+      let rename=null;
+      if(Object.hasOwn(data,'username')){
+        if(actor.role!=='admin')fail(403,'Only administrators may change a PPP username');
+        if(!Object.hasOwn(data,'original_username'))fail(400,'The original username is required');
+        rename=createRenameGuard(ctx,get,fail)(actor,sub,data.username);
+      }
+      if(Object.hasOwn(data,'mac_address')&&get('SELECT 1 FROM reference_mac_bindings WHERE subscriber_id=? AND mac_address IS NOT NULL',sub.id))
+        fail(409,'This MAC is bound to the subscriber. Use the individual MAC controls.');
+      if(typeof data.line_id==='string'&&data.line_id.trim()&&(data.line_type??p.settings.line_type)==='none')fail(400,'Choose a line type before entering a line ID');
       const settings=normalizedUser(data,p.settings),customerId=Object.hasOwn(data,'customer_id')?customerLink(actor,data.customer_id,sub):p.customer_id;ownPricePermission(actor,data,sub,settings,p.settings);
       saveProfile(sub,p,settings,customerId);
+      if(rename)writeSingleRename(ctx,run,fail,actor,sub,rename);
       const patch=Object.fromEntries(CORE_UPDATE.filter(key=>Object.hasOwn(data,key)&&!(key==='password'&&data[key]==='')).map(key=>[key,data[key]]));
-      if(Object.keys(patch).length)service.updateSubscriber(actor,sub.id,patch);
+      if(Object.keys(patch).length)service.updateSubscriber(actor,sub.id,patch,{returnDetails:false});
       if(Object.hasOwn(data,'email'))run('UPDATE subscribers SET email=? WHERE id=?',email(data.email)||null,sub.id);
-      event(actor,sub,'updated','User details updated',{changed_fields:Object.keys(data).filter(key=>key!=='password'&&key!=='revision')});return api.getUser(actor,sub.id);
+      const changed_fields=Object.keys(data).filter(key=>!['password','revision','username','original_username'].includes(key));
+      if(changed_fields.length||data.password)event(actor,sub,'updated','User details updated',{changed_fields});
+      return api.getUser(actor,sub.id);
     });
   };
   api.archiveUser=(actor,subscriberId,data={})=>{
@@ -273,7 +291,7 @@ export function createReferenceSubscribers(ctx) {
   api.createLineRequest=(actor,subscriberId,data)=>tx(()=>{keys(data,['reason']);const sub=scopedSub(actor,subscriberId),p=profile(sub.id);if(p.settings.line_cancelled)fail(409,'Line is already marked cancelled');if(get('SELECT id FROM reference_line_requests WHERE subscriber_id=? AND status=\'pending\'',sub.id))fail(409,'A pending cancellation request already exists');const requestId=randomId();run('INSERT INTO reference_line_requests VALUES(?,?,?,?,?,?,?,?,?)',requestId,sub.id,text(data.reason,'Reason',1000),'pending',0,actor.id,iso(),null,null);event(actor,sub,'line_request','Line cancellation requested');return get('SELECT * FROM reference_line_requests WHERE id=?',requestId);});
   api.decideLineRequest=(actor,requestId,decision,data)=>tx(()=>{keys(data,['revision']);const request=get('SELECT * FROM reference_line_requests WHERE id=?',id(requestId));if(!request)fail(404,'Line request not found');const sub=scopedSub(actor,request.subscriber_id);revision(data,request.revision);if(request.status!=='pending')fail(409,'This line request has already been decided');choice(decision,['approve','reject','withdraw'],'line request decision');if(decision!=='withdraw')actorCheck(actor,true);const status={approve:'approved',reject:'rejected',withdraw:'withdrawn'}[decision];run('UPDATE reference_line_requests SET status=?,revision=revision+1,decided_by=?,decided_at=? WHERE id=?',status,actor.id,iso(),request.id);if(decision==='approve'){const p=profile(sub.id);saveProfile(sub,p,{...p.settings,line_cancelled:true});service.updateSubscriber(actor,sub.id,{status:'suspended'});}event(actor,sub,'line_request',`Line request ${status}`);return get('SELECT * FROM reference_line_requests WHERE id=?',request.id);});
   api.listLineRequests=(actor,query={})=>{actorCheck(actor);const q=queryObject(query),status=choice(q.status??'all',['all','pending','approved','rejected','withdrawn'],'line request status');let rows=all(`SELECT r.*,s.username,s.name,s.reseller_id,p.name reseller_name FROM reference_line_requests r JOIN subscribers s ON s.id=r.subscriber_id LEFT JOIN resellers p ON p.id=s.reseller_id${actor.role==='admin'?'':' WHERE s.reseller_id=?'} ORDER BY requested_at DESC,r.id`,...(actor.role==='admin'?[]:[actor.reseller_id]));rows=rows.filter(row=>(status==='all'||row.status===status)&&inScopeFilter(actor,row.reseller_id,q)&&(!q.search||`${row.username} ${row.name}`.toLowerCase().includes(q.search.toLowerCase())));return paginate(rows,q);};
-  const bulkProfiles=createBulkProfiles({ctx,get,run,iso,operation,profile,saveProfile,revision,event,keys,text,email,normalizedUser,fail});
+  const bulkProfiles=createBulkProfiles({ctx,get,run,operation,profile,saveProfile,revision,event,keys,text,email,normalizedUser,fail});
   api.bulkUsers=(actor,data)=>{
     actorCheck(actor);keys(data,['mode','dry_run','request_id','rows',...(ctx.purchaseBulkUsers?['batch_quote_token']:[])]);choice(data.mode,['create','update','profile'],'bulk mode');boolean(data.dry_run,'Dry run');if(!Array.isArray(data.rows)||data.rows.length<1||data.rows.length>100||Buffer.byteLength(JSON.stringify(data))>1024*1024)fail(400,'Supply1–100 bounded bulk rows');
     if(data.mode==='profile')return bulkProfiles(actor,data);
@@ -422,13 +440,15 @@ export function createReferenceSubscribers(ctx) {
   };
   api.getUser=(actor,subscriberId)=>{
     const sub=scopedSub(actor,subscriberId),now=Date.now(),core=(service.displaySubscribers?service.displaySubscribers(actor,now,sub.id):service.listSubscribers(actor,now,sub.id))[0];if(!core)fail(404,'User not found');const user=userRow(actor,core);
+    user.profile_mac_address=user.mac_address;
+    user.configured_framed_ip=sub.static_ip;
     const invoices=service.listInvoices(actor,now,sub.id),sessions=all('SELECT s.id,s.acct_session_id session_id,s.framed_ip,s.started_at,s.ended_at,s.last_seen,s.session_time,s.input_bytes,s.output_bytes,n.name nas_name FROM sessions s JOIN nas n ON n.id=s.nas_id WHERE s.subscriber_id=? ORDER BY s.last_seen DESC LIMIT 500',sub.id);
     const daily=all(`SELECT day,chargeable_bytes,bypass_bytes,${directionColumns} FROM daily_usage WHERE subscriber_id=? ORDER BY day DESC LIMIT 366`,sub.id).map(withDirections);
     const monthly=all(`SELECT month,chargeable_bytes,${directionColumns} FROM policy_monthly_usage WHERE subscriber_id=? ORDER BY month DESC LIMIT 36`,sub.id).map(withDirections);
     const counters=all('SELECT u.*,c.name counter_name FROM service_counter_usage u JOIN service_counters c ON c.id=u.counter_id WHERE u.subscriber_id=? ORDER BY u.day DESC,c.name LIMIT 1000',sub.id);
     const events=all('SELECT e.id,e.type,e.summary,e.details_json,e.created_at,o.name operator_name FROM reference_user_events e LEFT JOIN operators o ON o.id=e.operator_id WHERE e.subscriber_id=? ORDER BY e.created_at DESC,e.id LIMIT 500',sub.id).map(({details_json,...row})=>({...row,details:JSON.parse(details_json)}));
     const refills=invoices.filter(row=>row.kind==='refill').map(row=>({...row,credit:get('SELECT day,quota_bytes,created_at FROM policy_refill_credits WHERE invoice_id=?',row.id),used_bytes:null,usage_allocation_supported:false}));
-    const info={...user,password_configured:true,password_read:false,discount_supported:user.discount_supported,unsupported:{...(!user.discount_supported?{discount:'Discounts require separate customer invoicing.'}:{}),custom_first_expiry:'Prepaid invoices buy the complete configured period; first-period proration is not enabled.',monthly_account:'Monthly anchor behavior is not enabled.',mac_binding:'A stored MAC is contact/device metadata; no MAC authorization binding is installed.'}};
+    const info={...user,password_configured:!user.provisioning_required,password_read:false,discount_supported:user.discount_supported,unsupported:{...(!user.discount_supported?{discount:'Discounts require separate customer invoicing.'}:{}),custom_first_expiry:'Use the billing controls to manage the service period.',mac_binding:'A stored MAC describes the device. Change access bindings separately.'}};
     return{user,revision:user.revision,tabs:{overview:{user,sessions:sessions.slice(0,10),invoices:{pending:invoices.filter(row=>row.status==='pending').length,paid:invoices.filter(row=>row.status==='paid').length},wallet:user.wallet},info,location:{latitude:user.latitude,longitude:user.longitude,revision:user.revision},documents:api.userDocuments(actor,sub.id),quota:{daily,monthly,hourly:[],hourly_supported:true,measured_history_only:true},live_graph:{sessions,series:[],live_stream_supported:false,help:'Accounting snapshots are retained; no per-second traffic stream has been recorded.'},invoices:{items:invoices.slice(0,500),total:invoices.length,limit:500},wallet:api.getWallet(actor,{owner_kind:'subscriber',owner_id:sub.id,page_size:100}),counters:{items:counters,limit:1000},refills:{items:refills,total:refills.length},logs:{items:events,authentication_replies:[],authentication_reply_history_supported:false,measured_events_only:true}},capabilities:{...capabilities,own_price:user.own_price_editable,discount:user.discount_supported}};
   };
   api.disconnectUser=(actor,subscriberId,data)=>{keys(data,['revision','request_id']);const sub=scopedSub(actor,subscriberId);return operation(actor,data.request_id,'disconnect-user',{subscriber_id:subscriberId,...data},()=>{revision(data,profile(sub.id).revision);const changed=ctx.disconnectSessions(actor,sub.id);service.reconcile([sub.id]);event(actor,sub,'disconnect','Controlled disconnect requested',{sessions:changed});return{queued_sessions:changed,confirmed:false,help:'Delivery is confirmed only by the existing CoA acknowledgement/session state.'};});};
@@ -490,7 +510,7 @@ export function createReferenceSubscribers(ctx) {
       if(action==='wallet'&&child==='pay-invoice'&&!final)return only(['POST'],()=>respond(api.payInvoiceFromWallet(actor,{...body,owner_kind:'subscriber',owner_id:userId})));
       if(action==='wallet'&&method==='POST'&&!child)return respond(api.adjustWallet(actor,{...body,owner_kind:'subscriber',owner_id:userId}));
       if(action==='location'&&method==='PATCH'&&!child){
-        if(Object.hasOwn(object(body),'expected_username'))fail(400,'Use the individual subscriber editor');
+        keys(body,['revision','latitude','longitude','address','region','building']);
         return respond(api.updateUser(actor,userId,body));
       }
       if(TABS.includes(action.replaceAll('-','_'))&&!child)return only(['GET'],()=>respond(api.getUser(actor,userId).tabs[action.replaceAll('-','_')]));

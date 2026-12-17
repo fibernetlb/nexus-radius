@@ -1,4 +1,5 @@
 import { passwordField } from './password-visibility.js';
+import {subscriberEditor} from './subscriber-editor.js';
 import { createDraft as createMatrixDraft, buildPayload as buildMatrixPayload, parseQos as parseMatrixQos, setQosEntry as setMatrixQosEntry, getCustomText as getMatrixCustomText, setCustomText as setMatrixCustomText, addFup as addMatrixFup, removeFup as removeMatrixFup, removeQosFamilies as removeMatrixQosFamilies, groupKey as matrixGroupKey, SERVICE_GROUPS as matrixGroups } from './service-matrix.js';
 import { mountServicesWorkspace, resetServicesWorkspace } from './services-workspace.js';
 import { pendingGroups as matrixPendingGroups, addPendingGroup as addMatrixPendingGroup, removePendingGroup as removeMatrixPendingGroup, setPendingGroup as setMatrixPendingGroup } from './service-matrix.js';
@@ -1907,13 +1908,54 @@ async function loadEditorChoices(paths) {
   }catch(error){if(active())toast(error.message,true);}
   finally{status.remove();}
 }
+async function manageSubscriber(row) {
+  const actor=state.actor,host=$('#editor-host'),page=navigationTurn,turn=++editorTurn;
+  if(!actor||actor.read_only||!host)return;
+  const active=()=>actor===state.actor&&page===navigationTurn&&turn===editorTurn&&host.isConnected;
+  const loading=e('p',{role:'status',class:'caption-2 muted'},'Loading subscriber…');
+  host.append(loading);
+  try{
+    const id=encodeURIComponent(row.id);
+    const data=await api('/reference/users/'+id);
+    if(!active())return;
+    const view=await subscriberEditor({api,data,actor,currency:state.settings.billing_currency,
+      onCancel:()=>{if(active())host.replaceChildren();},
+      onActions:()=>{if(active())location.hash='#ref/users/edit/'+id+'?tab=actions';},
+      onSaved:()=>{if(active()){toast('Subscriber updated.');loadPage();}}});
+    if(!active())return;
+    host.replaceChildren(view);
+    host.scrollIntoView({block:'start'});
+    view.querySelector('[name="name"]')?.focus({preventScroll:true});
+  }catch(error){if(active())toast(error.message,true);}
+  finally{loading.remove();}
+}
 async function editSubscriber(r) {
-  const options=await loadEditorChoices(!r&&isAdmin()?['/plans','/resellers']:['/plans']);
+  if(r)return manageSubscriber(r);
+  const options=await loadEditorChoices(isAdmin()?['/plans','/resellers']:['/plans']);
   if(!options)return;
   const [plans,resellers]=options;
   if (!plans?.length) { toast('Create a service plan before adding a subscriber.'); location.hash = 'plans'; return; }
-  const fields = [{ name: 'name', label: 'Full name', required: true, value: r?.name, maxlength: 120 }, ...(!r ? [{ name: 'username', label: 'PPP username', required: true, maxlength: 64, autocomplete: 'off', help: 'The login used on the subscriber’s router.' }] : []), { name: 'password', label: r ? 'New PPP password' : 'PPP password', type: 'password', revealPassword: true, minlength: 1, autocomplete: 'new-password', help: r ? 'Leave blank to keep the current password.' : 'Optional. PPP login stays off until a password is set.' }, { name: 'plan_id', label: 'Service plan', type: 'select', value: r?.plan_id, options: plans.map(p => [p.id, `${p.name} · ${money(p.price_cents, p.currency)}`]), required: true, help: r ? 'The plan can change after the current paid service period ends.' : undefined }, { name: 'framed_ip', label: 'Static subscriber IPv4 (optional)', value: r?.configured_framed_ip || '', autocomplete: 'off', placeholder: '10.20.0.15', help: 'Leave blank to use an address pool or the NAS default.' }, { name: 'framed_pool', label: 'NAS address pool (optional)', value: r?.framed_pool || '', autocomplete: 'off', placeholder: 'subscribers', help: 'Use a pool name configured on accel-ppp. Choose either a static IP or a pool.' }, ...(!r && isAdmin() ? [{ name: 'reseller_id', label: 'Account owner', type: 'select', options: [['', 'Direct account'], ...(resellers || []).map(p => [p.id, p.name])], value: '' }] : []), ...(r ? [{ name: 'status', label: 'Account access', type: 'select', options: [['active', 'Active'], ['suspended', 'Suspended']], value: r.status }] : [{ name: 'email', label: 'Subscriber email', type: 'email', autocomplete: 'email' }])];
-  editor(r ? `Manage ${r.username}` : 'Add subscriber', r ? 'Changes to access and speed are reconciled with active sessions.' : 'Assigned accounts use a reviewed reseller wallet charge. Direct accounts activate after manual payment.', fields, r ? 'Save subscriber' : 'Create subscriber', async d => { const data = Object.fromEntries(d); if (!data.password) delete data.password; if (!data.reseller_id) delete data.reseller_id; if (!data.email) delete data.email; data.framed_ip = data.framed_ip || null; data.framed_pool = data.framed_pool || null; if (data.framed_ip && data.framed_pool) throw new Error('Choose a static subscriber IP or a NAS pool. Clear the other field to continue.'); if(!r&&(data.reseller_id||!isAdmin()))return assignedPurchase(data); await save(`/subscribers${r ? `/${encodeURIComponent(r.id)}` : ''}`, r ? 'PATCH' : 'POST', data, r ? 'Subscriber updated.' : 'Subscriber created with a pending invoice. Record payment in Billing to activate service.'); });
+  const fields = [
+    { name:'name',label:'Full name',required:true,maxlength:120 },
+    { name:'username',label:'PPP username',required:true,maxlength:64,autocomplete:'off',help:'The login used on the subscriber’s router.' },
+    { name:'password',label:'PPP password',type:'password',revealPassword: true, minlength: 1, autocomplete:'new-password',help:'Optional. PPP login stays off until a password is set.' },
+    { name:'plan_id',label:'Service plan',type:'select',options:plans.map(p=>[p.id,`${p.name} · ${money(p.price_cents,p.currency)}`]),required:true },
+    { name:'framed_ip',label:'Static subscriber IPv4 (optional)',autocomplete:'off',placeholder:'10.20.0.15',help:'Leave blank to use an address pool or the NAS default.' },
+    { name:'framed_pool',label:'NAS address pool (optional)',autocomplete:'off',placeholder:'subscribers',help:'Choose either a static IP or an address pool configured on accel-ppp.' },
+    ...(isAdmin()?[{name:'reseller_id',label:'Account owner',type:'select',options:[['','Direct account'],...(resellers||[]).map(p=>[p.id,p.name])],value:''}]:[]),
+    { name:'email',label:'Subscriber email',type:'email',autocomplete:'email' }
+  ];
+  editor('Add subscriber','Assigned accounts use a reviewed reseller wallet charge. Direct accounts activate after manual payment.',fields,'Create subscriber',async d=>{
+    const data=Object.fromEntries(d);
+    if (!data.password) delete data.password;
+    if(!data.reseller_id)delete data.reseller_id;
+    if(!data.email)delete data.email;
+    data.framed_ip=data.framed_ip||null;
+    data.framed_pool=data.framed_pool||null;
+    if(data.framed_ip&&data.framed_pool)throw new Error('Choose a static subscriber IP or a NAS pool. Clear the other field to continue.');
+    if(data.reseller_id||!isAdmin())return assignedPurchase(data);
+    await save('/subscribers','POST',data,'Subscriber created with a pending invoice. Record payment in Billing to activate service.');
+  });
 }
 function editPlan(r, options = {}) {
   if (importedPlan(r)) return editImportedService(r, options);

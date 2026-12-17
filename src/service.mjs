@@ -591,7 +591,9 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
         if (address.staticIp !== before.static_ip || address.pool !== before.framed_pool) run(`UPDATE sessions SET force_disconnect=1 WHERE subscriber_id=? AND ended_at IS NULL AND ${activeNasSession()}`, id);
         audit(actor, 'Subscriber updated', before.username, before.reseller_id);
       });
-      service.reconcile(); return service.listSubscribers(actor,Date.now(),id)[0];
+      if(planId!==before.plan_id||status!==before.status||address.staticIp!==before.static_ip||address.pool!==before.framed_pool)
+        service.reconcile([id]);
+      return returnDetails ? service.listSubscribers(actor,Date.now(),id)[0] : undefined;
     },
     listResellers(actor) {
       check(actor, true);
