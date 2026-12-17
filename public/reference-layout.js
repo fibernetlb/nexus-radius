@@ -351,15 +351,23 @@ export function referenceDialog(title, content, options = {}) {
   return dialog;
 }
 
-export function referenceTable({ columns = [], rows = [], search = false, pagination = true, pageSize = 15, pageSizes = [5, 10, 15, 30, 50, 100, 500], emptyText = 'No records found.', rowKey = row => row.id, liveRows = false, selectable = false, onSelectionChange, onRowClick, className = '', caption } = {}) {
+export function referenceTable({ columns = [], rows = [], search = false, pagination = true, pageSize = 15, pageSizes = [5, 10, 15, 30, 50, 100, 500], emptyText = 'No records found.', rowKey = row => row.id, liveRows = false, selectable = false, selectOnRowClick = false, onSelectionChange, onRowClick, className = '', caption } = {}) {
   let source = [...rows], query = '', filters = {}, sortKey = null, ascending = true, page = 1; const selected = new Set();
+  const rowSelection = selectable && selectOnRowClick;
   const wrapper = el('div', { class: `rf-table-component ${className}` }), table = el('table', { class: 'rf-table' }), tbody = el('tbody'), thead = el('thead');
   const state = el('div', { class: 'rf-table-status', 'aria-live': 'polite' }), pager = el('div', { class: 'rf-pagination' });
   if (caption) table.append(el('caption', { class: 'rf-visually-hidden' }, caption));
   const value = (row, column) => column.value ? column.value(row) : row[column.key];
   const filterValue = (row, column) => String(column.searchValue ? column.searchValue(row) : value(row, column) ?? '').toLocaleLowerCase();
   const headerRow = el('tr'), filterRow = el('tr', { class: 'rf-table-filters' }); let selectAll;
-  if (selectable) { selectAll = el('input', { type: 'checkbox', 'aria-label': 'Select all records on this page', onchange: () => { visibleRows().forEach(row => selectAll.checked ? selected.add(rowKey(row)) : selected.delete(rowKey(row))); onSelectionChange?.([...selected]); render(); } }); headerRow.append(el('th', { scope: 'col', class: 'rf-check-column' }, selectAll)); filterRow.append(el('th', {})); }
+  if (selectable) {
+    selectAll = el('input', { type: 'checkbox', 'aria-label': 'Select all records on this page', onchange: () => {
+      const keys = rowSelection ? mounted.keys() : visibleRows().map(rowKey);
+      for (const key of keys) selectAll.checked ? selected.add(key) : selected.delete(key);
+      selectionChanged();
+    } });
+    headerRow.append(el('th', { scope: 'col', class: 'rf-check-column' }, selectAll)); filterRow.append(el('th', {}));
+  }
   const sortHeaders = new Map();
   columns.forEach(column => {
     const th = el('th', { scope: 'col', ...(column.width ? { style: { width: column.width } } : {}), ...(column.sortable === false ? {} : { 'aria-sort': 'none' }) });
@@ -373,9 +381,49 @@ export function referenceTable({ columns = [], rows = [], search = false, pagina
   wrapper.append(el('div', { class: 'rf-table-scroll', tabindex: '0', role: 'region', 'aria-label': caption || 'Records' }, table), el('div', { class: 'rf-table-footer' }, state, pager));
   function filteredRows() { const output = source.filter(row => (!query || columns.some(column => filterValue(row, column).includes(query))) && columns.every(column => !filters[column.key] || filterValue(row, column).includes(filters[column.key]))); if (sortKey) { const column = columns.find(c => c.key === sortKey); output.sort((a, b) => { const av = value(a, column), bv = value(b, column); return (column.compare ? column.compare(a, b) : typeof av === 'number' && typeof bv === 'number' ? av - bv : String(av ?? '').localeCompare(String(bv ?? ''), undefined, { numeric: true })) * (ascending ? 1 : -1); }); } return output; }
   function visibleRows() { const filtered = filteredRows(); return pagination ? filtered.slice((page - 1) * pageSize, page * pageSize) : filtered; }
-  // Only traffic lists opt in. Their rate cells have independent bindings.
-  // Keep the current page's controls mounted even if another page changes.
+  // Keep the current page's live controls and keyboard focus through selection changes.
   let mounted = new Map();
+  function syncHeader(count,total) {
+    selectAll.checked = total > 0 && count === total;
+    selectAll.indeterminate = count > 0 && count < total;
+    selectAll.disabled = !total;
+  }
+  function selectionChanged() {
+    if (rowSelection) {
+      let count = 0;
+      for (const [key,{tr,checkbox}] of mounted) {
+        const checked = selected.has(key);
+        if (checked) count++;
+        if (checkbox.checked !== checked) checkbox.checked = checked;
+        if (tr.classList.contains('is-selected') !== checked) {
+          tr.classList.toggle('is-selected',checked);
+          tr.setAttribute('aria-selected',String(checked));
+        }
+      }
+      syncHeader(count,mounted.size);
+    }
+    onSelectionChange?.([...selected]);
+    if (!rowSelection) render();
+  }
+  function selectRow(key,checked) {
+    if (checked) selected.add(key); else selected.delete(key);
+    selectionChanged();
+  }
+  function enableRowSelection(tr,key) {
+    tr.tabIndex = 0;
+    tr.classList.toggle('rf-clickable-row',true);
+    tr.setAttribute('aria-selected',String(selected.has(key)));
+    tr.addEventListener('click',event=>{
+      if (event.defaultPrevented || event.target.closest?.('button,a,input,select,textarea,label,summary,[contenteditable],[role="button"],[role="link"],[role="checkbox"],[role="switch"],[role="menuitem"],[data-no-row-select],.ae-cell,.rf-row-actions')) return;
+      tr.focus({preventScroll:true});
+      selectRow(key,!selected.has(key));
+    });
+    tr.addEventListener('keydown',event=>{
+      if (event.defaultPrevented || event.target!==tr || (event.key!=='Enter' && event.key!==' ')) return;
+      event.preventDefault();
+      if (!event.repeat) selectRow(key,!selected.has(key));
+    });
+  }
   const emptyRow = el('tr', {}, el('td', { colspan: columns.length + Number(selectable), class: 'rf-empty' },el('span',{class:'rf-empty-text'},emptyText)));
   function render(patch = false) {
     const filtered = filteredRows(), pages = Math.max(1, Math.ceil(filtered.length / pageSize)); page = Math.max(1, Math.min(page, pages));
@@ -391,13 +439,20 @@ export function referenceTable({ columns = [], rows = [], search = false, pagina
           const td = previous.tr.children[index+Number(selectable)];
           td.replaceChildren(column.render ? column.render(row,value(row,column)) : String(values[index] ?? '—'));
         });
-        next.set(key,{tr:previous.tr,values});desired.push(previous.tr);continue;
+        const label = row.username || row.name || key;
+        if (rowSelection && previous.label !== label) previous.checkbox.setAttribute('aria-label','Select '+String(label));
+        next.set(key,{tr:previous.tr,checkbox:previous.checkbox,values,label});desired.push(previous.tr);continue;
       }
-      const tr = el('tr', { class: selected.has(rowKey(row)) ? 'is-selected' : '' });
-      if (selectable) tr.append(el('td', { class: 'rf-check-column' }, el('input', { type: 'checkbox', checked: selected.has(rowKey(row)), 'aria-label': `Select ${String(row.username || row.name || rowKey(row))}`, onchange: e => { e.target.checked ? selected.add(rowKey(row)) : selected.delete(rowKey(row)); onSelectionChange?.([...selected]); render(); } })));
+      const tr = el('tr', { class: selected.has(key) ? 'is-selected' : '' });
+      let checkbox;
+      if (selectable) {
+        checkbox = el('input', { type: 'checkbox', checked:selected.has(key), 'aria-label':'Select '+String(row.username || row.name || key), onchange:e=>selectRow(key,e.target.checked) });
+        tr.append(el('td', {class:'rf-check-column'},checkbox));
+      }
       columns.forEach(column => tr.append(el('td', { class: column.className || '', ...(column.align ? { style: { textAlign: column.align } } : {}) }, column.render ? column.render(row, value(row, column)) : value(row, column) ?? '—')));
-      if (onRowClick) { tr.tabIndex = 0; tr.classList.add('rf-clickable-row'); const act = e => { if (e.target.closest('button,a,input,select,textarea,label')) return; onRowClick(row); }; tr.addEventListener('click', act); tr.addEventListener('keydown', e => { if (e.target === tr && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onRowClick(row); } }); }
-      if (liveRows) next.set(key,{tr,values});
+      if (rowSelection) enableRowSelection(tr,key);
+      else if (onRowClick) { tr.tabIndex = 0; tr.classList.add('rf-clickable-row'); const act = e => { if (e.target.closest('button,a,input,select,textarea,label')) return; onRowClick(row); }; tr.addEventListener('click', act); tr.addEventListener('keydown', e => { if (e.target === tr && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onRowClick(row); } }); }
+      if (liveRows || rowSelection) next.set(key,{tr,checkbox,values,label:row.username || row.name || key});
       desired.push(tr);
     }
     if (!visible.length) desired.push(emptyRow);
@@ -414,7 +469,7 @@ export function referenceTable({ columns = [], rows = [], search = false, pagina
     } else for(const tr of desired)tbody.append(tr);
     mounted=next;
     if(!patch)for (const [key, th] of sortHeaders) th.setAttribute('aria-sort', key !== sortKey ? 'none' : ascending ? 'ascending' : 'descending');
-    if (selectAll) { const count = visible.filter(row => selected.has(rowKey(row))).length; selectAll.checked = !!visible.length && count === visible.length; selectAll.indeterminate = count > 0 && count < visible.length; selectAll.disabled = !visible.length; }
+    if (selectAll) syncHeader(visible.filter(row=>selected.has(rowKey(row))).length,visible.length);
     const range=filtered.length ? `${pagination ? (page - 1) * pageSize + 1 : 1}–${pagination ? Math.min(page * pageSize, filtered.length) : filtered.length} of ${filtered.length.toLocaleString()}` : '0 records';
     if(state.textContent!==range)state.textContent=range;
     if(patch){
@@ -428,9 +483,27 @@ export function referenceTable({ columns = [], rows = [], search = false, pagina
     }
     pager.replaceChildren(); if (pagination) { const size = el('select', { 'aria-label': 'Rows per page', class: 'rf-page-size', onchange: e => { pageSize = Number(e.target.value); page = 1; render(); } }, ...[...new Set([...pageSizes, pageSize])].sort((a,b)=>a-b).map(n => el('option', { value: n }, n))); size.value = String(pageSize); pager.append(el('label', {}, 'Rows per page:', size), referenceButton('Previous', () => { page--; render(); }, { icon: 'chevron', className: 'rf-page-previous', 'aria-label': 'Previous page', disabled: page === 1 }), el('span', { class: 'rf-page-number' }, `${page} / ${pages}`), referenceButton('Next', () => { page++; render(); }, { icon: 'chevron', 'aria-label': 'Next page', disabled: page === pages })); }
   }
-  wrapper.setRows = next => { source = [...next]; for (const key of selected) if (!source.some(row => rowKey(row) === key)) selected.delete(key); render(liveRows); };
+  wrapper.setRows = next => {
+    source = [...next];
+    const count = selected.size;
+    if (count) {
+      const valid = new Set(source.map(rowKey));
+      for (const key of selected) if (!valid.has(key)) selected.delete(key);
+    }
+    render(liveRows);
+    if (rowSelection && selected.size !== count) onSelectionChange?.([...selected]);
+  };
   wrapper.hasLiveQuery = () => Boolean(query || columns.some(c=>c.liveRate&&(sortKey===c.key||filters[c.key])));
-  wrapper.getSelected = () => [...selected]; wrapper.clearSelection = () => { selected.clear(); onSelectionChange?.([]); render(); }; render(); return wrapper;
+  wrapper.getSelected = () => [...selected];
+  wrapper.setSelected = ids => {
+    if (!selectable) return;
+    const valid = new Set(source.map(rowKey));
+    selected.clear();
+    for (const key of ids) if (valid.has(key)) selected.add(key);
+    selectionChanged();
+  };
+  wrapper.clearSelection = () => { selected.clear(); selectionChanged(); };
+  render(); return wrapper;
 }
 
 const number = value => value == null || !Number.isFinite(Number(value)) ? '—' : Number(value).toLocaleString();

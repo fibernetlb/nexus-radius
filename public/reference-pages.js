@@ -2,6 +2,7 @@ import { referenceElement as el, referenceButton as button, referenceHeading as 
 import {subscriberEditor} from './subscriber-editor.js';
 import {createAdminCells} from './admin-cells.js';
 import {userGrid,additionalUserFields} from './admin-users.js';
+import {createUserSelection} from './user-selection.js';
 import {showBulkProfiles} from './bulk-profiles.js';
 import {mountProradiusImport} from './proradius-import.js';
 import {confirmDelete} from './backup-delete.js';
@@ -178,7 +179,7 @@ export function createReferencePages(ctx) {
     stopView=()=>{disposed=true;live?.stop();live=null;watch?.destroy();rateCells.clear();};
     const title=archived?'Archived Users':status==='online'?'Online Users':'Users';
     const params=new URLSearchParams({status,line_type:line}),endpoint='/users/directory?'+params;
-    const host=el('div'),selection=el('span',{'aria-live':'polite'},'No users selected'),liveState=el('span',{class:'rf-table-status',title:ONLINE_TRAFFIC_HELP,hidden:true});
+    const host=el('div'),liveState=el('span',{class:'rf-table-status',title:ONLINE_TRAFFIC_HELP,hidden:true});
     const statuses=['all','online','offline','active','inactive','stopped','expired','expiring_soon','pending_refill','no_pending_refill','has_freetime','has_static_ip','monthly_fup','overdue','owes_money','line_cancelled','top_daily','top_monthly'];
     const filters=form([
       select('status','Status',archived?[option('archived','Archived')]:statuses.map(v=>option(v,human(v))),{value:status}),
@@ -200,17 +201,25 @@ export function createReferencePages(ctx) {
     let rows=expireNasPresence(items(data).filter(allowed)).map(masked),selected=[],exporting=false;
     let waitingForPresence=fullAdmin&&data.pppoe_pending===true,ratesVisible=false;
     const needsPresence=()=>fullAdmin&&(waitingForPresence||rows.some(pppoeOnly));
-    const definitions=[{key:'username',label:'User',filter:true,render:u=>{const link=el('a',{href:'#ref/users/edit/'+encodeURIComponent(u.id)},u.username);return u.provisioning_required&&!archived?el('span',{},link,' ',el('span',{class:'rf-status is-warning'},'PPP password needed')):link;}},{key:'name',label:'Customer',filter:true},{key:'mobile',label:'Mobile',filter:true},{key:'plan_name',label:'Service',filter:true},{key:'reseller_username',label:'Reseller',filter:true,value:resellerLabel},onlineColumn,{key:'valid_until',label:'Expiry date',filter:true,render:u=>date(u.valid_until)},'status','used_bytes','monthly_recorded_bytes','price_cents','framed_ip','mac_address','last_activity','uptime_seconds','created_at','address','building','switch_name','device','line_type','line_id','note'].map(c=>typeof c==='string'?{key:c,label:human(c.replace(/_cents$/,'')),filter:true,render:(u,v)=>/_bytes$/.test(c)?bytes(v):/_cents$/.test(c)?money(v,settings.billing_currency):/(_at|last_activity)$/.test(c)?date(v):shown(v)}:c);
+    const definitions=[{key:'username',label:'User',filter:true,render:u=>{const link=el('a',{href:'#ref/users/edit/'+encodeURIComponent(u.id)+(actor.read_only||archived?'':'?tab=info')},u.username);return u.provisioning_required&&!archived?el('span',{},link,' ',el('span',{class:'rf-status is-warning'},'PPP password needed')):link;}},{key:'name',label:'Customer',filter:true},{key:'mobile',label:'Mobile',filter:true},{key:'plan_name',label:'Service',filter:true},{key:'reseller_username',label:'Reseller',filter:true,value:resellerLabel},onlineColumn,{key:'valid_until',label:'Expiry date',filter:true,render:u=>date(u.valid_until)},'status','used_bytes','monthly_recorded_bytes','price_cents','framed_ip','mac_address','last_activity','uptime_seconds','created_at','address','building','switch_name','device','line_type','line_id','note'].map(c=>typeof c==='string'?{key:c,label:human(c.replace(/_cents$/,'')),filter:true,render:(u,v)=>/_bytes$/.test(c)?bytes(v):/_cents$/.test(c)?money(v,settings.billing_currency):/(_at|last_activity)$/.test(c)?date(v):shown(v)}:c);
     if(!archived)definitions.splice(6,0,...['download','upload'].map(direction=>({key:direction+'_bps',liveRate:true,label:direction==='download'?'Download':'Upload',filter:true,align:'right',value:u=>trafficRateView(u,direction).value,searchValue:u=>trafficRateView(u,direction).text,render:u=>rateCells.render(u,direction)})));
     const grid=fullAdmin?userGrid({actor,request,api,params,toast,refresh}):null;
     if(grid)definitions.push(...grid.moreColumns());
     const chosen=new Set(['username','name','mobile','plan_name','reseller_username','online','valid_until','status','used_bytes']);
     if(status==='online'){chosen.add('download_bps');chosen.add('upload_bps');}
-    const update=button('Edit selected',()=>{if(selected.length>100){toast('Choose up to 100 users per batch.',true);return;}drafts.set('bulkSelection',[...selected]);navigate('/users/update-bulk');},{disabled:true});
+    const selection=!actor.read_only&&!archived?createUserSelection({actor,request,toast,refresh,
+      clear:()=>currentTable.clearSelection(),openSingle:userActions,
+      openBulk:ids=>{drafts.set('bulkSelection',ids);navigate('/users/update-bulk');}
+    }):null;
     const download=button('Download selected',()=>downloadUsers(true),{disabled:true});
     const downloadAll=button('Download',()=>downloadUsers(false));
     const syncDownloads=()=>{download.disabled=exporting||!selected.length;downloadAll.disabled=exporting;};
-    const selectionChanged=ids=>{selected=ids;selection.textContent=ids.length?`${ids.length} users selected`:'No users selected';update.disabled=!ids.length;syncDownloads();};
+    const selectionChanged=ids=>{
+      selected=ids;
+      const keys=new Set(ids);
+      selection?.update(ids.length?rows.filter(row=>keys.has(row.id)):[]);
+      syncDownloads();
+    };
     async function downloadUsers(selectedOnly){
       if(!active()||exporting||selectedOnly&&(actor.read_only||!selected.length))return;
       // Hold the clicked selection stable while the server rechecks access.
@@ -253,24 +262,21 @@ export function createReferencePages(ctx) {
       },isActive:active,eligible,onlineOnly:status==='online'});
     };
     const renderRows=()=>{
-      selectionChanged([]);rateCells.clear();
-      let visible=definitions.filter(c=>chosen.has(c.key));
-      if(grid)visible=grid.columns(visible);
+      rateCells.clear();
+      const visible=definitions.filter(c=>chosen.has(c.key));
+
       const ratesAt=visible.findIndex(c=>c.key==='download_bps'||c.key==='upload_bps');
       // The Live control follows the rate columns. It never enters the bulk selection set.
       if(ratesAt>=0)visible.splice(ratesAt,0,{key:'live',label:'Live',width:'1%',align:'center',sortable:false,filter:false,liveKey:u=>JSON.stringify([u.username,u.online,u.traffic?.status==='restricted']),render:u=>watch.checkbox(u)});
       visible.push({key:'actions',label:'Actions',sortable:false,filter:false,render:u=>el('div',{class:'rf-row-actions'},
-        !grid&&!archived&&!actor.read_only?button('Edit',()=>navigate('/users/edit/'+encodeURIComponent(u.id)+'?tab=info'),{variant:'quiet'}):null,
-        button('Actions',()=>userActions(u),{variant:'quiet'}))});
-      currentTable=recordTable(rows,visible,{search:'Search users',liveRows:ratesAt>=0||needsPresence(),selectable:!actor.read_only,onSelectionChange:selectionChanged,caption:'Subscribers'});
+
+        button('Actions',()=>selection&&selected.length>1&&selected.includes(u.id)?selection.show():userActions(u),{variant:'quiet','aria-label':'Actions for '+u.username}))});
+      currentTable=recordTable(rows,visible,{search:'Search users',liveRows:ratesAt>=0||needsPresence(),selectable:!actor.read_only,selectOnRowClick:!!selection,onSelectionChange:selectionChanged,caption:'Subscribers'});
       if(ratesAt>=0){
         const toolbar=currentTable.querySelector('.rf-table-toolbar');
         toolbar.style.flexWrap='wrap';toolbar.append(watch.controls);
       }
-      if(grid){
-        const tools=currentTable.querySelector('.rf-table-toolbar');
-        tools.style.flexWrap='wrap';tools.append(grid.bar());
-      }
+      if(selected.length)currentTable.setSelected(selected);
       replace(host,currentTable);syncLive(ratesAt>=0);
     };
     const columns=el('details',{class:'rf-column-options'},el('summary',{},'Columns'),el('div',{class:'rf-column-options-list'},...definitions.map(c=>el('label',{},el('input',{type:'checkbox',checked:chosen.has(c.key),disabled:c.key==='username',onchange:async event=>{
@@ -284,7 +290,7 @@ export function createReferencePages(ctx) {
       input.checked?chosen.add(c.key):chosen.delete(c.key);renderRows();
     }}),c.label))));
     const clients=status==='online'&&actor.role==='admin'&&!actor.read_only?el('a',{class:'rf-button rf-button--secondary',href:'#ref/pppoe-clients'},'All PPPoE clients'):null;
-    const bulk=[columns,!actor.read_only?el('div',{class:'rf-selection-toolbar'},selection,update,download):null];
+    const bulk=[columns,!actor.read_only?el('div',{class:'rf-selection-toolbar'},selection?.element,download):null];
     const controls=main.closest?.('.pl-shell')?[el('div',{class:'pl-bulk-bar'},...bulk)]:bulk;
     replace(main,heading(title,[liveState,clients,downloadAll,!actor.read_only?button('Add User',()=>navigate('/users/add'),{variant:'primary'}):null]),archiveTabs,panel('Filters',filters),...controls,panel('',host));renderRows();
   }

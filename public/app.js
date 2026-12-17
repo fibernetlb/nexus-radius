@@ -2,7 +2,7 @@ import { passwordField } from './password-visibility.js';
 import {subscriberEditor} from './subscriber-editor.js';
 import {createAdminCells,leaveAdminPage} from './admin-cells.js';
 import {resellerGrid} from './admin-resellers.js';
-import {userGrid} from './admin-users.js';
+import {createUserSelection} from './user-selection.js';
 import { createDraft as createMatrixDraft, buildPayload as buildMatrixPayload, parseQos as parseMatrixQos, setQosEntry as setMatrixQosEntry, getCustomText as getMatrixCustomText, setCustomText as setMatrixCustomText, addFup as addMatrixFup, removeFup as removeMatrixFup, removeQosFamilies as removeMatrixQosFamilies, groupKey as matrixGroupKey, SERVICE_GROUPS as matrixGroups } from './service-matrix.js';
 import { mountServicesWorkspace, resetServicesWorkspace } from './services-workspace.js';
 import { pendingGroups as matrixPendingGroups, addPendingGroup as addMatrixPendingGroup, removePendingGroup as removeMatrixPendingGroup, setPendingGroup as setMatrixPendingGroup } from './service-matrix.js';
@@ -994,7 +994,6 @@ function clearlineGrid(page,rows) {
   const actor=state.actor;
   if(!actor||actor.role!=='admin'||actor.read_only)return null;
   const options={actor,api,request:(path,opts)=>api('/reference'+path,opts),toast,refresh:()=>loadPage()};
-  if(page==='subscribers')return userGrid(options);
   if(page==='resellers')return resellerGrid({...options,rows,settings:state.settings,
     openAccount:row=>{location.hash='#ref/resellers/edit/'+encodeURIComponent(row.id);}});
   if(page==='nas')return createAdminCells({...options,
@@ -1002,6 +1001,69 @@ function clearlineGrid(page,rows) {
       await api('/nas/'+encodeURIComponent(row.id),{method:'PATCH',body:{...changes,revision:row.revision}});
     },afterSave:()=>requestNasApply({afterSave:true})});
   return null;
+}
+function subscriberIdentity(row) {
+  const login=state.actor.read_only?row.username:e('button',{
+    type:'button',class:'subscriber-login',onclick:()=>editSubscriber(row),
+    'aria-label':'Open subscriber '+row.username
+  },row.username);
+  return cell(row.name,[login,row.provisioning_required?' · PPP password needed':null]);
+}
+function clearlineUserSelection() {
+  const actor=state.actor;
+  if(!actor||actor.read_only||!['admin','reseller'].includes(actor.role))return null;
+  const selected=new Map(),entries=new Map(),limit=100;
+  const all=e('input',{type:'checkbox','aria-label':'Select all visible subscribers',onchange:()=>selectAll(all.checked)});
+  const actions=createUserSelection({actor,settings:state.settings,request:(path,opts)=>api('/reference'+path,opts),
+    toast,refresh:()=>loadPage(),clear:()=>selectAll(false)});
+  function publish(){
+    all.disabled=!entries.size||entries.size>limit;
+    all.title=entries.size>limit?'Narrow the list to '+limit+' users to select all.':'Select all visible subscribers';
+    all.checked=!!entries.size&&selected.size===entries.size;
+    all.indeterminate=!!selected.size&&!all.checked;
+    actions.update([...selected.keys()].map(id=>entries.get(id).row));
+  }
+  function mark(entry,checked){
+    const {row,node,input}=entry;
+    if(checked&&!selected.has(row.id)&&selected.size>=limit){
+      input.checked=false;
+      toast('Choose up to '+limit+' users per action.',true);
+      return;
+    }
+    if(checked)selected.set(row.id,row.username);
+    else selected.delete(row.id);
+    input.checked=checked;
+    node.classList.toggle('is-selected',checked);
+    node.setAttribute('aria-selected',String(checked));
+  }
+  function selectAll(checked){
+    if(checked&&entries.size>limit)return;
+    for(const entry of entries.values())mark(entry,checked);
+    publish();
+  }
+  function attach(row,node){
+    const input=node.cells[0].firstElementChild,entry={row,node,input};
+    entries.set(row.id,entry);
+    node.classList.add('is-selectable');
+    mark(entry,selected.get(row.id)===row.username);
+    input.onchange=()=>{mark(entry,input.checked);publish();};
+    node.addEventListener('click',event=>{
+      if(event.target.closest('button,a,input,label,select,textarea,summary,[role="button"]'))return;
+      mark(entry,!input.checked);publish();
+    });
+  }
+  // Remove hidden and renamed accounts from the selection on a filter or live refresh.
+  function sync(rows){
+    const visible=new Set(rows.map(row=>row.id));
+    for(const id of entries.keys())if(!visible.has(id)){entries.delete(id);selected.delete(id);}
+    for(const row of rows){
+      const entry=entries.get(row.id);
+      entry.row=row;
+      if(selected.has(row.id)&&selected.get(row.id)!==row.username)mark(entry,false);
+    }
+    publish();
+  }
+  return {element:actions.element,attach,sync,column:[all,row=>e('input',{type:'checkbox','aria-label':'Select '+row.username})]};
 }
 function listPanel() {
   const page = state.page, rows = state.data[page] || [];
@@ -1011,7 +1073,8 @@ function listPanel() {
   else toolbar.append(e('span', { class: 'caption-5 muted' }, plural(rows.length, 'record')));
   const tableContent = e('div', { id: 'table-content' });
   const grid=tableContent.adminGrid=clearlineGrid(page,rows);
-  const panel = e('section', { class: 'panel', 'aria-label': pages[page].nav }, toolbar, grid?(page==='resellers'?grid.bar:grid.bar()):null, tableContent, e('div', { class: 'panel-footer' }, e('span', { id: 'result-count' }, plural(rows.length, 'record')), page === 'subscribers' ? e('span', {}, `Daily usage · ${dailyResetTimezone()}`) : help('Values reflect the last refresh.', 'Record freshness')));
+  const selection=tableContent.userSelection=page==='subscribers'?clearlineUserSelection():null;
+  const panel = e('section', { class: 'panel', 'aria-label': pages[page].nav }, toolbar, grid?(page==='resellers'?grid.bar:grid.bar()):null, selection?.element, tableContent, e('div', { class: 'panel-footer' }, e('span', { id: 'result-count' }, plural(rows.length, 'record')), page === 'subscribers' ? e('span', {}, `Daily usage · ${dailyResetTimezone()}`) : help('Values reflect the last refresh.', 'Record freshness')));
   if(page==='subscribers')$('.panel-footer',panel).append(e('span',{class:'online-traffic-state',title:ONLINE_TRAFFIC_HELP,hidden:state.filter!=='online'},'Checking rates…'));
   // Subscriber rows need the active view's Live controls before first paint.
   if(page!=='subscribers')renderTable(tableContent);
@@ -1032,13 +1095,12 @@ function visibleListRows(host) {
   if(countNode&&countNode.textContent!==label)countNode.textContent=label;
   return rows;
 }
-function onlineDirectoryUpdater(host,body,columns){
+function onlineDirectoryUpdater(host,body,columns,makeRow){
   const entries=new Map();
   const empty=e('tr',{},e('td',{colspan:columns.length},'No matching records'));
-  // Only changes to these fields need a new cell. The rate bindings and the
-  // Manage handler remain attached to the subscriber for its entire lifetime.
+  // Reuse selection and rate controls when live samples arrive.
   const fields={
-    Subscriber:['name','username'],'Service plan':['plan_name','reseller_name'],
+    Subscriber:['name','username','provisioning_required'],'Service plan':['plan_name','reseller_name'],
     'Daily quota':['quota_bytes','used_bytes','bypass_bytes','fup'],
     Access:['status','reseller_status','valid_until','fup','monthly_fup','fup_level','online','presence_source'],
     'Service until':['valid_until']
@@ -1046,16 +1108,17 @@ function onlineDirectoryUpdater(host,body,columns){
   return function updateDirectory(rows=visibleListRows(host)){
     const visible=new Set(rows.map(row=>row.id));
     for(const [id,entry] of entries)if(!visible.has(id)){entry.node.remove();entries.delete(id);}
-    if(!rows.length){if(!empty.parentNode)body.append(empty);return;}
+    if(!rows.length){host.userSelection?.sync(rows);if(!empty.parentNode)body.append(empty);return;}
     empty.remove();
     let cursor=body.firstElementChild;
     for(const row of rows){
       let entry=entries.get(row.id);
       if(!entry){
-        const node=e('tr',{'data-traffic-id':row.id},columns.map(([,render])=>e('td',{},render(row))));
+        const node=makeRow(row);
         entry={node};entries.set(row.id,entry);
       }else{
         const before=entry.before;
+        if(host.userSelection&&before.username!==row.username)entry.node.cells[0].firstElementChild.setAttribute('aria-label','Select '+row.username);
         columns.forEach(([label,render],i)=>{
           const changed=label==='Live'?onlineIdentityChanged(before,row):fields[label]?.some(key=>before[key]!==row[key]);
           if(changed)entry.node.cells[i].replaceChildren(render(row));
@@ -1066,6 +1129,7 @@ function onlineDirectoryUpdater(host,body,columns){
       else if(entry.node.parentNode&&body.moveBefore)body.moveBefore(entry.node,cursor);
       else body.insertBefore(entry.node,cursor);
     }
+    host.userSelection?.sync(rows);
   };
 }
 function renderTable(host) {
@@ -1076,11 +1140,12 @@ function renderTable(host) {
   const rows=visibleListRows(host);
   if (page === 'plans') return renderServiceMatrix(host, rows);
   if (!rows.length&&!view) {
+    host.userSelection?.sync(rows);
     const messages = { subscribers: ['Your subscriber directory starts here', 'Create a plan, then add a subscriber. Issue an invoice and record payment to activate their service.'], plans: ['Create your first service plan', 'Define the prepaid price, normal speed, daily allowance and FUP speed for your subscribers.'], resellers: ['Give resellers their own workspace', 'Each reseller receives a separate login and can manage only their assigned subscribers and invoices.'], invoices: ['No invoices to show', 'Create an invoice for a subscriber, then record a payment to activate or renew service.'], bypasses: ['Choose which traffic is free of quota', 'Add a remote IPv4 or IPv6 subnet. Matching traffic will appear as bypass usage.'], sessions: ['Waiting for RADIUS accounting', 'Sessions will appear when accel-ppp sends Start or Interim accounting records for a registered subscriber.'], nas: ['Connect your access network', 'Register the NAS address, CoA secret and flow exporter address of your accel-ppp server.'] };
     const [title, desc] = state.query || state.filter !== 'all' ? ['No matching records', 'Try another search or change the current filter.'] : messages[page]; host.replaceChildren(emptyState(title, desc, pages[page].icon)); return;
   }
   const definitions = {
-    subscribers: [['Subscriber', r => cell(r.name, r.provisioning_required ? r.username + ' · PPP password needed' : r.username)], ['Service plan', r => cell(r.plan_name, r.reseller_name || 'Direct account')], ...(state.filter==='online'?[['Live',r=>onlineUsersView.watch.checkbox(r)],['Download',r=>onlineRateCell(r,'download')],['Upload',r=>onlineRateCell(r,'upload')]]:[]), ['Daily quota', quotaCell], ['Access', subscriberStatus], ['Service until', r => cell(date(r.valid_until), expired(r) ? 'Payment required' : null)], ['', r => rowActions(button('Manage', () => editSubscriber(r), 'small', 'edit'))]],
+    subscribers: [['Subscriber', subscriberIdentity], ['Service plan', r => cell(r.plan_name, r.reseller_name || 'Direct account')], ...(state.filter==='online'?[['Live',r=>onlineUsersView.watch.checkbox(r)],['Download',r=>onlineRateCell(r,'download')],['Upload',r=>onlineRateCell(r,'upload')]]:[]), ['Daily quota', quotaCell], ['Access', subscriberStatus], ['Service until', r => cell(date(r.valid_until), expired(r) ? 'Payment required' : null)]],
     plans: planColumns(),
     resellers: [['Reseller', r => cell(r.name, r.email)], ['Subscribers', r => count(r.subscriber_count)], ['Outstanding', r => overviewFinancial(r.outstanding_by_currency,r.outstanding_cents,r.currency)], ['Account', r => badge(r.status || 'Active', r.status === 'suspended' ? 'danger' : 'success')], ['Created', r => date(r.created_at)]],
     invoices: [['Invoice', r => cell(r.number || r.id, date(r.created_at))], ['Subscriber', r => cell(r.subscriber_name || r.username, r.username)], ['Item', r => cell(r.plan_name, r.kind === 'refill' ? 'Daily quota refill' : servicePeriod(r))], ['Amount', r => money(r.amount_cents, r.currency)], ['Status', r => badge(r.status === 'paid' ? 'Paid' : r.status === 'cancelled' ? 'Cancelled' : 'Awaiting payment', r.status === 'paid' ? 'success' : r.status === 'cancelled' ? '' : 'warning')], ['', r => rowActions(r.status === 'pending' ? button('Record payment', () => editPayment(r), 'small', 'receipt') : e('span', { class: 'caption-5 muted' }, r.status === 'paid' ? r.payment_reference || 'Payment recorded' : 'Cancelled'))]],
@@ -1089,11 +1154,7 @@ function renderTable(host) {
     nas: [['Access server', r => cell(r.name, r.ip)], ['Flow exporter', r => e('span', { class: 'mono' }, r.exporter_ip)], ['Shaper profile', r => badge(r.rate_profile === 'dashboard-split' ? 'Dashboard split' : 'Standard Filter-Id')], ['CoA port', r => String(r.coa_port)], ['Added', r => date(r.created_at)], ['', r => rowActions(planAction('Settings', `Settings for ${r.name}`, () => editNas(r), 'sliders'))]],
   };
   const grid=host.adminGrid;
-  if(grid&&page==='subscribers'){
-    const columns=definitions.subscribers;
-    columns[0][1]=r=>cell(grid.cell(r,'name',r.name),grid.cell(r,'username',r.username+(r.provisioning_required?' · PPP password needed':'')));
-    columns.find(c=>c[0]==='Access')[1]=r=>grid.cell(r,'status',subscriberStatus(r));
-  }
+  if(host.userSelection)definitions.subscribers.unshift(host.userSelection.column);
   if(grid&&page==='resellers'){
     definitions.resellers=grid.columns.map(c=>[c.label,r=>{
       const v=c.value?c.value(r):r[c.key];
@@ -1107,11 +1168,16 @@ function renderTable(host) {
       edit('coa_port','CoA port',{type:'number',min:1,max:65535,step:1}),...definitions.nas.slice(-2)];
   }
   const columns = definitions[page];
-  const body=e('tbody',{},view?[]:rows.map(row=>e('tr',{},columns.map(([,render])=>e('td',{},render(row))))));
+  const makeRow=row=>{
+    const node=e('tr',view?{'data-traffic-id':row.id}:{},columns.map(([,render])=>e('td',{},render(row))));
+    host.userSelection?.attach(row,node);
+    return node;
+  };
+  const body=e('tbody',{},view?[]:rows.map(makeRow));
   if(view){
-    view.updateDirectory=onlineDirectoryUpdater(host,body,columns);
+    view.updateDirectory=onlineDirectoryUpdater(host,body,columns,makeRow);
     view.updateDirectory(rows);
-  }
+  }else host.userSelection?.sync(rows);
   const table = e('table', { class: 'data-table', 'data-page': page }, e('caption', { class: 'sr-only' }, pages[page].nav), e('thead', {}, e('tr', {}, columns.map(([label]) => e('th', { scope: 'col' }, label || e('span', { class: 'sr-only' }, 'Actions'))))),body);
   host.replaceChildren(e('div', { class: 'table-wrap', role: 'region', tabindex: '0', 'aria-label': `${pages[page].nav} table; scroll horizontally for more columns` }, table));
   const wrap=$('.table-wrap',host);wrap.scrollLeft=scrollLeft;

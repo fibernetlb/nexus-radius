@@ -60,7 +60,7 @@ export function createAccountingRecovery({db,get,all,run,iso,randomId,activeNasS
   function observed(sessionId) {
     return !!get('SELECT 1 FROM accounting_recovery WHERE session_id=?',sessionId);
   }
-  function classify({sub,nas,sessionId,status,elapsed,event,received}) {
+  function claimAdmission({sub,nas,sessionId,status,elapsed,event,received}) {
     // No new policy authority from an Interim, a delayed Start, a password
     // change, a preliminary authorization lookup or a previous session.
     if (status==='Start' && !sub.secret.startsWith('unprovisioned:') &&
@@ -73,10 +73,14 @@ export function createAccountingRecovery({db,get,all,run,iso,randomId,activeNasS
          when>=start-30000 && when<=start+1000 &&
          !get('SELECT 1 FROM accounting_admissions WHERE reply_id=?',reply.id)){
         run('INSERT INTO accounting_admissions(session_id,reply_id) VALUES(?,?)',sessionId,reply.id);
-        return false;
+        return true;
       }
     }
-    run('INSERT INTO accounting_recovery(session_id) VALUES(?)',sessionId);
+    return false;
+  }
+  function classify(event) {
+    if(claimAdmission(event))return false;
+    run('INSERT INTO accounting_recovery(session_id) VALUES(?)',event.sessionId);
     return true;
   }
   function disconnect(actor,subscriberId) {
@@ -113,5 +117,5 @@ export function createAccountingRecovery({db,get,all,run,iso,randomId,activeNasS
       JOIN nas n ON n.id=s.nas_id ${guardJoin}
       WHERE a.id=? AND n.deleted_at IS NULL AND s.ended_at IS NULL AND s.last_seen>? AND ${actionAllowed}`,id,cutoff,cutoff);
   }
-  return {imported,observed,classify,disconnect,clean,active};
+  return {imported,observed,classify,claimAdmission,disconnect,clean,active};
 }
