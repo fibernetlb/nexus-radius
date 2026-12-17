@@ -22,6 +22,7 @@ function fixture(t,{refunds=true}={}){
  CREATE TABLE service_counters(id TEXT PRIMARY KEY);INSERT INTO service_counters VALUES('c1');
  CREATE TABLE service_counter_usage(counter_id TEXT,subscriber_id TEXT,day TEXT,chargeable_bytes INTEGER,bypass_bytes INTEGER);
  CREATE TABLE sessions(id TEXT PRIMARY KEY,subscriber_id TEXT,ended_at TEXT,last_seen TEXT);
+ CREATE TABLE accounting_admissions(session_id TEXT PRIMARY KEY,reply_id TEXT NOT NULL UNIQUE);
  CREATE TABLE reference_notification_deliveries(id TEXT PRIMARY KEY,notification_id TEXT,notification_revision INTEGER,reseller_id TEXT,payload_json TEXT,created_at TEXT);`);
  if(refunds)db.exec('CREATE TABLE reference_refunds(id TEXT,subscriber_id TEXT,invoice_id TEXT,payment_id TEXT,amount_cents INTEGER,currency TEXT,method TEXT,reference TEXT,reason TEXT,status TEXT,keep_service INTEGER,created_at TEXT);');
  const run=(sql,...args)=>db.prepare(sql).run(...args),get=(sql,...args)=>db.prepare(sql).get(...args),state={grant:false};
@@ -37,6 +38,8 @@ function fixture(t,{refunds=true}={}){
  for(const[sub,day,charge]of[['s1','2026-12-10',1000000000],['s1','2026-12-11',3000000000],['s2','2026-12-10',10000000000]])run('INSERT INTO daily_usage VALUES(?,?,?,?)',sub,day,charge,100000000);
  run('INSERT INTO service_counter_usage VALUES(?,?,?,?,?)','c1','s1','2026-12-10',1500000000,200000000);
  run('INSERT INTO sessions VALUES(?,?,NULL,?)','online-one','s1','2026-12-14T12:00:00.000Z');
+ run('INSERT INTO accounting_admissions VALUES(?,?)','online-one','local-accept-one');
+ run('INSERT INTO sessions VALUES(?,?,NULL,?)','unverified','s2','2026-12-14T12:00:00.000Z');
  for(const[id,owner]of[['notice1','r1'],['foreign-notice','r2']])run('INSERT INTO reference_notification_deliveries VALUES(?,?,?,?,?,?)',id,'notification',1,owner,JSON.stringify({name:'Fixture notice',message:SECRET}),WHEN);
  if(refunds)run('INSERT INTO reference_refunds VALUES(?,?,?,?,?,?,?,?,?,?,?,?)','refund1','s1','first','pay1',500,'USD','manual_cash','refund-reference','Recorded refund','recorded',1,WHEN);
  const ctx={db,get,now:()=>Date.parse('2026-12-14T12:00:00.000Z'),check(actor){if(!actor)throw Object.assign(Error('Sign in'),{status:401});},fail(status,message){throw Object.assign(Error(message),{status});}};
@@ -47,6 +50,13 @@ function fixture(t,{refunds=true}={}){
 
 test('exact22 source Type labels are exposed and unsupported types are explicit rather than fake empty successes',t=>{
  const f=fixture(t),types=f.api.handle({actor:f.admin,method:'GET',path:'/report/types'}).data.types;assert.equal(types.length,22);assert.equal(REFERENCE_REPORT_TYPES.length,22);assert.ok(types.some(x=>x.label==='Commissions'));for(const type of['overdue-days','comisson']){const result=f.call(type);assert.equal(result.available,false);assert.ok(result.reason);assert.deepEqual(result.items,[]);assert.match(result.basis,/unavailable/);}assert.equal(f.call('Transfer').type,'transfer');
+});
+
+test('reseller reports count only active sessions admitted here in each reseller scope',t=>{
+ const f=fixture(t),report=actor=>f.call('reseller-per-services',{},actor).items;
+ assert.equal(report(f.owner)[0].online_users,1);
+ assert.equal(report(f.other)[0].online_users,0);
+ assert.equal(report(f.admin).reduce((sum,row)=>sum+row.online_users,0),1);
 });
 
 test('all implemented datasets execute as actual scoped native facts and never expose raw JSON or other-owner rows',t=>{

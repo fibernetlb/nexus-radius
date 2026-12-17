@@ -13,12 +13,14 @@ function fixture(t){
  const ref=(path,method='GET',body={},who=actor,query={})=>s.referenceRequest({actor:who,method,path,body,query});
  function user(username,device,address){const sub=s.createSubscriber(actor,{name:username,username,password:'SyntheticPPP!123',plan_id:plan.id}),invoice=s.listInvoices(actor).find(row=>row.subscriber_id===sub.id);s.recordPayment(actor,invoice.id,{amount_cents:invoice.amount_cents,reference:'SYNTHETIC-RETIREMENT-'+randomUUID()});
   const attributes={'NAS-IP-Address':device.ip,'User-Name':username,'Acct-Session-Id':'reusable-acct-id','Framed-IP-Address':address};
+  now-=20000;
+  s.recordRadiusPostAuth({nas_ip:device.ip,username_hex:Buffer.from(username).toString('hex'),reply_code:'Access-Accept'});
+  now+=20000;
   s.accounting({...attributes,'Acct-Status-Type':'Start','Event-Timestamp':new Date(now-20000).toISOString()});
   s.accounting({...attributes,'Acct-Status-Type':'Interim-Update','Event-Timestamp':new Date(now-10000).toISOString(),'Acct-Session-Time':10,'Acct-Input-Octets':100,'Acct-Output-Octets':200});
   return{sub,attributes,address};
  }
  const oldUser=user('retirement-old-user',nas,'100.64.241.2'),activeUser=user('retirement-active-user',other,'100.64.241.3');
- s.recordRadiusPostAuth({nas_ip:nas.ip,username_hex:Buffer.from(oldUser.sub.username).toString('hex'),reply_code:'Access-Accept'});
  ref('/nases/'+nas.id,'PATCH',{revision:nas.revision,metadata_revision:0,type:'linux',api_password:'SyntheticRetainedAPI!'});
  const retire=(device=nas)=>{const row=ref('/nases/'+device.id).data;return ref('/nases/'+device.id,'DELETE',{revision:row.revision,metadata_revision:row.metadata_revision,confirm_name:row.name}).data;};
  return{s,actor,plan,nas,other,oldUser,activeUser,all,get,ref,retire,now:()=>now,advance:ms=>now+=ms};
@@ -68,6 +70,7 @@ test('reusing IP/exporter creates a new NAS identity, preserves original session
  const replacement=f.s.createNas(f.actor,{name:'New registration at reused address',ip:f.nas.ip,exporter_ip:f.nas.exporter_ip,secret:'SyntheticReplacementSecret!',rate_profile:'filter-id'});assert.notEqual(replacement.id,f.nas.id);
  assert.equal(f.ref('/nases').data.items.find(row=>row.id===replacement.id).online_sessions,0);assert.equal(f.s.listSubscribers(f.actor).find(row=>row.id===f.oldUser.sub.id).online,false);
  assert.throws(()=>f.s.accounting({...f.oldUser.attributes,'Acct-Status-Type':'Start','Event-Timestamp':new Date(f.now()-2000).toISOString()}),error=>error.status===400&&/predates/.test(error.message));
+ f.s.recordRadiusPostAuth({nas_ip:replacement.ip,username_hex:Buffer.from(f.oldUser.sub.username).toString('hex'),reply_code:'Access-Accept'});
  const second=Math.floor(f.now()/1000)*1000;f.s.accounting({...f.oldUser.attributes,'Acct-Status-Type':'Start','Event-Timestamp':second/1000});
  const newSessions=f.all('SELECT * FROM sessions WHERE nas_id=?',replacement.id);assert.equal(newSessions.length,1);assert.equal(newSessions[0].acct_session_id,oldSessions[0].acct_session_id);assert.notEqual(newSessions[0].id,oldSessions[0].id);
  function flow(start,end){return f.s.ingestFlow({exporter_ip:replacement.exporter_ip,batch_id:'reuse-test-'+randomUUID(),records:[{src:'203.0.113.44',dst:f.oldUser.address,bytes:123,started_at:new Date(start).toISOString(),ended_at:new Date(end).toISOString()}]});}

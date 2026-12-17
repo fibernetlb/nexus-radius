@@ -88,14 +88,17 @@ test('IP audit recognizes overlaps, last observed ownership and precise UTC boun
 });
 
 test('fresh sessions can cross midnight but never imply future address ownership', t => {
-  const {admin, plan, user, session, audit} = fixture(t);
+  const {s, admin, plan, user, session, audit} = fixture(t);
   const sub = user(admin, plan('Live plan'), 'fresh-address');
   const midnight = Date.parse('2025-03-07T00:00:00.000Z');
   const seen = new Date(midnight - 30000).toISOString();
   session('fresh', sub, '192.0.2.40', seen, null, seen);
+  s.db.exec("INSERT INTO accounting_admissions(session_id,reply_id) SELECT id,'reply-fresh' FROM sessions WHERE acct_session_id='fresh'");
+  session('observed', sub, '192.0.2.41', seen, null, seen);
   t.mock.method(Date, 'now', () => midnight + 30000);
   const today = audit(admin, {from:'2025-03-07', to:'2025-03-07'});
-  assert.equal(today.total, 1);
-  assert.equal(today.items[0].online, true);
+  assert.equal(today.total, 2);
+  assert.equal(today.items.find(row=>row.session_id==='fresh').online, true);
+  assert.equal(today.items.find(row=>row.session_id==='observed').online, false);
   assert.equal(audit(admin, {from:'2025-03-08'}).total, 0);
 });

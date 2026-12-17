@@ -61,7 +61,8 @@ test('an Interim-only imported session stays observational through service speed
   assert.equal(row.session_time,3600);
   assert.equal(row.input_bytes,2300);
   assert.equal(row.output_bytes,8900);
-  assert.equal(s.listSubscribers(admin)[0].online,true);
+  assert.equal(s.listSubscribers(admin)[0].online,false);
+  assert.equal(s.listSessions(admin).find(session=>session.id===row.id).online,false);
   harmless();
   assert.equal(s.updatePlan(admin,plan.id,{down_kbps:25000}).down_kbps,25000);
   harmless();

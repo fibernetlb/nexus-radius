@@ -128,11 +128,15 @@ test('type/API/settings validation cannot silently change native shaping or enab
 
 test('exact per-NAS session totals remain uncapped and distinguish sessions, subscribers, stale and ended accounting',t=>{
   const f=fixture(t),sub=f.paidUser(),second=f.s.createNas(f.actor,{name:'Second synthetic NAS',ip:'192.0.2.204',exporter_ip:'192.0.2.204',secret:'SyntheticSecondSecret!'});
+  const observed=f.paidUser('unverified-user');
   const insert=f.s.db.prepare('INSERT INTO sessions(id,nas_id,acct_session_id,subscriber_id,framed_ip,started_at,ended_at,last_seen,last_event) VALUES(?,?,?,?,?,?,?,?,?)'),start=new Date(f.now()-60000).toISOString(),fresh=new Date(f.now()).toISOString(),boundary=new Date(f.now()-180000).toISOString();
   f.s.db.exec('BEGIN');
   try{for(let index=0;index<1005;index++)insert.run(randomUUID(),second.id,'many-'+index,sub.id,'100.64.204.2',start,null,fresh,fresh);
     insert.run(randomUUID(),f.nas.id,'fresh-one',sub.id,'100.64.201.2',start,null,fresh,fresh);insert.run(randomUUID(),f.nas.id,'fresh-two',sub.id,'100.64.201.3',start,null,fresh,fresh);
-    insert.run(randomUUID(),f.nas.id,'stale-boundary',sub.id,'100.64.201.4',start,null,boundary,boundary);insert.run(randomUUID(),f.nas.id,'ended-fresh',sub.id,'100.64.201.5',start,fresh,fresh,fresh);f.s.db.exec('COMMIT');
+    insert.run(randomUUID(),f.nas.id,'stale-boundary',sub.id,'100.64.201.4',start,null,boundary,boundary);insert.run(randomUUID(),f.nas.id,'ended-fresh',sub.id,'100.64.201.5',start,fresh,fresh,fresh);
+    f.s.db.exec("INSERT INTO accounting_admissions(session_id,reply_id) SELECT id,'reply-'||id FROM sessions");
+    insert.run(randomUUID(),f.nas.id,'unverified',observed.id,'100.64.201.6',start,null,fresh,fresh);
+    f.s.db.exec('COMMIT');
   }catch(error){f.s.db.exec('ROLLBACK');throw error;}
   assert.equal(f.s.listSessions(f.actor).length,1000);
   const result=f.request('/nases').data;

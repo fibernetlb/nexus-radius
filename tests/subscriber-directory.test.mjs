@@ -124,6 +124,7 @@ test('all status filters and line types preserve accounting, daily and monthly o
   f.s.db.prepare('INSERT INTO policy_monthly_usage(subscriber_id,month,chargeable_bytes) VALUES(?,?,?)')
     .run(fiber.id,'2031-03',12000);
   const nas=f.s.createNas(f.admin,{name:'Test only',ip:'192.0.2.5',exporter_ip:'192.0.2.5',rate_profile:'filter-id',secret:randomUUID()});
+  f.s.recordRadiusPostAuth({nas_ip:nas.ip,username_hex:Buffer.from(fiber.username).toString('hex'),reply_code:'Access-Accept'});
   f.s.accounting({'NAS-IP-Address':nas.ip,'User-Name':fiber.username,'Acct-Session-Id':'session-a','Acct-Status-Type':'Start',
     'Framed-IP-Address':'198.51.100.20','Event-Timestamp':new Date().toISOString()});
   const statuses=['all','online','offline','active','inactive','stopped','expired','expiring_soon','archived','top_daily',

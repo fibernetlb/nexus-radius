@@ -55,7 +55,7 @@ function fixture(t,{paid=true,imported=true,provisioned=false,sourceUsername}={}
   return {s,admin,nas,user,ip,at,tick,create,packet,start,authorize,reply,subscriber,session,quiet,sweep};
 }
 
-test('an imported subscriber is online from a fresh interim alone with the correct identity and 64-bit accounting totals',async t=>{
+test('a recovered interim retains identity and 64-bit accounting totals without claiming a local login',async t=>{
   const f=fixture(t);
   const invoices=f.s.listInvoices(f.admin),plans=f.s.listPlans(f.admin);
   assert.throws(f.authorize,{status:403});
@@ -63,14 +63,15 @@ test('an imported subscriber is online from a fresh interim alone with the corre
   const first={'Acct-Status-Type':3,'Acct-Input-Gigawords':1,'Acct-Output-Gigawords':2,'Event-Timestamp':f.at(-2)};
   const result=f.packet(first),row=f.session();
   assert.equal(result.ignored,false);assert.equal(result.session_id,row.id);
-  assert.equal(row.online,true);assert.equal(row.username,f.user.username);assert.equal(row.nas_id,f.nas.id);
+  assert.equal(row.online,false);assert.equal(row.username,f.user.username);assert.equal(row.nas_id,f.nas.id);
   assert.equal(row.framed_ip,f.ip);assert.equal(row.last_seen,f.at(-2));assert.equal(row.started_at,f.at(-602));
   assert.equal(row.session_time,600);assert.equal(row.input_bytes,2**32+107);assert.equal(row.output_bytes,2*2**32+211);
   const user=f.subscriber();
-  assert.equal(user.online,true);assert.equal(user.framed_ip,f.ip);
+  assert.equal(user.online,false);assert.equal(user.framed_ip,null);
   assert.equal(user.used_bytes,0,'RADIUS octets do not backfill NetFlow quota');
   assert.equal(user.provisioning_required,true);assert.throws(f.authorize,{status:403});
-  assert.equal(f.s.overview(f.admin).metrics.online,1);
+  assert.equal(f.s.overview(f.admin).metrics.online,0);
+  assert.equal(f.s.overview(f.admin).metrics.offline,1);
   assert.equal(f.packet(first).ignored,true);
   assert.equal(f.s.listSessions(f.admin).length,1);
   f.tick(58);
@@ -91,14 +92,14 @@ test('stale, delayed and replayed accounting cannot revive a recovered session o
   assert.equal(f.session().last_seen,f.at(-240));assert.equal(f.subscriber().online,false);
   assert.equal(f.packet().ignored,true,'A retry with no counter or uptime progress stays stale');
   f.packet({'Acct-Session-Time':840,'Acct-Input-Octets':200});
-  assert.equal(f.subscriber().online,true);
+  assert.equal(f.session().last_seen,f.at());assert.equal(f.subscriber().online,false);
   f.tick(181);assert.equal(f.subscriber().online,false);
   assert.equal(f.packet({'Acct-Session-Time':840,'Acct-Input-Octets':200}).ignored,true);
   assert.equal(f.subscriber().online,false);
   f.packet({'Acct-Session-Time':1021,'Acct-Input-Octets':500});
-  assert.equal(f.subscriber().online,true);
+  assert.equal(f.session().last_seen,f.at());assert.equal(f.subscriber().online,false);
   assert.equal(f.packet({...first,'Acct-Status-Type':'Stop'}).ignored,true);
-  assert.equal(f.subscriber().online,true);
+  assert.equal(f.session().ended_at,null);assert.equal(f.subscriber().online,false);
   f.tick(2);
   const stop={'Acct-Status-Type':'Stop','Acct-Session-Time':1023,'Acct-Input-Octets':600,'Acct-Output-Octets':987,'Event-Timestamp':f.at()};
   assert.equal(f.packet(stop).ignored,false);
@@ -150,13 +151,13 @@ test('unpaid, expired and suspended imports report established sessions but stay
     if(state==='suspended')f.s.updateSubscriber(f.admin,f.user.id,{status:'suspended'});
     const before=f.subscriber();
     assert.equal(before.active,false);
-    f.packet();assert.equal(f.subscriber().online,true);
+    f.packet();assert.equal(f.session().session_time,600);assert.equal(f.subscriber().online,false);
     await f.sweep();
     f.s.updateSubscriber(f.admin,f.user.id,{password:randomUUID()});
     assert.throws(f.authorize,{status:403});
     assert.equal(f.subscriber().status,before.status);assert.equal(f.subscriber().valid_until,before.valid_until);
     f.tick(60);f.packet({'Acct-Session-Time':660});
-    await f.sweep();assert.equal(f.subscriber().online,true);
+    await f.sweep();assert.equal(f.session().session_time,660);assert.equal(f.subscriber().online,false);
   });
 });
 
@@ -189,6 +190,9 @@ test('an imported Start is not proof of local admission after a lookup, rejectio
   f.reply('Access-Accept',other.ip);
   f.start('wrong-nas','100.64.0.43');
   await f.sweep();
+  assert.equal(f.subscriber().online,false);
+  assert.equal(f.s.listSessions(f.admin).length,4);
+  assert.ok(f.s.listSessions(f.admin).every(row=>!row.online));
 });
 
 test('expired or superseded authentication and a delayed Start do not confer policy management',async t=>{
@@ -198,10 +202,12 @@ test('expired or superseded authentication and a delayed Start do not confer pol
   f.reply('Access-Accept');
   f.packet({'Acct-Session-Id':'late-start','Acct-Status-Type':'Start','Acct-Session-Time':0,
     'Framed-IP-Address':'100.64.0.32','Event-Timestamp':f.at(-120)});
-  assert.equal(f.session('late-start').online,true);
+  assert.equal(f.session('late-start').online,false);
+  assert.equal(f.session('late-start').last_seen,f.at(-120));
   f.quiet();
   f.reply('Access-Reject');f.start('later-reject','100.64.0.33');
   await f.sweep();
+  assert.equal(f.subscriber().online,false);
 });
 
 test('a provisioned import also recovers on first interim, then a later approved Start manages only the new session',async t=>{
@@ -212,6 +218,7 @@ test('a provisioned import also recovers on first interim, then a later approved
   f.tick(1);
   f.packet({'Acct-Session-Time':601});
   f.quiet();
+  assert.equal(f.subscriber().online,false);
   f.start('admitted-new','100.64.0.21');
   f.s.reconcile();await f.s.reconcilePeriodic();
   const actions=f.s.pendingActions();
@@ -220,6 +227,9 @@ test('a provisioned import also recovers on first interim, then a later approved
   assert.equal(actions[0].disconnect,false);assert.equal(actions[0].rate,'30000/10000');
   assert.equal(f.session().applied_policy,null);assert.equal(f.session().coa_attempts,null);
   assert.equal(f.session('admitted-new').online,true);
+  assert.equal(f.session().online,false);
+  assert.equal(f.subscriber().online,true);
+  assert.equal(f.subscriber().framed_ip,'100.64.0.21');
   f.s.completeAction(actions[0].id,true,'Synthetic ACK');
   assert.equal(f.s.pendingActions().length,0);
   assert.equal(f.session().applied_policy,null);
@@ -227,4 +237,11 @@ test('a provisioned import also recovers on first interim, then a later approved
   f.start('another-session','100.64.0.22');
   assert.equal(f.s.pendingActions().length,0,'A single final acceptance cannot manage two sessions');
   assert.equal(f.session('another-session').coa_attempts,null);
+  assert.equal(f.session('another-session').online,false);
+  assert.equal(f.subscriber().framed_ip,'100.64.0.21');
+  assert.equal(f.subscriber().traffic.active_sessions,1);
+  f.packet({'Acct-Session-Id':'admitted-new','Acct-Status-Type':'Stop','Framed-IP-Address':'100.64.0.21','Acct-Session-Time':1});
+  assert.equal(f.subscriber().online,false);
+  assert.equal(f.s.overview(f.admin).metrics.online,0);
+  assert.equal(f.session().ended_at,null);
 });

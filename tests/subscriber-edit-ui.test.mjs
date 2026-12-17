@@ -139,12 +139,15 @@ test('the correction controls require both a full admin and backend support',()=
   assert.equal(field('valid_until').type,'datetime-local');
   assert.equal(field('valid_until').value,'');
   assert.deepEqual(field('reseller_id').options.map(o=>o.label),['Direct account','first · First owner','second · Second owner']);
-  const values={reseller_id:'two',valid_until:'2030-01-15T15:42:04',restore_line:true,correction_reason:'  Account review  '};
+  assert.equal(field('correction_reason'),undefined);
+  const values={reseller_id:'two',valid_until:'2030-01-15T15:42:04',restore_line:true};
   const patch=actor=>subscriberPatch({user,actor,allowCorrections:true,revision:2,values});
   assert.deepEqual(patch(reseller),{revision:2});
   assert.deepEqual(patch(admin),{revision:2,admin_correction:{expected_valid_until:null,expected_plan_id:'basic',
-    expected_reseller_id:'one',reseller_id:'two',valid_until:new Date(values.valid_until).toISOString(),restore_line:true,
-    preview:true,reason:'Account review'}});
+    expected_reseller_id:'one',reseller_id:'two',valid_until:new Date(values.valid_until).toISOString(),restore_line:true}});
+  assert.deepEqual(subscriberPatch({user,actor:admin,allowCorrections:true,revision:2,
+    values:{...values,plan_id:'plus',mobile:'0021'}}),{...patch(admin),plan_id:'plus',mobile:'0021',
+      profile_plan:{expected_valid_until:null,expected_plan_id:'basic',expected_reseller_id:'one'}});
 });
 
 test('ordinary edits preserve the exact stored expiry and password status',()=>{
