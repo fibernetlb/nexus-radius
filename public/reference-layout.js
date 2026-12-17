@@ -89,111 +89,75 @@ export function pulseNavigation(){
   if(items.size)sections.push({label:'OTHER',items:[...items.values()]});
   return sections;
 }
-// Only direct destinations belong in the Pulse sidebar. All children remain
-// available in the dashboard menus, including the shortcuts below.
-const pulseShortcuts = new Set(['/users','/services','/resellers/list','/reports/heavy-users','/settings/backups']);
-function pulseSidebarItem(item){
+// A group opens a useful landing page. Its children are ordinary deep links
+// in the workspace, so opening a section never requires a second menu click.
+const pulseLanding = {
+  Services:'/services',Resellers:'/resellers/list',Money:'/money/pending',
+  Reports:'/reports/heavy-users',Settings:'/settings/preferences','Readonly Users':'/readonly-users/list'
+};
+function pulseSidebarItem(item,administrator){
   if(!item.children)return item;
-  const shortcut=item.children.find(child=>pulseShortcuts.has(child.path));
-  if(!shortcut)return null;
-  const labels={'/reports/heavy-users':'Heavy users','/settings/backups':'Database backups'};
-  return {...shortcut,label:labels[shortcut.path]||item.label,icon:item.icon};
+  const allowed=item.children.filter(child=>!child.adminOnly||administrator);
+  const start=allowed.find(child=>child.path===pulseLanding[item.label])||allowed[0];
+  return start?NAV(item.label,start.path,item.icon):null;
 }
-function pulseMenus(sections,administrator,listen,go){
-  const bar=el('nav',{class:'pl-menus','aria-label':'Dashboard menus'});
-  const listId='pl-sections-'+(++sequence);
-  const mobile=el('button',{class:'pl-menu-compact',type:'button','aria-expanded':'false','aria-controls':listId},
-    referenceIcon('grid'),'Dashboard menus',referenceIcon('down'));
-  const list=el('div',{id:listId,class:'pl-menu-list'});
-  bar.append(mobile,list);
-  const menus=[];
-  let open=null;
-  function close(){
-    if(!open)return;
-    open.panel.hidden=true;
-    open.toggle.setAttribute('aria-expanded','false');
-    open=null;
-  }
-  function dismiss(){
-    close();
-    mobile.setAttribute('aria-expanded','false');
-  }
-  function show(menu){
-    close();
-    open=menu;
-    const {toggle,panel}=menu;
-    toggle.setAttribute('aria-expanded','true');
-    panel.hidden=false;
-    if(mobile.offsetWidth){
-      list.scrollTop=toggle.offsetTop;
-      return;
-    }
-    // Keep the panel inside the workspace even when the menu bar wraps.
-    panel.style.left=Math.max(0,Math.min(toggle.offsetLeft,list.clientWidth-panel.offsetWidth))+'px';
-    panel.style.top=(toggle.offsetTop+toggle.offsetHeight+4)+'px';
-  }
-  listen(mobile,'click',()=>{
-    const expanded=mobile.getAttribute('aria-expanded')==='true';
-    close();
-    mobile.setAttribute('aria-expanded',String(!expanded));
-  });
+function pulseSectionTabs(sections,administrator,listen,go){
+  const owners=new Map();
   for(const item of sections.flatMap(section=>section.items)){
     if(!item.children||item.adminOnly&&!administrator)continue;
+    const start=pulseSidebarItem(item,administrator);
+    if(!start)continue;
     const children=item.children.filter(child=>!child.adminOnly||administrator);
-    if(!children.length)continue;
-    const id='pl-section-'+(++sequence);
-    const title=({'CPE Management':'CPE','Readonly Users':'Read-only'})[item.label]||item.label;
-    const toggle=el('button',{type:'button',class:'pl-menu-toggle',title:item.label,'aria-label':item.label,
-      'aria-controls':id,'aria-expanded':'false'},el('span',{},title),referenceIcon('down'));
-    const panel=el('div',{id,class:'pl-menu-panel',hidden:true});
-    const entries=children.map(child=>{
-      const link=el('a',{href:routeHref(child.path)},child.label);
-      listen(link,'click',event=>{dismiss();go(child.path,event);});
-      panel.append(link);
-      return {path:child.path,link};
-    });
-    const menu={toggle,panel,entries};
-    menus.push(menu);
-    list.append(el('div',{class:'pl-menu'},toggle,panel));
-    listen(toggle,'click',()=>open===menu?close():show(menu));
-    listen(toggle,'keydown',event=>{
-      if(!['ArrowDown','ArrowUp'].includes(event.key))return;
-      event.preventDefault();show(menu);
-      entries.at(event.key==='ArrowDown'?0:-1).link.focus();
-    });
-    listen(panel,'keydown',event=>{
-      if(!['ArrowDown','ArrowUp','Home','End'].includes(event.key))return;
-      event.preventDefault();
-      const at=entries.findIndex(entry=>entry.link===event.target);
-      const next=event.key==='Home'?0:event.key==='End'?entries.length-1:
-        (at+(event.key==='ArrowDown'?1:-1)+entries.length)%entries.length;
-      entries[next].link.focus();
-    });
+    if(item.label==='Users')children.splice(1,0,NAV('Online users','/users?status=online'));
+    if(item.label==='Services'&&administrator)children.splice(2,0,NAV('Table editor','/services/table'));
+    const ordered=[children.find(child=>child.path===start.path),...children.filter(child=>child.path!==start.path)];
+    const group={start,ordered};
+    for(const child of children)owners.set(child.path,group);
   }
-  listen(bar,'keydown',event=>{
-    if(event.key!=='Escape')return;
+  const track=el('div',{class:'pl-tab-track'});
+  function step(direction,label){
+    return el('button',{type:'button',class:'pl-tab-scroll','aria-label':label,title:label,hidden:true,
+      onclick:()=>track.scrollBy({left:direction*Math.max(120,track.clientWidth*.75)})},referenceIcon('chevron'));
+  }
+  const back=step(-1,'Previous tabs'),next=step(1,'More tabs');
+  const bar=el('nav',{class:'pl-section-tabs','aria-label':'Section pages'},back,track,next);
+  let links=[],selected;
+  function edges(){
+    back.disabled=track.scrollLeft<=1;
+    next.disabled=track.scrollLeft+track.clientWidth>=track.scrollWidth-1;
+  }
+  function fit(){
+    if(!bar.isConnected||bar.hidden)return;
+    const overflow=track.scrollWidth>bar.clientWidth+1;
+    back.hidden=next.hidden=!overflow;
+    if(selected&&overflow)track.scrollLeft=selected.offsetLeft-(track.clientWidth-selected.offsetWidth)/2;
+    edges();
+  }
+  listen(track,'scroll',edges);
+  listen(window,'resize',fit);
+  listen(track,'keydown',event=>{
+    if(event.ctrlKey||event.altKey||event.metaKey)return;
+    const at=links.indexOf(event.target);
+    if(at<0||!['Home','End','ArrowLeft','ArrowRight'].includes(event.key))return;
     event.preventDefault();
-    if(open){const trigger=open.toggle;close();trigger.focus();}
-    else if(mobile.getAttribute('aria-expanded')==='true'){dismiss();mobile.focus();}
+    const index=event.key==='Home'?0:event.key==='End'?links.length-1:
+      (at+links.length+(event.key==='ArrowLeft'?-1:1))%links.length;
+    links[index].focus();
   });
-  const outside=event=>{
-    if(!bar.contains(event.target))dismiss();
-    // Closing an inline group on pointerdown would move the next mobile
-    // button before it receives its click. Switch groups on click instead.
-    else if(open&&!mobile.offsetWidth&&!open.panel.contains(event.target)&&!open.toggle.contains(event.target))close();
-  };
-  listen(document,'pointerdown',outside);
-  listen(document,'focusin',outside);
-  listen(window,'resize',dismiss);
-  return {bar,setActive(path){
-    dismiss();
-    for(const {toggle,entries} of menus){
-      toggle.classList.toggle('is-active',entries.some(entry=>entry.path===path));
-      for(const entry of entries){
-        if(entry.path===path)entry.link.setAttribute('aria-current','page');
-        else entry.link.removeAttribute('aria-current');
-      }
+  return {bar,fit,setActive(path){
+    const group=owners.get(path);
+    bar.hidden=!group;
+    track.replaceChildren();
+    selected=null;links=[];
+    if(!group)return path;
+    bar.setAttribute('aria-label',group.start.label+' pages');
+    for(const child of group.ordered){
+      const link=el('a',{href:routeHref(child.path),class:'pl-section-tab',onclick:e=>go(child.path,e)},child.label);
+      if(child.path===path){link.setAttribute('aria-current','page');selected=link;}
+      links.push(link);track.append(link);
     }
+    window.requestAnimationFrame?.(fit);
+    return path==='/users?status=online'?path:group.start.path;
   }};
 }
 function pulseBrand(){
@@ -222,13 +186,13 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   const sidebar = el('aside', { class: 'rf-sidebar', id: 'reference-navigation' }, el('div', { class: 'rf-sidebar-top' }, brand, drawerClose), jump, nav);
   const go = (path, event) => { if (event && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button > 0)) return; event?.preventDefault(); closeDrawer(); if (onNavigate) onNavigate(path); else window.location.hash = routeHref(path); };
   listen(brand, 'click', e => go('/', e));
-  const dashboardMenus=pulse?pulseMenus(sections,administrator,listen,go):null;
+  const sectionTabs=pulse?pulseSectionTabs(sections,administrator,listen,go):null;
   for (const section of sections) {
     const block = el('div', { class: 'rf-nav-section' });
     if (section.label) block.append(el('div', { class: 'rf-nav-section-label' }, section.label));
     for (const original of section.items) {
       if(original.adminOnly&&!administrator)continue;
-      const item=pulse?pulseSidebarItem(original):original;
+      const item=pulse?pulseSidebarItem(original,administrator):original;
       if(!item)continue;
       if(item.adminOnly&&!administrator)continue;
       if (item.children) {
@@ -276,7 +240,7 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   listen(accountButton, 'click', () => { accountMenu.hidden = !accountMenu.hidden; accountButton.setAttribute('aria-expanded', String(!accountMenu.hidden)); if (!accountMenu.hidden) focusable(accountMenu)[0]?.focus(); });
   const account = el('div', { class: 'rf-account' }, accountButton, accountMenu);
   const header = el('header', { class: 'rf-header' }, el('div', { class: 'rf-header-location' }, mobileButton, breadcrumb), el('div', { class: 'rf-header-tools' }, clock, walletBlock, styleSelect, assistant, themeButton, account));
-  const workspace = el('div', { class: 'rf-workspace' }, header, dashboardMenus?.bar, content);
+  const workspace = el('div', { class: 'rf-workspace' }, header, sectionTabs?.bar, content);
   if(pulse){
     if(wallet==null)walletBlock.hidden=true;
     accountButton.insertBefore(el('span',{class:'pl-identity'},identity),accountButton.lastElementChild);
@@ -286,6 +250,11 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   const element = el('div', { class: 'rf-shell' }, el('a', { class: 'rf-skip-link', href: '#reference-main', onclick: e => { e.preventDefault(); main.focus(); } }, 'Skip to content'), sidebar, scrim, workspace);
   const mobile = window.matchMedia('(max-width: 900px)');
   if(pulse)element.classList.add('pl-shell');
+  if(sectionTabs&&typeof ResizeObserver==='function'){
+    const observer=new ResizeObserver(sectionTabs.fit);
+    observer.observe(sectionTabs.bar);
+    handlers.push(()=>observer.disconnect());
+  }
   function openDrawer() { if (!mobile.matches) return; drawerOpen = true; previousFocus = document.activeElement; sidebar.inert = false; element.classList.add('rf-drawer-open'); sidebar.setAttribute('role', 'dialog'); sidebar.setAttribute('aria-modal', 'true'); sidebar.setAttribute('aria-label', 'Navigation'); workspace.inert = true; scrim.hidden = false; mobileButton.setAttribute('aria-expanded', 'true'); drawerClose.focus(); }
   function closeDrawer() { if (!drawerOpen) return; drawerOpen = false; element.classList.remove('rf-drawer-open'); sidebar.removeAttribute('role'); sidebar.removeAttribute('aria-modal'); sidebar.removeAttribute('aria-label'); workspace.inert = false; sidebar.inert = mobile.matches; scrim.hidden = true; mobileButton.setAttribute('aria-expanded', 'false'); previousFocus?.focus(); }
   function setCollapsed(value) { collapsed = value; element.classList.toggle('rf-sidebar-collapsed', value); collapseButton.setAttribute('aria-label', value ? 'Expand menu' : 'Collapse menu'); collapseButton.title = value ? 'Expand menu' : 'Collapse menu'; collapseButton.querySelector('span').textContent = value ? 'Expand menu' : 'Collapse menu'; }
@@ -294,8 +263,21 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
     currentRoute = routePath(value); const activePath = currentRoute.split('?')[0]; let active = allRoutes.find(item => item.path === activePath) || allRoutes.filter(item => activePath.startsWith(`${item.path}/`) && item.path !== '/').sort((a, b) => b.path.length - a.path.length)[0];
     const online=pulse&&activePath==='/users'&&['1','online'].includes(new URLSearchParams(currentRoute.split('?')[1]).get('status'));
     if(online)active=allRoutes.find(item=>item.path==='/users?status=online');
-    dashboardMenus?.setActive(active?.path);
-    for (const [path, link] of links) { const selected = path === active?.path; link.classList.toggle('is-active', selected); if (selected) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current'); }
+    if(pulse){
+      if(activePath==='/services/table'&&administrator)active={label:'Table editor',parent:'Services',path:activePath};
+      if(activePath.startsWith('/resellers/edit/'))active=allRoutes.find(item=>item.path==='/resellers/list');
+      if(activePath.startsWith('/money/transfers/'))active=allRoutes.find(item=>item.path==='/money/pending');
+    }
+    const sidebarPath=sectionTabs?sectionTabs.setActive(active?.path):active?.path;
+    for (const [path, link] of links) {
+      const selected=path===sidebarPath;
+      link.classList.toggle('is-active',selected);
+      if(selected)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');
+      if(selected&&pulse)window.requestAnimationFrame?.(()=>{
+        if(link.isConnected&&!mobile.matches&&link.offsetTop+link.offsetHeight>nav.clientHeight)
+          nav.scrollTop=link.offsetTop-nav.clientHeight/2;
+      });
+    }
     for (const group of groups) { const selected = group.children.some(child => child.path === active?.path); group.trigger.classList.toggle('is-active-group', selected); group.list.hidden = !(selected || group.manuallyOpen); group.trigger.setAttribute('aria-expanded', String(!group.list.hidden)); }
     breadcrumb.replaceChildren(el('a', { href: '#ref/overview', onclick: e => go('/', e) }, 'Dashboard'));
     if (active && active.path !== '/') breadcrumb.append(referenceIcon('chevron'), ...(active.parent ? [el('span', { class: 'rf-breadcrumb-parent' }, active.parent), referenceIcon('chevron')] : []), el('span', { 'aria-current': 'page' }, active.label));
