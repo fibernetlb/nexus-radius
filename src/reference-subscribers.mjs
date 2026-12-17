@@ -1,5 +1,5 @@
 import { creditLimit } from './reseller-credit.mjs';
-import { createSubscriberDirectory } from './subscriber-directory.mjs';
+import { createSubscriberDirectory, resellerUsernames } from './subscriber-directory.mjs';
 import { createBulkProfiles } from './bulk-profiles.mjs';
 import { createTransferSettlements, TRANSFER_BALANCES_SQL, OPEN_TRANSFER_SQL } from './transfer-settlements.mjs';
 import { createHash, createHmac } from 'node:crypto';
@@ -176,8 +176,10 @@ export function createReferenceSubscribers(ctx) {
       plans.set(planId,value);
       return value;
     }
+    const usernames=resellerUsernames(db,actor);
     let rows=scope.map(core=>{
       const row=userRow(actor,core,balances,cycle,batch),last=latest.get(core.id),plan=listPlan(core.plan_id);
+      row.reseller_username=usernames.get(core.reseller_id)??null;
       const monthly=usage.get(core.id,plan.month)?.chargeable_bytes??0;
       const resellerPrice=core.reseller_id?price.get(core.reseller_id,core.plan_id)?.price_cents:null;
       return{...row,price_cents:row.own_price?row.own_price_cents:row.discount_supported?plan.price_cents:resellerPrice??plan.price_cents,last_activity:last?.last_seen??null,uptime_seconds:last?.session_time??0,nas_port:null,monthly_recorded_bytes:monthly};
@@ -188,7 +190,7 @@ export function createReferenceSubscribers(ctx) {
       const flags={online:row.online,offline:!row.online,active:row.active,inactive:row.inactive,stopped:row.stopped,expired:row.expired,expiring_soon:row.expiring_soon,pending_refill:row.pending_refill,no_pending_refill:!row.pending_refill,has_static_ip:!!(row.configured_framed_ip||row.leased_framed_ip),monthly_fup:row.monthly_fup,overdue:row.overdue_days>0,owes_money:row.unpaid_customer_invoices>0||row.outstanding_by_currency.some(x=>x.amount_cents>0),line_cancelled:row.line_cancelled,has_freetime:false};
       if(status==='has_freetime')flags.has_freetime=listPlan(row.plan_id).free;
       if(Object.hasOwn(flags,status)&&!flags[status])return false;
-      const values={reseller:row.reseller_name,service:row.plan_name,ip:row.framed_ip,expiry:row.valid_until,price:row.price_cents,balance:JSON.stringify(row.wallet),customer:row.customer_name};
+      const values={reseller:[row.reseller_username,row.reseller_name].filter(Boolean).join(' '),service:row.plan_name,ip:row.framed_ip,expiry:row.valid_until,price:row.price_cents,balance:JSON.stringify(row.wallet),customer:row.customer_name};
       return!search||String(Object.hasOwn(values,field)?values[field]??'':row[field]??'').toLowerCase().includes(search);
     });
     if(status==='top_daily')rows.sort((a,b)=>b.used_bytes-a.used_bytes||a.username.localeCompare(b.username));
