@@ -11,7 +11,7 @@ const DAY=86400000, DAYS=7, ROWS=40000, PAGE=50, SECTION='incoming-pppoe-syslog'
 const kinds=['connect','disconnect','auth_success','auth_failure','address','accounting','policy','warning','other'];
 const fail=(status,message)=>{throw Object.assign(new Error(message),{status});};
 const filters=new Set(['username','nas_id','kind','day','page']);
-function parseQuery(params) {
+function parseQuery(params,maxRows) {
   const seen=new Set();
   for(const [key] of params){
     if(!filters.has(key)||seen.has(key))fail(400,'Unsupported or repeated log filter.');
@@ -20,7 +20,7 @@ function parseQuery(params) {
   const {username=null,nas_id=null,kind=null,day=null,page='1'}=Object.fromEntries(params);
   if(username!==null&&(!username.length||username.length>96||/[\p{Cc}]/u.test(username))||
     nas_id!==null&&!/^[a-zA-Z0-9_-]{1,128}$/.test(nas_id)||
-    kind!==null&&!kinds.includes(kind)||!/^[1-9]\d{0,2}$/.test(page)||Number(page)>ROWS/PAGE)
+    kind!==null&&!kinds.includes(kind)||!/^[1-9]\d{0,7}$/.test(page)||Number(page)>maxRows/PAGE)
     fail(400,'Invalid PPPoE syslog filter.');
   if(day!==null&&(!/^\d{4}-\d\d-\d\d$/.test(day)||!Number.isFinite(Date.parse(day))||new Date(day).toISOString().slice(0,10)!==day))
     fail(400,'Select a valid UTC date.');
@@ -29,16 +29,17 @@ function parseQuery(params) {
 
 // Diagnostics stay out of the billing database and its backups. A storage
 // problem must never take down RADIUS or delay a policy decision.
-function openStore(dbPath){
-  const file=resolve(dirname(dbPath),'pppoe-syslog.sqlite');
+function openStore(dbPath,volume){
+  const file=resolve(volume?.path??dirname(dbPath),'pppoe-syslog.sqlite');
+  const pages=volume?33554432:12288;
   if(file===resolve(dbPath))throw Error('Diagnostic store path collision.');
   const store=dbPath===':memory:'?new DatabaseSync(':memory:'):openPrivate(file);
   try{
     if(store.prepare('PRAGMA page_size').get().page_size!==4096||
-       store.prepare('PRAGMA page_count').get().page_count>12288)throw Error('Unexpected store size.');
+       store.prepare('PRAGMA page_count').get().page_count>pages)throw Error('Unexpected store size.');
     store.exec(`PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=5; PRAGMA journal_mode=WAL;
       PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=128;
-      PRAGMA journal_size_limit=1048576; PRAGMA max_page_count=12288;`);
+      PRAGMA journal_size_limit=1048576; PRAGMA max_page_count=${pages};`);
     const objects=store.prepare("SELECT name,type FROM sqlite_master WHERE type IN ('table','trigger','view') AND name NOT LIKE 'sqlite_%'").all();
     if(!objects.length)store.exec(`BEGIN;
       CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT, received_at TEXT NOT NULL,
@@ -55,7 +56,9 @@ function openStore(dbPath){
   }catch(error){store.close();throw error;}
 }
 
-export function createPppoeSyslog({db,dbPath,address='0.0.0.0',flowPort=2055,demo=false,now=Date.now}){
+export function createPppoeSyslog({db,dbPath,address='0.0.0.0',flowPort=2055,demo=false,now=Date.now,inspectVolume=null,retentionDays=DAYS}){
+  const maxRows=inspectVolume?100000000:ROWS;
+  let volume=null,monitor=null;
   const reserved=new Set([1645,1646,1812,1813,3799,flowPort]);
   const portOk=p=>Number.isInteger(p)&&(p===514||p>=1024&&p<=65535)&&!reserved.has(p);
   const readConfig=()=>{
@@ -68,8 +71,8 @@ export function createPppoeSyslog({db,dbPath,address='0.0.0.0',flowPort=2055,dem
   const queue=[],counts={received:0,accepted:0,rejected:0,dropped:0,last_received_at:null};
   const byIp=db.prepare('SELECT id,name FROM nas WHERE ip=? AND deleted_at IS NULL');
   let limitUntil=0,budget=0,nextPrune=0;
-  const cutoff=()=>new Date(now()-DAYS*DAY).toISOString();
-  const status=()=>({...config,state,error_code,...counts,retention_days:DAYS,max_rows:ROWS,
+  const cutoff=()=>new Date(now()-retentionDays*DAY).toISOString();
+  const status=()=>({...config,state,error_code,...counts,retention_days:retentionDays,max_rows:maxRows,volume,
     nases:db.prepare('SELECT id,name,ip FROM nas WHERE deleted_at IS NULL ORDER BY name,id').all()});
   function stop(){
     const socket=listener;listener=null;
@@ -93,7 +96,7 @@ export function createPppoeSyslog({db,dbPath,address='0.0.0.0',flowPort=2055,dem
         if(!batch.length)return;
         const insert=store.prepare('INSERT INTO events(received_at,nas_id,nas_name,source_ip,username,kind,fields) VALUES(?,?,?,?,?,?,?)');
         for(const record of batch)insert.run(...record);
-        store.prepare('DELETE FROM events WHERE id <= (SELECT MAX(id) FROM events)-?').run(ROWS);
+        store.prepare('DELETE FROM events WHERE id <= (SELECT MAX(id) FROM events)-?').run(maxRows);
       });
       counts.accepted+=batch.length;
     }catch{counts.dropped+=batch.length;storageError();}
@@ -120,7 +123,21 @@ export function createPppoeSyslog({db,dbPath,address='0.0.0.0',flowPort=2055,dem
     if(demo||closed)return;
     stop();error_code=null;state='disabled';
     try{
-      if(!store)store=openStore(dbPath);
+      if(inspectVolume){
+        if(!monitor){
+          monitor=setInterval(checkVolume,15000);
+          monitor.unref();
+        }
+        const next=inspectVolume(dbPath);
+        if(store&&(!next.ready||next.device!==volume.device))storageError();
+        volume=next;
+        if(!volume.ready){
+          if(config.enabled)storageError();
+          else {state='disabled';error_code=null;}
+          return;
+        }
+      }
+      if(!store)store=openStore(dbPath,volume);
       if(!timer){timer=setInterval(flush,250);timer.unref();}
       flush();
       if(!config.enabled||!store)return;
@@ -138,6 +155,14 @@ export function createPppoeSyslog({db,dbPath,address='0.0.0.0',flowPort=2055,dem
       socket.bind({address,port:config.port,exclusive:true});
       socket.unref();
     }catch(error){failed(error);}
+  }
+  function checkVolume(){
+    if(!inspectVolume||closed||demo)return;
+    try{
+      const next=inspectVolume(dbPath);
+      if(next.ready!==volume?.ready||next.device!==volume?.device||(!store&&next.ready))start();
+      else volume=next;
+    }catch{storageError();}
   }
   function configure(actor,input){
     if(actor?.role!=='admin'||actor.read_only)fail(403,'Administrator access is required.');
@@ -159,12 +184,18 @@ export function createPppoeSyslog({db,dbPath,address='0.0.0.0',flowPort=2055,dem
     return {status:status()};
   }
   function list(params=new URLSearchParams()){
-    const {username,nas_id,kind,day,page}=parseQuery(params);
+    checkVolume();
+    const {username,nas_id,kind,day,page}=parseQuery(params,maxRows);
     const from=day?new Date(day).toISOString():null;
     const to=day?new Date(Date.parse(day)+DAY).toISOString():null;
-    const args=[cutoff(),username,username,nas_id,nas_id,kind,kind,from,from,to];
-    const where=` WHERE received_at>=? AND (? IS NULL OR username=?) AND (? IS NULL OR nas_id=?)
-      AND (? IS NULL OR kind=?) AND (? IS NULL OR (received_at>=? AND received_at<?))`;
+    const earliest=cutoff(),args=[from&&from>earliest?from:earliest];
+    // Keep predicates indexable even on a year of messages. Only these
+    // fixed fragments are SQL. All search values use statement bindings.
+    let where=' WHERE received_at>=?';
+    if(to){where+=' AND received_at<?';args.push(to);}
+    if(username!==null){where+=' AND username=?';args.push(username);}
+    if(nas_id!==null){where+=' AND nas_id=?';args.push(nas_id);}
+    if(kind!==null){where+=' AND kind=?';args.push(kind);}
     try{
       if(store){
         const {total}=store.prepare('SELECT count(*) AS total FROM events'+where).get(...args);
@@ -176,7 +207,7 @@ export function createPppoeSyslog({db,dbPath,address='0.0.0.0',flowPort=2055,dem
   }
   function close(){
     if(closed)return;
-    closed=true;stop();clearInterval(timer);
+    closed=true;stop();clearInterval(timer);clearInterval(monitor);
     while(store&&queue.length)flush();
     store?.close();store=null;
   }

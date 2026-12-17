@@ -10,6 +10,8 @@ import { timingSafeEqual } from 'node:crypto';
 import { createService } from './service.mjs';
 import { NetflowDecoder } from './netflow.mjs';
 import { createPppoeSyslog } from './pppoe-syslog.mjs';
+import { createFlowDestinations } from './flow-destinations.mjs';
+import { inspectLogVolume } from './log-volume.mjs';
 import { normalizeIp } from './ip.mjs';
 import { createPolicyDispatcher, DISPATCH_INTERVAL_MS } from './policy-dispatch.mjs';
 import { requestUpdates, validateUpdateRequest, disabledUpdateStatus, UpdateClientError } from './update-client.mjs';
@@ -43,7 +45,8 @@ if(demo && !['127.0.0.1','::1'].includes(bind)) throw new Error('Demo must bind 
 if(!['127.0.0.1','::1'].includes(internalBind)) throw new Error('Internal RADIUS HTTP must bind to loopback. Use a local FreeRADIUS instance.');
 if(!tls && !['127.0.0.1','::1'].includes(bind)) throw new Error('External HTTP requires TLS_CERT_PATH and TLS_KEY_PATH.');
 const liveTrafficClient=demo?null:createLiveTrafficClient();
-const service = createService({dbPath:env.DATABASE_PATH || resolve('data/nexus.sqlite'), encryptionKey:key,
+const flowDestinations=createFlowDestinations({dbPath:demo?':memory:':env.DATABASE_PATH||resolve('data/nexus.sqlite')});
+const service = createService({dbPath:env.DATABASE_PATH || resolve('data/nexus.sqlite'), encryptionKey:key,flowDestinations,
   timezone:env.TIMEZONE || 'Asia/Beirut', adminEmail:adminLogin, adminPassword:env.ADMIN_PASSWORD, demo,version,flowCollectorPort:flowPort,radiusLogging:true,liveTrafficClient});
 liveTrafficClient?.start(host=>service.liveTrafficConnection(host));
 const secureBackups=startSecureBackups({dbPath:env.DATABASE_PATH || resolve('data/nexus.sqlite'),key,enabled:!demo});
@@ -51,10 +54,10 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)),'../public');
 const alerts=createSecurityAlerts(service.db);
 const sqlControls=protectConnection(service.db);
 const syslog=createPppoeSyslog({db:service.db,dbPath:env.DATABASE_PATH||resolve('data/nexus.sqlite'),
-  address:env.NETFLOW_BIND_ADDRESS||'0.0.0.0',flowPort,demo});
+  address:env.NETFLOW_BIND_ADDRESS||'0.0.0.0',flowPort,demo,inspectVolume:inspectLogVolume,retentionDays:365});
 const importBackup=createProradiusImport({dbPath:env.DATABASE_PATH||resolve('data/nexus.sqlite')});
 const collector = {packets:0,decode_errors:0,ingest_errors:0,last_packet:null,last_error:null};
-const decoder = new NetflowDecoder();
+const decoder = new NetflowDecoder({transport:true});
 let lastFlowLog=0;
 let closing=false;
 function constantEqual(a,b){const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length && timingSafeEqual(x,y);}
@@ -133,6 +136,16 @@ const webHandler=async(req,res)=>{
       const admin=()=>{if(actor.role!=='admin')throw fail(403,'Administrator access is required.');};
       if(path.startsWith('/api/security/')){
         admin();
+        if(path==='/api/security/flow-destinations'){
+          if(closing)throw fail(503,'Service is stopping.');
+          if(req.method!=='GET')throw fail(405,'Use GET.');
+          if(req.headers['transfer-encoding']||Number(req.headers['content-length']))throw fail(400,'No request body allowed.');
+          const data=await flowDestinations.request(service.db,actor,url.searchParams);
+          if(closing||!service.authenticate(token))throw fail(401,'Sign in to continue.');
+          actor=service.authorizeApi(actor,req.method,path);
+          admin();
+          return json(res,200,{data});
+        }
         if(path==='/api/security/pppoe-syslog'){
           if(actor.read_only)throw fail(403,'Administrator access is required.');
           if(closing)throw fail(503,'Service is stopping.');
@@ -350,10 +363,11 @@ function shutdown(){
   if(closing)return;closing=true;service.logRadiusOperationalEvent('SERVICE_STOPPING',{source:'node_service'});clearInterval(timer);service.stopReferenceMaintenance();
   secureBackups.stop();
   syslog.close();
+  const drained=flowDestinations.close();
   liveTrafficClient?.close();
   try{udp.close();}catch{}
   web.close();internal.close();
-  const finish=async()=>{if(!dispatcher.busy){await service.close();process.exit(process.exitCode||0);}else setTimeout(finish,100).unref();};
+  const finish=async()=>{if(!dispatcher.busy){await drained;await service.close();process.exit(process.exitCode||0);}else setTimeout(finish,100).unref();};
   setTimeout(finish,100).unref();setTimeout(()=>process.exit(process.exitCode||0),8000).unref();
 }
 process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);

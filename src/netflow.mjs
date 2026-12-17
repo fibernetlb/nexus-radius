@@ -33,13 +33,37 @@ function uptimeTime(exportMs, uptime, switched) {
   return exportMs - ((uptime - switched + UINT32) % UINT32);
 }
 
+function addTransport(flow, protocol, srcPort, dstPort) {
+  // ICMP type/code can occupy a port field. Only expose TCP, UDP and SCTP ports.
+  const hasPorts = protocol === 6 || protocol === 17 || protocol === 132;
+  flow.protocol = protocol;
+  flow.src_port = hasPorts && srcPort ? srcPort : null;
+  flow.dst_port = hasPorts && dstPort ? dstPort : null;
+}
+
+function fixedFlow(record, bytes, start, end, transport) {
+  const flow = { src: ipv4(record.subarray(0, 4)), dst: ipv4(record.subarray(4, 8)),
+    bytes, started_at: iso(start), ended_at: iso(end) };
+  if (transport === true) addTransport(flow, record[38], record.readUInt16BE(32), record.readUInt16BE(34));
+  return flow;
+}
+
+function templatePort(field, version) {
+  if (field?.length === 2) return field.readUInt16BE();
+  // IPFIX permits reduced-size unsigned16 values (RFC 7011 section 6.2).
+  if (version === 10 && field?.length === 1) return field[0];
+  return null;
+}
+
 export class NetflowDecoder {
-  constructor({ template_ttl_ms = 1_800_000, max_domains = 256, max_templates = 1024, now = Date.now } = {}) {
+  constructor({ template_ttl_ms = 1_800_000, max_domains = 256, max_templates = 1024, now = Date.now, transport = false } = {}) {
     if (!Number.isFinite(template_ttl_ms) || template_ttl_ms <= 0 || !Number.isInteger(max_domains) || max_domains < 1 || !Number.isInteger(max_templates) || max_templates < 1) throw new Error('Invalid decoder limits');
     this.templateTtl = template_ttl_ms;
     this.maxDomains = max_domains;
     this.maxTemplates = max_templates;
     this.now = now;
+    // May be toggled before each decode without invalidating cached templates.
+    this.transport = transport === true;
     this.domains = new Map();
   }
 
@@ -132,7 +156,7 @@ export class NetflowDecoder {
       const start = uptimeTime(exportMs, uptime, record.readUInt32BE(24));
       const end = uptimeTime(exportMs, uptime, record.readUInt32BE(28));
       if (end < start) fail('flow end precedes flow start');
-      if (bytes) records.push({ src: ipv4(record.subarray(0, 4)), dst: ipv4(record.subarray(4, 8)), bytes, started_at: iso(start), ended_at: iso(end) });
+      if (bytes) records.push(fixedFlow(record, bytes, start, end, this.transport));
     }
     return { version: 5, domain_id: buffer.readUInt16BE(20), sequence: buffer.readUInt32BE(16), records, warnings: [] };
   }
@@ -162,8 +186,7 @@ export class NetflowDecoder {
       const start = uptimeTime(exportMs, uptime, first);
       const end = uptimeTime(exportMs, uptime, last);
       if (start < 0 || end < start) continue;
-      records.push({ src: ipv4(record.subarray(0, 4)), dst: ipv4(record.subarray(4, 8)),
-        bytes, started_at: iso(start), ended_at: iso(end) });
+      records.push(fixedFlow(record, bytes, start, end, this.transport));
     }
     const skipped = count - records.length;
     const warnings = skipped ? [`NetFlow v7 skipped ${skipped} incomplete, flagged or invalid flow records`] : [];
@@ -266,7 +289,15 @@ export class NetflowDecoder {
       }
       if (start === undefined || end === undefined) return { count, records: [], warning: `Template ${template.id} lacks supported flow start/end timestamps; data was not counted` };
       if (end < start) fail('flow end precedes flow start');
-      if (bytes) records.push({ src, dst, bytes, started_at: iso(start), ended_at: iso(end) });
+      if (!bytes) continue;
+      const flow = { src, dst, bytes, started_at: iso(start), ended_at: iso(end) };
+      if (this.transport === true) {
+        // Invalid optional widths must not cause valid quota counters to be rejected.
+        const protocol = values.get(4);
+        addTransport(flow, protocol?.length === 1 ? protocol[0] : null,
+          templatePort(values.get(7), context.version), templatePort(values.get(11), context.version));
+      }
+      records.push(flow);
     }
     return { count, records };
   }
