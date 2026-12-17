@@ -29,6 +29,7 @@ STATE = Path('/var/lib/accel-radius-traffic/state.json')
 SOCKET = '/run/accel-radius-traffic/control.sock'
 MAX_BYTES = 4 * 1024 * 1024
 MAX_ROWS = 10000
+SOURCES_TIMEOUT = 2.5
 MAX_UINT = 2**64 - 1
 MAX_RATE = 9007199254740991
 ERRORS = {'unreachable', 'authentication_failed', 'protocol_error', 'configuration_error'}
@@ -92,6 +93,36 @@ def identity(value):
     except UnicodeError:
         valid_username = False
     need(valid_username)
+    return value
+
+
+def source_inventory(value):
+    """Keep only a complete, ordered inventory with exact local session proofs."""
+    exact(value, ('instances',))
+    need(type(value['instances']) is list and len(value['instances']) == 38)
+    count = 0
+    for expected, item in enumerate(value['instances'], 1):
+        exact(item, ('instance', 'target', 'local_known', 'local'))
+        integer(item['instance'], expected, expected)
+        target = item['target']
+        if target is not None:
+            need(type(target) is str and len(target) <= 45 and '%' not in target)
+            try:
+                address = ipaddress.ip_address(target)
+            except ValueError:
+                raise CollectorError('protocol_error') from None
+            need(str(address) == target and not address.is_unspecified and not address.is_multicast)
+        need(type(item['local_known']) is bool)
+        need(type(item['local']) is list and len(item['local']) <= 5000)
+        need(item['local_known'] or not item['local'])
+        count += len(item['local'])
+        need(count <= MAX_ROWS)
+        seen = set()
+        for marker in item['local']:
+            exact(marker, ('sid', 'username'))
+            identity({'instance': expected, **marker})
+            need(marker['sid'] not in seen)
+            seen.add(marker['sid'])
     return value
 
 
@@ -226,11 +257,11 @@ class NASHTTP:
             self.connection.close(); self.connection = None
 
     def request(self, method, path, credentials, body=None, diagnostic=False):
-        need((method, path) in {('GET','/nexus-api/v1/status'),('GET','/nexus-api/v1/counters'),('PATCH','/nexus-api/v1/settings'),('POST','/nexus-api/v1/ping'),('POST','/nexus-api/v1/torch')}, 'invalid_request', 400)
+        need((method, path) in {('GET','/nexus-api/v1/status'),('GET','/nexus-api/v1/counters'),('GET','/nexus-api/v1/sources'),('PATCH','/nexus-api/v1/settings'),('POST','/nexus-api/v1/ping'),('POST','/nexus-api/v1/torch')}, 'invalid_request', 400)
         if diagnostic:
             # A finite probe must not hold the shared sampler connection/lock.
             # Reuse the immutable verified TLS context, never its live socket.
-            isolated = NASHTTP(self.config, context=self.context, timeout=6)
+            isolated = NASHTTP(self.config, context=self.context, timeout=SOURCES_TIMEOUT if path.endswith('/sources') else 6)
             try:
                 return isolated.request(method, path, credentials, body)
             finally:
@@ -254,7 +285,7 @@ class NASHTTP:
                 if payload is not None:
                     headers['Content-Type'] = 'application/json'
                 connection.request(method, path, body=payload, headers=headers)
-                response = connection.getresponse(); maximum = MAX_BYTES if path.endswith('/counters') else 256*1024
+                response = connection.getresponse(); maximum = MAX_BYTES if path.endswith(('/counters','/sources')) else 256*1024
                 raw = response.read(maximum+1)
                 need(len(raw) <= maximum)
                 if response.status == 401:
@@ -319,7 +350,7 @@ class CounterCache:
                         if all(math.isfinite(rate) and 0 <= rate <= MAX_RATE for rate in (upload, download)):
                             up, down, elapsed = upload, download, seconds
                 self.previous[key] = (sample_ns, rx, tx)
-                self.items.append({'instance':entry['instance'],'sid':row['sid'],'username':row['username'],'ifname':row['ifname'],'ifindex':row['ifindex'],'download_bps':down,'upload_bps':up,'interval_seconds':elapsed,'observed_at':self.observed})
+                self.items.append({'instance':entry['instance'],'sid':row['sid'],'username':row['username'],'ifname':row['ifname'],'ifindex':row['ifindex'],'ip':row['ip'],'download_bps':down,'upload_bps':up,'interval_seconds':elapsed,'observed_at':self.observed})
 
     def snapshot(self):
         fresh = self.received is not None and 0 <= self.clock()-self.received < 4
@@ -334,7 +365,7 @@ class CounterCache:
         if not fresh:
             for row in rows:
                 row.update(download_bps=None, upload_bps=None, interval_seconds=None)
-        return {'observed_at':self.observed,'items':rows,'epoch':self.epoch,'sequence':self.sequence}, fresh
+        return {'observed_at':self.observed,'items':rows,'epoch':self.epoch,'sequence':self.sequence,'instances_ok':self.ok if fresh else 0}, fresh
 
 
 def diagnostic_result(kind, value):
@@ -369,6 +400,7 @@ class Collector:
     def __init__(self, config, flag, http, clock=time.monotonic):
         self.config, self.flag, self.http, self.clock = config, flag, http, clock
         self.lock, self.operation = threading.RLock(), threading.Lock()
+        self.source_read = threading.Lock()
         self.credentials, self.nas_enabled, self.error = None, None, None
         self.radius_enabled = flag.read()
         self.contact = None
@@ -394,12 +426,16 @@ class Collector:
         with self.lock:
             self.credentials = None; self.cache.clear(); self.contact = None; self.nas_enabled = None; self.error = None; self.wake.set()
 
+    def _nas_reachable(self):
+        now = self.clock()
+        active = self.radius_enabled and self.demand is not None and 0 <= now-self.demand < 4
+        return self.contact is not None and 0 <= now-self.contact < (4 if active else 15)
+
     def status(self,refresh=False):
         with self.lock:
-            active=self.radius_enabled and self.demand is not None and 0<=self.clock()-self.demand<4
             if refresh and self.credentials is not None and (self.health_wake is None or self.clock()-self.health_wake>=10):
                 self.health_wake=self.clock();self.wake.set()
-            reachable = self.contact is not None and 0 <= self.clock()-self.contact < (4 if active else 15)
+            reachable = self._nas_reachable()
             _, fresh = self.cache.snapshot()
             status = 'credentials_required' if self.credentials is None else 'disabled' if not self.radius_enabled else self.error if self.error else 'unreachable' if not reachable and self.contact is not None else 'connecting' if self.contact is None else 'nas_disabled' if self.nas_enabled is False else 'live' if fresh else 'stale'
             result = {'configured':True,'host':self.config['host'],'port':self.credentials['port'] if self.credentials else self.config['port'],'radius_enabled':self.radius_enabled,'nas_enabled':self.nas_enabled if reachable else None,'nas_reachable':reachable,'status':status,'interval_seconds':1,'has_credentials':self.credentials is not None}
@@ -416,8 +452,33 @@ class Collector:
             result = self.status(); measurements, _ = self.cache.snapshot()
             if not self.radius_enabled or not result['nas_reachable'] or self.nas_enabled is not True:
                 measurements['items'] = []
+                measurements['instances_ok'] = 0
             result.update(measurements)
             return result
+
+    def sources(self):
+        # Inventory is requested only by the admin view. Never hold the cache
+        # lock, monopolize the diagnostic slot, or renew counter demand for it.
+        if not self.source_read.acquire(blocking=False):
+            raise CollectorError('busy', 429)
+        try:
+            with self.lock:
+                need(self.credentials is not None, 'credentials_required')
+                need(self.radius_enabled and self.nas_enabled is True and self._nas_reachable(), 'telemetry_disabled', 409)
+                credentials = dict(self.credentials)
+            start = self.clock()
+            result = source_inventory(self.http.request('GET', '/nexus-api/v1/sources', credentials, diagnostic=True))
+            with self.lock:
+                need(0 <= self.clock()-start < SOURCES_TIMEOUT, 'unreachable')
+                need(credentials == self.credentials, 'configuration_error')
+                need(self.radius_enabled and self.nas_enabled is True and self._nas_reachable(), 'telemetry_disabled', 409)
+            return result
+        except CollectorError:
+            raise
+        except Exception:
+            raise CollectorError('unreachable') from None
+        finally:
+            self.source_read.release()
 
     def poll_once(self):
         with self.lock:
@@ -532,6 +593,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 result=collector.status(refresh=True)
             elif self.command=='GET' and self.path=='/snapshot':
                 result=collector.snapshot()
+            elif self.command=='GET' and self.path=='/sources':
+                result=collector.sources()
             elif self.command=='POST' and self.path=='/credentials':
                 result=collector.set_credentials(body)
             elif self.command=='DELETE' and self.path=='/credentials':
@@ -542,7 +605,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             elif self.command=='POST' and self.path in ('/ping','/torch'):
                 result=collector.remote_operation(self.path[1:],body)
             else:
-                raise CollectorError('invalid_request',404 if '?' in self.path or self.path not in ('/status','/snapshot','/credentials','/radius/enabled','/nas/enabled','/ping','/torch') else 405)
+                raise CollectorError('invalid_request',404 if '?' in self.path or self.path not in ('/status','/snapshot','/sources','/credentials','/radius/enabled','/nas/enabled','/ping','/torch') else 405)
             self.reply(200,{'data':result})
         except CollectorError as error:
             self.reply(error.status,{'error':error.code})
