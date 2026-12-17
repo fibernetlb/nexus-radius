@@ -87,7 +87,7 @@ function systemPanel(data){
   const age=Date.parse(data.generated_at??data.updated_at)-Date.parse(collector.last_seen);
   const recent=seen&&age>=0&&age<300000;
   return el('section',{class:'pl-panel pl-system'},el('div',{class:'pl-panel-title'},el('h2',{},'RADIUS server'),
-    el('span',{class:'pl-uptime',title:'Server uptime'},icon('clock'),uptime)),
+    el('span',{class:'pl-uptime',title:'Server uptime'},icon('clock'),el('span',{class:'server-clock'},uptime))),
     capacity('cpu','CPU',server.cpu_percent),capacity('memory','Memory',server.memory_percent),capacity('disk','Disk',server.disk_percent),
     link('/nases','pl-feed',el('i',{class:'pl-dot'+(recent?' is-recent':'')}),'NetFlow',
       el('span',{title:seen?new Date(collector.last_seen).toLocaleString():'No exporter batches recorded'},recent?'Last seen '+seen:seen?'No recent flows':'Awaiting data'),icon('chevron')));

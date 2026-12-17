@@ -136,9 +136,22 @@ function withdrawPresence(row,now){
 export function unavailableOnlineTraffic(rows,{now=Date.now()}={}){return rows.map(row=>fromNas(row)?withdrawPresence(row,now):withheldRate(row,row.online));}
 export function expireNasPresence(rows,{now=Date.now()}={}){return rows.map(row=>fromNas(row)&&!freshNasPresence(row,now)?withdrawPresence(row,now):row);}
 
+// Keep the display clock out of subscriber searches, edits and downloads.
+// The row copies made by the traffic watch preserve symbol properties.
+const uptimeSample=Symbol('uptime');
+export function currentUptime(row,at=performance.now()){
+ if(!row.online)return null;
+ const sample=row[uptimeSample];
+ if(!sample)return row.uptime_seconds??null;
+ const elapsed=Math.max(0,at-sample.at);
+ if(elapsed>=sample.remaining)return null;
+ // The accounting lifetime is a whole number of seconds. Carry the
+ // fractional second through each poll so it cannot restart the clock.
+ return sample.seconds+Math.floor((elapsed+(180000-sample.remaining)%1000)/1000);
+}
 export function validateOnlineTrafficSnapshot(value){
  if(!value||!Array.isArray(value.items)||value.items.length>100000||value.complete!==true||value.truncated!==false||value.total!==value.items.length||!validTime(value.observed_at)||![1,10].includes(value.poll_min_interval_seconds??10)||Object.hasOwn(value,'reader_status')&&!READER_STATES.includes(value.reader_status))throw Error('Invalid online traffic response');
- const seen=new Set();
+ const seen=new Set(),received=performance.now();
  return{...value,items:value.items.map(row=>{
   if(!row||typeof row.id!=='string'||!/^[-A-Za-z0-9_]{1,128}$/.test(row.id)||seen.has(row.id)||row.online!==true||!['none','fiber','dsl'].includes(row.line_type)||typeof row.archived!=='boolean'||!row.traffic||!Object.hasOwn(SOURCES,row.traffic.source)||!STATES.includes(row.traffic.status)||![row.download_bps,row.upload_bps].every(rate=>rate===null||validRate(rate)))throw Error('Invalid online traffic item');
   const presence=PRESENCE_FIELDS.some(key=>Object.hasOwn(row,key));
@@ -148,7 +161,13 @@ export function validateOnlineTrafficSnapshot(value){
      &&(row.traffic.source==='nas_interface_counters'||(row.download_bps===null&&row.upload_bps===null&&row.traffic.status!=='measured'));
    if(!validTime(row.presence_observed_at)||!(accounting||usernameOnly))throw Error('Invalid online presence metadata');
   }
-  seen.add(row.id);return{id:row.id,online:true,line_type:row.line_type,archived:row.archived,download_bps:row.download_bps,upload_bps:row.upload_bps,traffic:row.traffic,...(presence?Object.fromEntries(PRESENCE_FIELDS.map(key=>[key,row[key]])):{})};
+  const seconds=row.uptime_seconds,remaining=row.uptime_valid_for_ms;
+  const timed=seconds!==undefined||remaining!==undefined;
+  if(timed&&(!Number.isSafeInteger(seconds)||seconds<0||!Number.isInteger(remaining)||remaining<1||remaining>180000))
+    throw Error('Invalid session uptime');
+  seen.add(row.id);return{id:row.id,online:true,line_type:row.line_type,archived:row.archived,download_bps:row.download_bps,upload_bps:row.upload_bps,traffic:row.traffic,
+   ...(timed?{[uptimeSample]:{seconds,remaining,at:received}}:{}),
+   ...(presence?Object.fromEntries(PRESENCE_FIELDS.map(key=>[key,row[key]])):{})};
  })};
 }
 
@@ -156,7 +175,9 @@ export function mergeOnlineTraffic(rows,items,{onlineOnly=false,now=Date.now()}=
  const byId=new Map(items.map(row=>[row.id,row]));
  return rows.filter(row=>!onlineOnly||byId.has(row.id)).map(row=>{
   const current=byId.get(row.id);
-  if(current){const merged={...row,online:true,download_bps:current.download_bps,upload_bps:current.upload_bps,traffic:current.traffic,...Object.fromEntries(PRESENCE_FIELDS.map(key=>[key,current[key]]))};return expireNasPresence([merged],{now})[0];}
+  if(current){const merged={...row,online:true,download_bps:current.download_bps,upload_bps:current.upload_bps,traffic:current.traffic,...Object.fromEntries(PRESENCE_FIELDS.map(key=>[key,current[key]]))};
+   if(current[uptimeSample])merged[uptimeSample]=current[uptimeSample];
+   return expireNasPresence([merged],{now})[0];}
   return{...row,presence_source:undefined,presence_observed_at:undefined,last_accounting_at:undefined,accounting_fresh:undefined,online:false,download_bps:null,upload_bps:null,traffic:{source:'radius_accounting_interval',status:'offline',complete:false,observed_at:null,active_sessions:0,measured_sessions:0,interval_seconds_min:null,interval_seconds_max:null,freshness_seconds:180}};
  });
 }
