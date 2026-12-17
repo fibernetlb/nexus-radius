@@ -204,7 +204,18 @@ export function createServicePolicies(context) {
   const tx = context.tx ?? (fn => { db.exec('BEGIN IMMEDIATE'); try { const result = fn(); db.exec('COMMIT'); return result; } catch (e) { db.exec('ROLLBACK'); throw e; } });
   const now = context.now ?? (() => Date.now()), iso = value => new Date(value ?? now()).toISOString();
   const billingCurrency = context.billingCurrency ?? (() => 'USD'), quotaBytesPerMb = context.quotaBytesPerMb ?? (() => 1000000);
-  const exists = (table, id) => Boolean(get(`SELECT id FROM ${table} WHERE id=?${['service_counters', 'traffic_queues', 'bandwidth_rules'].includes(table) ? ' AND deleted_at IS NULL' : ''}`, id));
+  const exists = (table, id) => {
+    const query = resourceLookups.get(table);
+    if(!query) throw new TypeError('Unknown policy resource');
+    return Boolean(get(query,id));
+  };
+  const resourceLookups = new Map([
+    ['plans','SELECT id FROM plans WHERE id=?'],
+    ['resellers','SELECT id FROM resellers WHERE id=?'],
+    ['service_counters','SELECT id FROM service_counters WHERE id=? AND deleted_at IS NULL'],
+    ['traffic_queues','SELECT id FROM traffic_queues WHERE id=? AND deleted_at IS NULL'],
+    ['bandwidth_rules','SELECT id FROM bandwidth_rules WHERE id=? AND deleted_at IS NULL']
+  ]);
   const plan = context.plan ?? (id => { const row = get('SELECT * FROM plans WHERE id=?', id); if (!row) fail('Plan not found', 404); return { ...row, service_settings: row.service_settings_json ? JSON.parse(row.service_settings_json) : null }; });
   const scopedSub = (actor, id) => { check(actor); const row = get('SELECT * FROM subscribers WHERE id=?', id); if (!row || (actor.role !== 'admin' && row.reseller_id !== actor.reseller_id)) fail('Subscriber not found', 404); return row; };
   const planZone = p => p.service_settings?.billing?.timezone || p.service_settings?.quota?.timezone || timezone;
@@ -391,6 +402,8 @@ export function createServicePolicies(context) {
     },
   };
   function stats(actor, query, table, resource, idKey) {
+    if(!(table==='service_counter_usage'&&resource==='service_counters'&&idKey==='counter_id')&&
+       !(table==='traffic_queue_usage'&&resource==='traffic_queues'&&idKey==='queue_id'))throw new TypeError('Unknown statistics source');
     check(actor); const day = query.day ?? policyDay(now(), context.dailyResetTimezone ? context.dailyResetTimezone() : timezone); if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) fail('Statistics day must use YYYY-MM-DD');
     if (query.subscriber_id) scopedSub(actor, query.subscriber_id);
     const args = [day], clauses = ['u.day=?']; if (actor.role !== 'admin') { clauses.push('s.reseller_id=?'); args.push(actor.reseller_id); }

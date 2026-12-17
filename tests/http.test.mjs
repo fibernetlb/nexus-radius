@@ -91,6 +91,11 @@ test('HTTP session, authorization and prepaid billing integration', { timeout: 3
     assert.match(cookie, /HttpOnly/); assert.match(cookie, /SameSite=Strict/); assert.match(cookie, /Max-Age=43200/);
     assert.equal(signed.payload.data.role, 'admin'); assert.equal(signed.payload.token, undefined);
     assert.equal((await api('/api/auth/me', { cookie: adminCookie })).payload.data.role, 'admin');
+    const security=await api('/api/security/summary',{cookie:adminCookie});
+    assert.equal(security.status,200);
+    assert.equal(security.payload.data.database.trusted_schema,false);
+    assert.equal(security.payload.data.backups.interval_hours,24);
+    assert.equal((await api('/api/security/acknowledge',{method:'POST',cookie:adminCookie,body:{through:1},headers:{'X-Requested-With':''}})).status,403);
     assert.equal((await api('/api/settings', { cookie:adminCookie })).payload.data.version,metadata.version);
     assert.equal((await api('/api/overview', { cookie: adminCookie })).payload.data.metrics.subscribers, 0, 'Production must not seed simulated subscribers');
   });
@@ -156,6 +161,9 @@ test('HTTP session, authorization and prepaid billing integration', { timeout: 3
     secondCookie = (await login(secondReseller.email, 'HTTPResellerPassword!123')).cookie;
     assert.equal((await api('/api/subscribers', { cookie: firstCookie })).payload.data.length, 1);
     assert.equal((await api('/api/subscribers', { cookie: secondCookie })).payload.data.length, 0);
+    for(const path of ['/api/security/summary','/api/security/host']){
+      assert.equal((await api(path,{cookie:firstCookie})).status,403);
+    }
     assert.equal((await api('/api/invoices', { cookie: secondCookie })).payload.data.length, 0);
     assert.equal((await api(`/api/subscribers/${subscriber.id}`, { method: 'PATCH', cookie: secondCookie, body: { status: 'suspended' } })).status, 404);
     assert.equal((await api(`/api/invoices/${paidInvoice.id}/payments`, { method: 'POST', cookie: secondCookie, body: { amount_cents: 2595, reference: 'http-unauthorized-payment' } })).status, 404);

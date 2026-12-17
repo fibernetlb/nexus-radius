@@ -9,7 +9,10 @@ export const addDirections = fields.map(key => {
   const sum = `${key}+excluded.${key}`;
   return `${key}=CASE WHEN ${sum}<=${Number.MAX_SAFE_INTEGER} THEN ${sum} END`;
 }).join(',');
-export const directionSchema = table => fields.map(key => `ALTER TABLE ${table} ADD COLUMN ${key} INTEGER;`).join('\n');
+export const directionSchema = table => {
+  if(!['daily_usage','policy_monthly_usage','reference_hourly_usage'].includes(table))throw new TypeError('Unknown usage table');
+  return fields.map(key => `ALTER TABLE ${table} ADD COLUMN ${key} INTEGER;`).join('\n');
+};
 
 export function directionValues(direction, charged, bypass) {
   if (direction === 'download') return [charged, 0, bypass, 0];

@@ -36,7 +36,7 @@ function migrateNasRetirement(db) {
     if(objects.find(row=>row.type==='table')?.sql?.replace(/\s+/g,' ').trim()!==canonical||db.prepare('PRAGMA foreign_key_list(nas)').all().length||
      JSON.stringify(columns.map(row=>[row.cid,row.name,row.type,row.notnull,row.dflt_value,row.pk,row.hidden]))!==JSON.stringify(metadata)||
      objects.some(row=>row.type!=='table'&&(row.type!=='index'||row.sql!==null))||indexes.length!==3||
-     ![['id','pk'],['ip','u'],['exporter_ip','u']].every(([column,origin])=>indexes.some(row=>row.unique===1&&row.origin===origin&&row.partial===0&&JSON.stringify(db.prepare(`PRAGMA index_info("${row.name.replaceAll('"','""')}")`).all().map(item=>item.name))===JSON.stringify([column])))||
+     ![['id','pk'],['ip','u'],['exporter_ip','u']].every(([column,origin])=>indexes.some(row=>row.unique===1&&row.origin===origin&&row.partial===0&&JSON.stringify(db.prepare('SELECT name FROM pragma_index_info(?) ORDER BY seqno').all(row.name).map(item=>item.name))===JSON.stringify([column])))||
      db.prepare("SELECT 1 FROM sqlite_master WHERE name IN ('nas_schema21','nas_active_ip','nas_active_exporter_ip')").get())throw new Error('NAS schema contains unsupported custom definitions; review them before migration');
   }
   if(db.isTransaction)throw new Error('NAS migration requires its own database transaction');
@@ -64,7 +64,8 @@ function migrateNasRetirement(db) {
 
 export function openDatabase(path, { timezone = 'UTC' } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(path);
+  const db = new DatabaseSync(path,{allowExtension:false,enableDoubleQuotedStringLiterals:false});
+  db.exec('PRAGMA trusted_schema=OFF');
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;');
   const version = db.prepare('PRAGMA user_version').get().user_version;
   if (version > 25) { db.close(); throw new Error('Database schema is newer than this application'); }
@@ -170,7 +171,7 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
     } catch (error) { db.close(); throw error; }
   }
   if (version <= 22) {
-    try { migrateBilling(db,RETAIL_SCHEMA); } catch(error) { db.close();throw error; }
+    try { migrateBilling(db,RETAIL_SCHEMA,REFERENCE_SUBSCRIBERS_SCHEMA,REFERENCE_REFUNDS_SCHEMA); } catch(error) { db.close();throw error; }
   }
   if(version<=23){
     try {

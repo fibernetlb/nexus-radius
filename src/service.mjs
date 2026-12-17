@@ -132,7 +132,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   const all = (sql, ...args) => db.prepare(sql).all(...args).map(plain);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
   const activeNasSession=(alias='sessions')=>{
-    if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(alias))throw new TypeError('Invalid internal session alias');
+    if(!['sessions','s','online'].includes(alias))throw new TypeError('Invalid internal session alias');
     return `${alias}.nas_id IN (SELECT id FROM nas WHERE deleted_at IS NULL)`;
   };
   const billingSettings = () => { const { currency, quota_bytes_per_mb, daily_reset_timezone, revision, updated_at } = get('SELECT * FROM billing_settings WHERE id=1'); return { currency, quota_bytes_per_mb, daily_reset_timezone, revision, updated_at }; };
@@ -1149,6 +1149,11 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     audit(actor, 'Demonstration workspace initialized', 'All accounts, usage and financial records in this workspace are simulated');
     service.reconcile();
   }
+  service.auditHostSecurity=(actor,stage,operation)=>{
+    const current=referenceAccess.authorize({actor,method:'POST',path:'/api/security/host'});check(current,'admin');
+    if(!['requested','accepted','failed'].includes(stage)||!['stage','confirm','cancel','disable','updates'].includes(operation))fail(400,'Invalid host security audit event');
+    tx(()=>audit(current,'Host security '+stage,operation));
+  };
   service.auditSystemMaintenance=(actor,stage,data)=>{
     const current=referenceAccess.authorize({actor,method:'POST',path:'/api/system/run'});check(current,'admin');
     if(!['requested','accepted'].includes(stage)||!data||!['restart-radius','reboot','shutdown'].includes(data.action)||typeof data.request_id!=='string'||!/^[a-f0-9-]{36}$/.test(data.request_id))fail(400,'Invalid system audit event');

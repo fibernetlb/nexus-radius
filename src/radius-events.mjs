@@ -1,4 +1,5 @@
 import {DatabaseSync} from 'node:sqlite';
+import {protectConnection} from './sql-policy.mjs';
 import {createHmac,randomUUID} from 'node:crypto';
 import {constants,openSync,closeSync,lstatSync,fstatSync,realpathSync,existsSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
@@ -88,6 +89,7 @@ export function createRadiusEvents({enabled=false,path=':memory:',key,now=()=>Da
   if(db.prepare('PRAGMA page_count').get().page_count>Math.floor(maxBytes/4096))throw new Error('Operational store exceeds its size limit');
   if(version===0)db.exec(`BEGIN;CREATE TABLE radius_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,event_at TEXT NOT NULL,received_at TEXT NOT NULL,category TEXT NOT NULL,type TEXT NOT NULL,code TEXT NOT NULL,severity TEXT NOT NULL,outcome TEXT NOT NULL,user_id TEXT,username TEXT,username_fingerprint TEXT,nas_id TEXT,nas_name TEXT,nas_ip TEXT,details_json TEXT NOT NULL CHECK(json_valid(details_json)));
    CREATE INDEX radius_events_time ON radius_events(event_at,seq);CREATE INDEX radius_events_category ON radius_events(category,event_at,seq);CREATE INDEX radius_events_nas ON radius_events(nas_id,event_at,seq);CREATE INDEX radius_events_user ON radius_events(user_id,event_at,seq);CREATE TABLE radius_log_state(key TEXT PRIMARY KEY,value TEXT NOT NULL);PRAGMA user_version=1;COMMIT;`);
+  protectConnection(db,{events:true});
   const state=name=>db.prepare('SELECT value FROM radius_log_state WHERE key=?').get(name)?.value;
   startedAt=state('capture_started_at')??stamp();persistedDropped=Number(state('dropped_events')??0);pruned=Number(state('pruned_events')??0);unclean=Number(state('unclean_shutdowns')??0)+(state('clean_shutdown')==='0'?1:0);
   for(const[name,value]of[['capture_started_at',startedAt],['clean_shutdown','0'],['unclean_shutdowns',String(unclean)]])db.prepare('INSERT OR REPLACE INTO radius_log_state VALUES(?,?)').run(name,value);

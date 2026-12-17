@@ -29,6 +29,7 @@ CLI = '/usr/local/sbin/accel-radius-update'
 NAS_HELPER = '/usr/local/lib/accel-radius-updater/nas-sync.py'
 SYSTEM_HELPER = '/usr/local/lib/accel-radius-updater/system-control.py'
 RADIUS_LOG_HELPER = '/usr/local/lib/accel-radius-updater/radius-logs.py'
+HOST_HELPER = '/opt/accel-radius/deploy/update/host-security.py'
 SYSTEM_ACTIONS = ('restart-radius', 'reboot', 'shutdown')
 SYSTEM_STATES = ('active', 'inactive', 'failed', 'activating', 'deactivating', 'reloading', 'unknown')
 SYSTEM_PHASES = {
@@ -148,6 +149,40 @@ class Control:
         self.radius_log_lock = threading.Lock()
         self.radius_log_cache = None
         self.radius_log_observed = 0
+
+    def host_security(self, payload):
+        # Keep the control broker unprivileged. Only a fixed, isolated host
+        # worker receives network administration capability. No user-supplied
+        # argument, systemd property, unit name or executable is accepted.
+        if not isinstance(payload, dict) or payload.get('action') not in ('status', 'stage', 'confirm', 'cancel', 'disable', 'updates'):
+            raise PublicError('invalid_request', 'Invalid host security action.')
+        data = json.dumps(payload, ensure_ascii=True).encode()
+        if len(data) > 32768:
+            raise PublicError('invalid_request', 'Invalid host security request.')
+        with self.lock():
+            if os.path.lexists(self.cli_lock) or self.active():
+                raise PublicError('busy', 'Another maintenance action is running.', 409)
+            trusted_helper(HOST_HELPER, self.owner)
+            command = ['/usr/bin/systemd-run', '--quiet', '--pipe', '--wait', '--collect',
+                       '--unit=nexus-radius-host-request.service', '-p', 'Type=exec',
+                       '-p', 'RuntimeMaxSec=20s', '-p', 'TimeoutStopSec=2s', '-p', 'UMask=0077',
+                       '-p', 'NoNewPrivileges=yes', '-p', 'PrivateTmp=yes', '-p', 'ProtectHome=yes',
+                       '-p', 'ProtectSystem=strict', '-p', 'CapabilityBoundingSet=CAP_NET_ADMIN',
+                       '-p', 'RestrictAddressFamilies=AF_NETLINK AF_UNIX']
+            if payload['action'] == 'updates':
+                command.extend(['-p', 'ReadWritePaths=/etc/apt/apt.conf.d'])
+            elif payload['action'] != 'status':
+                command.extend(['-p', 'ReadWritePaths=/var/lib/accel-radius-updates /etc/systemd/system'])
+            command.extend(['/usr/bin/python3', '-I', '-B', HOST_HELPER])
+            reply = subprocess.run(command, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8'},
+                                   timeout=23, check=True, shell=False, close_fds=True)
+            if len(reply.stdout) > 16384:
+                raise ValueError('Invalid worker response')
+            result = json.loads(reply.stdout)
+            if not isinstance(result, dict):
+                raise ValueError('Invalid worker response')
+            return result
 
     def radius_logs(self):
         # The caller supplies no source, command, path or search expression.
@@ -661,7 +696,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     raise PublicError('invalid_request', 'Invalid update request.')
                 result = self.server.control.radius_logs() if self.path == '/radius/logs' else self.server.control.system_status() if self.path == '/system/status' else self.server.control.nas_status() if self.path == '/nas/status' else self.server.control.status()
                 return self.respond(200, {'data': result})
-            if self.command != 'POST' or self.path not in ('/check', '/apply', '/nas/sync', '/system/run'):
+            if self.command != 'POST' or self.path not in ('/check', '/apply', '/nas/sync', '/system/run', '/security/host'):
                 raise PublicError('invalid_request', 'Unknown update operation.', 404)
             try:
                 if len(self.headers.get_all('Content-Length', [])) != 1:
@@ -669,12 +704,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 length = int(self.headers.get('Content-Length', '-1'))
             except ValueError:
                 raise PublicError('invalid_request', 'Invalid update request.') from None
-            if length < 2 or length > 2048 or self.headers.get('Content-Type', '').split(';')[0].strip() != 'application/json':
+            if length < 2 or length > (32768 if self.path == '/security/host' else 2048) or self.headers.get('Content-Type', '').split(';')[0].strip() != 'application/json':
                 raise PublicError('invalid_request', 'Invalid update request.')
             try:
                 payload = json.loads(self.rfile.read(length))
             except (ValueError, UnicodeError):
                 raise PublicError('invalid_request', 'Invalid update request.') from None
+            if self.path == '/security/host':
+                return self.respond(200, {'data': self.server.control.host_security(payload)})
             result = self.server.control.system_submit(payload) if self.path == '/system/run' else self.server.control.nas_submit(payload) if self.path == '/nas/sync' else self.server.control.submit(self.path[1:], payload)
             return self.respond(202, {'data': result})
         except PublicError as error:
