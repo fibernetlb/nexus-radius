@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {createService} from '../src/service.mjs';
+import {expiredPoolCIDR} from '../src/expired-pool.mjs';
 
 const key='ac'.repeat(32),adminPassword='ReferenceNasesSyntheticPassword!123';
 const revisions=row=>({revision:row.revision,metadata_revision:row.metadata_revision});
@@ -32,11 +33,50 @@ test('Reference NAS reads are seed-free, preserve the schema and expose unknown 
   const list=f.request('/nases').data,row=list.items[0];
   assert.deepEqual(list.summary,{nases:1,online_sessions:0,mikrotik:0,linux:0,unknown:1,counters_on:1});
   assert.equal(row.type,null);assert.equal(row.metadata_revision,0);assert.equal(row.counters_enabled,true);assert.equal(row.has_secret,true);assert.equal(row.has_api_password,false);assert.equal(row.can_delete,true);
+  assert.equal(row.expired_pool_cidr,'');
   assert.equal(list.collector.port,29999);assert.equal(list.collector.target,null);assert.deepEqual(list.collector.versions,[5,7,9,'IPFIX']);
   assert.equal(list.capabilities.remote_api,false);assert.equal(list.capabilities.ip_accounting,false);assert.equal(list.capabilities.device_telemetry,false);
   assert.deepEqual(f.detail(f.nas.id),row);assert.equal(f.get("SELECT COUNT(*) n FROM reference_settings WHERE section LIKE 'nas:%'").n,0);
+  assert.equal(f.get("SELECT COUNT(*) n FROM reference_settings WHERE section LIKE 'nas-expired-pool:%'").n,0);
   assert.deepEqual(f.all('SELECT * FROM nas'),before);assert.equal(f.get('SELECT COUNT(*) n FROM audit').n,audits);
   for(const value of ['LegacySyntheticRadiusSecret!',before[0].secret])assert.equal(JSON.stringify(list).includes(value),false);
+});
+
+test('expired pool settings are per NAS, canonical, and guarded by the NAS metadata revision',t=>{
+  const f=fixture(t),create={name:'Synthetic expired-pool NAS',ip:'192.0.2.208',exporter_ip:'192.0.2.208',secret:'SyntheticExpiredPoolSecret!',type:'linux'};
+  const created=f.request('/nases','POST',{...create,expired_pool_cidr:'100.100.1.17/22'}).data.nas;
+  const setting='nas-expired-pool:'+created.id;
+  assert.equal(created.expired_pool_cidr,'100.100.0.0/22');
+  assert.equal(f.detail(f.nas.id).expired_pool_cidr,'');
+  assert.equal(f.request('/nases').data.items.find(row=>row.id===created.id).expired_pool_cidr,created.expired_pool_cidr);
+  assert.deepEqual(JSON.parse(f.get('SELECT payload_json FROM reference_settings WHERE section=?',setting).payload_json),{expired_pool_cidr:'100.100.0.0/22'});
+  assert.equal(Object.hasOwn(JSON.parse(f.get('SELECT payload_json FROM reference_settings WHERE section=?','nas:'+created.id).payload_json),'expired_pool_cidr'),false);
+  assert.equal(expiredPoolCIDR(f.get,created.id),'100.100.0.0/22');
+
+  const modified=f.update(created.id,{expired_pool_cidr:'100.100.4.8/22'});
+  assert.equal(modified.sync_required,false);
+  assert.equal(modified.nas.revision,created.revision);
+  assert.equal(modified.nas.metadata_revision,created.metadata_revision+1);
+  assert.equal(modified.nas.expired_pool_cidr,'100.100.4.0/22');
+  assert.throws(()=>f.request('/nases/'+created.id,'PATCH',{...revisions(created),expired_pool_cidr:''}),{status:409});
+  const unrelated=f.update(created.id,{api_port:8729}).nas;
+  assert.equal(unrelated.expired_pool_cidr,modified.nas.expired_pool_cidr);
+
+  for(const invalid of [null,1,'100.100.0.5','100.100.0.5/0','100.100.0.5/33','100.100.0.5/022','100.100.256.1/24','2001:db8::/64']){
+    assert.throws(()=>f.update(created.id,{expired_pool_cidr:invalid,name:'Invalid edit'}),{status:400});
+  }
+  assert.deepEqual(f.detail(created.id),unrelated);
+  assert.equal(f.update(created.id,{expired_pool_cidr:''}).nas.expired_pool_cidr,'');
+  assert.equal(expiredPoolCIDR(f.get,created.id),'');
+  assert.equal(f.get('SELECT payload_json FROM reference_settings WHERE section=?',setting),undefined);
+});
+
+test('an invalid saved expired pool disables eligibility without altering ordinary NAS metadata',t=>{
+  const f=fixture(t),original=f.detail(f.nas.id);
+  const insert=f.s.db.prepare('INSERT INTO reference_settings VALUES(?,?,?,?,?)');
+  insert.run('nas-expired-pool:'+f.nas.id,JSON.stringify({expired_pool_cidr:'100.100.0.0/0'}),'{}',1,new Date(f.now()).toISOString());
+  assert.equal(expiredPoolCIDR(f.get,f.nas.id),'');
+  assert.deepEqual(f.detail(f.nas.id),original);
 });
 
 test('combined native/metadata changes preserve exact blank credentials, shaper choice and identity',t=>{

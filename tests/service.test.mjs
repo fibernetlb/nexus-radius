@@ -61,6 +61,72 @@ test('prepaid authorization fails closed and duplicate payments never extend ser
   assert.equal(s.listSubscribers(actor)[0].valid_until, valid);
 });
 
+test('expired-only access uses the dedicated pool, keeps shaping and checks authentication eligibility', t => {
+  const { s, actor, sub, pay, nas } = fixture(t);
+  const user = sub({ framed_ip: '100.64.0.20' });
+  s.updateNas(actor, nas.id, { revision: nas.revision, rate_profile: 'dashboard-split' });
+  pay(user);
+  const other = s.createNas(actor, { name: 'Other NAS', ip: '192.0.2.11', exporter_ip: '192.0.2.11', secret: 'OtherSyntheticRadiusSecret', coa_port: 3799 });
+  const request = (path, method = 'GET', body = {}) => s.referenceRequest({actor, method, path, body, query: {}});
+  const nasPath = '/nases/' + nas.id;
+  const settings = request(nasPath).data;
+  const authorize = (row = user, host = nas.ip) => s.authorize(attrs({ 'User-Name': row.username, 'NAS-IP-Address': host }));
+  const paid = authorize();
+  assert.equal(paid['reply:Framed-IP-Address'].value[0], '100.64.0.20');
+  s.db.prepare('UPDATE subscribers SET valid_until=? WHERE id=?').run(ago(1000), user.id);
+  assert.throws(() => authorize(), { status: 403 });
+
+  request(nasPath, 'PATCH', {
+    revision: settings.revision, metadata_revision: settings.metadata_revision, expired_pool_cidr: '100.65.99.0/24'
+  });
+  const expired = authorize();
+  assert.deepEqual(expired['reply:Framed-Pool'], { value: ['expired'], op: ':=', do_xlat: false });
+  assert.equal(expired['reply:Framed-IP-Address'], undefined);
+  assert.deepEqual(expired['reply:Mikrotik-Rate-Limit'], paid['reply:Mikrotik-Rate-Limit']);
+  assert.deepEqual(expired['reply:Cisco-AVPair'], paid['reply:Cisco-AVPair']);
+  assert.ok(expired['reply:Cisco-AVPair'].value[0].startsWith('QOS;'));
+  assert.deepEqual(expired['control:Cleartext-Password'], paid['control:Cleartext-Password']);
+  assert.deepEqual(expired['reply:Session-Timeout'].value, [3600]);
+  assert.throws(() => authorize(user, other.ip), { status: 403 });
+  assert.throws(() => authorize(sub()), { status: 403 });
+  s.db.prepare("UPDATE subscribers SET status='suspended' WHERE id=?").run(user.id);
+  assert.throws(() => authorize(), { status: 403 });
+  s.db.prepare("UPDATE subscribers SET status='active',secret='unprovisioned:fixture' WHERE id=?").run(user.id);
+  assert.throws(() => authorize(), { status: 403 });
+});
+
+test('accounting keeps expired-pool sessions and rejects expired sessions with a normal address', t => {
+  const { s, actor, sub, pay, acct, nas } = fixture(t);
+  const user = sub({ framed_ip: '100.64.0.21' });
+  pay(user);
+  const request = (path, method = 'GET', body = {}) => s.referenceRequest({actor, method, path, body, query: {}});
+  const path = '/nases/' + nas.id;
+  const settings = request(path).data;
+  request(path, 'PATCH', {
+    revision: settings.revision, metadata_revision: settings.metadata_revision, expired_pool_cidr: '100.65.99.0/24'
+  });
+  const policy = id => s.db.prepare('SELECT a.policy FROM coa_actions a JOIN sessions s ON s.id=a.session_id WHERE s.acct_session_id=?').get(id)?.policy;
+  const authorize = () => s.authorize(attrs({ 'User-Name': user.username, 'NAS-IP-Address': nas.ip }));
+  acct(user, 'paid-till-expiry', { 'Framed-IP-Address': '100.64.0.21' });
+  s.db.prepare('UPDATE subscribers SET valid_until=? WHERE id=?').run(ago(1000), user.id);
+  s.reconcile([user.id]);
+  assert.equal(policy('paid-till-expiry'), 'disconnect');
+  assert.equal(authorize()['reply:Framed-Pool'].value[0], 'expired');
+  acct(user, 'expired-access', { 'Framed-IP-Address': '100.65.99.2' });
+  assert.equal(policy('expired-access'), 'rate:30000/10000');
+  acct(user, 'expired-access', { 'Framed-IP-Address': '100.65.99.2', 'Acct-Status-Type': 'Interim-Update',
+    'Acct-Session-Time': 60, 'Event-Timestamp': ago(60000) });
+  assert.equal(policy('expired-access'), 'rate:30000/10000');
+  s.createInvoice(actor, { subscriber_id: user.id });
+  pay(user, 'renewed-expired-test');
+  assert.equal(authorize()['reply:Framed-Pool'], undefined);
+  assert.equal(authorize()['reply:Framed-IP-Address'].value[0], '100.64.0.21');
+  assert.notEqual(policy('expired-access'), 'disconnect');
+
+  s.updateSubscriber(actor, user.id, { status: 'suspended' });
+  assert.equal(policy('expired-access'), 'disconnect');
+});
+
 test('reseller isolation covers queries, updates and payments and prevents scope injection', t => {
   const { s, actor, plan, sub } = fixture(t);
   const r1 = s.createReseller(actor, { name: 'First', email: 'first@example.test', password: 'FirstPassword123!' });
