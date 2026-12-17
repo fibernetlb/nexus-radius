@@ -1,5 +1,6 @@
 import { formatUptime, referenceElement as el, referenceButton as button, referenceHeading as heading, referencePanel as panel, referenceTable as table, referenceTabs as tabs, referenceForm as form, referenceDialog as dialog, renderReferenceDashboard } from './reference-layout.js';
 import {subscriberEditor} from './subscriber-editor.js';
+import {quotaGauge,quotaCandles,quotaAmounts,quotaHint} from './quota-candles.js';
 import {currentUptime,createQuotaPoller,quotaFeedWarning} from './online-traffic.js';
 import {resellerEditor} from './reseller-editor.js';
 import {personalCopy} from './personal-copy.js';
@@ -100,12 +101,16 @@ export function createReferencePages(ctx) {
   function recordTable(rows,columns,options={}) {
     return table({rows,columns:recordColumns(columns),search:'Search records',caption:options.caption||'Records',...options});
   }
-  function details(value) {
+  function details(value,usageHint=null) {
     if(value&&Array.isArray(value.items))return el('div',{},value.help||value.basis?message(value.help||value.basis):null,details(value.items));
     if(Array.isArray(value))return value.length?recordTable(value,Object.keys(value[0]).filter(k=>!['secret','password_hash'].includes(k)).slice(0,12)):message('No records yet.');
     if(value&&typeof value==='object'){
       const entries=Object.entries(value).filter(([k])=>!['password_hash','secret'].includes(k)),simple=entries.filter(([,v])=>v==null||typeof v!=='object'),nested=entries.filter(([,v])=>v&&typeof v==='object');
-      return el('div',{},simple.length?el('dl',{class:'rf-detail-grid'},...simple.flatMap(([k,v])=>[el('dt',{},human(k)),el('dd',{},/_bytes$/.test(k)?bytes(v):shown(v))])):null,...nested.map(([k,v])=>el('section',{class:'rf-detail-section'},el('h3',{},human(k)),details(v))));
+      return el('div',{},simple.length?el('dl',{class:'rf-detail-grid'},...simple.flatMap(([k,v])=>{
+        const cell=el('dd',{},/_bytes$/.test(k)?bytes(v):shown(v));
+        if(k==='daily_usage'&&usageHint)quotaHint(cell,usageHint);
+        return [el('dt',{},human(k)),cell];
+      })):null,...nested.map(([k,v])=>el('section',{class:'rf-detail-section'},el('h3',{},human(k)),details(v))));
     }
     return message(shown(value));
   }
@@ -252,12 +257,16 @@ export function createReferencePages(ctx) {
     // A rate poll can return a copy of the original directory row. Keep
     // daily measurements separate so that copy cannot reset the quota cell.
     const used=row=>quotaById.get(row.id)?.used_bytes??row.used_bytes;
+    const allowance=row=>quotaById.get(row.id)?.quota_bytes??row.quota_bytes;
     const usageColumn={key:'used_bytes',label:'Used Bytes',filter:true,value:used,
-      liveKey:row=>used(row)+'/'+(quotaById.get(row.id)?.bypass_bytes??''),
+      liveKey:row=>{
+        const q=quotaById.get(row.id);
+        return [used(row),q?.bypass_bytes,allowance(row),q?.free_time_bytes,q?.network_bypass_bytes].join('/');
+      },
       render:(row,value)=>{
-        const free=quotaById.get(row.id)?.bypass_bytes;
-        const title=value==null?'No usage available':Number(value).toLocaleString()+' chargeable bytes today'+(free==null?'':' · '+free.toLocaleString()+' free bytes');
-        return el('span',{title,style:{whiteSpace:'nowrap',fontVariantNumeric:'tabular-nums'}},formatUsage(value));
+        const q=quotaById.get(row.id);
+        return quotaGauge({id:row.id,used:value,free:q?.bypass_bytes,limit:allowance(row),
+          time:q?.free_time_bytes,bypass:q?.network_bypass_bytes});
       }};
     const definitions=[{key:'username',label:'User',filter:true,render:u=>{const link=el('a',{href:'#ref/users/edit/'+encodeURIComponent(u.id)+(actor.read_only||archived?'':'?tab=info')},u.username);return u.provisioning_required&&!archived?el('span',{},link,' ',el('span',{class:'rf-status is-warning'},'PPP password needed')):link;}},{key:'name',label:'Customer',filter:true},{key:'mobile',label:'Mobile',filter:true},{key:'plan_name',label:'Service',filter:true},{key:'reseller_username',label:'Reseller',filter:true,value:resellerLabel},onlineColumn,{key:'valid_until',label:'Expiry date',filter:true,render:u=>date(u.valid_until)},'status',usageColumn,'monthly_recorded_bytes','price_cents','framed_ip','mac_address','last_activity',
       {key:'uptime_seconds',label:'Uptime',filter:true,liveRate:true,value:u=>currentUptime(u),
@@ -311,6 +320,9 @@ export function createReferencePages(ctx) {
           quotaNotice(fullAdmin?quotaFeedWarning(snapshot):'');
           const next=new Map(snapshot.items.map(row=>[row.id,row]));
           const changed=rows.some(row=>(next.get(row.id)?.used_bytes??row.used_bytes)!==used(row)||
+            (next.get(row.id)?.quota_bytes??row.quota_bytes)!==allowance(row)||
+            next.get(row.id)?.free_time_bytes!==quotaById.get(row.id)?.free_time_bytes||
+            next.get(row.id)?.network_bypass_bytes!==quotaById.get(row.id)?.network_bypass_bytes||
             next.get(row.id)?.bypass_bytes!==quotaById.get(row.id)?.bypass_bytes);
           quotaById=next;
           if(changed)currentTable.setRows(tableRows());
@@ -446,10 +458,11 @@ export function createReferencePages(ctx) {
           panel('Account',details({name:current.name,username:current.username,service:current.plan_name,reseller:current.reseller_name||'Direct',
             status:current.status,online:current.online,expiry:current.valid_until?date(current.valid_until):'Unpaid',phone:current.mobile,
             email:current.email,created:date(current.created_at)})),
-          panel('Usage & billing',details({daily_usage:formatUsage(current.used_bytes),bypass_usage:formatUsage(current.bypass_bytes),
+          panel('Usage & billing',details({daily_usage:formatUsage(current.used_bytes),'free + bypass':formatUsage(current.bypass_bytes),
             daily_allowance:formatUsage(current.quota_bytes),fup:current.fup,level:current.fup_level,
             customer_due:current.customer_outstanding_by_currency?.map(v=>money(v.amount_cents,v.currency)).join(' · ')||'—',
-            unpaid_customer_invoices:current.unpaid_customer_invoices||0,unpaid_invoices:overview.invoices.pending,paid_invoices:overview.invoices.paid})),
+            unpaid_customer_invoices:current.unpaid_customer_invoices||0,unpaid_invoices:overview.invoices.pending,paid_invoices:overview.invoices.paid},
+            overview.today??{chargeable_bytes:current.used_bytes,bypass_bytes:current.bypass_bytes,quota_bytes:current.quota_bytes})),
           panel('Recent sessions',details(overview.sessions)));
       }
       else if(name==='info'&&actor.read_only)node=panel('Info',details(Object.fromEntries(['name','username','email','mobile','address','region','building','line_type','line_id','tenant_name','tenant_phone','note'].map(k=>[k,u[k]]))));
@@ -486,10 +499,16 @@ export function createReferencePages(ctx) {
               rows=result[key];
             }
             if(sequence!==quotaTurn||turn!==ticket)return;
-            const measures=[['download_bytes','Download'],['upload_bytes','Upload'],['chargeable_bytes','Quota'],['bypass_bytes','Free'],['chargeable_download_bytes','Quota down'],['chargeable_upload_bytes','Quota up'],['bypass_download_bytes','Free down'],['bypass_upload_bytes','Free up']];
-            const columns=[period,...measures.map(([key,label])=>({key,label,filter:true,render:(_row,v)=>el('span',{title:v==null?'No directional history':Number(v).toLocaleString()+' bytes'},formatUsage(v))}))];
-            replace(content,recordTable(rows,columns,{caption:key==='hourly'?'Hourly usage (UTC)':human(key)+' usage',emptyText:'No measurements recorded for this period.'}));
-          }catch(error){if(sequence===quotaTurn)replace(content,message(error.message,'error'));}
+            const readings=rows.map(row=>({...row,...quotaAmounts(row)}));
+            const measures=[['total','Total'],['free','Free'],['charged','Counted'],['bypass','Bypass'],
+              ...(readings.some(row=>row.legacy)?[['legacy','Earlier free + bypass']]:[]),
+              ['download_bytes','Download'],['upload_bytes','Upload'],['chargeable_download_bytes','Counted down'],
+              ['chargeable_upload_bytes','Counted up'],['bypass_download_bytes','Excluded down'],['bypass_upload_bytes','Excluded up']];
+            const columns=[period,...measures.map(([key,label])=>({key,label,filter:true,render:(row,v)=>key==='total'
+              ?quotaHint(el('span',{},formatUsage(v)),row,row[period])
+              :el('span',{title:v==null?'No separate measurement':Number(v).toLocaleString()+' bytes'},formatUsage(v))}))];
+            replace(content,quotaCandles(rows,key),recordTable(readings,columns,{caption:key==='hourly'?'Hourly usage (UTC)':human(key)+' usage',emptyText:'No measurements recorded for this period.'}));
+          }catch(error){if(sequence===quotaTurn&&turn===ticket)replace(content,message(error.message,'error'));}
         };
         node=panel('Quota',tabs(['Daily','Monthly','Hourly'].map(label=>({label,value:label.toLowerCase()})),showQuota,{label:'Usage period'}),content);showQuota('daily');
       }else if(name==='live_graph'){const graph=liveGraphPanel(id);node=graph.node;if(turn===ticket){stopUserView=graph.dispose;graph.start();}}

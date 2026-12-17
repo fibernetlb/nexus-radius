@@ -29,9 +29,9 @@ async function legacy(t){
  }
  s.referenceRequest({actor,method:'PATCH',path:'/nases/'+first.id,query:{},body:{revision:first.revision,metadata_revision:0,type:'linux',api_password:'SyntheticEncryptedAPI!'}});
  const nonNasSchema=definitions(s.db,true),links=foreignKeys(s.db);
- // A pre-v25 database must acquire both recovery tables through migration.
+ // A pre-v25 database must acquire recovery and usage detail tables on upgrade.
  // The fixture's two completed native sessions must not create recovery facts.
- for(const table of ['accounting_admissions','accounting_recovery']){
+ for(const table of ['accounting_admissions','accounting_recovery','daily_usage_split','monthly_usage_split','hourly_usage_split']){
   assert.equal(s.db.prepare(`SELECT COUNT(*) n FROM ${table}`).get().n,0);
   s.db.exec(`DROP TABLE ${table}`);
  }
@@ -43,10 +43,11 @@ async function legacy(t){
 
 test('NAS rebuild through schema 25 preserves linked history and restores all non-NAS definitions',async t=>{
  const f=await legacy(t),d=f.track(openDatabase(f.file));
- assert.equal(d.prepare('PRAGMA user_version').get().user_version,25);assert.equal(d.prepare('PRAGMA foreign_keys').get().foreign_keys,1);assert.deepEqual(d.prepare('PRAGMA foreign_key_check').all(),[]);assert.equal(tables(d).length,75);
+ assert.equal(d.prepare('PRAGMA user_version').get().user_version,25);assert.equal(d.prepare('PRAGMA foreign_keys').get().foreign_keys,1);assert.deepEqual(d.prepare('PRAGMA foreign_key_check').all(),[]);assert.equal(tables(d).length,78);
  assert.deepEqual(definitions(d,true),f.nonNasSchema);assert.deepEqual(foreignKeys(d),f.links);
  const after=records(d);
  assert.deepEqual(after.accounting_admissions,[]);assert.deepEqual(after.accounting_recovery,[]);
+ assert.deepEqual(after.daily_usage_split,[]);assert.deepEqual(after.monthly_usage_split,[]);assert.deepEqual(after.hourly_usage_split,[]);
  for(const name of Object.keys(f.before)){
   if(name==='nas')assert.deepEqual(after.nas.map(({deleted_at,...old})=>{assert.equal(deleted_at,null);return old;}),f.before.nas);
   else assert.deepEqual(after[name],f.before[name],`${name} facts must remain byte-for-byte identical`);

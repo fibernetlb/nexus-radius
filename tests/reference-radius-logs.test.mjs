@@ -130,5 +130,5 @@ test('sidecar outage and non-Error failures do not replace authentication/accoun
 test('default createService and renderer-style probes do not create a persistent operational sidecar or alter the business schema',t=>{
  const parent=realpathSync(tmpdir()),directory=mkdtempSync(join(parent,'radius-log-default-')),file=join(directory,'application.sqlite');let s;
  t.after(()=>{s?.close();const checked=realpathSync(directory);assert.equal(dirname(checked),parent);assert.ok(basename(checked).startsWith('radius-log-default-'));rmSync(checked,{recursive:true,force:true,maxRetries:3});});
- s=createService({dbPath:file,encryptionKey:key,adminEmail:'default-log-probe',adminPassword:password});assert.equal(existsSync(join(directory,'radius-events.sqlite')),false);assert.equal(s.db.prepare('PRAGMA user_version').get().user_version,25);assert.equal(s.db.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").get().n,75);
+ s=createService({dbPath:file,encryptionKey:key,adminEmail:'default-log-probe',adminPassword:password});assert.equal(existsSync(join(directory,'radius-events.sqlite')),false);assert.equal(s.db.prepare('PRAGMA user_version').get().user_version,25);assert.equal(s.db.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").get().n,78);
 });

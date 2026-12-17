@@ -11,6 +11,7 @@ import { pendingGroups as matrixPendingGroups, addPendingGroup as addMatrixPendi
 import { fitMatrixColumns } from './matrix-layout.js';
 import { fetchJsonWithTimeout } from './api-request.js';
 import { createReferenceShell } from './reference-layout.js';
+import {quotaGauge} from './quota-candles.js';
 import { createReferencePages } from './reference-pages.js';
 import { createRadiusLogs } from './radius-logs.js';
 import { createOnlineUsersPoller, createTrafficWatch, onlineTrafficStateLabel, onlineUsersStyleRoute, createTrafficCellBindings, retainTrafficRows, sameTrafficDirectory, localOnlineRow, ONLINE_TRAFFIC_HELP } from './online-traffic.js';
@@ -1139,7 +1140,7 @@ function onlineDirectoryUpdater(host,body,columns,makeRow){
   // Reuse selection and rate controls when live samples arrive.
   const fields={
     Subscriber:['name','username','provisioning_required'],'Service plan':['plan_name','reseller_name'],
-    'Daily quota':['quota_bytes','used_bytes','bypass_bytes','fup'],
+    'Daily quota':['quota_bytes','used_bytes','bypass_bytes','free_time_bytes','network_bypass_bytes','fup'],
     Access:['status','reseller_status','valid_until','fup','monthly_fup','fup_level','online','presence_source'],
     'Service until':['valid_until']
   };
@@ -1992,7 +1993,10 @@ function planColumns() {
   return [identity, ['Price', row => money(row.price_cents, row.currency)], ['Base profile', row => importedPlan(row) ? hintedCell(`${rate(row.down_kbps)} basic`, 'Traffic groups have independent limits. Upload remains unlimited in the installed split shaper.', 'Base profile') : speed(row.down_kbps, row.up_kbps)], ['International', row => hintedCell(rate(row.international_kbps || row.down_kbps), importedPlan(row) ? 'Real traffic group' : 'International rate for the dashboard split profile.', 'International speed')], actions];
 }
 function rowActions(...actions) { return e('div', { class: 'row-actions' }, actions); }
-function quotaCell(r) { const quota = num(r.quota_bytes), used = num(r.used_bytes); return e('div', { class: 'usage' }, e('div', { class: 'usage-label' }, e('span', {}, bytes(used)), e('span', { class: 'muted' }, quota ? bytes(quota) : 'Unlimited')), e('progress', { class: `quota-progress${r.fup ? ' warning' : ''}`, max: quota || Math.max(used, 1), value: Math.min(used, quota || Math.max(used, 1)), 'aria-label': `${bytes(used)} of ${quota ? bytes(quota) : 'unlimited'} daily allowance used` }), e('span', { class: 'cell-secondary' }, `${bytes(r.bypass_bytes)} bypass`)); }
+function quotaCell(r) {
+  return quotaGauge({id:r.id,used:r.used_bytes,limit:r.quota_bytes,free:r.bypass_bytes,
+    time:r.free_time_bytes,bypass:r.network_bypass_bytes});
+}
 function subscriberStatus(r) {
   let access;
   if (r.status === 'suspended') access=badge('Suspended','danger');

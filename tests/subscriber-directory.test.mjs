@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {createService} from '../src/service.mjs';
 
-const fields=new Set(`id revision username name mobile plan_name reseller_name reseller_username online valid_until status used_bytes
+const fields=new Set(`id revision username name mobile plan_name reseller_name reseller_username online valid_until status used_bytes quota_bytes
   monthly_recorded_bytes price_cents framed_ip mac_address last_activity uptime_seconds created_at address building
   switch_name device line_type line_id note download_bps upload_bps traffic archived archived_at provisioning_required
   presence_source presence_observed_at last_accounting_at accounting_fresh`.split(/\s+/));
@@ -97,6 +97,19 @@ test('directory shows the primary reseller login even when suspended or preceded
     assert.equal(rows.find(r=>r.username==='owned').reseller_username,'north-office');
     assert.equal(rows.find(r=>r.username==='other').reseller_username,'second@example.test');
   }
+});
+
+test('directory returns the daily plan quota in bytes for limited and unlimited plans across filters',t=>{
+  const f=fixture(t);
+  const unlimited=f.s.createPlan(f.admin,{name:'Unlimited directory plan',price_cents:1500,currency:'USD',cycle_days:30,
+    daily_quota_bytes:0,down_kbps:10000,up_kbps:5000,fup_down_kbps:500,fup_up_kbps:200});
+  f.create('unlimited',null,{plan_id:unlimited.id});
+  f.create('limited');
+  for(const status of ['all','top_daily','no_pending_refill']){
+    const rows=f.compare(f.admin,{...defaults,status});
+    assert.deepEqual(Object.fromEntries(rows.map(row=>[row.username,row.quota_bytes])),{limited:100000,unlimited:0});
+  }
+  assert.deepEqual(f.compare(f.first).map(row=>row.quota_bytes),[100000]);
 });
 
 test('pricing uses assigned service, global, own and separate retail settings exactly as the export',t=>{

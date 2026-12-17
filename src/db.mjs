@@ -25,6 +25,15 @@ import { REFERENCE_TELEMETRY_SCHEMA } from './reference-telemetry.mjs';
 import { REFERENCE_AUTH_LOG_SCHEMA } from './reference-auth-log.mjs';
 import { migrateRecovery } from './accounting-recovery.mjs';
 
+export const HOURLY_USAGE_SPLIT_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS hourly_usage_split(
+    subscriber_id TEXT NOT NULL, hour_utc TEXT NOT NULL,
+    free_time_bytes INTEGER NOT NULL CHECK(free_time_bytes>=0),
+    network_bypass_bytes INTEGER NOT NULL CHECK(network_bypass_bytes>=0),
+    PRIMARY KEY(subscriber_id,hour_utc),
+    FOREIGN KEY(subscriber_id,hour_utc) REFERENCES reference_hourly_usage(subscriber_id,hour_utc) ON DELETE CASCADE
+  );`;
+
 function migrateNasRetirement(db) {
   const expected=['id','name','ip','coa_port','secret','exporter_ip','created_at','rate_profile'];
   // Rebuilding a table must not silently discard an operator's custom index or
@@ -191,6 +200,23 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
       });
     }catch(error){db.close();throw error;}
   }
+  // Earlier buckets only identify the combined exemption. Keep those totals
+  // authoritative and record the reason only for newly observed bytes.
+  db.exec(`CREATE TABLE IF NOT EXISTS daily_usage_split(
+    subscriber_id TEXT NOT NULL, day TEXT NOT NULL,
+    free_time_bytes INTEGER NOT NULL CHECK(free_time_bytes>=0),
+    network_bypass_bytes INTEGER NOT NULL CHECK(network_bypass_bytes>=0),
+    PRIMARY KEY(subscriber_id,day),
+    FOREIGN KEY(subscriber_id,day) REFERENCES daily_usage(subscriber_id,day) ON DELETE CASCADE
+  );
+  CREATE TABLE IF NOT EXISTS monthly_usage_split(
+    subscriber_id TEXT NOT NULL, month TEXT NOT NULL,
+    free_time_bytes INTEGER CHECK(free_time_bytes>=0),
+    network_bypass_bytes INTEGER CHECK(network_bypass_bytes>=0),
+    PRIMARY KEY(subscriber_id,month),
+    FOREIGN KEY(subscriber_id,month) REFERENCES policy_monthly_usage(subscriber_id,month) ON DELETE CASCADE
+  );
+  ${HOURLY_USAGE_SPLIT_SCHEMA}`);
   // Expiry and delivery queries must stay bounded as the 72h flow history
   // and the midnight policy queue grow. Both indexes are additive.
   db.exec(`CREATE INDEX IF NOT EXISTS flow_batches_received ON flow_batches(received_at);

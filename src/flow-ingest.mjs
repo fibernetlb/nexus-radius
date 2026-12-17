@@ -6,6 +6,24 @@ const address=value=>typeof value==='string'&&isIPv4(value)?value:normalizeIp(va
 const iso=time=>new Date(time).toISOString();
 const packetLimit=16, recordLimit=512;
 
+// Only exempt records need additional writes. Round each flow in policy,
+// then merge reasons once per subscriber and bucket in this transaction.
+function collectSplits(write){
+  const pending=new Map();
+  return {
+    add(id,period,free,network){
+      const key=id+'|'+period,prior=pending.get(key);
+      if(prior){prior.free+=free;prior.network+=network;}
+      else pending.set(key,{id,period,free,network});
+    },
+    flush(){
+      for(const {id,period,free,network} of pending.values()){
+        write.run(id,period,Number.isSafeInteger(free)?free:null,Number.isSafeInteger(network)?network:null);
+      }
+    }
+  };
+}
+
 // Share a short transaction across a burst. Each packet retains its own replay
 // key, per-record classification and stats. An error rolls back the whole group.
 // Failures are retried individually by the UDP queue below.
@@ -15,6 +33,22 @@ export function createFlowIngest({db,tx,all,run,fail,text,ip,integer,nasReuseCut
   const mark=db.prepare('INSERT INTO flow_batches(exporter_ip,batch_id,received_at) VALUES(?,?,?) ON CONFLICT(exporter_ip,batch_id) DO NOTHING');
   const subscriber=db.prepare('SELECT id,plan_id FROM subscribers WHERE id=?');
   const usage=db.prepare('SELECT chargeable_bytes,bypass_bytes FROM daily_usage WHERE subscriber_id=? AND day=?');
+  const writeDay=db.prepare(`INSERT INTO daily_usage_split(subscriber_id,day,free_time_bytes,network_bypass_bytes)
+    VALUES(?,?,?,?) ON CONFLICT(subscriber_id,day) DO UPDATE SET
+    free_time_bytes=free_time_bytes+excluded.free_time_bytes,
+    network_bypass_bytes=network_bypass_bytes+excluded.network_bypass_bytes`);
+  const writeHour=db.prepare(`INSERT INTO hourly_usage_split(subscriber_id,hour_utc,free_time_bytes,network_bypass_bytes)
+    VALUES(?,?,?,?) ON CONFLICT(subscriber_id,hour_utc) DO UPDATE SET
+    free_time_bytes=free_time_bytes+excluded.free_time_bytes,
+    network_bypass_bytes=network_bypass_bytes+excluded.network_bypass_bytes`);
+  // Monthly bypass has no aggregate ceiling. Match the existing direction
+  // columns by keeping any unsafe monthly sum unknown without blocking quota.
+  const writeMonth=db.prepare(`INSERT INTO monthly_usage_split(subscriber_id,month,free_time_bytes,network_bypass_bytes)
+    VALUES(?,?,?,?) ON CONFLICT(subscriber_id,month) DO UPDATE SET
+    free_time_bytes=CASE WHEN free_time_bytes+excluded.free_time_bytes<=${Number.MAX_SAFE_INTEGER}
+      THEN free_time_bytes+excluded.free_time_bytes END,
+    network_bypass_bytes=CASE WHEN network_bypass_bytes+excluded.network_bypass_bytes<=${Number.MAX_SAFE_INTEGER}
+      THEN network_bypass_bytes+excluded.network_bypass_bytes END`);
   const counts=db.prepare(`UPDATE collector_stats SET last_seen=?,accepted_batches=accepted_batches+?,
     rejected_records=rejected_records+?,unmapped_records=unmapped_records+?,ambiguous_records=ambiguous_records+? WHERE id=1`);
   // Preserve the original interval predicate, including historical Stop,
@@ -46,6 +80,7 @@ export function createFlowIngest({db,tx,all,run,fail,text,ip,integer,nasReuseCut
     const results=tx(()=>{
       if(exporter.get(source)?.id!==nas.id)fail(403,'Flow exporter is not registered');
       const received=Date.now(),stamp=iso(received),cutoff=nasReuseCutoff(nas);
+      const daily=collectSplits(writeDay),hourly=collectSplits(writeHour),monthly=collectSplits(writeMonth);
       let rules,bypasses,counters,zone,accepted=0,rejected=0,unmapped=0,ambiguous=0;
       function charge(id,remote,direction,record){
         // Avoid reading plans, subnets and counter settings for traffic
@@ -60,16 +95,21 @@ export function createFlowIngest({db,tx,all,run,fail,text,ip,integer,nasReuseCut
         const owner=owners.get(id),plan=lookup(owner.plan_id),day=planDay(plan,record.end,zone);
         const bypass=!counters||bypasses.some(rule=>matchesCidr(remote,rule.cidr));
         const old=usage.get(id,day);
-        const {chargeable_bytes:charged,bypass_bytes:free}=policies.onFlow({
+        const {chargeable_bytes:charged,bypass_bytes:free,free_time_bytes:freeTime,network_bypass_bytes:network,month}=policies.onFlow({
           sub:owner,plan,subscriber_id:id,remote_ip:remote,direction,bytes:record.bytes,
           base_bypass:bypass,counters_enabled:counters,started_at:record.startISO,
-          ended_at:record.endISO,time:record.end,day
+          ended_at:record.endISO,time:record.end,day,split_usage:true
         },rules);
         if(!Number.isSafeInteger((old?.chargeable_bytes??0)+charged)||!Number.isSafeInteger((old?.bypass_bytes??0)+free))
           fail(400,'Daily usage exceeds safe integer capacity');
         writeDailyUsage.run(id,day,charged,free,...directionValues(direction,charged,free));
-        referenceTelemetry.recordFlow({subscriber_id:id,plan_id:plan.id,policy_day:day,timestamp:record.end,
+        const hour=referenceTelemetry.recordFlow({subscriber_id:id,plan_id:plan.id,policy_day:day,timestamp:record.end,
           chargeable_bytes:charged,bypass_bytes:free,direction});
+        if(free){
+          daily.add(id,day,freeTime,network);
+          monthly.add(id,month,freeTime,network);
+          if(hour.recorded)hourly.add(id,hour.hour_utc,freeTime,network);
+        }
         affected.add(id);
       }
       const result=batches.map(({records,batch_id})=>{
@@ -105,6 +145,7 @@ export function createFlowIngest({db,tx,all,run,fail,text,ip,integer,nasReuseCut
         rejected+=stats.rejected;unmapped+=stats.unmapped;ambiguous+=stats.ambiguous;
         return stats;
       });
+      daily.flush();monthly.flush();hourly.flush();
       if(accepted)counts.run(stamp,accepted,rejected,unmapped,ambiguous);
       return result;
     });

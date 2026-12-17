@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { gunzipSync } from 'node:zlib';
+import { databaseDump } from '../src/database-dump.mjs';
 import { createService } from '../src/service.mjs';
 import { createFlowQueue } from '../src/flow-ingest.mjs';
 import { protectConnection } from '../src/sql-policy.mjs';
@@ -35,11 +38,14 @@ function fixture(t, dbPath = ':memory:') {
   async function upgrade() {
     restoreUsageSchema21(service.db);
     service.db.exec('PRAGMA user_version=21');
+    await reopen();
+  }
+  async function reopen() {
     await service.close();
     service = createService(options);
     assert.equal(service.db.prepare('PRAGMA user_version').get().user_version,25);
   }
-  return {get service(){return service;},actor,sub,subscribe,flow,ingest,history,upgrade};
+  return {get service(){return service;},actor,sub,plan,nas,subscribe,flow,ingest,history,upgrade,reopen};
 }
 
 function check(row,down,up,freeDown=0,freeUp=0) {
@@ -55,6 +61,82 @@ function check(row,down,up,freeDown=0,freeUp=0) {
 }
 
 const packet=(id,...records)=>({exporter_ip:'192.0.2.46',batch_id:'queued-flow-'+id,records});
+const split=db=>db.prepare('SELECT day,free_time_bytes,network_bypass_bytes FROM daily_usage_split ORDER BY day').all().map(row=>({...row}));
+const splitHours=db=>db.prepare('SELECT hour_utc,free_time_bytes,network_bypass_bytes FROM hourly_usage_split ORDER BY hour_utc').all().map(row=>({...row}));
+const splitMonths=db=>db.prepare('SELECT month,free_time_bytes,network_bypass_bytes FROM monthly_usage_split ORDER BY month').all().map(row=>({...row}));
+test('daily exclusions attribute overlapping network and time rules once after rounding, replay and rollback',t=>{
+  const f=fixture(t),s=f.service,normal='192.0.2.80',cache='203.0.113.5';
+  const extras=s.getPlanExtras(f.actor,f.plan.id);
+  extras.settings.free_time={enabled:true,start_time:'22:00',end_time:'23:00',days:[0,1,2,3,4,5,6],timezone:'UTC',download_percent:25,upload_percent:75};
+  s.updatePlanExtras(f.actor,f.plan.id,extras);
+  s.createCounter(f.actor,{name:'Half free',subnets:['198.51.100.0/24'],action:'bypass',free_percent:50});
+  s.createBypass(f.actor,{name:'Free cache',cidr:'203.0.113.0/24'});
+  protectConnection(s.db);
+  const first=packet(1,f.flow(remote,client,101),f.flow(client,remote,101));
+  const next=packet(2,f.flow(remote,client,101),f.flow(cache,client,101),f.flow(normal,client,91));
+  s.ingestFlowBatches([first,next,first]);
+  // Each 101-byte download would cost 51 after the counter and 26 after the schedule.
+  assert.deepEqual(split(s.db),[{day:'2030-01-31',free_time_bytes:118,network_bypass_bytes:251}]);
+  for(const series of Object.values(f.history()))check(series[0],75,51,319,50);
+  const request=(method,body={})=>s.referenceRequest({actor:f.actor,method,path:'/nases/'+f.nas.id,query:{},body}).data;
+  const {revision,metadata_revision}=request('GET');
+  request('PATCH',{revision,metadata_revision,counters_enabled:false});
+  const third=packet(3,f.flow(normal,client,10));
+  const overflow=packet(4,...Array(10).fill(f.flow(normal,client,1000000000000000)));
+  assert.throws(()=>s.ingestFlowBatches([third,overflow]),{status:400});
+  assert.deepEqual(split(s.db),[{day:'2030-01-31',free_time_bytes:118,network_bypass_bytes:251}]);
+  assert.equal(s.ingestFlowBatches([third])[0].accepted,1);
+  assert.deepEqual(split(s.db),[{day:'2030-01-31',free_time_bytes:118,network_bypass_bytes:261}]);
+  assert.deepEqual(splitHours(s.db),[{hour_utc:'2030-01-31T22:00:00.000Z',free_time_bytes:118,network_bypass_bytes:261}]);
+  assert.deepEqual(splitMonths(s.db),[{month:'2030-01',free_time_bytes:118,network_bypass_bytes:261}]);
+  for(const series of Object.values(f.history()))check(series[0],75,51,329,50);
+});
+
+test('same-version upgrades leave old exclusions unattributed and new daily splits survive restart and SQL restore',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'flow-split-'));
+  const f=fixture(t,join(dir,'flow.sqlite'));
+  t.after(()=>{for(const name of readdirSync(dir)){assert.match(name,/^flow\.sqlite(?:-wal|-shm)?$/);unlinkSync(join(dir,name));}rmdirSync(dir);});
+  f.service.createBypass(f.actor,{name:'Cache',cidr:'198.51.100.0/24'});
+  f.ingest([f.flow(remote,client,99)]);
+  f.service.db.exec('DROP TABLE daily_usage_split; DROP TABLE monthly_usage_split; DROP TABLE hourly_usage_split');
+  await f.reopen();
+  for(const read of [split,splitHours,splitMonths])assert.deepEqual(read(f.service.db),[]);
+  f.ingest([f.flow(remote,client,21)],'flow-new-cache');
+  await f.reopen();
+  check(f.history().daily[0],0,0,120,0);
+  assert.deepEqual(split(f.service.db),[{day:'2030-01-31',free_time_bytes:0,network_bypass_bytes:21}]);
+  const restored=new DatabaseSync(':memory:');
+  t.after(()=>restored.close());
+  restored.exec(gunzipSync(await databaseDump(f.service.db)).toString('utf8'));
+  assert.deepEqual(restored.prepare('PRAGMA foreign_key_check').all(),[]);
+  for(const read of [split,splitHours,splitMonths]){
+    assert.deepEqual(read(restored),read(f.service.db));
+    assert.equal(read(restored)[0].network_bypass_bytes,21);
+  }
+  restored.exec('DELETE FROM reference_hourly_usage');
+  assert.deepEqual(splitHours(restored),[]);
+  assert.equal(split(restored).length,1);assert.equal(splitMonths(restored).length,1);
+  restored.exec('DELETE FROM daily_usage; DELETE FROM policy_monthly_usage');
+  assert.deepEqual(split(restored),[]);assert.deepEqual(splitMonths(restored),[]);
+});
+
+test('split buckets follow distinct UTC hours, local reset dates and plan months, even on monthly overflow',t=>{
+  const f=fixture(t),s=f.service,settings=s.getBillingSettings(f.actor);
+  s.updateBillingSettings(f.actor,{currency:'USD',quota_bytes_per_mb:1000000,daily_reset_timezone:'Asia/Beirut',revision:settings.revision});
+  s.createBypass(f.actor,{name:'Cache',cidr:'198.51.100.0/24'});
+  f.ingest([f.flow(client,remote,20,60001),f.flow(remote,client,30,60000)]);
+  assert.deepEqual(split(s.db),[{day:'2030-01-31',free_time_bytes:0,network_bypass_bytes:20},
+    {day:'2030-02-01',free_time_bytes:0,network_bypass_bytes:30}]);
+  assert.deepEqual(splitHours(s.db),[{hour_utc:'2030-01-31T21:00:00.000Z',free_time_bytes:0,network_bypass_bytes:20},
+    {hour_utc:'2030-01-31T22:00:00.000Z',free_time_bytes:0,network_bypass_bytes:30}]);
+  assert.deepEqual(splitMonths(s.db),[{month:'2030-01',free_time_bytes:0,network_bypass_bytes:50}]);
+  const large=ago=>Array(5).fill(f.flow(remote,client,1000000000000000,ago));
+  assert.equal(f.ingest([...large(60001),...large(60000)],'flow-overflow-month').accepted,10);
+  assert.deepEqual(splitMonths(s.db),[{month:'2030-01',free_time_bytes:0,network_bypass_bytes:null}]);
+  assert.deepEqual(split(s.db).map(row=>row.network_bypass_bytes),[5000000000000020,5000000000000030]);
+  assert.deepEqual(splitHours(s.db).map(row=>row.network_bypass_bytes),[5000000000000020,5000000000000030]);
+});
+
 test('short flow groups keep replay identity, counter rounding and exact ledger totals',t=>{
   const f=fixture(t),s=f.service;
   s.createCounter(f.actor,{name:'Half free',subnets:['198.51.100.0/24'],action:'bypass',free_percent:50});
