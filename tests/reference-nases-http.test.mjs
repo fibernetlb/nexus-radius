@@ -138,7 +138,7 @@ test('Reference Nases HTTP routes enforce permissions, secret privacy, revisions
  const f=await isolated(t),{api,admin,reseller}=f;
  let row;
  const radiusSecret=password(),apiPassword=password();f.secrets.push(radiusSecret,apiPassword);
- const createBody={name:'Synthetic editable HTTP NAS',ip:'192.0.2.110',exporter_ip:'192.0.2.111',secret:radiusSecret,coa_port:3799,rate_profile:'filter-id',type:'mikrotik',api_user:'synthetic-api-user',api_password:apiPassword,api_port:8728,counters_enabled:true};
+ const createBody={name:'Synthetic editable HTTP NAS',ip:'192.0.2.110',exporter_ip:'192.0.2.111',secret:radiusSecret,coa_port:3799,rate_profile:'filter-id',type:'mikrotik',api_user:'synthetic-api-user',api_password:apiPassword,api_port:8728,counters_enabled:true,expired_pool_cidr:'100.100.0.45/22'};
 
  await t.test('sessions and administrator authority protect every NAS action',async()=>{
   const before=f.nativeRows(),auditBefore=f.audits();
@@ -162,6 +162,7 @@ test('Reference Nases HTTP routes enforce permissions, secret privacy, revisions
   assert.equal(created.payload.data.sync_required,true);row=created.payload.data.nas;
   assert.ok(row.id);assert.match(row.revision,/^[a-f0-9]{64}$/);assert.ok(Number.isSafeInteger(row.metadata_revision));
   assert.equal(row.name,createBody.name);assert.equal(row.ip,createBody.ip);assert.equal(row.type,'mikrotik');
+  assert.equal(row.expired_pool_cidr,'100.100.0.0/22');
   assert.equal(row.accounting_method,'netflow');assert.equal(row.api_user,createBody.api_user);assert.equal(row.api_port,8728);assert.equal(row.counters_enabled,true);
   const detail=await api(itemPath(row.id),{cookie:admin.cookie});assert.equal(detail.status,200);assert.deepEqual(detail.payload.data,row);
   const listed=await api(collection,{cookie:admin.cookie});assert.equal(listed.status,200);assert.equal(listed.payload.data.items.length,3);
@@ -187,7 +188,7 @@ test('Reference Nases HTTP routes enforce permissions, secret privacy, revisions
   const before=f.nativeRows(),auditBefore=f.audits();
   assert.equal((await api(collection,{method:'POST',cookie:admin.cookie,body:{...createBody,api_password:'X'.repeat(17000)}})).status,413);
   assert.equal((await api(itemPath(row.id)+'/reveal',{method:'POST',cookie:admin.cookie,body:{field:'X'.repeat(17000)}})).status,413);
-  for(const patch of[{collector_target:'127.0.0.1'},{role:'admin'},{type:'unsupported-vendor'},{api_port:0}]){
+  for(const patch of[{collector_target:'127.0.0.1'},{role:'admin'},{type:'unsupported-vendor'},{api_port:0},{expired_pool_cidr:'0.0.0.0/0'}]){
    const body={...createBody,name:'Rejected synthetic NAS',ip:'192.0.2.120',exporter_ip:'192.0.2.121',...patch};
    assert.equal((await api(collection,{method:'POST',cookie:admin.cookie,body})).status,400);
   }
@@ -218,6 +219,9 @@ test('Reference Nases HTTP routes enforce permissions, secret privacy, revisions
   const path=`/api/reference/settings/preferences/nas:${row.id}`,before=f.nativeRows();
   assert.equal((await api(path,{cookie:admin.cookie})).status,404);
   assert.equal((await api(path,{method:'PATCH',cookie:admin.cookie,body:{revision:row.metadata_revision,values:{api_user:'Generic bypass',api_password:'SyntheticForbiddenPassword'}}})).status,404);
+  const poolPath=`/api/reference/settings/preferences/nas-expired-pool:${row.id}`;
+  assert.equal((await api(poolPath,{cookie:admin.cookie})).status,404);
+  assert.equal((await api(poolPath,{method:'PATCH',cookie:admin.cookie,body:{revision:row.metadata_revision,values:{expired_pool_cidr:'100.100.4.0/22'}}})).status,404);
   const listed=await api('/api/reference/settings/preferences',{cookie:admin.cookie});assert.equal(listed.status,200);f.assertPublic(listed.payload);
   assert.equal(JSON.stringify(listed.payload).includes(`nas:${row.id}`),false);assert.equal(JSON.stringify(listed.payload).includes(row.api_user),false);
   assert.deepEqual(f.nativeRows(),before);

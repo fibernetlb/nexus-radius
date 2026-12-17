@@ -61,6 +61,7 @@ function ui(t,{actor={},ping=false,rejectOnce=''}={}) {
   };
   const ticket={id:'t1',reseller_id:'r1',title:'Connection help',description:'Check traffic',status:'open',priority:'medium',assignee_id:null,revision:3};
   const nases=[1,2].map(n=>({id:'nas'+n,name:'Server '+n,ip:'192.0.2.'+n,exporter_ip:'192.0.2.'+n,api_port:8443,api_user:'api',type:'linux',rate_profile:'filter-id',coa_port:3799,counters_enabled:true,ping_via_api:false,revision:String(n).repeat(64),metadata_revision:n}));
+  nases[0].expired_pool_cidr='198.51.100.0/24';
   const status={supported:true,busy:false,can_sync:true,current_revision:'c'.repeat(64),applied_revision:'a'.repeat(64),pending:true,last_applied_at:null,job:null};
   async function api(path,{method='GET',body}={}){
     calls.push({path,method,body});
@@ -70,9 +71,10 @@ function ui(t,{actor={},ping=false,rejectOnce=''}={}) {
     if(path==='/reference/addons')return {items:[{id:'plan',revision:2,name:'Bonus',price_cents:500,currency:'USD'}],
       schema:{name:{type:'string'},price_cents:{type:'integer',min:0,max:100000},primary_dns:{type:'ip'}}};
     if(path==='/nas/status'||path==='/nas/sync')return status;
-    if(path==='/reference/nases')return {items:nases,summary:{nases:2},capabilities:{ping_via_api:ping}};
+    if(path==='/reference/nases')return {items:nases.map(row=>({...row})),summary:{nases:2},capabilities:{ping_via_api:ping}};
     if(method==='PATCH'&&path.startsWith('/reference/nases/')){
       const row=nases.find(n=>path.endsWith('/'+n.id));
+      if(row.revision!==body.revision||row.metadata_revision!==body.metadata_revision)throw Object.assign(Error('Reload the NAS settings'),{status:409});
       if(row.id===rejectOnce){rejectOnce='';throw Error('Check this API port');}
       Object.assign(row,body,{metadata_revision:row.metadata_revision+1});
       return {nas:{...row},sync_required:'ip' in body};
@@ -88,7 +90,7 @@ function ui(t,{actor={},ping=false,rejectOnce=''}={}) {
     await pages.render(route,main);
     assert.doesNotMatch(main.textContent,/could not be loaded/);
   };
-  return {render,main,body,calls,routes,notices};
+  return {render,main,body,calls,routes,notices,nases};
 }
 
 function cells(main,label){
@@ -135,6 +137,47 @@ test('NAS connector enables API ping; discard abandons the batch',async t=>{
   await main.button('Discard').click();
   assert.equal(main.button('Save all changes').disabled,true);
   assert.equal(calls.some(c=>c.method!=='GET'),false);
+});
+
+test('expired pool subnet can be set, preserved on unrelated edits and cleared without applying RADIUS clients',async t=>{
+  const {render,main,calls,nases}=ui(t);
+  const label='Expired subscriber subnet';
+  await render('/nases');
+  assert.deepEqual(cells(main,label).map(c=>c.textContent),['198.51.100.0/24','Disabled']);
+  assert.match(cells(main,label)[0].title,/routing rules/);
+  change(main,label,' 203.0.113.0/24 ',1);
+  change(main,'API port','9090');
+  await main.button('Save all changes').click();
+  const updates=calls.filter(c=>c.method==='PATCH');
+  assert.deepEqual(updates.map(c=>c.body),[
+    {expired_pool_cidr:'203.0.113.0/24',revision:'2'.repeat(64),metadata_revision:2},
+    {api_port:9090,revision:'1'.repeat(64),metadata_revision:1}
+  ]);
+  assert.deepEqual(nases.map(n=>n.expired_pool_cidr),['198.51.100.0/24','203.0.113.0/24']);
+  change(main,label,'',1);
+  await main.button('Save all changes').click();
+  assert.deepEqual(calls.filter(c=>c.method==='PATCH').at(-1).body,{expired_pool_cidr:'',revision:'2'.repeat(64),metadata_revision:3});
+  assert.equal(cells(main,label)[1].textContent,'Disabled');
+  assert.equal(calls.some(c=>c.path==='/nas/sync'),false);
+});
+
+test('expired pool inline validation rejects invalid subnets and retains a stale draft without overwriting another edit',async t=>{
+  const {render,main,calls,nases,notices}=ui(t);
+  const label='Expired subscriber subnet';
+  await render('/nases');
+  change(main,label,'0.0.0.0/0');
+  await main.button('Save all changes').click();
+  assert.equal(calls.some(c=>c.method==='PATCH'),false);
+  assert.match(notices.at(-1),/Enter an IPv4 subnet/);
+  change(main,label,'203.0.113.0/24');
+  nases[0].metadata_revision++;
+  await main.button('Save all changes').click();
+  assert.match(notices.at(-1),/Reload the NAS settings/);
+  assert.equal(cells(main,label)[0].textContent,'203.0.113.0/24');
+  assert.equal(nases[0].expired_pool_cidr,'198.51.100.0/24');
+  assert.equal(calls.filter(c=>c.method==='PATCH').length,1);
+  assert.equal(calls.some(c=>c.path==='/nas/sync'),false);
+  await main.button('Discard').click();
 });
 
 test('a mixed NAS batch applies successful changes and retries only failed rows',async t=>{
