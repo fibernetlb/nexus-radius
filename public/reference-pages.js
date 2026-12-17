@@ -231,7 +231,9 @@ export function createReferencePages(ctx) {
     };
     const columns=el('details',{class:'rf-column-options'},el('summary',{},'Columns'),el('div',{class:'rf-column-options-list'},...definitions.map(c=>el('label',{},el('input',{type:'checkbox',checked:chosen.has(c.key),disabled:c.key==='username',onchange:event=>{event.target.checked?chosen.add(c.key):chosen.delete(c.key);renderRows();}}),c.label))));
     const clients=status==='online'&&actor.role==='admin'&&!actor.read_only?el('a',{class:'rf-button rf-button--secondary',href:'#ref/pppoe-clients'},'All PPPoE clients'):null;
-    replace(main,heading(title,[liveState,clients,downloadAll,!actor.read_only?button('Add User',()=>navigate('/users/add'),{variant:'primary'}):null]),archiveTabs,panel('Filters',filters),columns,!actor.read_only?el('div',{class:'rf-selection-toolbar'},selection,update,download):null,panel('',host));renderRows();
+    const bulk=[columns,!actor.read_only?el('div',{class:'rf-selection-toolbar'},selection,update,download):null];
+    const controls=main.closest?.('.pl-shell')?[el('div',{class:'pl-bulk-bar'},...bulk)]:bulk;
+    replace(main,heading(title,[liveState,clients,downloadAll,!actor.read_only?button('Add User',()=>navigate('/users/add'),{variant:'primary'}):null]),archiveTabs,panel('Filters',filters),...controls,panel('',host));renderRows();
   }
   function customerLedger(rows, onRecorded, summary=[]) {
     const actions=r=>{
@@ -569,7 +571,11 @@ export function createReferencePages(ctx) {
     const url=new URL(route,'http://nexus.local'),path=url.pathname,query=url.searchParams;
     replace(main,message('Loading…'));main.setAttribute('aria-busy','true');
     try {
-      if(path==='/'||path==='/overview'){const data=await request('/overview');if(token===generation)renderReferenceDashboard(main,data,{navigate,refresh});}
+      if(path==='/'||path==='/overview'){
+        const pulse=main.closest?.('.pl-shell');
+        const [data,view]=await Promise.all([request('/overview'),pulse?import('./pulse-dashboard.js'):null]);
+        if(token===generation)(view?.renderPulseDashboard??renderReferenceDashboard)(main,data,{actor,navigate,refresh});
+      }
       else if(serviceRoutes[path]||/^\/services\/edit\//.test(path))await legacy(serviceRoutes[path]||'service-edit',main,/^\/services\/edit\//.test(path)?new URLSearchParams({id:decodeURIComponent(path.split('/').at(-1))}):query);
       else if(path==='/nases'){stopView=()=>nases.destroy();await nases.render(main,query);}
       else if(path==='/radius-logs'){stopView=()=>radiusLogs.destroy();await radiusLogs.render(main,query);}
