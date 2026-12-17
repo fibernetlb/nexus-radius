@@ -1,31 +1,39 @@
 /* Pulse shares the Reference route set. The additional attribute is opt-in. */
 html[data-dashboard-style="reference"][data-pulse]{
- --rf-sidebar-width:224px;--rf-header-height:58px;--rf-canvas:#f3f6fa;--rf-surface:#fff;--rf-text:#14263e;
- --rf-muted:#596b83;--rf-line:#dce4ee;--rf-control-line:#b6c4d5;--rf-hover:#f0f5ff;
- --rf-purple:#245eda;--rf-purple-hover:#184ab9;--rf-purple-soft:#e8f0ff;--rf-purple-ink:#2058c3;
- --rf-green:#08785e;--rf-orange:#995407;--rf-danger:#b92d47;--rf-shadow:none;
- --pl-blue:#316bfa;--pl-teal:#089d91;--pl-track:#eaf0f8;--pl-warm:#fff4dd;--pl-green:#dff7f0;--pl-red:#ffedf0;
- --pl-nav:#10213b;--pl-edge:#293e5a;--pl-link:#dae4f5;--pl-dim:#9eb2ce;
+ --pl-brand:#ff791c;--pl-on-brand:#15110e;--pl-brand-hover:#ff9146;
+ --rf-sidebar-width:224px;--rf-header-height:58px;--rf-canvas:#f6f6f5;--rf-surface:#fff;--rf-text:#171719;
+ --rf-muted:#606065;--rf-line:#e3e3e2;--rf-control-line:#c6c6c8;--rf-hover:#fff6ee;
+ --rf-purple:#b44300;--rf-purple-hover:#903600;--rf-purple-soft:#ffeedf;--rf-purple-ink:#a43e00;
+ --rf-green:#067352;--rf-orange:#905111;--rf-danger:#b4253d;--rf-shadow:none;
+ --rf-blue:var(--rf-purple-ink);--focus:var(--rf-purple);--tooltip:#171719;
+ --pl-chart-primary:#ed6009;--pl-chart-secondary:#29292c;--pl-track:#efefed;
+ --pl-blue:var(--pl-chart-primary);--pl-teal:var(--pl-chart-secondary);
+ --pl-warm:#fff3dc;--pl-green:#def6ed;--pl-red:#ffedf0;
+ --pl-nav:#111113;--pl-edge:#2b2b2e;--pl-link:#ededee;--pl-dim:#adadb2;
  --radius:12px;scrollbar-color:var(--rf-control-line) var(--rf-canvas)
 }
-html[data-pulse][data-reference-theme="dark"]{
- --rf-canvas:#0d1727;--rf-surface:#152338;--rf-text:#edf4ff;--rf-line:#2a3b52;--rf-control-line:#4c637f;
- --rf-muted:#a8b9d0;--rf-purple:#82b3ff;--rf-purple-hover:#a4c7ff;--rf-purple-soft:#20395c;--rf-purple-ink:#96bfff;
- --rf-hover:#1f3450;--rf-green:#5edabe;--rf-orange:#fac079;--rf-danger:#ff98ac;--pl-green:#173e3b;--pl-warm:#443528;--pl-red:#45293a;
- --pl-blue:#709fff;--pl-teal:#2dccb7;--pl-track:#263951;--pl-nav:#0b1525
+html[data-dashboard-style="reference"][data-pulse][data-reference-theme="dark"]{
+ --rf-canvas:#141416;--rf-surface:#1f1f21;--rf-text:#fbfaf9;--rf-line:#37373a;--rf-control-line:#59595d;
+ --rf-muted:#bdbdc0;--rf-purple:#ff954e;--rf-purple-hover:#ffb077;--rf-purple-soft:#472c1d;--rf-purple-ink:#ffa562;
+ --rf-hover:#332923;--rf-green:#67deba;--rf-orange:#fac079;--rf-danger:#ff98ac;--pl-green:#173d33;--pl-warm:#443528;--pl-red:#452933;
+ --pl-chart-primary:#ff8938;--pl-chart-secondary:#efeeeb;--pl-track:#373739;--pl-nav:#0a0a0b;
+ --on-accent:var(--pl-on-brand);--tooltip:#f8f7f5
+}
+html[data-pulse] .pl-shell .rf-main .rf-nas-page,html[data-pulse] .pl-shell .rf-nas-dialog{
+ --rf-nas-head:var(--rf-canvas);--rf-nas-stripe:color-mix(in srgb,var(--rf-surface) 35%,var(--rf-canvas))
 }
 html[data-pulse] .pl-shell{font-family:Manrope,system-ui,sans-serif;font-variant-numeric:tabular-nums;color:var(--rf-text)}
 html[data-pulse] .pl-shell .rf-sidebar{
  background:var(--pl-nav);border:0;--rf-text:var(--pl-link);--rf-muted:var(--pl-dim);--rf-line:var(--pl-edge);
- --rf-hover:#213955;--rf-purple-ink:white;--rf-purple-soft:#223d62;--rf-purple:#78bdff;
- color:var(--pl-link);scrollbar-color:#39516d var(--pl-nav)
+ --rf-hover:#262628;--rf-purple-ink:white;--rf-purple-soft:#352619;--rf-purple:var(--pl-brand);
+ color:var(--pl-link);scrollbar-color:#444448 var(--pl-nav)
 }
 html[data-pulse] .pl-shell .rf-sidebar-top{height:70px;min-height:70px;padding-inline:20px}
 html[data-pulse] .pl-shell .rf-brand{gap:10px;color:white}
 html[data-pulse] .pl-mark{display:grid;place-items:center}
 html[data-pulse] .pl-shell .rf-brand-name{line-height:26px;letter-spacing:-.035em;font-size:20px;font-weight:800}
-html[data-pulse] .pl-shell .rf-brand-name span{font-weight:500;font-size:13px;letter-spacing:.045em;color:#b5c9e8;margin-left:6px}
-html[data-pulse] .pl-shell .rf-navigation{padding:2px 12px 12px;scrollbar-width:thin;scrollbar-color:#39516d var(--pl-nav)}
+html[data-pulse] .pl-shell .rf-brand-name span{font-weight:700;font-size:13px;letter-spacing:.055em;color:var(--pl-brand);margin-left:6px}
+html[data-pulse] .pl-shell .rf-navigation{padding:2px 12px 12px;scrollbar-width:thin;scrollbar-color:#444448 var(--pl-nav)}
 html[data-pulse] .pl-shell .rf-nav-section{margin:0}
 html[data-pulse] .pl-shell .rf-nav-section-label{font-size:10px;font-weight:700;padding:17px 12px 6px;letter-spacing:.115em}
 html[data-pulse] .pl-shell .rf-sidebar :is(.rf-nav-link,.rf-nav-child){
@@ -33,10 +41,61 @@ html[data-pulse] .pl-shell .rf-sidebar :is(.rf-nav-link,.rf-nav-child){
  padding:8px 12px;border-radius:7px;color:var(--pl-link);box-shadow:none
 }
 html[data-pulse] .pl-shell .rf-nav-link>.rf-icon:first-child{width:17px;height:17px;flex-basis:17px}
-html[data-pulse] .pl-shell .rf-nav-children{padding:2px 0 4px 22px}
-html[data-pulse] .pl-shell .rf-sidebar .rf-nav-child{font-size:12px;color:#c0d1e9;min-height:30px;padding-block:6px}
+html[data-pulse] .pl-shell .rf-workspace:has(> .rf-content > .service-plans-page){grid-template-rows:auto auto minmax(0,1fr)}
+html[data-pulse] .pl-menus{
+ position:relative;z-index:25;background:var(--rf-surface);border-bottom:1px solid var(--rf-line);
+ padding:4px 14px;font-size:12px;color:var(--rf-text)
+}
+html[data-pulse] .pl-menu-list{display:flex;align-items:center;gap:2px;flex-wrap:wrap;position:relative}
+html[data-pulse] .pl-menus button{
+ display:flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;
+ background:transparent;border:0;border-radius:6px;min-height:33px;line-height:19px;
+ color:inherit;font:inherit;font-weight:650;cursor:pointer;padding:5px 10px;box-shadow:none
+}
+html[data-pulse] .pl-menu-toggle .rf-icon,html[data-pulse] .pl-menu-compact .rf-icon:last-child{
+ height:13px;width:13px;flex-basis:13px;color:var(--rf-muted)
+}
+html[data-pulse] .pl-menus button[aria-expanded=true] .rf-icon:last-child{transform:rotate(180deg);color:inherit}
+html[data-pulse] .pl-menus button:hover,html[data-pulse] .pl-menu-panel a:hover{background:var(--rf-hover);color:var(--rf-purple-ink)}
+html[data-pulse] .pl-menus button:is(.is-active,[aria-expanded=true]),html[data-pulse] .pl-menu-panel a[aria-current]{
+ background:var(--rf-purple-soft);color:var(--rf-purple-ink);font-weight:750
+}
+html[data-pulse] .pl-menus :is(a,button):focus-visible{outline:2px solid var(--rf-purple-ink);outline-offset:-2px}
+html[data-pulse] .pl-menu-panel{
+ position:absolute;z-index:2;width:min(234px,100%);background:var(--rf-surface);
+ padding:5px;border-radius:10px;border:1px solid var(--rf-line);
+ box-shadow:0 10px 28px rgba(9,30,64,.15),0 2px 6px rgba(9,30,64,.06);
+ max-height:calc(100dvh - 172px);overflow-y:auto;overscroll-behavior:contain
+}
+html[data-pulse] .pl-menu-panel a{
+ display:flex;align-items:center;padding:7px 11px;min-height:33px;color:var(--rf-text);
+ font-size:12px;font-weight:550;line-height:19px;border-radius:6px;text-decoration:none
+}
+html[data-pulse] .pl-menu-panel a::before{content:"";width:5px;height:5px;margin-right:10px;background:var(--rf-control-line);border-radius:50%}
+html[data-pulse] .pl-menu-panel a:is(:hover,[aria-current])::before{background:var(--rf-purple-ink)}
+html[data-pulse] .pl-menus .pl-menu-compact{display:none}
+@media(max-width:1330px){
+ html[data-pulse] .pl-menus{padding-inline:10px}
+ html[data-pulse] .pl-menus button{padding-inline:7px;gap:3px}
+}
+@media(min-width:761px) and (max-width:1140px){
+ html[data-pulse] .pl-menu-list{display:grid;grid-template-columns:repeat(6,minmax(0,1fr))}
+ html[data-pulse] .pl-menu-toggle{width:100%}
+}
+@media(max-width:760px){
+ html[data-pulse] .pl-menus .pl-menu-compact{display:flex;justify-content:flex-start;width:100%;gap:8px;min-height:38px}
+ html[data-pulse] .pl-menu-compact .rf-icon:last-child{margin-left:auto}
+ html[data-pulse] .pl-menu-compact[aria-expanded=false]+.pl-menu-list{display:none}
+ html[data-pulse] .pl-menu-list{display:block;position:absolute;top:100%;left:0;right:0;max-height:calc(100dvh - 128px);overflow:auto;overscroll-behavior:contain;background:var(--rf-surface);border-bottom:1px solid var(--rf-line);padding:6px 12px;box-shadow:0 16px 28px rgba(9,30,64,.15)}
+ html[data-pulse] .pl-menus button.pl-menu-toggle{justify-content:space-between;width:100%;min-height:42px;padding-inline:12px;font-size:13px}
+ html[data-pulse] .pl-menu-panel{position:static;max-height:none;width:100%;border:none;box-shadow:none;padding:3px 8px}
+ html[data-pulse] .pl-menu-panel a{min-height:40px;font-size:13px}
+}
 html[data-pulse] .pl-shell .rf-sidebar :is(.rf-nav-link,.rf-nav-child):is(:hover,:focus-visible,.is-active-group){background:var(--rf-hover);color:white;box-shadow:none}
-html[data-pulse] .pl-shell .rf-sidebar :is(.rf-nav-link,.rf-nav-child).is-active{color:white;background:#245eda;font-weight:700}
+html[data-pulse] .pl-shell .rf-sidebar .rf-nav-link.is-active{color:var(--pl-on-brand);background:var(--pl-brand);font-weight:750}
+html[data-pulse] .pl-shell .rf-sidebar .rf-nav-link.is-active>.rf-icon:first-child{color:inherit}
+html[data-pulse] .pl-shell .rf-sidebar .rf-nav-link:not(.is-active):hover>.rf-icon{color:var(--pl-brand)}
+html[data-pulse] .pl-shell .rf-sidebar :is(.rf-version a,.rf-collapse):hover{color:var(--pl-brand)}
 html[data-pulse] .pl-shell .rf-sidebar-footer{background:var(--pl-nav);padding:7px 14px 11px}
 html[data-pulse] .pl-shell .rf-sidebar-footer .rf-collapse:hover{background:var(--rf-hover);color:white}
 html[data-pulse] .pl-shell .rf-sidebar-footer .rf-collapse{color:var(--pl-link);font-size:12px}
@@ -97,8 +156,19 @@ html[data-pulse] .pl-shell .pl-bulk-bar .rf-button{min-height:32px;font-size:12p
  html[data-pulse] .pl-shell .pl-identity{display:none}
 }
 html[data-pulse] .pl-shell .rf-button{font-size:13px;line-height:19px;border-radius:7px;font-weight:600}
-html[data-pulse] .pl-shell .rf-main :is(.rf-button--primary,.btn.primary){background:#245eda;color:white;border-color:#245eda}
-html[data-pulse] .pl-shell .rf-main :is(.rf-button--primary,.btn.primary):hover{background:#184ab9;border-color:#184ab9}
+html[data-pulse] :is(.pl-shell,.rf-dialog,.dialog) :is(.rf-button--primary,.btn.primary){
+ background:var(--pl-brand);color:var(--pl-on-brand);border-color:var(--pl-brand);font-weight:750
+}
+html[data-pulse] :is(.pl-shell,.rf-dialog,.dialog) :is(.rf-button--primary,.btn.primary):hover:not(:disabled){
+ background:var(--pl-brand-hover);border-color:var(--pl-brand-hover);color:var(--pl-on-brand)
+}
+html[data-pulse] .pl-dashboard .pl-trends button.pl-chart-toggle[aria-pressed=true]{
+ background:var(--rf-text);color:var(--rf-surface);font-weight:700;box-shadow:none
+}
+html[data-pulse] .pl-shell .rf-avatar{background:var(--rf-text);color:var(--rf-surface)}
+html[data-pulse] .pl-menus button.is-active .rf-icon{color:inherit}
+html[data-pulse] .pl-shell .rf-input:focus{border-color:var(--rf-purple);box-shadow:0 0 0 3px var(--rf-purple-soft)}
+html[data-pulse] .pl-shell :is(input[type=radio],input[type=checkbox]){accent-color:var(--rf-purple)}
 html[data-pulse] .pl-shell :is(.rf-button,.rf-input):focus-visible{outline-color:var(--rf-purple)}
 html[data-pulse] .pl-shell .rf-icon-button{border-radius:8px}
 .pl-dashboard{display:grid;gap:16px;min-width:0;grid-template-columns:minmax(0,1fr);font-size:13px;line-height:20px}
