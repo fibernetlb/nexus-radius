@@ -26,8 +26,52 @@ function fixture(t) {
   };
   const get = (sql, ...params) => s.db.prepare(sql).get(...params);
   const row = (id, device = nas) => get('SELECT * FROM sessions WHERE nas_id=? AND acct_session_id=?', device.id, id);
-  return { s, actor, nas, edge, get, row, post, at, advance: seconds => { now += seconds * 1000; } };
+  const reply = (reply_code='Access-Accept',device=nas) => s.recordRadiusPostAuth({
+    nas_ip:device.ip,username_hex:Buffer.from(user.username).toString('hex'),reply_code
+  });
+  return { s, actor, user, nas, edge, get, row, post, at, reply, advance: seconds => { now += seconds * 1000; } };
 }
+
+test('native sessions require a matching final local acceptance, preserved across fresh updates without touching billing',t=>{
+  const {s,actor,user,nas,edge,post,reply,advance,get}=fixture(t);
+  const billing=()=>['invoices','payments','reference_wallet_entries','daily_usage','policy_monthly_usage']
+    .map(table=>s.db.prepare('SELECT * FROM '+table+' ORDER BY rowid').all());
+  const before=billing();
+  const online=()=>s.listSubscribers(actor)[0].online;
+  const start=(id,address)=>post(id,'Start',{'Framed-IP-Address':address});
+  s.authorize({'NAS-IP-Address':nas.ip,'User-Name':user.username});
+  start('policy-only','100.64.1.1');
+  reply('Access-Reject');
+  start('rejected','100.64.1.2');
+  reply('Access-Accept',edge('192.0.2.11'));
+  start('other-nas','100.64.1.3');
+  reply();advance(31);
+  start('late','100.64.1.4');
+  assert.equal(online(),false);
+  assert.equal(s.listSessions(actor).length,4);
+  assert.ok(s.listSessions(actor).every(row=>!row.online));
+  reply();
+  post('late','Interim-Update',{'Framed-IP-Address':'100.64.1.4','Acct-Session-Time':10});
+  assert.equal(online(),false);
+  start('local','100.64.1.5');
+  advance(1);
+  start('unverified','100.64.1.6');
+  const [row]=s.listSubscribers(actor);
+  assert.equal(row.online,true);
+  assert.equal(row.traffic.active_sessions,1);
+  assert.equal(row.framed_ip,'100.64.1.5');
+  assert.deepEqual(s.listSessions(actor).filter(s=>s.online).map(s=>s.session_id),['local']);
+  assert.equal(get('SELECT COUNT(*) n FROM accounting_admissions').n,1);
+  assert.equal(get('SELECT COUNT(*) n FROM accounting_recovery').n,0);
+  advance(179);
+  assert.equal(online(),false);
+  post('local','Interim-Update',{'Framed-IP-Address':'100.64.1.5','Acct-Session-Time':180});
+  assert.equal(online(),true);
+  post('local','Stop',{'Framed-IP-Address':'100.64.1.5','Acct-Session-Time':180});
+  assert.equal(online(),false);
+  assert.equal(s.listSessions(actor).length,6);
+  assert.deepEqual(billing(),before);
+});
 
 test('delayed accounting keeps history without claiming current access, CoA or new flows', t => {
   const { s, actor, nas, post, at, row } = fixture(t);
@@ -64,8 +108,10 @@ test('delay validation and replacement NAS cutoff apply to derived timestamps', 
 });
 
 test('duplicate starts and unchanged elapsed counters cannot revive stale sessions', t => {
-  const { s, actor, at, row, post, advance, get } = fixture(t);
+  const { s, actor, at, row, post, advance, get, reply } = fixture(t);
+  reply();
   post('a', 'Start');
+  assert.equal(s.listSubscribers(actor)[0].online, true);
   post('b', 'Interim-Update', { 'Acct-Session-Time': 60, 'Acct-Input-Octets': 250 });
   advance(190);
   assert.equal(post('a', 'Start').ignored, true);
@@ -75,8 +121,12 @@ test('duplicate starts and unchanged elapsed counters cannot revive stale sessio
   assert.equal(s.listSubscribers(actor)[0].online, false);
   assert.equal(get('SELECT COUNT(*) n FROM reference_accounting_samples').n, 2);
   post('b', 'Interim-Update', { 'Acct-Session-Time': 250, 'Acct-Input-Octets': 250 });
-  assert.equal(s.listSubscribers(actor)[0].online, true);
+  assert.equal(row('b').last_seen, at(0));
+  assert.equal(s.listSubscribers(actor)[0].online, false);
   assert.equal(get('SELECT used_seconds FROM policy_daily_time').used_seconds, 250);
+  post('a', 'Interim-Update', { 'Acct-Session-Time': 190 });
+  assert.equal(s.listSubscribers(actor)[0].online, true);
+  assert.equal(s.listSubscribers(actor)[0].traffic.active_sessions, 1);
 });
 
 test('fractional receipt time and retry delay do not lose a measured second across midnight', t => {

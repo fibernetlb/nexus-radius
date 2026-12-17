@@ -30,6 +30,7 @@ function fixture(t,liveTrafficClient=null){
 test('profile-only online edits preserve live sessions, ledger, access settings and login',t=>{
   const f=fixture(t),sub=f.add('profile-a'),nas=f.edge();
   f.pay('service');
+  f.s.recordRadiusPostAuth({nas_ip:nas.ip,username_hex:Buffer.from(sub.username).toString('hex'),reply_code:'Access-Accept'});
   f.s.accounting({'NAS-IP-Address':nas.ip,'User-Name':sub.username,'Acct-Status-Type':'Start',
     'Acct-Session-Id':'online','Framed-IP-Address':'100.64.0.11'});
   const {user,revision}=f.read(sub),before=f.history();
@@ -112,6 +113,7 @@ test('read-only and reseller scope and bound device controls apply to the full s
   f.call('/readonly-users/'+profile.id+'/activate','POST',{revision:profile.revision,reseller_id:seller.id,password:readerPass});
   const reader=f.s.login('read-user',readerPass).actor;
   assert.throws(()=>f.edit(sub,{revision:0,mobile:'111'},{...reader,read_only:false}),{status:403});
+  assert.throws(()=>f.edit(sub,directCorrection(f,sub,{valid_until:'2031-05-05T09:00:00.000Z'}),reader),{status:403});
   assert.throws(()=>f.edit(other,{revision:0,name:'Not owned'},owner),{status:404});
   assert.throws(()=>f.edit(sub,{revision:0,username:'rename',original_username:sub.username},owner),{status:403});
   const original='AA:BB:CC:DD:EE:FF',bound='00:11:22:33:44:55';
@@ -148,18 +150,152 @@ test('the configured IP stays separate from the current lease and omitted import
   assert.throws(()=>f.edit(sub,{revision:1,mac_address:'bad'}),{status:400});
 });
 
-function correction(f,sub,changes,extra={}){
+function directCorrection(f,sub,changes,extra={}){
   const {user,revision}=f.read(sub);
   const admin_correction={expected_reseller_id:user.reseller_id,expected_plan_id:user.plan_id,
-    expected_valid_until:user.valid_until,reason:'Account correction',preview:true,...changes};
-  const request={revision,...extra,admin_correction};
+    expected_valid_until:user.valid_until,...changes};
+  return {revision,...extra,admin_correction};
+}
+
+test('direct expiry save is atomic with contact edits, records the change and preserves paid history',t=>{
+  const f=fixture(t),sub=f.add('direct-expiry');
+  f.pay('service');
+  const {user,revision}=f.read(sub),history=f.history();
+  const valid_until='2032-05-05T09:00:12.975Z';
+  const request=directCorrection(f,sub,{valid_until},{mobile:'765'});
+  const corrections=()=>f.rows("SELECT detail FROM audit WHERE action='Subscriber service corrected'");
+  for(const key of ['expected_reseller_id','expected_plan_id','expected_valid_until']){
+    const incomplete=structuredClone(request);
+    delete incomplete.admin_correction[key];
+    assert.throws(()=>f.edit(sub,incomplete),{status:409});
+  }
+  assert.throws(()=>f.edit(sub,{...request,email:'bad'}),{status:400});
+  assert.deepEqual(f.read(sub).user,user);
+  assert.deepEqual(corrections(),[]);
+  const saved=f.edit(sub,request);
+  assert.equal(saved.revision,revision+1);
+  assert.equal(saved.user.mobile,'765');
+  assert.equal(saved.user.valid_until,valid_until);
+  assert.equal(corrections().length,1);
+  const detail=JSON.parse(corrections()[0].detail);
+  assert.equal(detail.subscriber_id,sub.id);
+  assert.equal(detail.save_mode,'direct');
+  assert.equal(Object.hasOwn(detail,'reason'),false);
+  assert.equal(detail.previous_valid_until,user.valid_until);
+  assert.equal(detail.valid_until,valid_until);
+  assert.throws(()=>f.edit(sub,request),{status:409});
+  assert.throws(()=>f.edit(sub,{...request,revision:saved.revision}),{status:409});
+  assert.equal(f.edit(sub,directCorrection(f,sub,{valid_until:null})).user.valid_until,null);
+  assert.deepEqual(f.history(),history);
+});
+
+test('direct corrections stay admin-only and malformed legacy reviews cannot trigger direct saves',t=>{
+  const f=fixture(t),password=randomUUID();
+  const seller=f.s.createReseller(f.admin,{name:'Branch',email:'direct@example.test',password});
+  const owner=f.s.login(seller.email,password).actor,sub=f.add('restricted-save',owner);
+  const request=directCorrection(f,sub,{valid_until:'2031-05-05T09:00:00.000Z'});
+  const before=f.read(sub).user,history=f.history();
+  assert.throws(()=>f.edit(sub,request,owner),{status:403});
+  assert.throws(()=>f.call('/users/bulk','POST',{mode:'update',dry_run:true,rows:[{id:sub.id,...request}]}),{status:400});
+  const reason='Legacy review';
+  for(const fields of [{review_token:'stale'},{review_token:null},{preview:null},{reason},
+    {preview:true,reason,review_token:''},{preview:false,reason},{preview:false,reason,review_token:'stale'}]){
+    assert.throws(()=>f.edit(sub,{...request,admin_correction:{...request.admin_correction,...fields}}),
+      error=>[400,409].includes(error.status));
+  }
+  assert.deepEqual(f.read(sub).user,before);
+  assert.deepEqual(f.history(),history);
+});
+
+function alternatePlan(f){
+  return f.s.createPlan(f.admin,{name:'Alternate plan',price_cents:900,currency:'USD',cycle_days:60,
+    daily_quota_bytes:2_000_000,down_kbps:40000,up_kbps:4000,fup_down_kbps:4000,fup_up_kbps:1500});
+}
+
+function combinedPlan(f,sub,plan,changes,extra={}){
+  const request=directCorrection(f,sub,changes,{...extra,plan_id:plan.id});
+  const {expected_reseller_id,expected_plan_id,expected_valid_until}=request.admin_correction;
+  return {...request,profile_plan:{expected_reseller_id,expected_plan_id,expected_valid_until}};
+}
+
+test('one save applies an unpaid plan, reseller and expiry using the destination plan limits and price',t=>{
+  const f=fixture(t),sub=f.add('combined-save'),plan=alternatePlan(f);
+  const seller=f.s.createReseller(f.admin,{name:'Branch',email:'combined@example.test',password:randomUUID()});
+  const rule=f.s.createResellerService(f.admin,{reseller_id:seller.id,plan_id:plan.id,price_cents:650,limit_mode:'fixed',limit_value:0});
+  const valid_until='2032-05-05T09:00:12.975Z';
+  const request=combinedPlan(f,sub,plan,{valid_until,reseller_id:seller.id},{mobile:'123'});
+  const before=f.read(sub).user,history=f.history();
+  assert.throws(()=>f.edit(sub,request),/limit/);
+  f.s.updateResellerService(f.admin,rule.id,{limit_value:1});
+  assert.throws(()=>f.edit(sub,{...request,email:'bad'}),{status:400});
+  assert.deepEqual(f.read(sub).user,before);
+  assert.deepEqual(f.history(),history);
+  const saved=f.edit(sub,request);
+  assert.equal(saved.user.reseller_id,seller.id);
+  assert.equal(saved.user.plan_id,plan.id);
+  assert.equal(saved.user.valid_until,valid_until);
+  assert.equal(saved.user.mobile,'123');
+  const [invoices,...unchanged]=f.history();
+  assert.deepEqual(unchanged,history.slice(1));
+  assert.equal(invoices.length,1);
+  assert.equal(invoices[0].id,history[0][0].id);
+  assert.equal(invoices[0].status,'pending');
+  assert.equal(invoices[0].plan_id,plan.id);
+  assert.equal(invoices[0].plan_name,plan.name);
+  assert.equal(invoices[0].cycle_days,plan.cycle_days);
+  assert.equal(invoices[0].amount_cents,650);
+  const audit=JSON.parse(f.rows("SELECT detail FROM audit WHERE action='Subscriber service corrected'")[0].detail);
+  assert.equal(audit.previous_plan_id,f.plan.id);
+  assert.equal(audit.plan_id,plan.id);
+  assert.equal(audit.invoice.previous_cents,500);
+  assert.equal(audit.invoice.amount_cents,650);
+  assert.equal(f.rows("SELECT * FROM audit WHERE action='Pending invoice repriced'").length,1);
+});
+
+test('a paid plan and expiry edit cancels the old schedule once, leaves the wallet alone and prices the next renewal',t=>{
+  const f=fixture(t),password=randomUUID(),plan=alternatePlan(f);
+  const seller=f.s.createReseller(f.admin,{name:'Owner',email:'owner@example.test',password});
+  const owner=f.s.login(seller.email,password).actor,sub=f.add('combined-paid',owner);
+  f.pay('service');
+  const policies='/settings/preferences/user-policies',schedule='/users/'+sub.id+'/auto-recharge';
+  f.call(policies,'PATCH',{revision:f.call(policies).revision,values:{autorecharge_on_renew:true}});
+  const state=f.call(schedule);
+  const scheduled=f.call(schedule,'PUT',{enabled:true,revision:state.revision,confirm_amount_cents:state.amount_cents,
+    currency:state.currency,plan_id:state.plan_id,reseller_id:state.reseller_id,expected_valid_until:state.valid_until,terms_hash:state.terms_hash});
+  assert.equal(scheduled.enabled,true);
+  const before=f.read(sub).user,history=f.history(),valid_until='2031-05-05T09:00:00.000Z';
+  const request=combinedPlan(f,sub,plan,{valid_until},{name:'Combined paid'});
+  const unguarded=directCorrection(f,sub,{valid_until:null},{plan_id:plan.id});
+  assert.throws(()=>f.edit(sub,unguarded),{status:409});
+  const stale={...request.profile_plan,expected_plan_id:plan.id};
+  assert.throws(()=>f.edit(sub,{...request,profile_plan:stale}),{status:409});
+  assert.throws(()=>f.edit(sub,{...request,email:'bad'}),{status:400});
+  assert.deepEqual(f.read(sub).user,before);
+  assert.deepEqual(f.history(),history);
+  assert.equal(f.call(schedule).enabled,true);
+  const saved=f.edit(sub,request);
+  assert.equal(saved.user.plan_id,plan.id);
+  assert.equal(saved.user.valid_until,valid_until);
+  assert.equal(saved.user.name,'Combined paid');
+  assert.deepEqual(f.history(),history);
+  const cancelled=f.call(schedule);
+  assert.equal(cancelled.enabled,false);
+  assert.equal(cancelled.revision,scheduled.revision+1);
+  const next=f.s.createInvoice(f.admin,{subscriber_id:sub.id});
+  assert.equal(next.plan_id,plan.id);
+  assert.equal(next.amount_cents,plan.price_cents);
+});
+
+function correction(f,sub,changes,extra={}){
+  const request=directCorrection(f,sub,{reason:'Account correction',preview:true,...changes},extra);
+  const {admin_correction}=request;
   const preview=()=>f.edit(sub,request).correction_preview;
   const save=(quote,fields={})=>f.edit(sub,{...request,...fields,admin_correction:{
     ...admin_correction,preview:false,review_token:quote.review_token}});
   return {preview,save,request};
 }
 
-test('expiry correction previews without writing, preserves paid history and requires a fresh review',t=>{
+test('legacy expiry correction previews without writing, preserves paid history and requires a fresh review',t=>{
   const f=fixture(t),sub=f.add('expiry-correction');
   f.pay('service');
   const {user,capabilities}=f.read(sub),history=f.history();
@@ -231,6 +367,7 @@ test('only a full admin may review corrections and invoice terms must still matc
   assert.throws(()=>f.call('/users/'+sub.id,'GET',{},owner),{status:404});
   f.pay('service');
   assert.throws(()=>correction(f,sub,move).preview(),/invoice or wallet history/);
+  assert.throws(()=>f.edit(sub,directCorrection(f,sub,move)),/invoice or wallet history/);
 });
 
 test('corrections check dates, customer and reseller limits, wallet activity and scheduled recharge',t=>{
@@ -253,6 +390,7 @@ test('corrections check dates, customer and reseller limits, wallet activity and
     VALUES (?,?,?,?,1,'once',500,'USD',hex(zeroblob(32)),?,?,1,'scheduled',?)`)
     .run(sub.id,seller.id,f.plan.id,f.admin.id,valid_until,valid_until,new Date().toISOString());
   assert.throws(()=>correction(f,sub,{valid_until}).preview(),/scheduled renewal/);
+  assert.throws(()=>f.edit(sub,directCorrection(f,sub,{valid_until})),/scheduled renewal/);
 });
 
 test('restoring a cancelled line keeps it stopped until separately activated',t=>{
@@ -263,7 +401,9 @@ test('restoring a cancelled line keeps it stopped until separately activated',t=
   const edit=correction(f,sub,{restore_line:true}),quote=edit.preview();
   assert.equal(quote.restore_line,true);
   assert.throws(()=>edit.save(quote,{status:'active'}),{status:409});
-  const restored=edit.save(quote);
+  const direct=directCorrection(f,sub,{restore_line:true});
+  assert.throws(()=>f.edit(sub,{...direct,status:'active'}),{status:409});
+  const restored=f.edit(sub,direct);
   assert.equal(restored.user.status,'suspended');
   assert.equal(restored.user.line_cancelled,false);
   assert.equal(f.edit(sub,{revision:restored.revision,status:'active'}).user.status,'active');

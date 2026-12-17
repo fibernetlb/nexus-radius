@@ -12,7 +12,16 @@ function fixture(t,liveTrafficClient=null){
  const nas=s.createNas(admin,{name:'Synthetic traffic NAS',ip:'127.0.0.2',exporter_ip:'127.0.0.2',secret:'SyntheticTrafficRadius!123'});
  let number=0;const user=(extra={})=>s.createSubscriber(admin,{name:'Synthetic traffic user '+(++number),username:'traffic-user-'+number,password:'SyntheticTrafficPPP!123',plan_id:plan.id,...extra});
  const get=(sql,...args)=>db.prepare(sql).get(...args),run=(sql,...args)=>db.prepare(sql).run(...args);
- const account=(sub,session,patch={},at=time,edge=nas)=>s.accounting({'User-Name':sub.username,'NAS-IP-Address':edge.ip,'Acct-Session-Id':session,'Acct-Status-Type':'Start','Acct-Session-Time':0,'Acct-Input-Octets':0,'Acct-Output-Octets':0,'Framed-IP-Address':'100.64.31.2','Event-Timestamp':new Date(at).toISOString(),...patch});
+ const account=(sub,session,patch={},at=time,edge=nas)=>{
+  const packet={'User-Name':sub.username,'NAS-IP-Address':edge.ip,'Acct-Session-Id':session,'Acct-Status-Type':'Start','Acct-Session-Time':0,'Acct-Input-Octets':0,'Acct-Output-Octets':0,'Framed-IP-Address':'100.64.31.2','Event-Timestamp':new Date(at).toISOString(),...patch};
+  if(packet['Acct-Status-Type']!=='Start')return s.accounting(packet);
+  const restore=time;
+  try{
+   time=at;
+   s.recordRadiusPostAuth({nas_ip:edge.ip,username_hex:Buffer.from(sub.username).toString('hex'),reply_code:'Access-Accept'});
+   return s.accounting(packet);
+  }finally{time=restore;}
+ };
  const measured=(sub,session,{up=6000,down=60000,elapsed=60,at=time,edge=nas}={})=>{account(sub,session,{},at-elapsed*1000,edge);account(sub,session,{'Acct-Status-Type':'Interim-Update','Acct-Session-Time':elapsed,'Acct-Input-Octets':up,'Acct-Output-Octets':down},at,edge);};
  const ref=(path='/users/online-traffic',actor=admin,query={})=>s.referenceRequest({actor,method:'GET',path,query,body:{}}).data;
  const write=(path,body)=>s.referenceRequest({actor:admin,method:'POST',path,query:{},body}).data;
@@ -36,6 +45,25 @@ test('simultaneous-session totals require every active latest interval and never
  let row=f.ref().items[0];assert.equal(row.download_bps,3200);assert.equal(row.upload_bps,160);assert.equal(row.traffic.active_sessions,2);assert.equal(row.traffic.measured_sessions,2);assert.equal(row.traffic.observed_at,new Date(f.now()-20000).toISOString());assert.equal(row.traffic.interval_seconds_min,30);assert.equal(row.traffic.interval_seconds_max,60);
  f.account(sub,'waiting');row=f.ref().items[0];assert.equal(row.download_bps,null);assert.equal(row.upload_bps,null);assert.equal(row.traffic.status,'partial');assert.equal(row.traffic.complete,false);assert.equal(row.traffic.active_sessions,3);assert.equal(row.traffic.measured_sessions,2);
  f.advance(1000);f.account(sub,'waiting',{'Acct-Status-Type':'Stop','Acct-Session-Time':1});assert.equal(f.ref().items[0].download_bps,3200);
+});
+
+test('simultaneous accounting from a different login cannot replace a local IP or add to its rate',t=>{
+ const f=fixture(t),sub=f.user();
+ f.measured(sub,'local');
+ f.advance(1000);
+ const other={'User-Name':sub.username,'NAS-IP-Address':f.nas.ip,'Acct-Session-Id':'unverified','Framed-IP-Address':'100.64.31.3'};
+ f.s.accounting({...other,'Acct-Status-Type':'Start'});
+ f.advance(10000);
+ f.s.accounting({...other,'Acct-Status-Type':'Interim-Update','Acct-Session-Time':10,'Acct-Input-Octets':50000,'Acct-Output-Octets':90000});
+ assert.equal(f.get('SELECT count(*) n FROM sessions WHERE subscriber_id=?',sub.id).n,2);
+ const row=f.s.displaySubscribers(f.admin)[0];
+ assert.equal(row.framed_ip,'100.64.31.2');
+ assert.equal(row.traffic.active_sessions,1);
+ assert.equal(row.download_bps,8000);assert.equal(row.upload_bps,800);
+ assert.deepEqual(f.ref().items[0].traffic,row.traffic);
+ f.account(sub,'local',{'Acct-Status-Type':'Stop','Acct-Session-Time':71});
+ assert.equal(f.ref().total,0);
+ assert.equal(f.s.displaySubscribers(f.admin)[0].online,false);
 });
 
 test('stale, future, reset, missing and long latest samples stay unknown without older-good fallback',t=>{
@@ -97,19 +125,29 @@ test('watch keeps complete membership, skips sample lookups when empty and retur
  assert.deepEqual(contents(f.db),before);
 });
 
-test('an empty watch still discovers exact NAS presence for late accounting without returning rates',t=>{
+test('NAS frames can supply live rates only while local accounting is current, independent of watch selection',t=>{
  let demand=0,frame={configured:false,items:[]};
  const f=fixture(t,{snapshot:()=>frame,demand:()=>demand++,invalidate:()=>{}}),a=f.user(),b=f.user();
  f.account(a,'old');f.advance(21600000);f.account(b,'fresh');
  const observed_at=new Date(f.now()).toISOString();
  frame={configured:true,radius_enabled:true,nas_enabled:true,nas_reachable:true,status:'live',host:f.nas.ip,items:[[a,'old'],[b,'fresh']].map(([sub,sid])=>({username:sub.username,sid,observed_at,interval_seconds:1,download_bps:9000,upload_bps:600}))};
  const read=watch=>f.ref('/users/online-traffic',f.admin,{watch}),empty=read('');
- assert.equal(demand,1);assert.equal(empty.total,2);
- assert.ok(empty.items.every(row=>row.online&&row.presence_observed_at===observed_at&&row.download_bps===null&&row.traffic.observed_at===null));
- const selected=read(a.id),late=selected.items.find(row=>row.id===a.id);
- assert.equal(late.accounting_fresh,false);assert.equal(late.download_bps,9000);assert.equal(late.upload_bps,600);
- assert.equal(selected.items.find(row=>row.id===b.id).upload_bps,null);
- f.advance(4000);assert.equal(read(a.id).total,1,'The watch cannot extend NAS presence freshness');
+ assert.equal(demand,1);assert.deepEqual(empty.items.map(row=>row.id),[b.id]);
+ assert.ok(empty.items.every(row=>row.online&&row.presence_source===undefined&&row.download_bps===null&&row.traffic.observed_at===null));
+ const selected=read(a.id);
+ assert.deepEqual(selected.items.map(row=>row.id),[b.id]);
+ assert.equal(selected.items[0].upload_bps,null);
+ const fresh=read(b.id).items[0];
+ assert.equal(fresh.download_bps,9000);assert.equal(fresh.upload_bps,600);
+ f.advance(4000);
+ const afterExpiry=read(b.id);
+ assert.deepEqual(afterExpiry.items.map(row=>row.id),[b.id]);
+ assert.equal(afterExpiry.items[0].online,true);
+ assert.equal(afterExpiry.items[0].download_bps,null);
+ f.advance(176000);
+ frame.observed_at=new Date(f.now()).toISOString();
+ for(const row of frame.items)row.observed_at=frame.observed_at;
+ assert.equal(read(b.id).total,0,'A new NAS sample cannot extend stale accounting');
 });
 
 test('traffic watch lists enforce ID syntax, unique selections, count and total length bounds',t=>{
@@ -133,7 +171,8 @@ test('readonly graph visibility uses current stored grants and cannot be forged 
 test('lightweight polls read one indexed latest-sample batch without financial work, including 2,000 active users',t=>{
  const f=fixture(t),sub=f.user();f.measured(sub,'template');const original=f.get('SELECT * FROM subscribers WHERE id=?',sub.id),at=new Date(f.now()).toISOString();
  const addSub=f.db.prepare('INSERT INTO subscribers(id,name,username,secret,plan_id,status,created_at) VALUES(?,?,?,?,?,?,?)'),addSession=f.db.prepare('INSERT INTO sessions(id,nas_id,acct_session_id,subscriber_id,started_at,last_seen,last_event) VALUES(?,?,?,?,?,?,?)'),addSample=f.db.prepare('INSERT INTO reference_accounting_samples(subscriber_id,session_id,observed_at,input_bytes,output_bytes,session_time,elapsed_seconds,upload_bps,download_bps,counter_reset) VALUES(?,?,?,?,?,?,?,?,?,?)');
- f.db.exec('BEGIN');try{for(let number=1;number<2000;number++){const id='bulk-user-'+number,session='bulk-session-'+number;addSub.run(id,'Synthetic bulk user',id,original.secret,f.plan.id,'active',at);addSession.run(session,f.nas.id,session,id,at,at,at);addSample.run(id,session,at,6000,60000,60,60,800,8000,0);}f.db.exec('COMMIT');}catch(error){f.db.exec('ROLLBACK');throw error;}
+ const admit=f.db.prepare('INSERT INTO accounting_admissions(session_id,reply_id) VALUES(?,?)');
+ f.db.exec('BEGIN');try{for(let number=1;number<2000;number++){const id='bulk-user-'+number,session='bulk-session-'+number;addSub.run(id,'Synthetic bulk user',id,original.secret,f.plan.id,'active',at);addSession.run(session,f.nas.id,session,id,at,at,at);admit.run(session,'bulk-accept-'+number);addSample.run(id,session,at,6000,60000,60,60,800,8000,0);}f.db.exec('COMMIT');}catch(error){f.db.exec('ROLLBACK');throw error;}
  const capture=watchSql(f.db,()=>f.ref());assert.equal(capture.result.total,2000);assert.ok(capture.result.items.every(row=>row.download_bps===8000&&row.upload_bps===800));
  assert.equal(capture.queries.filter(sql=>sql.includes('FROM sessions t')).length,1);assert.equal(capture.queries.filter(sql=>sql.includes('reference_accounting_samples')).length,1);assert.ok(capture.queries.every(sql=>!/(?:FROM|JOIN) (?:invoices|payments|plans|daily_usage|reference_wallet_\w+)/i.test(sql)));
  const query=capture.queries.find(sql=>sql.includes('FROM sessions t')),plan=f.db.prepare('EXPLAIN QUERY PLAN '+query).all(new Date(f.now()-180000).toISOString(),at);assert.ok(plan.some(row=>row.detail.includes('reference_accounting_samples_session')),'Latest sample uses the existing per-session index');

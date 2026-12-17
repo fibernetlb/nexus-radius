@@ -13,7 +13,7 @@ import { createReferenceSubscribers } from './reference-subscribers.mjs';
 import { createReferenceOperations } from './reference-operations.mjs';
 import { createReferenceInsights } from './reference-insights.mjs';
 import { createBillingHistory } from './billing-history.mjs';
-import { createAccountingRecovery, actionAllowed, guardJoin, managedSession } from './accounting-recovery.mjs';
+import { createAccountingRecovery, actionAllowed, guardJoin, managedSession, localAdmission } from './accounting-recovery.mjs';
 import { createReferenceAuth } from './reference-auth.mjs';
 import { createReferenceAccess, READONLY_SERVICE_READ_PERMISSIONS } from './reference-access.mjs';
 import { createReferenceSystem } from './reference-system.mjs';
@@ -355,6 +355,22 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     return error;
   }
   const recovery=createAccountingRecovery({db,get,all,run,iso,randomId,activeNasSession});
+  // Only admissions managed by this RADIUS instance are eligible. Observed
+  // accounting sessions still require a separate explicit disconnect action.
+  function disconnectForPlanChange(id) {
+    // A fallback NAS can send accounting for another server's login.
+    // Keep unverified sessions observation-only through subsequent sweeps,
+    // including after a plan change that also changes the rate or pool.
+    run(`INSERT OR IGNORE INTO accounting_recovery(session_id)
+      SELECT id FROM sessions WHERE subscriber_id=? AND ended_at IS NULL
+      AND ${activeNasSession()} AND NOT ${localAdmission('sessions')}`,id);
+    run(`DELETE FROM coa_actions WHERE session_id IN (
+      SELECT s.id FROM sessions s JOIN accounting_recovery r ON r.session_id=s.id
+      WHERE s.subscriber_id=? AND r.manual_action_id IS NULL)`,id);
+    run(`UPDATE sessions SET force_disconnect=1 WHERE subscriber_id=? AND ended_at IS NULL
+      AND ${activeNasSession()} AND ${managedSession} AND ${localAdmission('sessions')}
+      AND last_seen>? AND last_seen<=?`,id,iso(Date.now()-180000),iso(Date.now()));
+  }
   function reconcileSessions(targets) {
     const lookup = batchPlanLookup();
     const nasByID = new Map();
@@ -591,7 +607,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       });
       return service.listSubscribers(actor,Date.now(),id)[0];
     },
-    updateSubscriber(actor, id, data, {returnDetails = true} = {}) {
+    updateSubscriber(actor, id, data, {returnDetails = true, adminPlanAssignment = false} = {}) {
       const before = subscriber(actor, id);
       const replacing = data.password !== undefined && data.password !== '';
       const secret = replacing ? box.encrypt(password(data.password, 'PPP password', 1)) : before.secret;
@@ -605,7 +621,8 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       }
       const name = data.name === undefined ? before.name : text(data.name, 'Name');
       const planId = data.plan_id ?? before.plan_id, selectedPlan = plan(planId);
-      if (planId !== before.plan_id && before.valid_until && Date.parse(before.valid_until) > Date.now()) fail(409, 'Change plan after the current service expires');
+      if (planId !== before.plan_id && before.valid_until && Date.parse(before.valid_until) > Date.now() &&
+          !(adminPlanAssignment && actor.role==='admin' && !actor.read_only)) fail(409, 'Change plan after the current service expires');
       const status = data.status ?? before.status; if (!['active', 'suspended'].includes(status)) fail(400, 'Status must be active or suspended');
       const address = addressAssignment(data, before);
       profileTx(() => {
@@ -613,6 +630,12 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
         if (address.staticIp !== before.static_ip) commerce.assertStaticAddressAvailable(address.staticIp, id);
         run('UPDATE subscribers SET name=?,plan_id=?,status=?,secret=?,static_ip=?,framed_pool=? WHERE id=?', name, planId, status, secret, address.staticIp, address.pool, id);
         if (planId !== before.plan_id) {
+          // One-time recharge consent is tied to a specific plan and price.
+          const cancelled=run(`UPDATE auto_recharge SET enabled=0,next_at=NULL,revision=revision+1,last_status='disabled',updated_at=?
+            WHERE subscriber_id=? AND enabled=1`,iso(),id);
+          if(cancelled.changes)audit(actor,'Automatic recharge disabled',`Service changed for ${before.username}`,before.reseller_id);
+          disconnectForPlanChange(id);
+          audit(actor,'Subscriber plan changed',`${before.username} · ${before.plan_id} to ${planId} · priced at renewal`,before.reseller_id);
           const pending = get('SELECT id FROM invoices WHERE subscriber_id=? AND status=\'pending\' AND kind=\'service\'', id);
           if (pending) {
             const basePrice = commerce.assertSale(before.reseller_id, planId);
@@ -746,7 +769,8 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     },
     listSessions(actor) {
       check(actor); const [where, args] = scoped(actor);
-      return all(`SELECT t.id,t.acct_session_id session_id,t.nas_id,t.framed_ip,t.started_at,t.ended_at,t.last_seen,t.input_bytes,t.output_bytes,t.applied_policy,t.session_time,s.username,s.name subscriber_name,s.reseller_id,n.name nas_name,n.ip nas_ip,n.deleted_at nas_deleted_at,a.attempts coa_attempts,a.last_error coa_error FROM sessions t JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id LEFT JOIN coa_actions a ON a.session_id=t.id WHERE 1=1${where} ORDER BY t.started_at DESC LIMIT 1000`, ...args).map(s => ({ ...s, online: !s.nas_deleted_at && !s.ended_at && Date.parse(s.last_seen) > Date.now() - 180000 }));
+      const now=Date.now();
+      return all(`SELECT ${localAdmission()} admitted,t.id,t.acct_session_id session_id,t.nas_id,t.framed_ip,t.started_at,t.ended_at,t.last_seen,t.input_bytes,t.output_bytes,t.applied_policy,t.session_time,s.username,s.name subscriber_name,s.reseller_id,n.name nas_name,n.ip nas_ip,n.deleted_at nas_deleted_at,a.attempts coa_attempts,a.last_error coa_error FROM sessions t JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id LEFT JOIN coa_actions a ON a.session_id=t.id WHERE 1=1${where} ORDER BY t.started_at DESC LIMIT 1000`, ...args).map(({admitted,...s}) => ({ ...s, online: !!admitted && !s.nas_deleted_at && !s.ended_at && Date.parse(s.last_seen) > now - 180000 && Date.parse(s.last_seen)<=now }));
     },
     overview(actor) {
       check(actor); const now = Date.now(), generatedAt = iso(now), today = dayOf(now), trafficToday = planDay(null,now), month = today.slice(0, 7), monthStart = `${month}-01`;
@@ -913,8 +937,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
         if(!previous){
           const admission={sub,nas,sessionId:persistedSessionId,status,elapsed,event,received};
           if(imported)recovery.classify(admission);
-          else if(status==='Start'&&!framedIp&&Date.parse(sub.valid_until)<=received&&expiredPoolCIDR(get,nas.id))
-            recovery.claimAdmission(admission);
+          else if(status==='Start')recovery.claimAdmission(admission);
         }
         policies.onAccounting({ subscriber_id: sub.id, session_id: `${nas.id}:${sessionId}`, status, event_at: Math.floor(event / 1000) * 1000, session_time: uptime });
         if (status === 'Stop') run('DELETE FROM coa_actions WHERE session_id=?', persistedSessionId);
@@ -1030,9 +1053,9 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   referenceContext.disconnectSessions=recovery.disconnect;
   referenceContext.assertSale=commerce.assertSale;
   referenceContext.plan=plan;
-  referenceContext.directoryTraffic=(actor,at,archive)=>({
+  referenceContext.directoryTraffic=(actor,at)=>({
     today:planDay(null,at),
-    traffic:referenceTelemetry.currentTraffic(actor,at,null,{includeNasPresence:!archive})
+    traffic:referenceTelemetry.currentTraffic(actor,at)
   });
   referenceSubscribers=createReferenceSubscribers(referenceContext);
   const commissions=createCommissions(referenceContext);
@@ -1046,7 +1069,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   const autoRecharge=createAutoRecharge({...referenceContext,quoteRenewal:referencePurchases.quoteRenewal,renewUser:referenceSubscribers.renewUser});
   service.runAutoRecharge=()=>autoRecharge.tick?.();
   referenceContext.commissionRefund=commissions.onRefund;
-  const planChanges=createPlanChanges({...referenceContext,plan,assertSale:commerce.assertSale,validatePolicies:()=>referencePunishment.validateActive(),
+  const planChanges=createPlanChanges({...referenceContext,plan,disconnectForPlanChange,assertSale:commerce.assertSale,validatePolicies:()=>referencePunishment.validateActive(),
     commissionPreview:commissions.preview,commissionChange:commissions.onChange});
   const referenceOperations=createReferenceOperations(referenceContext),referenceInsights=createReferenceInsights(referenceContext);
   const billingHistory=createBillingHistory(referenceContext);
@@ -1060,14 +1083,8 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   const referenceLiveTraffic=createReferenceLiveTraffic(referenceContext);
   // Internal startup seam only; no HTTP route exposes decrypted API credentials.
   service.liveTrafficConnection=host=>referenceNases.trafficConnection(host);
-  // Display-only NAS presence never changes the shared accounting freshness
-  // contract used by AAA, billing and quota callers of listSubscribers.
-  service.displaySubscribers=(actor,at=Date.now(),subscriberId=null)=>{
-    const rows=service.listSubscribers(actor,at,subscriberId);
-    if(!liveTrafficClient)return rows;
-    const current=referenceTelemetry.currentTraffic(actor,at,subscriberId,{includeNasPresence:true});
-    return rows.map(row=>{const found=current.bySubscriber.get(row.id);return found?{...row,online:true,framed_ip:row.framed_ip??found.framed_ip??null,download_bps:found.download_bps,upload_bps:found.upload_bps,traffic:found.traffic,...(found.presence_source?{presence_source:found.presence_source,presence_observed_at:found.presence_observed_at,last_accounting_at:found.last_accounting_at,accounting_fresh:found.accounting_fresh}:{})}:row;});
-  };
+  // Lists, exports, profiles, dashboards and the live poll share membership.
+  service.displaySubscribers=(...args)=>service.listSubscribers(...args);
   const referenceSystem=createReferenceSystem(referenceContext);
   function trackSystem(promise) {let tracked;tracked=Promise.resolve(promise).then(value=>{systemJobs.delete(tracked);return value;},error=>{systemJobs.delete(tracked);throw error;});systemJobs.add(tracked);return tracked;}
   service.startReferenceMaintenance=()=>{if(systemMaintenanceTimer)return;systemMaintenanceTimer=setInterval(()=>{try{referenceTelemetry.tick();}catch(error){console.error('Scheduled telemetry capture failed:',error.message);}try{referenceAuthLog.prune(10000);}catch(error){console.error('Scheduled authentication history cleanup failed:',error.message);}if(maintenanceJob)return;maintenanceJob=trackSystem(referenceSystem.tick()).catch(error=>console.error('Scheduled database snapshot failed:',error.message)).finally(()=>{maintenanceJob=null;});},60000);systemMaintenanceTimer.unref();};
@@ -1198,7 +1215,10 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       if (index < 5) service.recordPayment(actor, invoice.id, { amount_cents: invoice.amount_cents, reference: `DEMO-PAY-${index + 1}` });
       if (index < 4) {
         const time = iso(Date.now() - (index + 1) * 3600000);
-        run('INSERT INTO sessions(id,nas_id,acct_session_id,subscriber_id,framed_ip,started_at,ended_at,last_seen,last_event,session_time,input_bytes,output_bytes,applied_policy) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', randomId(), nas.id, `demo-session-${index}`, sub.id, `100.64.0.${index + 2}`, time, null, iso(), iso(), (index + 1) * 3600, 23364215 * (index + 1), 232896423 * (index + 1), `rate:${index % 2 ? '60000/20000' : '30000/10000'}`);
+        const sessionId=randomId();
+        run('INSERT INTO sessions(id,nas_id,acct_session_id,subscriber_id,framed_ip,started_at,ended_at,last_seen,last_event,session_time,input_bytes,output_bytes,applied_policy) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', sessionId, nas.id, `demo-session-${index}`, sub.id, `100.64.0.${index + 2}`, time, null, iso(), iso(), (index + 1) * 3600, 23364215 * (index + 1), 232896423 * (index + 1), `rate:${index % 2 ? '60000/20000' : '30000/10000'}`);
+        const reply=service.recordRadiusPostAuth({nas_ip:nas.ip,username_hex:Buffer.from(username).toString('hex'),reply_code:'Access-Accept'});
+        run('INSERT INTO accounting_admissions(session_id,reply_id) VALUES(?,?)',sessionId,reply.id);
       }
       for (let d = 6; d >= 0; d--) {
         const charged = Math.round((index === 2 && d === 0 ? 16.37 : 1.3 + index * 0.73 + (6 - d) * 0.37) * 1073741824), excluded = Math.round((0.71 + index * 0.29 + d * 0.17) * 1073741824);

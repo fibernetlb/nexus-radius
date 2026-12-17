@@ -375,46 +375,104 @@ test('a new online member reloads the compact directory with the same filters',a
 function directoryPresence(){
   const ordinary={id:'session1',username:'synthetic-user',online:true,line_type:'fiber',archived:false,
     download_bps:null,upload_bps:null,traffic:{source:'radius_accounting_interval',status:'unavailable'}};
-  const pppoe={...ordinary,presence_source:'pppoe_only',presence_observed_at:new Date().toISOString(),
+  const pppoe={...ordinary,id:'session2',username:'external-user',presence_source:'pppoe_only',presence_observed_at:new Date().toISOString(),
     last_accounting_at:null,accounting_fresh:false,traffic:{source:'nas_interface_counters',status:'unavailable'}};
-  const frame=row=>({items:[row],total:1,complete:true,truncated:false,observed_at:new Date().toISOString(),
+  const stale={...pppoe,id:'session3',username:'stale-user',presence_source:'nas_api',
+    last_accounting_at:new Date(Date.now()-240000).toISOString()};
+  const frame=(...items)=>({items,total:items.length,complete:true,truncated:false,observed_at:new Date().toISOString(),
     reader_status:'live',poll_min_interval_seconds:1});
-  return {ordinary,pppoe,frame};
+  return {ordinary,pppoe,stale,frame};
 }
 
-test('the admin badge is searchable and switches to Online in place without losing the traffic watch',async t=>{
-  const {ordinary,pppoe,frame}=directoryPresence();
-  const {main,render,calls}=fixture(t,{userData:(path,q)=>{
-    if(path.endsWith('/directory'))return {items:[pppoe]};
-    return frame(q.watch?ordinary:pppoe);
-  }});
+test('the compact subscriber toolbar keeps filters, row selection, downloads and traffic controls together',async t=>{
+  const {ordinary,frame}=directoryPresence();
+  const {main,render,routes}=fixture(t,{userData:()=>frame(ordinary)});
+  await render('/users?status=online&line_type=fiber');
+  const tools=main.querySelector('.rf-user-tools'),filters=tools.all('form')[0];
+  const columns=tools.button('Columns'),selection=tools.querySelector('.us-selection');
+  const download=tools.button('Download selected'),watch=tools.querySelector('.rf-user-watch');
+  assert.deepEqual(tools.children,[filters,columns,selection,download,watch]);
+  assert.deepEqual(filters.all('select').map(c=>[c.name,c.value]),[['status','online'],['line_type','fiber']]);
+  assert.equal(main.querySelector('.rf-user-list').all('tbody').length,1);
+  assert.equal(watch.hidden,false);
+  assert.equal(watch.style.flexWrap,'nowrap');
+  const interval=watch.all('select')[0];
+  assert.equal(interval['aria-label'],'Live traffic refresh interval');
+  assert.deepEqual(interval.options.map(o=>o.value),['1','2','3']);
+  const check=label=>main.all('input').find(c=>c['aria-label']===label);
+  const select=check('Select synthetic-user'),live=check('Watch traffic for synthetic-user');
+  select.checked=true;select.emit('change');
+  assert.equal(selection.button('Actions').disabled,false);
+  assert.equal(download.disabled,false);
+  assert.match(watch.textContent,/0 watching/);
+  live.checked=true;live.emit('change');await setImmediate();
+  assert.match(watch.textContent,/1 watching/);
+  watch.button('Clear').click();await setImmediate();
+  assert.match(watch.textContent,/0 watching/);
+  assert.equal(select.checked,true);
+  assert.deepEqual(routes,[]);
+  const choices=main.querySelector('.rf-column-options-list');
+  assert.ok(main.all('th').some(cell=>cell.textContent.includes('Actions')));
+  assert.ok(main.all('button').some(b=>b['aria-label']==='Actions for synthetic-user'));
+  assert.equal(columns['aria-controls'],choices.id);
+  assert.equal(choices.hidden,true);
+  columns.click();
+  assert.equal(columns['aria-expanded'],'true');
+  const toggle=async(label,enabled)=>{
+    const input=choices.all('label').find(n=>n.textContent===label).all('input')[0];
+    input.checked=enabled;await input.emit('change');
+  };
+  await toggle('Download',false);await toggle('Upload',false);
+  assert.equal(watch.hidden,true);
+  await toggle('Download',true);
+  assert.equal(main.querySelector('.rf-user-watch'),watch);
+  assert.equal(watch.hidden,false);
+  assert.equal(check('Select synthetic-user').checked,true);
+  columns.click();
+  assert.equal(choices.hidden,true);
+  filters.controls.get('status').value='offline';filters.emit('change');
+  assert.deepEqual(routes,['/users?status=offline&line_type=fiber']);
+});
+
+test('Online excludes legacy PPPoE matches and stale NAS rows on load, refresh and download, preserving the local watch',async t=>{
+  const {ordinary,pppoe,stale,frame}=directoryPresence();
+  const first=Promise.withResolvers();
+  const {main,render,calls,downloads}=fixture(t,{userData:(path,q)=>path.endsWith('/online-traffic')&&!q.watch
+    ?first.promise:frame(ordinary,pppoe,stale)});
   await render('/users?status=online');
-  const badge=main.all('span').find(n=>n.textContent==='PPPoE only');
-  assert.equal(badge.title,'Live PPPoE username match. No current accounting on this RADIUS server.');
-  const search=main.all('input').find(i=>i.placeholder==='Search users');
-  search.value='pppoe only';search.emit('input');
+  assert.ok(main.all('a').some(n=>n.textContent==='All PPPoE clients'&&n.href==='#ref/pppoe-clients'));
+  assert.doesNotMatch(main.textContent,/external-user|stale-user|PPPoE only/);
   assert.match(main.textContent,/synthetic-user/);
-  search.value='';search.emit('input');
   const check=main.all('input').find(i=>i['aria-label']==='Watch traffic for synthetic-user');
   assert.equal(check.disabled,false);
+  first.resolve(frame(ordinary,pppoe,stale));
+  await setImmediate();
   check.checked=true;check.emit('change');await setImmediate();
   assert.equal(calls.at(-1).query.watch,'session1');
   assert.equal(calls.filter(call=>call.path.endsWith('/directory')).length,1);
-  assert.doesNotMatch(main.textContent,/PPPoE only/);
+  assert.doesNotMatch(main.textContent,/external-user|stale-user|PPPoE only/);
   assert.ok(main.all('td').some(td=>td.textContent==='Online'));
   assert.equal(main.all('input').find(i=>i['aria-label']==='Watch traffic for synthetic-user'),check);
   assert.equal(check.checked,true);
+  await main.button('Download').emit('click');
+  const csv=await downloads[0].blob.text();
+  assert.match(csv,/synthetic-user/);
+  assert.doesNotMatch(csv,/external-user|stale-user/);
 });
 
-test('a pending first admin frame can update hidden-rate rows without requesting counters',async t=>{
-  const {ordinary,pppoe,frame}=directoryPresence();
-  const {main,render,calls}=fixture(t,{userData:path=>path.endsWith('/directory')
-    ?{items:[{...ordinary,online:false}],pppoe_pending:true}:frame(pppoe)});
+test('legacy NAS-only accounts appear offline on All and Offline without warming up PPPoE monitoring',async t=>{
+  const {ordinary,pppoe,stale}=directoryPresence();
+  const {main,render,calls}=fixture(t,{userData:()=>({items:[ordinary,pppoe,stale],pppoe_pending:true})});
   await render('/users');
-  assert.match(main.textContent,/PPPoE only/);
-  assert.equal(calls.length,2);
-  assert.deepEqual(calls[1].query,{watch:''});
+  assert.equal(main.all('td').filter(td=>td.textContent==='Offline').length,2);
+  assert.equal(main.all('td').filter(td=>td.textContent==='Online').length,1);
+  assert.equal(calls.length,1);
   assert.ok(!main.all('input').some(i=>i['aria-label']==='Watch traffic for synthetic-user'));
+  await render('/users?status=offline');
+  assert.match(main.textContent,/external-user/);
+  assert.match(main.textContent,/stale-user/);
+  assert.doesNotMatch(main.textContent,/synthetic-user|PPPoE only/);
+  assert.deepEqual(calls.map(c=>c.path),['/reference/users/directory','/reference/users/directory']);
 });
 
 test('a restricted directory never starts an admin presence poll or displays a username-only match',async t=>{

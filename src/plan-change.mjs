@@ -214,6 +214,7 @@ export function createPlanChanges(ctx) {
         audit(actor,'Automatic recharge disabled',`${id} · Service change ${changeId}`,sub.reseller_id);
       }
       run('UPDATE subscribers SET plan_id=? WHERE id=?',q.plan_id,id);
+      ctx.disconnectForPlanChange(id);
       run('UPDATE reference_subscriber_profiles SET revision=revision+1,updated_at=? WHERE subscriber_id=?',time,id);
       validatePolicies();
       service.reconcile([id]);

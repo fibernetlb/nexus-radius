@@ -40,19 +40,23 @@ test('empty production overview returns real zero counts and explicit metric win
 
 test('online counts subscribers once and excludes ended sessions and the exact freshness boundary', t => {
   const { service, actor, subscriber, now } = fixture(t);
-  const online = subscriber(), stale = subscriber(), ended = subscriber();
+  const online = subscriber(), stale = subscriber(), ended = subscriber(), observed = subscriber();
   service.createNas(actor, { name: 'Metric test edge', ip: '192.0.2.20', exporter_ip: '192.0.2.20', secret: 'MetricsRadiusSecret' });
-  function session(row, id) {
+  function session(row, id, accepted=true) {
+    if(accepted)service.recordRadiusPostAuth({nas_ip:'192.0.2.20',username_hex:Buffer.from(row.username).toString('hex'),reply_code:'Access-Accept'});
     service.accounting({ 'NAS-IP-Address': '192.0.2.20', 'User-Name': row.username, 'Acct-Session-Id': id, 'Acct-Status-Type': 'Start', 'Framed-IP-Address': '100.64.20.2', 'Event-Timestamp': Math.floor(now / 1000) });
   }
   session(online, 'fresh-one'); session(online, 'fresh-two'); session(stale, 'stale-one'); session(ended, 'ended-one');
+  session(observed, 'no-local-reply',false);
+  assert.equal(service.db.prepare('SELECT COUNT(*) n FROM accounting_admissions').get().n,4);
   service.db.prepare('UPDATE sessions SET last_seen=? WHERE acct_session_id=?').run(new Date(now - 180000).toISOString(), 'stale-one');
   service.db.prepare('UPDATE sessions SET ended_at=? WHERE acct_session_id=?').run(new Date(now - 1).toISOString(), 'ended-one');
   const rows = service.listSubscribers(actor), metrics = service.overview(actor).metrics;
   assert.equal(rows.find(row => row.id === online.id).online, true);
   assert.equal(rows.find(row => row.id === stale.id).online, false);
   assert.equal(rows.find(row => row.id === ended.id).online, false);
-  assert.equal(metrics.online, 1); assert.equal(metrics.offline, 2); assert.equal(metrics.online + metrics.offline, metrics.subscribers);
+  assert.equal(rows.find(row => row.id === observed.id).online, false);
+  assert.equal(metrics.online, 1); assert.equal(metrics.offline, 3); assert.equal(metrics.online + metrics.offline, metrics.subscribers);
 });
 
 test('active and expiring states honor expiry boundaries and a suspended reseller without conflating stopped accounts', t => {

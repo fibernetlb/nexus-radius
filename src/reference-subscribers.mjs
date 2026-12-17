@@ -162,7 +162,11 @@ export function createReferenceSubscribers(ctx) {
       profile:db.prepare('SELECT * FROM reference_subscriber_profiles WHERE subscriber_id=?'),
       customer:db.prepare('SELECT name,portal_login FROM reference_customers WHERE id=?')
     };
-    const latest=db.prepare('SELECT last_seen,session_time FROM sessions WHERE subscriber_id=? ORDER BY last_seen DESC LIMIT 1');
+    const latest=db.prepare('SELECT last_seen FROM sessions WHERE subscriber_id=? ORDER BY last_seen DESC LIMIT 1');
+    const uptime=db.prepare(`SELECT t.session_time FROM sessions t JOIN accounting_admissions a ON a.session_id=t.id
+      JOIN nas n ON n.id=t.nas_id AND n.deleted_at IS NULL WHERE t.subscriber_id=? AND t.ended_at IS NULL
+      AND t.last_seen>? AND t.last_seen<=? ORDER BY t.last_seen DESC,t.id DESC LIMIT 1`);
+    const measured=Date.now(),cutoff=iso(measured-180000),stamp=iso(measured);
     const usage=db.prepare('SELECT chargeable_bytes FROM policy_monthly_usage WHERE subscriber_id=? AND month=?');
     const price=db.prepare('SELECT price_cents FROM reseller_services WHERE reseller_id=? AND plan_id=?');
     const plans=new Map(),months=new Map(),instant=new Date();
@@ -183,7 +187,7 @@ export function createReferenceSubscribers(ctx) {
       row.reseller_username=usernames.get(core.reseller_id)??null;
       const monthly=usage.get(core.id,plan.month)?.chargeable_bytes??0;
       const resellerPrice=core.reseller_id?price.get(core.reseller_id,core.plan_id)?.price_cents:null;
-      return{...row,price_cents:row.own_price?row.own_price_cents:row.discount_supported?plan.price_cents:resellerPrice??plan.price_cents,last_activity:last?.last_seen??null,uptime_seconds:last?.session_time??0,nas_port:null,monthly_recorded_bytes:monthly};
+      return{...row,price_cents:row.own_price?row.own_price_cents:row.discount_supported?plan.price_cents:resellerPrice??plan.price_cents,last_activity:last?.last_seen??null,uptime_seconds:core.online?(uptime.get(core.id,cutoff,stamp)?.session_time??0):0,nas_port:null,monthly_recorded_bytes:monthly};
     });
     rows=rows.filter(row=>{
       if(status==='archived'?!row.archived_at:!!row.archived_at)return false;
@@ -222,11 +226,25 @@ export function createReferenceSubscribers(ctx) {
     return Object.hasOwn(data,'request_id')?operation(actor,data.request_id,'create-user',data,work):tx(work);
   };
   const corrections=subscriberCorrections(ctx,{get,run,fail,keys,text,ownPrice,operationDigest});
+  // Paid assignments belong to the individual admin editor. A bulk row or
+  // an ordinary subscriber update cannot opt into this billing exception.
+  function profilePlan(actor,sub,data){
+    if(!Object.hasOwn(data,'profile_plan'))return false;
+    if(actor.role!=='admin'||actor.read_only||!get(`SELECT 1 FROM operators o
+      WHERE o.id=? AND o.role='admin' AND o.status='active'
+      AND NOT EXISTS(SELECT 1 FROM reference_operator_access a WHERE a.operator_id=o.id)`,actor.id))
+      fail(403,'Only full administrators may assign a service plan directly');
+    const expected=data.profile_plan;
+    keys(expected,['expected_reseller_id','expected_valid_until','expected_plan_id']);
+    if(expected.expected_reseller_id!==sub.reseller_id||expected.expected_valid_until!==sub.valid_until||
+      expected.expected_plan_id!==sub.plan_id)fail(409,'The service, reseller or expiry changed. Reload this subscriber.');
+    return id(data.plan_id,'Service plan')!==sub.plan_id;
+  }
   api.updateUser=(actor,subscriberId,data)=>{
     if(actor?.read_only)fail(403,'This account is read-only');
     actor=service.authorizeApi?.(actor,'PATCH','/api/reference/users/'+encodeURIComponent(id(subscriberId)))??actor;
     const guarded=Object.hasOwn(object(data),'expected_username');
-    keys(data,guarded?['revision','expected_username','password']:[...CORE_UPDATE,...USER_FIELDS,'email','revision','username','original_username','admin_correction']);
+    keys(data,guarded?['revision','expected_username','password']:[...CORE_UPDATE,...USER_FIELDS,'email','revision','username','original_username','admin_correction','profile_plan']);
     return tx(()=>{
       const sub=scopedSub(actor,subscriberId),p=profile(sub.id);revision(data,p.revision);
       if(guarded){
@@ -255,6 +273,7 @@ export function createReferenceSubscribers(ctx) {
       if(Object.hasOwn(data,'mac_address')&&get('SELECT 1 FROM reference_mac_bindings WHERE subscriber_id=? AND mac_address IS NOT NULL',sub.id))
         fail(409,'This MAC is bound to the subscriber. Use the individual MAC controls.');
       if(typeof data.line_id==='string'&&data.line_id.trim()&&(data.line_type??p.settings.line_type)==='none')fail(400,'Choose a line type before entering a line ID');
+      const assigning=profilePlan(actor,sub,data);
       const correction=corrections.prepare(actor,sub,p,data),target=correction?.target??sub;
       const settings=normalizedUser(data,p.settings),customerId=Object.hasOwn(data,'customer_id')?customerLink(actor,data.customer_id,target):p.customer_id;
       ownPricePermission(actor,data,target,settings,p.settings);
@@ -265,11 +284,13 @@ export function createReferenceSubscribers(ctx) {
       saveProfile(sub,p,settings,customerId);
       if(rename)writeSingleRename(ctx,run,fail,actor,sub,rename);
       const patch=Object.fromEntries(CORE_UPDATE.filter(key=>Object.hasOwn(data,key)&&!(key==='password'&&data[key]==='')).map(key=>[key,data[key]]));
-      if(Object.keys(patch).length)service.updateSubscriber(actor,sub.id,patch,{returnDetails:false});
+      if(Object.keys(patch).length)service.updateSubscriber(actor,sub.id,patch,{
+        returnDetails:false,adminPlanAssignment:assigning||correction?.changingPlan===true
+      });
       if(Object.hasOwn(data,'email'))run('UPDATE subscribers SET email=? WHERE id=?',email(data.email)||null,sub.id);
-      const changed_fields=Object.keys(data).filter(key=>!['password','revision','username','original_username'].includes(key));
+      const changed_fields=Object.keys(data).filter(key=>!['password','revision','username','original_username','profile_plan'].includes(key));
       if(changed_fields.length||data.password)event(actor,target,'updated','User details updated',{changed_fields});
-      if(correction)service.reconcile([sub.id]);
+      if(correction&&!correction.changingPlan)service.reconcile([sub.id]);
       return api.getUser(actor,sub.id);
     });
   };

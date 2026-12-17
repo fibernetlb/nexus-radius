@@ -1,9 +1,16 @@
 import {referenceElement as el,referenceHeading as heading,referencePanel as panel,referenceTable as table} from './reference-layout.js';
 import {createTrafficWatch,createTrafficCellBindings,trafficRateView,trafficPollDelay} from './online-traffic.js';
 
-const labels={pppoe_local:'PPPoE server',this_radius:'This RADIUS',other_radius:'Other RADIUS',unknown:'Unknown'};
+const labels={pppoe_local:'PPPoE server',this_radius:'This RADIUS',other_radius:'Other RADIUS target',
+ unverified:'RADIUS unverified',unavailable:'Source unavailable',conflict:'Conflicting records',unknown:'Unverified'};
 const sourceName=row=>[labels[row.source]||labels.unknown,row.target].filter(Boolean).join(' · ');
-const sourceHelp=row=>row.source==='pppoe_local'?'The local login record matches this PPPoE instance, session and username.':row.target?'Current RADIUS target for this PPPoE instance. The original login server is not recorded per session.':'No single RADIUS target or verified local login is available.';
+const sourceHelp=row=>({
+ pppoe_local:'The local login record matches this PPPoE instance, session and username.',
+ this_radius:'A fresh accounting session matches a login accepted by this RADIUS.',
+ other_radius:'The instance targets this address. A fallback server may have accepted the login.',
+ unavailable:'The PPPoE server did not provide a usable login inventory. Any address shown is the configured target.',
+ conflict:'The PPPoE login record and RADIUS session do not agree.'
+}[row.source]||'No matching local acceptance. The PPPoE instance does not identify which server accepted this login.');
 const availability={disabled:'RADIUS collection is off',nas_disabled:'NAS monitoring is off',unreachable:'NAS unreachable',authentication_failed:'Check NAS API login',credentials_required:'NAS API login required',not_configured:'NAS monitoring is not configured',configuration_error:'Check NAS configuration',protocol_error:'NAS reply unavailable',stale:'Waiting for a fresh NAS sample'};
 export function clientRates(row,rate){
  const measured=rate&&Number.isFinite(rate.download_bps)&&Number.isFinite(rate.upload_bps);
@@ -50,7 +57,7 @@ export function showPppoeClients(main,{actor,request,isActive,back}){
  ]});
  const bar=grid.querySelector('.rf-table-toolbar');
  Object.assign(bar.style,{flexWrap:'wrap',gap:'10px'});bar.append(filter,watch.controls);
- const help=el('span',{tabindex:'0',class:'rf-status',title:'RADIUS addresses show the current server target of each instance. PPPoE server indicates a verified local login. Unknown indicates missing or ambiguous evidence. This list is read-only.'},'!');
+ const help=el('span',{tabindex:'0',class:'rf-status',title:'This RADIUS requires a matching acceptance and fresh accounting. PPPoE server means a verified local login. Addresses show configured targets. Fallback logins can remain unverified.'},'!');
  main.replaceChildren(heading('All PPPoE clients',[state,el('a',{class:'rf-button',href:back},'Online Users')]),panel('',el('div',{style:{display:'flex',alignItems:'center',gap:'8px',padding:'8px 12px'}},status,help),grid));
  let stopped=false,busy=false,timer,expiry,epoch=0,again=false,revision='',rows=[],rated=new Set(),opened=performance.now();
  const active=()=>!stopped&&isActive()&&!document.hidden;

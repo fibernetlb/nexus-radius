@@ -7,7 +7,7 @@ const visibleFields='id revision username name mobile plan_name reseller_name re
 const compact=row=>Object.fromEntries(visibleFields.filter(k=>row[k]!==undefined).map(k=>[k,row[k]]));
 const special=new Set(['monthly_fup','overdue','owes_money','pending_refill','no_pending_refill','has_freetime']);
 const supported=new Set(['all','online','offline','active','inactive','stopped','expired','expiring_soon','archived','top_daily','top_monthly','has_static_ip','line_cancelled']);
-const page=(items,pending=false)=>({items,page:1,page_size:items.length,total:items.length,...(pending?{pppoe_pending:true}:{})});
+const page=items=>({items,page:1,page_size:items.length,total:items.length});
 
 // Match the primary login shown in List Resellers. Resolve once per list, even
 // when thousands of subscribers belong to a single reseller.
@@ -36,7 +36,7 @@ export function createSubscriberDirectory(ctx,{actorCheck,keys,defaults,full}){
   const {today,traffic}=ctx.directoryTraffic(actor,at,archive);
   const off=summarizeAccountingIntervals([],at,{allowed:traffic.allowed});
   const online=traffic.bySubscriber;
-  if(status==='online'&&!online.size)return page([],traffic.pppoePending);
+  if(status==='online'&&!online.size)return page([]);
   const cycles=service.invoiceCycleSettings();
   const months=new Map(),zones=new Map();
   for(const p of db.prepare('SELECT id,service_settings_json FROM plans').iterate()){
@@ -92,7 +92,7 @@ export function createSubscriberDirectory(ctx,{actorCheck,keys,defaults,full}){
     reseller_username:usernames.get(s.reseller_id)??null,
     valid_until:s.valid_until,created_at:s.created_at,used_bytes:s.used_bytes,revision:s.revision??0,
     archived_at:s.archived_at,archived:!!s.archived_at,price_cents:price,monthly_recorded_bytes:commonMonth?s.month_usage??0:monthly.get(s.id,months.get(s.plan_id))?.chargeable_bytes??0,
-    framed_ip:s.leased_ip??s.static_ip??live?.framed_ip??null,last_activity:s.last_seen??null,uptime_seconds:s.session_time??0,
+    framed_ip:s.leased_ip??s.static_ip??live?.framed_ip??null,last_activity:s.last_seen??null,uptime_seconds:live?.uptime_seconds??0,
     mobile:profile.mobile??'',address:profile.address??'',building:profile.building??'',switch_name:profile.switch_name??defaults.switch_name,
     device:profile.device??'',line_type:line,line_id:profile.line_id??'',note:profile.note??'',mac_address:profile.mac_address??'',
     online:!!live,download_bps:rates.download_bps,upload_bps:rates.upload_bps,traffic:rates.traffic,
@@ -101,6 +101,6 @@ export function createSubscriberDirectory(ctx,{actorCheck,keys,defaults,full}){
   }
   if(status==='top_daily')out.sort((a,b)=>b.used_bytes-a.used_bytes||a.username.localeCompare(b.username));
   if(status==='top_monthly')out.sort((a,b)=>b.monthly_recorded_bytes-a.monthly_recorded_bytes||a.username.localeCompare(b.username));
-  return page(out,traffic.pppoePending);
+  return page(out);
  };
 }

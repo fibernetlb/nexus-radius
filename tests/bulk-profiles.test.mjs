@@ -313,7 +313,10 @@ test('imported offline rename keeps the source immutable and the new login under
   f.apply([change(renamed,{name:'Contact corrected while online'})]);
   await f.service.reconcilePeriodic();
   assert.equal(f.service.pendingActions().length,0);
-  assert.ok(f.service.listSessions(f.admin).some(s => s.online && s.username==='renamed-1'));
+  const observed=f.service.listSessions(f.admin).find(s=>s.id===session.session_id);
+  assert.equal(observed.username,'renamed-1');
+  assert.equal(observed.ended_at,null);
+  assert.equal(observed.online,false);
   assert.deepEqual(f.business(),{billing:live.billing,access:live.access,sessions:live.sessions});
   f.service.accounting({...identity,'Acct-Status-Type':'Stop','Acct-Session-Id':'existing','Acct-Session-Time':66});
   const offline = f.detail(sub);

@@ -28,56 +28,83 @@ function fixture(t){
  const accounting={'User-Name':user.username,'NAS-IP-Address':host,'Acct-Status-Type':'Start','Acct-Session-Id':'SID02','Framed-IP-Address':'198.51.100.101'};
  return {s,admin,partner,request,user,native,db,frame,reading,online,accounting,demand:()=>demand};
 }
-test('NAS-only presence is limited to exact imported admin rows without policy, wallet or session effects',t=>{
- const {s,admin,partner,request,user,native,db,frame,reading,online,accounting}=fixture(t);
- frame.items.push({...reading,username:native.username,sid:'SID99'});
+test('alternating PPPoE samples cannot promote a username on any RADIUS list',t=>{
+ const {s,admin,partner,request,user,native,db,frame,reading,online}=fixture(t);
  db.prepare("UPDATE subscribers SET secret='unprovisioned:fixture' WHERE id=?").run(user.id);
  const before=db.prepare('SELECT total_changes() n').get().n;
- const directory=online();
- assert.equal(directory.total,1);
- const [r]=directory.items;
- assert.equal(r.presence_source,'pppoe_only');assert.equal(r.last_accounting_at,null);assert.equal(r.accounting_fresh,false);
- assert.equal(r.provisioning_required,true);assert.equal(r.framed_ip,reading.ip);
- assert.equal(r.download_bps,1234);assert.equal(r.upload_bps,56);
- assert.equal(s.displaySubscribers(admin).find(x=>x.id===user.id).presence_source,'pppoe_only');
- assert.equal(request('online-traffic',{watch:''}).items[0].download_bps,null);
- assert.equal(request('online-traffic',{watch:user.id}).items[0].upload_bps,56);
- assert.equal(request('directory',{status:'online'},partner).total,0);
- assert.equal(request('online-traffic',{},partner).total,0);
- assert.equal(s.listSubscribers(admin).some(row=>row.online),false);
- assert.equal(s.overview(admin).metrics.online,0);
+ for(const status of ['live','stale','unreachable','live']){
+  frame.status=status;
+  frame.items=status==='live'?[reading,{...reading,username:native.username,sid:'SID99'}]:[];
+  assert.equal(online().total,0);
+  assert.equal(request('directory',{status:'offline'}).total,2);
+  assert.equal(request('export',{status:'online'}).total,0);
+  assert.equal(request('online-traffic',{watch:user.id}).total,0);
+  assert.equal(request('online-traffic',{},partner).total,0);
+  assert.equal(s.displaySubscribers(admin).some(x=>x.online),false);
+  assert.equal(s.overview(admin).metrics.online,0);
+  t.mock.timers.tick(2000);
+  frame.observed_at=reading.observed_at=new Date().toISOString();
+ }
  assert.equal(db.prepare('SELECT total_changes() n').get().n,before);
- assert.throws(()=>s.authorize(accounting),e=>e.status===403);
- assert.equal(s.accounting(accounting).ignored,false);
- assert.equal(db.prepare('SELECT count(*) n FROM sessions').get().n,1);
- assert.equal(s.pendingActions().length,0);
 });
-test('first accepted imported session takes over and old matches stay off after Stop',t=>{
- const {s,request,online,accounting}=fixture(t);
- assert.equal(online().items[0].presence_source,'pppoe_only');
+test('an imported session must claim a local acceptance and stay fresh independently of NAS samples',t=>{
+ const {s,admin,request,frame,reading,online,accounting,user}=fixture(t);
+ const reply=reply_code=>s.recordRadiusPostAuth({nas_ip:frame.host,username_hex:Buffer.from(user.username).toString('hex'),reply_code});
+ reply('Access-Reject');
+ s.accounting({...accounting,'Acct-Session-Id':reading.sid});
+ assert.equal(online().total,0);
+ assert.equal(s.listSessions(admin)[0].online,false);
+ assert.equal(s.pendingActions().length,0);
+ reply('Access-Accept');
  s.accounting(accounting);
- const [active]=online().items;
- assert.equal(active.framed_ip,accounting['Framed-IP-Address']);
- assert.notEqual(active.presence_source,'pppoe_only');
- s.accounting({...accounting,'Acct-Status-Type':'Stop'});
+ for(const status of ['live','stale','live','unreachable','live']){
+  frame.status=status;
+  const [active]=online().items;
+  assert.equal(active.framed_ip,accounting['Framed-IP-Address']);
+  assert.equal(active.traffic.active_sessions,1);
+  assert.equal(request('online-traffic').total,1);
+  assert.equal(request('export',{status:'online'}).total,1);
+  assert.equal(s.overview(admin).metrics.online,1);
+  t.mock.timers.tick(2000);
+  frame.observed_at=reading.observed_at=new Date().toISOString();
+ }
+ t.mock.timers.tick(170000);
+ frame.observed_at=reading.observed_at=new Date().toISOString();
+ reading.sid=accounting['Acct-Session-Id'];
+ assert.equal(online().total,0);
+ s.accounting({...accounting,'Acct-Status-Type':'Interim-Update','Acct-Session-Time':180});
+ assert.equal(online().total,1);
+ s.accounting({...accounting,'Acct-Status-Type':'Stop','Acct-Session-Time':180});
  assert.equal(online().total,0);
  assert.equal(request('online-traffic').total,0);
 });
-test('stale, ambiguous, retired, archived and renamed records cannot create online status',t=>{
- const {frame,reading,online,db,user,demand}=fixture(t);
- frame.status='stale';assert.equal(online().pppoe_pending,true);assert.ok(demand()>0);
- frame.status='live';frame.items=[reading,{...reading,instance:2}];assert.equal(online().total,0);
- frame.items=[reading];assert.equal(online().total,1);
- db.prepare("UPDATE subscribers SET username='different' WHERE id=?").run(user.id);
+test('All PPPoE clients recognizes local admission even when the NAS has no single RADIUS target',async t=>{
+ const {s,admin,user,frame,reading,accounting}=fixture(t);
+ const clients=async()=> (await s.referenceRequest({path:'/pppoe-clients',query:{},method:'GET',actor:admin})).data.items;
+ const start={...accounting,'Acct-Session-Id':reading.sid,'Framed-IP-Address':reading.ip};
+ assert.equal((await clients())[0].source,'unavailable');
+ s.recordRadiusPostAuth({nas_ip:frame.host,username_hex:Buffer.from(user.username).toString('hex'),reply_code:'Access-Accept'});
+ s.accounting(start);
+ assert.equal((await clients())[0].source,'this_radius');
+ frame.items.push({...reading,instance:2});
+ assert.ok((await clients()).every(item=>item.source!=='this_radius'));
+ frame.items.pop();
+ reading.ip='198.51.100.201';
+ assert.notEqual((await clients())[0].source,'this_radius');
+ reading.ip=start['Framed-IP-Address'];
+ assert.equal((await clients())[0].source,'this_radius');
+ s.accounting({...start,'Acct-Status-Type':'Stop'});
+ assert.notEqual((await clients())[0].source,'this_radius');
+});
+test('native fallback accounting, stale accepts and reused replies do not prove local login',t=>{
+ const {s,admin,native,online,accounting,frame}=fixture(t);
+ const start=sid=>s.accounting({...accounting,'User-Name':native.username,'Acct-Session-Id':sid});
+ const accept=()=>s.recordRadiusPostAuth({nas_ip:frame.host,username_hex:Buffer.from(native.username).toString('hex'),reply_code:'Access-Accept'});
+ start('unproven');
+ accept();t.mock.timers.tick(31000);
+ start('late');
  assert.equal(online().total,0);
- db.prepare('UPDATE subscribers SET username=? WHERE id=?').run(reading.username,user.id);
- const stamp=new Date().toISOString();
- db.prepare("INSERT INTO reference_subscriber_profiles(subscriber_id,settings_json,revision,archived_at,created_at,updated_at) VALUES(?,'{}',0,?,?,?)").run(user.id,stamp,stamp,stamp);
- assert.equal(online().total,0);
- db.prepare('UPDATE reference_subscriber_profiles SET archived_at=NULL WHERE subscriber_id=?').run(user.id);
- assert.equal(online().total,1);
- t.mock.timers.tick(4001);assert.equal(online().total,0);
- frame.observed_at=reading.observed_at=new Date().toISOString();
- db.prepare('UPDATE nas SET deleted_at=?').run(stamp);
- assert.equal(online().total,0);
+ accept();start('ours');start('other');
+ assert.deepEqual(s.listSessions(admin).filter(row=>row.online).map(row=>row.session_id),['ours']);
+ assert.equal(online().items[0].traffic.active_sessions,1);
 });

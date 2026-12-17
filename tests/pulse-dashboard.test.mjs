@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {pulseNavigation, REFERENCE_NAVIGATION} from '../public/reference-layout.js';
+import {pulseNavigation, REFERENCE_NAVIGATION,formatUptime} from '../public/reference-layout.js';
 import {renderPulseDashboard} from '../public/pulse-dashboard.js';
+
+test('24-hour uptime preserves seconds and elapsed days at midnight',()=>{
+  for(const [input,value] of [[null,'—'],[-1,'—'],[0,'00:00:00'],[61,'00:01:01'],[86399,'23:59:59'],
+    [86400,'1d 00:00:00'],[226801,'2d 15:00:01']])assert.equal(formatUptime(input),value);
+});
 
 class Element {
   constructor(tag){this.tag=tag;this.children=[];this.style={};this.events={};this.attrs={};}
@@ -55,7 +60,7 @@ test('Pulse shows distinct currencies, real counts, service usage and actionable
   assert.deepEqual(linkText('#ref/billing?filter=pending'),['Unpaid invoices2','Outstanding balance$8.99']);
   assert.deepEqual(linkText('#ref/services/edit/fiber%2F10'),['Fiber']);
   assert.deepEqual(main.all('td').map(td=>td.textContent),['1,299','0','1','1']);
-  assert.match(main.textContent,/1d 1h 3mCPU25\.3%/);
+  assert.match(main.textContent,/1d 01:03:00CPU25\.3%/);
   assert.deepEqual(linkText('#ref/nases'),['NetFlowLast seen 11:59:20']);
   for(const path of ['/users/fup-log','/users/add','/resellers/list','/radius-logs']){
     assert.ok(main.links().includes('#ref'+path),path);

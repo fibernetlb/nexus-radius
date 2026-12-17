@@ -34,3 +34,32 @@ html:not([data-dashboard-style=reference]) :is(.us-dialog,.us-selection) .rf-but
 html:not([data-dashboard-style=reference]) .us-dialog .rf-button--danger{background:#a62037;color:white}
 html:not([data-dashboard-style=reference]) .us-dialog .rf-button--danger:hover:enabled{background:#841b2c}
 @media (max-width:550px){.us-menu{grid-template-columns:1fr}.us-actions{flex-wrap:wrap}.us-selection{gap:6px}}
+
+/* Subscriber controls share one scrollable line. Column choices expand outside it. */
+.rf-user-controls{container-type:inline-size;min-width:0;max-width:100%;margin-bottom:10px;border:1px solid var(--rf-line);border-radius:9px;background:var(--rf-surface);color:var(--rf-text);font-size:12px}
+.rf-user-tools{display:flex;flex-wrap:nowrap;align-items:center;gap:9px;padding:7px 9px;white-space:nowrap;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin}
+.rf-user-tools>*,.rf-user-tools .rf-field,.rf-user-tools .us-selection>*{flex:none}
+.rf-user-controls [hidden]{display:none!important}
+html[data-dashboard-style=reference] .rf-user-tools :is(.rf-user-filters,.rf-field,.us-selection){display:flex;align-items:center;flex-flow:row nowrap;gap:7px;margin:0}
+html[data-dashboard-style=reference] .rf-user-tools .rf-field{gap:5px}
+html[data-dashboard-style=reference] .rf-user-tools :is(.rf-button,select.rf-input){height:30px;min-height:30px;padding:3px 8px;line-height:18px;font-size:12px}
+html[data-dashboard-style=reference] .rf-user-tools select.rf-input{width:auto;field-sizing:content;min-width:65px;padding-inline:7px 10px}
+html[data-dashboard-style=reference] .rf-user-tools select[name=status]{min-width:90px}
+.rf-user-columns::after{content:"";width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg)}
+.rf-user-columns[aria-expanded=true]::after{transform:translateY(1px) rotate(225deg)}
+.rf-user-tools .rf-user-watch{margin-inline-start:auto;border-inline-start:1px solid var(--rf-line);padding-inline-start:10px;font-variant-numeric:tabular-nums}
+.rf-user-tools .rf-click-hint{display:none}
+html[data-dashboard-style=reference] .rf-user-controls .rf-column-options-list{border-top:1px solid var(--rf-line);padding:9px 12px;gap:2px 12px}
+@container (max-width:1060px){
+  .rf-user-tools{gap:6px;padding-inline:6px}
+  .rf-user-tools .rf-user-watch{padding-inline-start:6px}
+  html[data-dashboard-style=reference] .rf-user-tools .rf-button{padding-inline:6px}
+  .rf-user-tools .us-selection:has(button[hidden]) .rf-click-hint{display:inline}
+  .rf-user-tools .us-selection:has(button[hidden]) [aria-live]{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+}
+
+/* Only subscriber data rows are dense. Leave column filters and empty states alone. */
+html[data-dashboard-style=reference] .rf-user-list .rf-table tbody td:not(.rf-empty){padding:0 6px;height:20px;font-size:13px;line-height:17px}
+html[data-dashboard-style=reference] .rf-user-list .rf-table tbody .rf-row-actions .rf-button{height:18px;min-height:18px;padding:0 5px;font-size:12px;line-height:16px}
+html[data-dashboard-style=reference] .rf-user-list .rf-table tbody input[type=checkbox]{display:block;margin-inline:auto;min-height:0}
+html[data-dashboard-style=reference] .rf-user-list .rf-table tbody .rf-status{line-height:17px;padding-block:0}

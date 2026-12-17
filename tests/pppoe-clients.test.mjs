@@ -41,11 +41,13 @@ test('NAS expiry ignores browser clock skew and allows only the remaining measur
 test('a local marker requires the same instance, session and username, independently of the instance target',()=>{
  const sources=normalizeTrafficSources(makeSources()),local=new Set(['192.0.2.20']);
  assert.deepEqual(sessionSource(reading(),sources[0],local),{source:'pppoe_local',target:null});
- assert.equal(sessionSource({...reading(),username:'different'},sources[0],local).source,'unknown');
- assert.equal(sessionSource(reading(2),sources[1],local).source,'this_radius');
+ assert.equal(sessionSource({...reading(),username:'different'},sources[0],local).source,'conflict');
+ assert.equal(sessionSource(reading(2),sources[1],local).source,'unverified');
+ assert.equal(sessionSource(reading(2),sources[1],local,true).source,'this_radius');
  assert.equal(sessionSource(reading(2),sources[1],new Set(['192.0.2.21'])).source,'other_radius');
- assert.equal(sessionSource(reading(2),sources[1],new Set()).source,'unknown');
- for(const source of [undefined,{...sources[1],target:null},{...sources[1],localKnown:false}])assert.deepEqual(sessionSource(reading(2),source,local),{source:'unknown',target:null});
+ assert.equal(sessionSource(reading(2),sources[1],new Set()).source,'unverified');
+ assert.equal(sessionSource(reading(2),{...sources[1],target:null},local).source,'unverified');
+ for(const source of [undefined,{...sources[1],localKnown:false}])assert.equal(sessionSource(reading(2),source,local).source,'unavailable');
 });
 test('restricted address families can use the kernel selected local source without a datagram',async()=>{
  const restricted=()=>{throw Error('Restricted address families');};
@@ -80,7 +82,7 @@ test('only admins can read physical sessions without subscriber records, rates r
  assert.equal(list.server_time,stamp);assert.equal(list.processing_ms,0);
  assert.equal(list.items[0].source,'pppoe_local');
  const local=await localAddresses(frame.host);
- assert.equal(list.items[1].source,local.size?'other_radius':'unknown');
+ assert.equal(list.items[1].source,local.size?'other_radius':'unverified');
  assert.ok(list.items.every(item=>!('sid'in item)&&!('download_bps'in item)));assert.notEqual(list.items[0].id,list.items[1].id);
  const watch=list.items[0].id,revision=list.revision;
  const result=await read({watch,revision});assert.equal(result.items,null);assert.equal(result.rates.length,1);assert.equal(result.rates[0].download_bps,12300);assert.equal(result.rates[0].upload_bps,0);

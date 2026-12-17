@@ -13,7 +13,13 @@ function presenceHelp(row,now){
  return row?.presence_source==='nas_api'?` ${row.online&&freshNasPresence(row,now)?'Presence verified by NAS API.':'NAS presence is not currently verified.'} Last accounting: ${validTime(row.last_accounting_at)?new Date(row.last_accounting_at).toLocaleString():'unknown'} (${freshAccounting(row,now)?'fresh':'stale'}).`:'';
 }
 const withheldRate=(row,online)=>({...row,online,download_bps:null,upload_bps:null,traffic:{...row.traffic,status:row.traffic?.status==='restricted'?'restricted':online?'unavailable':'offline',complete:false,observed_at:null,interval_seconds_min:null,interval_seconds_max:null}});
-export const ONLINE_TRAFFIC_HELP='Live rates use PPP interface byte counters when available. Accounting rates are interval averages from RADIUS updates. Missing, disabled or stale measurements show —.';
+// During a rolling update an older response may still contain a username
+// match or stale NAS-only presence. Neither should promote a local user.
+export function localOnlineRow(row){
+ if(!fromNas(row)||row.presence_source==='nas_api'&&row.accounting_fresh===true)return row;
+ return {...withheldRate(row,false),presence_source:undefined,presence_observed_at:null,last_accounting_at:null,accounting_fresh:false};
+}
+export const ONLINE_TRAFFIC_HELP='Online requires current accounting on this RADIUS. All PPPoE clients shows connections across servers. Live rates use interface counters when available. Missing or stale rates show —.';
 
 // The NAS expires samples after four seconds. Keep all live display intervals
 // below that deadline. Only the interval is persisted, never a subscriber list.
@@ -172,6 +178,7 @@ export function createTrafficCellBindings(element,{clock=Date.now}={}){
 /** One bounded list request per refresh. The full directory reloads only when online membership changes. */
 export function createOnlineUsersPoller({watch,initialRows=[],loadTraffic,reloadRows,onRows=()=>{},onState=()=>{},isActive=()=>true,eligible=()=>true,onlineOnly=false,requireCompleteMembership=onlineOnly,documentRef=globalThis.document,schedule=setTimeout,cancel=clearTimeout,intervalMs=10000,startImmediately=false,clock=Date.now}={}){
  if(typeof loadTraffic!=='function'||typeof reloadRows!=='function'||!Number.isFinite(intervalMs)||intervalMs<1000)throw new TypeError('Invalid online traffic poller');
+ initialRows=initialRows.map(localOnlineRow).filter(row=>!onlineOnly||row.online);
  let rows=initialRows,stopped=false,busy=false,timer=null,presenceTimer=null,controller=null,epoch=0,resumeRequested=false,cadenceMs=intervalMs,lastDirectoryAttempt=-Infinity,readerStatus,source=initialRows.length&&initialRows.every(row=>row.traffic?.source==='nas_interface_counters')?'nas_interface_counters':'radius_accounting_interval';
  let membership=new Set(rows.filter(row=>row.online).map(row=>row.id));
  const active=()=>!stopped&&isActive(),hidden=()=>Boolean(documentRef?.hidden);
@@ -215,6 +222,8 @@ export function createOnlineUsersPoller({watch,initialRows=[],loadTraffic,reload
   const current=()=>active()&&!hidden()&&ticket===epoch;
   try{
    const snapshot=validateOnlineTrafficSnapshot(await loadTraffic({signal:controller.signal,query:watch?.query??''}));if(!current())return;
+   snapshot.items=snapshot.items.filter(row=>localOnlineRow(row).online);
+   snapshot.total=snapshot.items.length;
    const fastPolling=snapshot.poll_min_interval_seconds===1,items=snapshot.items.filter(eligible);
    if(watch){
     const permitted=new Set(items.filter(row=>row.traffic.status!=='restricted').map(row=>row.id));

@@ -1,4 +1,4 @@
-import {createDirectoryCutover} from './directory-cutover.mjs';
+import {localAdmission} from './accounting-recovery.mjs';
 import { addDirections, directionColumns, directionValues, withDirections } from './flow-directions.mjs';
 import {indexLiveTraffic,summarizeNasTraffic} from './live-traffic.mjs';
 const HOUR=3600000,DAY=86400000,MAX=Number.MAX_SAFE_INTEGER;
@@ -73,48 +73,14 @@ export function createReferenceTelemetry(ctx){
   if(selected.size!==ids.length)fail(400,'Select each user only once');
   return selected;
  }
- // A live NAS username is evidence of PPPoE presence only. Never synthesize
- // local accounting, grant access, or mix a NAS-only rate with real sessions.
- const cutover=createDirectoryCutover(ctx);
- function addPppoePresence({snapshot,index,bySubscriber,at,subscriberId,watch}){
-  if(!snapshot?.configured||!snapshot.radius_enabled||snapshot.has_credentials===false||
-     snapshot.nas_enabled===false||!snapshot.host||cutover(snapshot.host,at))return false;
-  ctx.liveTrafficClient?.demand?.();
-  const captured=Date.parse(snapshot.observed_at);
-  if(snapshot.status!=='live'||!snapshot.nas_reachable||snapshot.nas_enabled!==true||
-     !(captured<=at&&captured>at-4000))return true;
-  if(!index.size)return false;
-  const names=new Map();
-  for(const row of index.values()){
-   if(!row)continue;
-   if(!names.has(row.username))names.set(row.username,[]);
-   names.get(row.username).push(row);
-  }
-  // Only migrated, unarchived identities that still have their original exact
-  // username are eligible. A newly created local namesake cannot inherit it.
-  const rows=db.prepare(`SELECT s.id,s.username,
-    CASE WHEN json_extract(p.settings_json,'$.line_type') IN ('fiber','dsl') THEN json_extract(p.settings_json,'$.line_type') ELSE 'none' END line_type
-    FROM source_identity i JOIN subscribers s ON s.id=i.native_id
-    LEFT JOIN reference_subscriber_profiles p ON p.subscriber_id=s.id
-    WHERE i.kind='subscriber' AND p.archived_at IS NULL AND s.username=json_extract(i.details_json,'$.username') COLLATE BINARY
-    ${subscriberId===null?'':' AND s.id=?'}`).iterate(...(subscriberId===null?[]:[subscriberId]));
-  for(const row of rows){
-   if(bySubscriber.has(row.id))continue;
-   const samples=names.get(row.username);
-   if(!samples?.length)continue;
-   const show=!watch||watch.has(row.id);
-   const rates=show?summarizeNasTraffic(samples.map(s=>({acct_session_id:s.sid,username:s.username,nas_ip:snapshot.host})),snapshot,at,{index}):
-    {download_bps:null,upload_bps:null,traffic:{source:'nas_interface_counters',status:'unavailable',complete:false,observed_at:null,active_sessions:samples.length,measured_sessions:0,interval_seconds_min:null,interval_seconds_max:null,freshness_seconds:4}};
-   bySubscriber.set(row.id,{id:row.id,online:true,archived:false,line_type:row.line_type,framed_ip:samples.length===1?samples[0].ip??null:null,
-    ...rates,presence_source:'pppoe_only',presence_observed_at:samples.reduce((d,r)=>r.observed_at>d?r.observed_at:d,''),accounting_fresh:false,last_accounting_at:null});
-  }
-  return false;
- }
- function currentTraffic(actor,value=now(),subscriberId=null,{includeNasPresence=false,watch=null}={}){
+ // Only accepted logins with current local accounting belong to Online.
+ // PPPoE samples supply rates. Their four-second lifetime cannot add or
+ // remove users from this list, even when the NAS reports matching names.
+ function currentTraffic(actor,value=now(),subscriberId=null,{watch=null}={}){
   // Internal directory/dashboard callers already have their own view gate.
   // Reproject stored identity only; the polling route adds its view_users gate.
   const at=clock(value),projected=typeof ctx.trafficActor==='function'?ctx.trafficActor(actor):currentActor(actor,'/users/online-traffic',null),current=projected??actor,allowed=Boolean(projected&&(!projected.read_only||projected.permissions.includes('view_user_graph')));
-  const snapshot=ctx.liveTrafficClient?.snapshot(),live=Boolean(snapshot?.configured),presenceIndex=includeNasPresence&&live?indexLiveTraffic(snapshot,at):new Map(),claims=[...presenceIndex].filter(([,row])=>row!==null).map(([,row])=>[row.sid,row.username]);
+  const snapshot=ctx.liveTrafficClient?.snapshot(),live=Boolean(snapshot?.configured);
   // Keep every authorized session for membership, even when no rates are requested.
   // CASE skips the indexed sample lookup for sessions outside a partial selection.
   const readRates=allowed&&(watch===null||watch.size>0);
@@ -123,24 +89,19 @@ export function createReferenceTelemetry(ctx){
   const sampleId=watch===null?latest:`CASE WHEN t.subscriber_id IN (SELECT value FROM json_each(?)) THEN ${latest} END`;
   const samples=readRates?`LEFT JOIN reference_accounting_samples a ON a.id=${sampleId} AND a.subscriber_id=t.subscriber_id`:'';
   const sampleArgs=readRates&&watch!==null?[JSON.stringify([...watch])]:[];
-  const nasPresence=claims.length?' OR (n.ip=? AND (t.acct_session_id,s.username) IN (SELECT json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\') FROM json_each(?)))':'';
-  const candidates=all(`SELECT t.subscriber_id id,t.framed_ip,t.id session_id,t.nas_id,n.ip nas_ip,t.acct_session_id,t.last_seen,s.username,${measurements},COALESCE(CASE WHEN json_extract(p.settings_json,'$.line_type') IN ('none','fiber','dsl') THEN json_extract(p.settings_json,'$.line_type') END,'none') line_type,p.archived_at IS NOT NULL archived FROM sessions t JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id LEFT JOIN reference_subscriber_profiles p ON p.subscriber_id=s.id ${samples} WHERE t.ended_at IS NULL AND n.deleted_at IS NULL AND (t.last_seen>?${nasPresence}) AND t.last_seen<=?${current.role==='admin'?'':' AND s.reseller_id=?'}${subscriberId===null?'':' AND s.id=?'} ORDER BY t.last_seen DESC,t.id DESC LIMIT 100001`,...sampleArgs,new Date(at-TRAFFIC_FRESH_SECONDS*1000).toISOString(),...(claims.length?[snapshot.host,JSON.stringify(claims)]:[]),new Date(at).toISOString(),...(current.role==='admin'?[]:[current.reseller_id]),...(subscriberId===null?[]:[subscriberId]));
+  const candidates=all(`SELECT t.subscriber_id id,t.framed_ip,t.id session_id,t.nas_id,n.ip nas_ip,t.acct_session_id,t.last_seen,t.session_time,s.username,${measurements},COALESCE(CASE WHEN json_extract(p.settings_json,'$.line_type') IN ('none','fiber','dsl') THEN json_extract(p.settings_json,'$.line_type') END,'none') line_type,p.archived_at IS NOT NULL archived FROM sessions t JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id LEFT JOIN reference_subscriber_profiles p ON p.subscriber_id=s.id ${samples} WHERE t.ended_at IS NULL AND n.deleted_at IS NULL AND ${localAdmission()} AND t.last_seen>? AND t.last_seen<=?${current.role==='admin'?'':' AND s.reseller_id=?'}${subscriberId===null?'':' AND s.id=?'} ORDER BY t.last_seen DESC,t.id DESC LIMIT 100001`,...sampleArgs,new Date(at-TRAFFIC_FRESH_SECONDS*1000).toISOString(),new Date(at).toISOString(),...(current.role==='admin'?[]:[current.reseller_id]),...(subscriberId===null?[]:[subscriberId]));
   if(candidates.length>100000)fail(413,'The active session scope exceeds the supported traffic read bound');
-  const identityCounts=new Map();for(const row of candidates){const key=JSON.stringify([row.nas_ip,row.acct_session_id,row.username]);identityCounts.set(key,(identityCounts.get(key)||0)+1);}
-  const proof=row=>row.nas_ip===snapshot?.host&&identityCounts.get(JSON.stringify([row.nas_ip,row.acct_session_id,row.username]))===1?presenceIndex.get(JSON.stringify([row.acct_session_id,row.username])):null;
-  const rows=candidates.filter(row=>Date.parse(row.last_seen)>at-TRAFFIC_FRESH_SECONDS*1000||includeNasPresence&&proof(row));
+  const rows=candidates.filter(row=>Date.parse(row.last_seen)>at-TRAFFIC_FRESH_SECONDS*1000&&Date.parse(row.last_seen)<=at);
   const groups=new Map();for(const row of rows){if(!groups.has(row.id))groups.set(row.id,[]);groups.get(row.id).push(row);}
-  const index=includeNasPresence?presenceIndex:readRates&&live?indexLiveTraffic(snapshot,at):new Map();
+  const index=readRates&&live?indexLiveTraffic(snapshot,at):new Map();
   const bySubscriber=new Map();
   for(const[id,sessions]of groups){
    const first=sessions[0],show=allowed&&(watch===null||watch.has(id));
    const rates=live&&sessions.some(row=>row.nas_ip===snapshot.host)?summarizeNasTraffic(sessions,snapshot,at,{allowed:show,index}):summarizeAccountingIntervals(sessions,at,{allowed:show});
    if(allowed&&!show)rates.traffic.status='unavailable';
-   const confirmed=sessions.map(proof).filter(Boolean),presence=confirmed.length?{presence_source:'nas_api',presence_observed_at:confirmed.map(row=>row.observed_at).sort().at(-1),last_accounting_at:first.last_seen,accounting_fresh:sessions.some(row=>Date.parse(row.last_seen)>at-TRAFFIC_FRESH_SECONDS*1000)}:{};
-   bySubscriber.set(id,{id,online:true,line_type:first.line_type,archived:Boolean(first.archived),framed_ip:first.framed_ip,...rates,...presence});
+   bySubscriber.set(id,{id,online:true,line_type:first.line_type,archived:Boolean(first.archived),framed_ip:first.framed_ip,uptime_seconds:first.session_time,...rates});
   }
-  const pppoePending=includeNasPresence&&allowed&&current.role==='admin'&&!current.read_only&&addPppoePresence({snapshot,index,bySubscriber,at,subscriberId,watch});
-  return{bySubscriber,...(pppoePending?{pppoePending:true}:{}),allowed,observed_at:new Date(at).toISOString(),poll_min_interval_seconds:live?1:10,...(allowed?{reader_status:live?(READER_STATES.has(snapshot.status)?snapshot.status:'protocol_error'):'not_configured'}:{})};
+  return{bySubscriber,allowed,observed_at:new Date(at).toISOString(),poll_min_interval_seconds:live?1:10,...(allowed?{reader_status:live?(READER_STATES.has(snapshot.status)?snapshot.status:'protocol_error'):'not_configured'}:{})};
  }
  function recordAccounting(session){
   requireTransaction();if(!session||typeof session!=='object')fail(400,'An accepted persisted accounting session is required');const stored=get('SELECT id,subscriber_id,last_event,CAST(input_bytes AS TEXT) input_bytes,CAST(output_bytes AS TEXT) output_bytes,CAST(session_time AS TEXT) session_time FROM sessions WHERE id=?',id(session.id));if(!stored)fail(404,'Accounting session not found');id(stored.subscriber_id);const at=timestamp(stored.last_event),observed=new Date(at).toISOString(),input=storedInteger(stored.input_bytes,'Accounting input bytes'),output=storedInteger(stored.output_bytes,'Accounting output bytes'),uptime=storedInteger(stored.session_time,'Accounting session time');
@@ -181,11 +142,11 @@ export function createReferenceTelemetry(ctx){
  function handle({actor,method,path,query={}}){if(typeof path!=='string')return undefined;
   if(path==='/users/online-traffic'){
    if(method!=='GET')fail(405,'Use GET for current traffic measurements');
-   const watch=watchSelection(query),current=currentActor(actor,path,null),result=currentTraffic(current,now(),null,{includeNasPresence:true,watch});
-   // Even an empty watch needs fresh NAS presence when accounting is late.
+   const watch=watchSelection(query),current=currentActor(actor,path,null),result=currentTraffic(current,now(),null,{watch});
+   // Watch controls measurements independently of subscriber membership.
    if(result.allowed)ctx.liveTrafficClient?.demand?.();
-   const items=[...result.bySubscriber.values()].map(({framed_ip,...row})=>row);
-   return{data:{items,total:items.length,...(result.pppoePending?{pppoe_pending:true}:{}),observed_at:result.observed_at,complete:true,truncated:false,membership:'fresh_active_sessions',poll_min_interval_seconds:result.poll_min_interval_seconds,...(result.reader_status===undefined?{}:{reader_status:result.reader_status}),basis:result.poll_min_interval_seconds===1?'PPPoE-only rows match live NAS usernames to imported users for administrators during migration. Other NAS presence requires a unique open session. One-second interface deltas require all contributing samples. Presence does not update accounting, billing, quota or access policy. Other NAS rows retain labelled accounting averages; missing or ambiguous measurements are unknown.':'Latest retained RADIUS accounting interval per fresh active session; input is subscriber upload and output is download. Intervals and observations must be within 180 seconds. Rates are averages, normally from 60-second updates, not a per-second traffic stream.'}};
+   const items=[...result.bySubscriber.values()].map(({framed_ip,uptime_seconds,...row})=>row);
+   return{data:{items,total:items.length,observed_at:result.observed_at,complete:true,truncated:false,membership:'fresh_active_sessions',poll_min_interval_seconds:result.poll_min_interval_seconds,...(result.reader_status===undefined?{}:{reader_status:result.reader_status}),basis:'Online requires a matching local Access-Accept, accounting Start and fresh local accounting within 180 seconds. NAS counters supply rates only. All PPPoE clients includes other connections.'}};
   }
   const user=path.match(/^\/users\/([A-Za-z0-9][A-Za-z0-9_-]{0,127})\/(live-graph|quota\/hourly)$/),report=['/reports/active-users','/reports/online-users-per-service'].includes(path);if(!user&&!report)return undefined;if(method!=='GET')fail(405,'Use GET for retained telemetry');const current=currentActor(actor,path,user?(user[2]==='live-graph'?'view_user_graph':null):'view_dashboard_active');if(user&&user[2]==='live-graph'){object(query,[]);return{data:live(current,user[1])};}if(user)return{data:hourly(current,user[1],query)};return{data:historical(current,path,query)};}
  return{recordAccounting,recordFlow,currentTraffic,tick,handle,limits};

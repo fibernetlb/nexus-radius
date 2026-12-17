@@ -1,4 +1,5 @@
 import {sqlChoice} from './sql-policy.mjs';
+import {localAdmission} from './accounting-recovery.mjs';
 import { TRANSFER_BALANCES_SQL } from './transfer-settlements.mjs';
 const DAY = 86400000, LIMIT = 10000;
 const failDefault = (status, message) => { throw Object.assign(new Error(message), { status }); };
@@ -155,8 +156,15 @@ export function createReferenceReports(ctx) {
       return result(rows(`SELECT x.subscriber_id,s.username,s.reseller_id,r.name reseller,s.plan_id current_service_id,p.name current_service,COUNT(*) recorded_days,MIN(x.day) first_policy_day,MAX(x.day) last_policy_day,SUM(CAST(x.chargeable_bytes AS REAL)) chargeable_bytes,SUM(CAST(x.bypass_bytes AS REAL)) bypass_bytes,AVG(CAST(x.chargeable_bytes AS REAL))/1000000000.0 average_gb FROM ${q.counter_id?'service_counter_usage':'daily_usage'} x ${userJoin} WHERE x.day>=? AND x.day<=?${filter.sql}${counter} GROUP BY x.subscriber_id${having.length?' HAVING '+having.join(' AND '):''} ORDER BY chargeable_bytes DESC,s.username LIMIT 10001`,args),['username','reseller','current_service','recorded_days','first_policy_day','last_policy_day','chargeable_bytes','bypass_bytes','average_gb'],'Accepted-flow aggregates over stored policy-day labels selected by the date range. Average excludes unrecorded days; current service assignment is shown. Partial-day and pre-recording measurements are unavailable.',{range_basis:'stored_policy_day_labels',filter_quantity:def.value==='average-consumption'?'average_chargeable_gb_per_recorded_day':'total_chargeable_gb',counter_id:q.counter_id??null,historical_backfill:false});
     }
     if(def.value==='reseller-per-services'){
-      const filter=scope(actor,q),at=new Date(now()).toISOString(),fresh=new Date(now()-180000).toISOString();
-      return result(rows(`SELECT s.reseller_id,r.name reseller,s.plan_id service_id,p.name service,COUNT(*) total_users,SUM(CASE WHEN s.status='active' AND s.valid_until>? AND (s.reseller_id IS NULL OR r.status='active') THEN 1 ELSE 0 END) active_users,SUM(CASE WHEN EXISTS(SELECT 1 FROM sessions online WHERE online.subscriber_id=s.id AND online.ended_at IS NULL AND ${ctx.activeNasSession?.('online')??'1=1'} AND online.last_seen>?) THEN 1 ELSE 0 END) online_users FROM subscribers s LEFT JOIN resellers r ON r.id=s.reseller_id LEFT JOIN plans p ON p.id=s.plan_id WHERE 1=1${filter.sql} GROUP BY s.reseller_id,s.plan_id ORDER BY r.name,p.name LIMIT 10001`,[at,fresh,...filter.args]),['reseller','service','total_users','active_users','online_users'],'Current native reseller/service distribution and accounting freshness. The requested date window does not reconstruct a historical distribution.',{range_applied:false,snapshot_at:at});
+      const filter=scope(actor,q),snapshot=now(),at=new Date(snapshot).toISOString(),fresh=new Date(snapshot-180000).toISOString();
+      return result(rows(`SELECT s.reseller_id,r.name reseller,s.plan_id service_id,p.name service,COUNT(*) total_users,
+        SUM(CASE WHEN s.status='active' AND s.valid_until>? AND (s.reseller_id IS NULL OR r.status='active') THEN 1 ELSE 0 END) active_users,
+        SUM(CASE WHEN EXISTS(SELECT 1 FROM sessions online WHERE online.subscriber_id=s.id AND online.ended_at IS NULL
+          AND ${ctx.activeNasSession?.('online')??'1=1'} AND online.last_seen>? AND online.last_seen<=?
+          AND ${localAdmission('online')}) THEN 1 ELSE 0 END) online_users
+        FROM subscribers s LEFT JOIN resellers r ON r.id=s.reseller_id LEFT JOIN plans p ON p.id=s.plan_id
+        WHERE 1=1${filter.sql} GROUP BY s.reseller_id,s.plan_id ORDER BY r.name,p.name LIMIT 10001`,[at,fresh,at,...filter.args]),
+        ['reseller','service','total_users','active_users','online_users'],'Current reseller and service distribution. Online requires a local login acceptance and accounting in the last 180 seconds. The requested date window does not reconstruct a historical distribution.',{range_applied:false,snapshot_at:at});
     }
     if(def.value==='communication-logs'){
       const filter=scope(actor,q,'x.reseller_id','');

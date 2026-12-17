@@ -1,4 +1,5 @@
 import { expiredPoolCIDR, expiredPoolSettingPrefix, normalizeExpiredPoolCIDR } from './expired-pool.mjs';
+import { localAdmission } from './accounting-recovery.mjs';
 
 // API connection credentials share the existing encrypted private settings store.
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -96,15 +97,16 @@ export function createReferenceNases(ctx) {
   }
   function native(actor,id) {const row=service.listNas(actor).find(row=>row.id===id);if(!row)fail(404,'Access server not found');return row;}
   function stats() {
-    const threshold=iso(now()-180000);
+    const at=now(),threshold=iso(at-180000),stamp=iso(at);
+    const online=`s.ended_at IS NULL AND s.last_seen>? AND s.last_seen<=? AND ${localAdmission('s')}`;
     return new Map(all(`SELECT n.id,
-      COALESCE(SUM(CASE WHEN s.ended_at IS NULL AND s.last_seen>? THEN 1 ELSE 0 END),0) online_sessions,
-      COUNT(DISTINCT CASE WHEN s.ended_at IS NULL AND s.last_seen>? THEN s.subscriber_id END) online_users,
+      COALESCE(SUM(CASE WHEN ${online} THEN 1 ELSE 0 END),0) online_sessions,
+      COUNT(DISTINCT CASE WHEN ${online} THEN s.subscriber_id END) online_users,
       MAX(s.last_seen) last_accounting_at,COUNT(s.id) accounting_records,
       COALESCE(MAX(a.present),0) authentication_history
       FROM nas n LEFT JOIN sessions s ON s.nas_id=n.id
       LEFT JOIN (SELECT nas_id,1 present FROM reference_auth_reply_events GROUP BY nas_id) a ON a.nas_id=n.id
-      WHERE n.deleted_at IS NULL GROUP BY n.id`,threshold,threshold).map(row=>[row.id,row]));
+      WHERE n.deleted_at IS NULL GROUP BY n.id`,threshold,stamp,threshold,stamp).map(row=>[row.id,row]));
   }
   function safe(row,before,activity) {
     const history=activity||{online_sessions:0,online_users:0,last_accounting_at:null,accounting_records:0,authentication_history:0};
@@ -119,7 +121,7 @@ export function createReferenceNases(ctx) {
     const activity=stats(),items=service.listNas(actor).map(row=>safe(row,editableMetadata(row.id),activity.get(row.id)));
     if(items.length>10000)fail(409,'The NAS directory exceeds the supported display bound');
     return {items,summary:{nases:items.length,online_sessions:items.reduce((sum,row)=>sum+row.online_sessions,0),mikrotik:items.filter(row=>row.type==='mikrotik').length,linux:items.filter(row=>row.type==='linux').length,unknown:items.filter(row=>row.type===null).length,counters_on:items.filter(row=>row.counters_enabled).length},
-      generated_at:iso(),definitions:{online_freshness_seconds:180,online_sessions:'Unended RADIUS accounting sessions with an event within the last 180 seconds; a subscriber can have multiple sessions.',counters:'When disabled, future attributed flows are measured as quota bypass and service counters pause. Queue and hourly measurements continue; existing usage is retained.',type:'Operator-specified device category; it does not select or change a shaper profile.',api:ctx.liveTrafficClient?.snapshot().configured?'API user, encrypted password and port are used by the restricted NAS connection for live counters and scoped diagnostics.':'API credentials are encrypted. Install the restricted NAS connector before using remote operations.'},
+      generated_at:iso(),definitions:{online_freshness_seconds:180,online_sessions:'Open sessions accepted by this RADIUS with accounting in the last 180 seconds. A subscriber can have multiple sessions.',counters:'When disabled, future attributed flows are measured as quota bypass and service counters pause. Queue and hourly measurements continue; existing usage is retained.',type:'Operator-specified device category; it does not select or change a shaper profile.',api:ctx.liveTrafficClient?.snapshot().configured?'API user, encrypted password and port are used by the restricted NAS connection for live counters and scoped diagnostics.':'API credentials are encrypted. Install the restricted NAS connector before using remote operations.'},
       capabilities:{...CAPABILITIES,...(ctx.liveTrafficClient?.snapshot().configured?{remote_api:true,ping_via_api:true,device_telemetry:true}:{})},collector:{transport:'udp',port:collectorPort,versions:[5,7,9,'IPFIX'],target:null,help:'Use the address of this RADIUS server reachable from the exporter. Configure the exporter on the NAS separately.'}};
   }
   function create(actor,data) {
