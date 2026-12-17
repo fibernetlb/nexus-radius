@@ -13,7 +13,7 @@ export function creditLimit(get, resellerId, currency) {
 
 // Version 22 enforced a nonnegative balance on every entry. Rebuild that
 // table while preserving immutable history, unique keys and refund links.
-export function migrateBilling(db, retailSchema) {
+export function migrateBilling(db, retailSchema, subscriberSchema, refundSchema) {
   const table='reference_wallet_entries';
   const sql=db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(table)?.sql;
   if(!sql) throw new Error('Wallet history table is missing');
@@ -25,19 +25,26 @@ export function migrateBilling(db, retailSchema) {
   try {
     db.exec('BEGIN IMMEDIATE');
     if(needsRebuild){
-      const indexes=db.prepare("SELECT sql FROM sqlite_master WHERE tbl_name=? AND type IN ('index','trigger') AND sql IS NOT NULL").all(table);
-      const ddl=sql.replace('CREATE TABLE '+table+'(', 'CREATE TABLE wallet_schema23(').replace('CHECK(balance_after_cents>=0)',floor);
-      if(!ddl.startsWith('CREATE TABLE wallet_schema23('))throw new Error('Unexpected wallet schema');
-      db.exec(ddl);
+      // Only the versioned schema constants supply executable migration SQL.
+      // Never replay SQL read from the database's metadata. Preserve custom
+      // objects by stopping for review instead of silently discarding them.
+      const walletStatements=subscriberSchema.split('\n').filter(line=>
+        /^CREATE (?:TABLE reference_wallet_entries\(|INDEX reference_wallet_entries_account |TRIGGER reference_wallet_entries_no_(?:update|delete) )/.test(line));
+      const [wallet,...indexes]=walletStatements;
+      const guards=refundSchema.match(/^CREATE TRIGGER reference_refunds_(?:amount|original_wallet)_guard [\s\S]*? END;$/gm)??[];
+      const actual=db.prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND ((tbl_name=? AND type IN ('index','trigger')) OR (type='trigger' AND name IN ('reference_refunds_amount_guard','reference_refunds_original_wallet_guard')))").all(table);
+      const canonical=statement=>statement.trim().replace(/;$/,'').replace(/\s+/g,' ');
+      const expected=new Set([...indexes,...guards].map(canonical));
+      if(walletStatements.length!==4||guards.length!==2||canonical(sql)!==canonical(wallet)||
+         actual.length!==expected.size||actual.some(item=>!expected.has(canonical(item.sql))))
+        throw new Error('Unexpected wallet schema. Review custom definitions before updating.');
+      db.exec(wallet.replace('CREATE TABLE reference_wallet_entries(', 'CREATE TABLE wallet_schema23(').replace('CHECK(balance_after_cents>=0)',floor));
       db.exec('INSERT INTO wallet_schema23 SELECT * FROM reference_wallet_entries ORDER BY rowid');
       if(db.prepare('SELECT * FROM reference_wallet_entries EXCEPT SELECT * FROM wallet_schema23 LIMIT 1').get()||
          db.prepare('SELECT * FROM wallet_schema23 EXCEPT SELECT * FROM reference_wallet_entries LIMIT 1').get())throw new Error('Wallet history changed during migration');
-      const guards=db.prepare("SELECT name,sql FROM sqlite_master WHERE type='trigger' AND name IN ('reference_refunds_amount_guard','reference_refunds_original_wallet_guard') ORDER BY rowid").all();
-      if(guards.length!==2||db.prepare("SELECT 1 FROM sqlite_master WHERE name='wallet_reseller_credit'").get())throw new Error('Wallet guards differ from the expected billing schema');
-      for(const guard of guards)db.exec('DROP TRIGGER '+guard.name);
+      db.exec('DROP TRIGGER reference_refunds_amount_guard; DROP TRIGGER reference_refunds_original_wallet_guard');
       db.exec('DROP TABLE reference_wallet_entries; ALTER TABLE wallet_schema23 RENAME TO reference_wallet_entries');
-      for(const item of indexes)db.exec(item.sql);
-      for(const guard of guards)db.exec(guard.sql);
+      for(const statement of [...indexes,...guards])db.exec(statement);
     }
     db.exec(`CREATE TRIGGER IF NOT EXISTS wallet_reseller_credit BEFORE INSERT ON reference_wallet_entries
       WHEN NEW.balance_after_cents<0 BEGIN

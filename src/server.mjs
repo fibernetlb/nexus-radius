@@ -16,6 +16,10 @@ import { requestNasControl, validateNasSyncRequest, disabledNasStatus, NasClient
 import { requestSystemControl, validateSystemRunRequest, disabledSystemStatus, SystemClientError } from './system-client.mjs';
 import {requestRadiusLogs,RadiusLogClientError} from './radius-log-client.mjs';
 import {createLiveTrafficClient} from './live-traffic-client.mjs';
+import {createSecurityAlerts} from './security-alerts.mjs';
+import {hostSecurity} from './host-security.mjs';
+import {protectConnection} from './sql-policy.mjs';
+import { startSecureBackups } from './secure-backups.mjs';
 
 const {version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
 if(typeof version!=='string'||!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)||version.split('.').some(part=>!Number.isSafeInteger(Number(part))))throw new Error('package.json must contain a valid stable application version.');
@@ -39,8 +43,10 @@ const liveTrafficClient=demo?null:createLiveTrafficClient();
 const service = createService({dbPath:env.DATABASE_PATH || resolve('data/nexus.sqlite'), encryptionKey:key,
   timezone:env.TIMEZONE || 'Asia/Beirut', adminEmail:adminLogin, adminPassword:env.ADMIN_PASSWORD, demo,version,flowCollectorPort:flowPort,radiusLogging:true,liveTrafficClient});
 liveTrafficClient?.start(host=>service.liveTrafficConnection(host));
+const secureBackups=startSecureBackups({dbPath:env.DATABASE_PATH || resolve('data/nexus.sqlite'),key,enabled:!demo});
 const root = resolve(dirname(fileURLToPath(import.meta.url)),'../public');
-const attempts = new Map();
+const alerts=createSecurityAlerts(service.db);
+const sqlControls=protectConnection(service.db);
 const collector = {packets:0,decode_errors:0,ingest_errors:0,last_packet:null,last_error:null};
 const decoder = new NetflowDecoder();
 let lastFlowLog=0;
@@ -87,13 +93,6 @@ function protectMutation(req){
   if(origin && origin!==expected)throw fail(403,'This origin is not allowed.');
   if(req.headers['sec-fetch-site']==='cross-site')throw fail(403,'Cross-site requests are not allowed.');
 }
-function checkLoginRate(req){
-  const ip=req.socket.remoteAddress||'unknown',now=Date.now();
-  if(attempts.size>5000)for(const [k,v] of attempts)if(v.until<now)attempts.delete(k);
-  const item=attempts.get(ip);
-  if(item && item.until>now && item.count>=12)throw fail(429,'Too many login attempts. Try again in 15 minutes.');
-  attempts.set(ip,item && item.until>now?{...item,count:item.count+1}:{count:1,until:now+900000});
-}
 const cookie=(token,clear=false)=>`ar_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${clear?0:43200}${tls || env.PUBLIC_ORIGIN?.startsWith('https:')?'; Secure':''}`;
 const webHandler=async(req,res)=>{
   try{
@@ -104,19 +103,31 @@ const webHandler=async(req,res)=>{
     if(path.startsWith('/api/')){
       if(!['GET','HEAD'].includes(req.method))protectMutation(req);
       if(path==='/api/auth/login' && req.method==='POST'){
-        checkLoginRate(req);const data=await body(req);
+        const data=await body(req,4096);
         const login = data.username ?? data.email;
         if(typeof login!=='string'||typeof data.password!=='string'||login.length>254||data.password.length>1024)throw fail(400,'Enter your username or email and password.');
         if(data.code!==undefined&&(typeof data.code!=='string'||data.code.length>64)||data.recovery_code!==undefined&&(typeof data.recovery_code!=='string'||data.recovery_code.length>128))throw fail(400,'Enter a valid authentication code.');
-        const result=service.login(login,data.password,{code:data.code,recovery_code:data.recovery_code});
+        const result=alerts.signIn(req.socket.remoteAddress,()=>service.login(login,data.password,{code:data.code,recovery_code:data.recovery_code}),Boolean(data.recovery_code));
         res.setHeader('Set-Cookie',cookie(result.token));
-        attempts.delete(req.socket.remoteAddress||'unknown');
         return json(res,200,{data:result.actor});
       }
       const token=sessionToken(req);let actor=service.authenticate(token);
       if(!actor)throw fail(401,'Sign in to continue.');
       actor=service.authorizeApi(actor,req.method,path);
       const admin=()=>{if(actor.role!=='admin')throw fail(403,'Administrator access is required.');};
+      if(path.startsWith('/api/security/')){
+        admin();
+        if(url.search)throw fail(400,'No query settings allowed.');
+        if(req.method==='GET'&&(req.headers['transfer-encoding']||Number(req.headers['content-length'])))throw fail(400,'No request body allowed.');
+        if(path==='/api/security/host'){
+          return json(res,200,{data:await hostSecurity({service,actor,req,demo,tls,port,flowPort,env,fail,input:req.method==='POST'?await body(req,4096):undefined})});
+        }
+        const summary=path==='/api/security/summary',ack=path==='/api/security/acknowledge';
+        if(!summary&&!ack)throw fail(404,'Security control not found.');
+        if(req.method!==(summary?'GET':'POST'))throw fail(405,'Unsupported method.');
+        const activity=summary?alerts.list():alerts.acknowledge(await body(req,2048));
+        return json(res,200,{data:{...activity,backups:secureBackups.status(),database:sqlControls}});
+      }
       if(path==='/api/auth/me' && req.method==='GET')return json(res,200,{data:actor});
       if(path==='/api/auth/logout' && req.method==='POST'){service.logout(token);res.setHeader('Set-Cookie',cookie('',true));return json(res,200,{data:{ok:true}});}
       if(['/api/system/status','/api/system/run'].includes(path)){
@@ -148,7 +159,7 @@ const webHandler=async(req,res)=>{
           if(req.aborted||res.destroyed){file.stream.destroy();return;}
           const stop=()=>file.stream.destroy();req.once('aborted',stop);res.once('close',stop);
           file.stream.once('error',()=>{if(!res.destroyed)res.destroy();});
-          headers(res);res.writeHead(200,{'Content-Type':'application/vnd.sqlite3','Content-Disposition':`attachment; filename="${file.filename}"`,'Content-Length':file.size,'X-Content-SHA256':file.sha256});file.stream.pipe(res);return;
+          headers(res);res.writeHead(200,{'Content-Type':file.media_type==='application/gzip'?'application/gzip':'application/vnd.sqlite3','Content-Disposition':`attachment; filename="${file.filename}"`,'Content-Length':file.size,'X-Content-SHA256':file.sha256});file.stream.pipe(res);return;
         }
         if(result&&req.method==='GET'&&['/api/reference/users/directory','/api/reference/users/export','/api/reference/users/online-traffic','/api/reference/pppoe-clients'].includes(path))
           return await directoryJson(req,res,result.data);
@@ -303,6 +314,7 @@ const tick=()=>dispatcher.tick().catch(error=>{
 const timer=setInterval(tick,DISPATCH_INTERVAL_MS);timer.unref();
 function shutdown(){
   if(closing)return;closing=true;service.logRadiusOperationalEvent('SERVICE_STOPPING',{source:'node_service'});clearInterval(timer);service.stopReferenceMaintenance();
+  secureBackups.stop();
   liveTrafficClient?.close();
   try{udp.close();}catch{}
   web.close();internal.close();

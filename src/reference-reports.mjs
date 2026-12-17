@@ -1,3 +1,4 @@
+import {sqlChoice} from './sql-policy.mjs';
 import { TRANSFER_BALANCES_SQL } from './transfer-settlements.mjs';
 const DAY = 86400000, LIMIT = 10000;
 const failDefault = (status, message) => { throw Object.assign(new Error(message), { status }); };
@@ -81,6 +82,9 @@ export function createReferenceReports(ctx) {
     return q;
   }
   function scope(actor,q,reseller='s.reseller_id',service='s.plan_id'){
+    sqlChoice(reseller,['s.reseller_id','x.parent_id','x.reseller_id']);
+    sqlChoice(service,['s.plan_id','x.plan_id','i.plan_id','']);
+    if(!service&&q.service_id)fail(400,'This report has no service filter');
     const clauses=[],args=[];if(actor.role!=='admin'){clauses.push(`${reseller}=?`);args.push(actor.reseller_id);}if(q.reseller_id){clauses.push(`${reseller}=?`);args.push(q.reseller_id);}if(q.service_id){clauses.push(`${service}=?`);args.push(q.service_id);}return{sql:clauses.length?' AND '+clauses.join(' AND '):'',args};
   }
   function rows(sql,args){const result=all(sql,...args);if(result.length>LIMIT)fail(413,'Report exceeds 10,000 rows; narrow its period or filters');for(const row of result)for(const[key,value]of Object.entries(row))if(/(?:_bytes|_cents|_count|_users)$/.test(key)&&value!==null&&typeof value==='number'&&!Number.isSafeInteger(value))fail(413,'Report totals exceed the exact supported range; narrow its period or filters');return result;}
@@ -136,7 +140,7 @@ export function createReferenceReports(ctx) {
     }
     if(['addons','itv'].includes(def.value)){
       const kind=def.value==='addons'?'addon_assignment':'iptv_user',itemKey=def.value==='addons'?'addon_id':'package_id',catalogueKind=def.value==='addons'?'addon':'iptv_package',filter=scope(actor,q);
-      return result(rows(`SELECT x.id,x.created_at,x.updated_at,x.deleted_at,s.id subscriber_id,s.username,s.reseller_id,r.name reseller,s.plan_id current_service_id,p.name current_service,substr(json_extract(x.payload_json,'$.${itemKey}'),1,128) item_id,substr(json_extract(c.payload_json,'$.name'),1,160) item_name,substr(json_extract(x.payload_json,'$.expires_at'),1,30) expires_at,substr(json_extract(x.payload_json,'$.status'),1,20) status FROM reference_resources x JOIN subscribers s ON s.id=json_extract(x.payload_json,'$.subscriber_id') LEFT JOIN resellers r ON r.id=s.reseller_id LEFT JOIN plans p ON p.id=s.plan_id LEFT JOIN reference_resources c ON c.id=json_extract(x.payload_json,'$.${itemKey}') AND c.kind=? WHERE x.kind=? AND x.created_at>=? AND x.created_at<?${filter.sql} ORDER BY x.created_at DESC,x.id LIMIT 10001`,[catalogueKind,kind,period.from,period.to,...filter.args]),['created_at','username','reseller','current_service','item_name','expires_at','status','deleted_at'],'Local assignment records created in the UTC window, including archived assignments. Current saved state is shown; provider activation and addon RADIUS application are not inferred.',{provider_execution:false,radius_application:kind==='addon_assignment'?'not_integrated':'not_applicable'});
+      return result(rows(`SELECT x.id,x.created_at,x.updated_at,x.deleted_at,s.id subscriber_id,s.username,s.reseller_id,r.name reseller,s.plan_id current_service_id,p.name current_service,substr(json_extract(x.payload_json,?),1,128) item_id,substr(json_extract(c.payload_json,'$.name'),1,160) item_name,substr(json_extract(x.payload_json,'$.expires_at'),1,30) expires_at,substr(json_extract(x.payload_json,'$.status'),1,20) status FROM reference_resources x JOIN subscribers s ON s.id=json_extract(x.payload_json,'$.subscriber_id') LEFT JOIN resellers r ON r.id=s.reseller_id LEFT JOIN plans p ON p.id=s.plan_id LEFT JOIN reference_resources c ON c.id=json_extract(x.payload_json,?) AND c.kind=? WHERE x.kind=? AND x.created_at>=? AND x.created_at<?${filter.sql} ORDER BY x.created_at DESC,x.id LIMIT 10001`,['$.'+itemKey,'$.'+itemKey,catalogueKind,kind,period.from,period.to,...filter.args]),['created_at','username','reseller','current_service','item_name','expires_at','status','deleted_at'],'Local assignment records created in the UTC window, including archived assignments. Current saved state is shown; provider activation and addon RADIUS application are not inferred.',{provider_execution:false,radius_application:kind==='addon_assignment'?'not_integrated':'not_applicable'});
     }
     if(['change-service','fup-logs'].includes(def.value)){
       const filter=scope(actor,q),args=[period.from,period.to,...filter.args];let condition=def.value==='change-service'?"x.type='updated' AND EXISTS(SELECT 1 FROM json_each(x.details_json,'$.changed_fields') f WHERE f.value='plan_id')":"x.type IN ('fup','counter_fup')";

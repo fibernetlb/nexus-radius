@@ -1,4 +1,6 @@
-import { DatabaseSync, backup } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
+import { writeCompactSnapshot, exportSnapshotSQL } from './secure-backups.mjs';
+import { Readable } from 'node:stream';
 import { constants } from 'node:fs';
 import { mkdir, lstat, realpath, open, chmod, unlink, rmdir } from 'node:fs/promises';
 import { dirname, resolve, relative, isAbsolute, join } from 'node:path';
@@ -32,7 +34,7 @@ const MAX_UPLOAD = 8 * 1024 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const TABLES = ['operators','resellers','subscribers','plans','nas','invoices','sessions'];
 const TABS = ['Backups','Import','Google Drive','USB Device','FTP Server','Settings'];
-const KEY_NOTICE = 'Database snapshots contain application data and encrypted credentials. Preserve the original server encryption key separately; it is not included in the snapshot.';
+const KEY_NOTICE = 'SQLite downloads contain private application data. New snapshots omit sessions, diagnostics and temporary records. Protect the file and preserve the original server encryption key separately.';
 const noFollow = constants.O_NOFOLLOW ?? 0;
 const WORKLOADS = new WeakMap();
 
@@ -123,7 +125,7 @@ export function createReferenceSystem(ctx) {
    try{
     directory=await privateJob(root,row.id);const path=join(directory,'snapshot.sqlite');
     handle=await open(path,constants.O_CREAT|constants.O_EXCL|constants.O_RDWR|noFollow,0o600);
-    await backup(db,path,{rate:100});await handle.sync();const info=await verifyIdentity(path,handle);await chmod(path,0o600);
+    await writeCompactSnapshot(ctx.dbPath,handle.fd);await handle.sync();const info=await verifyIdentity(path,handle);await chmod(path,0o600);
     if(info.size>snapshotLimit)fail(413,'Snapshot exceeds the configured limit (maximum 1 GiB)');
     const inspected=await inspectInWorker(path,liveVersion(),30000);if(!inspected.ok)fail(503,'Snapshot consistency check failed');
     const sha256=await digest(handle,info.size);const checked=await verifyIdentity(path,handle);if(checked.size!==info.size)fail(409,'Backup file size changed while checksumming');await handle.close();handle=null;await syncDirectory(directory);await syncDirectory(root);
@@ -140,18 +142,34 @@ export function createReferenceSystem(ctx) {
  }
  async function performDownload(id){const row=snapshotRow(id);if(row.state!=='ready')fail(409,'Backup is not ready');if(row.size>MAX_DOWNLOAD)fail(413,'Backup exceeds the download limit');const {root}=await storage(),directory=join(root,row.id);let handle;try{await secureDirectory(directory,false);const path=join(directory,'snapshot.sqlite');handle=await safeOpen(path);const info=await handle.stat();if(info.size!==row.size||info.size>MAX_DOWNLOAD)fail(409,'Backup file size does not match its recorded snapshot');const data=await handle.readFile();await verifyIdentity(path,handle);const sha256=createHash('sha256').update(data).digest('hex');if(sha256!==row.sha256)fail(409,'Backup file checksum does not match its recorded snapshot');return {filename:row.filename,media_type:'application/vnd.sqlite3',base64:data.toString('base64'),sha256,size:data.length,encryption_key_included:false};}catch(error){if(error.status)throw error;fail(503,'Backup file is unavailable or unsafe');}finally{await handle?.close();}}
  async function download(id){if(workload.downloading)fail(409,'Another backup download is being prepared; retry after it finishes');workload.downloading=true;try{return await performDownload(id);}finally{workload.downloading=false;}}
- async function streamDownload(id){
+ async function streamDownload(id,sqlActor=null){
   if(workload.downloading)fail(409,'Another backup download is active; retry after it closes');
   workload.downloading=true;let handle;
   try{
    const row=snapshotRow(id);if(row.state!=='ready')fail(409,'Backup is not ready');if(!Number.isSafeInteger(row.size)||row.size<1||row.size>MAX_SNAPSHOT)fail(413,'Backup exceeds the 1 GiB streaming limit');
+   if(sqlActor)audit(sqlActor,'Database SQL export requested','Snapshot '+row.id);
    const {root}=await storage(),directory=join(root,row.id);await secureDirectory(directory,false);const path=join(directory,'snapshot.sqlite');handle=await safeOpen(path);
    const before=await handle.stat();if(before.size!==row.size)fail(409,'Backup file size does not match its recorded snapshot');
    const sha256=await digest(handle,row.size);const checked=await verifyIdentity(path,handle);if(checked.size!==row.size||sha256!==row.sha256)fail(409,'Backup file checksum does not match its recorded snapshot');
-   const stream=handle.createReadStream({start:0,end:row.size-1,autoClose:true,highWaterMark:64*1024});handle=null;
+   let stream,descriptor;
+   if(sqlActor){
+    const result=await exportSnapshotSQL(ctx.dbPath,handle.fd,row.size,sha256);
+    const after=await verifyIdentity(path,handle);
+    if(after.size!==row.size||after.mtimeMs!==before.mtimeMs)fail(409,'Snapshot changed during SQL export.');
+    await handle.close();handle=null;
+    const {bytes}=result;
+    if(!(bytes instanceof Uint8Array)||bytes.length<18||bytes.length>MAX_SNAPSHOT)fail(413,'SQL archive exceeds the supported size.');
+    const stamp=time(row.created_at).slice(0,19).replace(/[T:]/g,'-');
+    const release=/^\d+\.\d+\.\d+$/.test(row.application_version)?row.application_version:version;
+    descriptor={size:bytes.length,filename:`Nexus-RADIUS-V${release}-${stamp}.sql.gz`,media_type:'application/gzip',sha256:result.sha256};
+    audit(sqlActor,'Database SQL export completed','Prepared snapshot '+row.id+' for download');
+    stream=Readable.from((function*(){for(let i=0;i<bytes.length;i+=65536)yield bytes.subarray(i,i+65536);})(),{objectMode:false,highWaterMark:65536});
+   }else{
+    stream=handle.createReadStream({start:0,end:row.size-1,autoClose:true,highWaterMark:64*1024});handle=null;
+    descriptor={size:row.size,filename:row.filename,media_type:'application/vnd.sqlite3',sha256};
+   }
    let released=false;const release=()=>{if(!released){released=true;workload.downloading=false;}};
    stream.once('end',release);stream.once('error',release);stream.once('close',release);
-   const descriptor={size:row.size,filename:row.filename,media_type:'application/vnd.sqlite3',sha256};
    // The stream is an internal transport handle, never JSON response content.
    Object.defineProperty(descriptor,'stream',{value:stream,enumerable:false});
    return {download:descriptor};
@@ -195,7 +213,13 @@ export function createReferenceSystem(ctx) {
    if(path==='/settings/backups/create'&&method==='POST'){object(body,['request_id']);return createSnapshot(actor,uuid(body.request_id));}
    if(path==='/settings/backups/validate-upload'&&method==='POST')return {data:await validateUpload(actor,body)};
    if(path==='/settings/backups/schedule'){if(method==='GET')return {data:schedule()};if(method==='PATCH')return {data:saveSchedule(actor,body)};return undefined;}
-   const action=path.match(/^\/settings\/backups\/([^/]+)\/(download|file|archive|unarchive)$/);
+   const action=path.match(/^\/settings\/backups\/([^/]+)\/(download|file|archive|unarchive|sql-export)$/);
+   if(action&&action[2]==='sql-export'){
+    if(method!=='POST')fail(405,'Use POST to confirm a private SQL export.');
+    object(body,['confirm']);
+    if(body.confirm!==true)fail(400,'Confirm the unencrypted SQL archive download.');
+    return streamDownload(action[1],actor);
+   }
    if(action&&action[2]==='download'&&method==='GET')return {data:await download(action[1])};
    if(action&&action[2]==='file'&&method==='GET')return streamDownload(action[1]);
    if(action&&['archive','unarchive'].includes(action[2])&&method==='POST'){object(body,['revision']);return {data:tx(()=>{const row=snapshotRow(action[1]);revision(body,row);if(row.state!=='ready')fail(409,'Only ready snapshots can be archived');const archive=action[2]==='archive';if(Boolean(row.archived_at)!==archive){run('UPDATE reference_backups SET archived_at=?,revision=revision+1 WHERE id=?',archive?time():null,row.id);audit(actor,archive?'Database snapshot archived':'Database snapshot unarchived','Snapshot file retained');}return publicBackup(snapshotRow(row.id));})};}
