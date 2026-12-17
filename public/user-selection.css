@@ -1,0 +1,36 @@
+.us-selection{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--rf-muted,#53647a)}
+.us-selection [hidden],.us-dialog [hidden]{display:none!important}
+.us-selection [aria-live]{font-weight:600}
+.us-selection button,.us-dialog button{cursor:pointer}
+.us-selection button:disabled,.us-dialog button:disabled{cursor:default;opacity:.55}
+.us-dialog{width:min(480px,94vw);border:none;border-radius:12px;background:var(--rf-surface,#fff);color:var(--rf-text,#182940);padding:0;max-height:88vh}
+.us-dialog::backdrop{background:rgba(10,17,28,.44)}
+.us-dialog .rf-dialog-heading,.us-dialog .rf-dialog-content{padding:14px 18px}
+.us-dialog .rf-dialog-heading{display:flex;gap:12px;justify-content:space-between;align-items:center;border-bottom:1px solid var(--rf-line,#dce2ea)}
+.us-dialog .rf-dialog-heading h2{font-size:17px;margin:0}
+.us-dialog .rf-dialog-heading svg{width:16px;height:16px}
+.us-dialog .rf-dialog-content{display:grid;gap:14px}
+.us-names{display:flex;gap:5px;flex-wrap:wrap;overflow:auto;max-height:125px}
+.us-names span{overflow-wrap:anywhere;font-size:12px;border-radius:5px;padding:4px 7px;background:var(--rf-purple-soft,#e5f1ff);color:var(--rf-purple-ink,#154b8c)}
+.us-menu{display:grid;gap:8px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.us-actions{display:flex;gap:8px;justify-content:flex-end}
+.us-content{font-size:13px;line-height:1.5}
+.us-content h3{margin:0;font-size:15px}
+.us-content label{display:grid;margin:10px 0;gap:5px;font-weight:600}
+.us-content input,.us-content textarea{width:100%;font:inherit;font-weight:400;color:inherit;border-radius:6px;border:1px solid var(--rf-control-line,#b4c3d8);background:inherit;padding:8px}
+.us-status[role=alert]{color:var(--rf-danger,#a62037)}
+.data-table[data-page=subscribers] tr.is-selectable,.rf-table tr.rf-clickable-row{cursor:pointer}
+.data-table[data-page=subscribers] tr.is-selected td{background:#e6f2ff}
+.data-table[data-page=subscribers] tr.is-selectable:focus-visible,.rf-table tr.rf-clickable-row:focus-visible{outline:2px solid var(--rf-purple,#0052aa);outline-offset:-2px}
+.data-table .subscriber-login{font:inherit;color:#0055ac;font-weight:650;cursor:pointer;border:none;padding:0;background:none}
+.data-table .subscriber-login:hover{color:#003572;background:#deeeff}
+html[data-dashboard-style=reference] .rf-table tr.rf-clickable-row.is-selected td{background:var(--rf-purple-soft)}
+html[data-dashboard-style=reference] .rf-table tr.rf-clickable-row.is-selected td:first-child{box-shadow:inset 3px 0 var(--rf-purple)}
+html:not([data-dashboard-style=reference]) .us-selection{padding:6px 15px}
+html:not([data-dashboard-style=reference]) :is(.us-dialog,.us-selection) .rf-button{display:inline-flex;align-items:center;justify-content:center;font:inherit;font-weight:600;background:white;color:#243855;border:1px solid #c7d4e4;padding:7px 11px;border-radius:7px}
+html:not([data-dashboard-style=reference]) :is(.us-dialog,.us-selection) .rf-button:hover:enabled{background:#edf4ff}
+html:not([data-dashboard-style=reference]) :is(.us-dialog,.us-selection) .rf-button--primary{background:#0055ad;color:white}
+html:not([data-dashboard-style=reference]) :is(.us-dialog,.us-selection) .rf-button--primary:hover:enabled{background:#003f83}
+html:not([data-dashboard-style=reference]) .us-dialog .rf-button--danger{background:#a62037;color:white}
+html:not([data-dashboard-style=reference]) .us-dialog .rf-button--danger:hover:enabled{background:#841b2c}
+@media (max-width:550px){.us-menu{grid-template-columns:1fr}.us-actions{flex-wrap:wrap}.us-selection{gap:6px}}
