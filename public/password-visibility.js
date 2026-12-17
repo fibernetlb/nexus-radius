@@ -28,9 +28,12 @@ export function passwordField(input, form) {
     slash.setAttribute('visibility', visible ? 'visible' : 'hidden');
   }
   show(false);
-  button.addEventListener('click', () => show(input.type === 'password'));
-  form.addEventListener('reset', () => show(false));
-  form.addEventListener('submit', () => show(false));
+  button.addEventListener('click', () => {
+    if (!input.disabled && !input.readOnly) show(input.type === 'password');
+  });
+  wrapper.hidePassword = () => show(false);
+  form.addEventListener('reset', wrapper.hidePassword);
+  form.addEventListener('submit', wrapper.hidePassword);
   wrapper.append(input, button);
   return wrapper;
 }

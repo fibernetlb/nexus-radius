@@ -318,6 +318,47 @@ export function referenceTabs(items, onChange, options = {}) {
   select(selected, false); tabs.select = select; tabs.getValue = () => selected; return tabs;
 }
 
+// A saved password is represented only by its status. Never send a mask or
+// include a browser-filled replacement until the operator opens the field.
+function profilePassword(input, form, configured) {
+  const locked = Boolean(input.disabled || input.readOnly);
+  const field = passwordField(input, form);
+  const status = el('span', {class:'profile-password-status'},
+    configured ? el('span', {'aria-hidden':'true'}, '••••••••') : null,
+    configured ? 'Password set' : 'Not set');
+  const change = el('button', {type:'button', class:'profile-password-change',
+    disabled:locked, 'aria-controls':input.id});
+  const wrapper = el('div', {class:'profile-password'}, status, field, change);
+  const close = () => {
+    input.value = '';
+    input.disabled = true;
+    field.hidden = true;
+    status.hidden = false;
+    change.textContent = configured ? 'Change password' : 'Set password';
+    change.setAttribute('aria-expanded','false');
+  };
+  change.addEventListener('click', () => {
+    if (locked || form.getAttribute('aria-busy') === 'true') return;
+    if (field.hidden) {
+      input.value = '';
+      field.hidden = false;
+      status.hidden = true;
+      change.textContent = 'Cancel';
+      change.setAttribute('aria-expanded','true');
+      input.disabled = false;
+      input.focus();
+    } else {
+      field.hidePassword();
+      close();
+      change.focus();
+      input.dispatchEvent(new Event('input', {bubbles:true}));
+    }
+  });
+  form.addEventListener('reset',close);
+  close();
+  return wrapper;
+}
+
 export function referenceForm(fields = [], options = {}) {
   const form = el('form', { class: `rf-form ${options.className || ''}`, ...(options.id ? { id: options.id } : {}) });
   const controls = new Map();
@@ -332,7 +373,9 @@ export function referenceForm(fields = [], options = {}) {
     if (field.onChange) input.addEventListener('change', () => field.onChange(type === 'checkbox' ? input.checked : type === 'multiselect' ? [...input.selectedOptions].map(option => option.value) : input.value, input));
     controls.set(field.name, input);
     const label = el('label', { for: id }, field.label || field.name, field.required ? el('span', { class: 'rf-required', 'aria-hidden': 'true' }, ' *') : null);
-    const control = type === 'password' && field.revealPassword ? passwordField(input, form) : input;
+    const control = type === 'password' && field.revealPassword
+      ? typeof field.savedPassword === 'boolean' ? profilePassword(input,form,field.savedPassword) : passwordField(input,form)
+      : input;
     const fieldNode = el('div', { class: `rf-field ${type === 'checkbox' ? 'rf-field--checkbox' : ''} ${field.wide ? 'rf-field--wide' : ''}` }, ...(type === 'checkbox' ? [el('div', { class: 'rf-checkbox-label' }, input, label)] : [label, control]), field.help ? el('small', { id: helpId, class: 'rf-field-help' }, field.help) : null);
     form.append(fieldNode);
   });

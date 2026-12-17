@@ -2,6 +2,8 @@ import { passwordField } from './password-visibility.js';
 import {subscriberEditor} from './subscriber-editor.js';
 import {createAdminCells,leaveAdminPage} from './admin-cells.js';
 import {resellerGrid} from './admin-resellers.js';
+import {resellerEditor} from './reseller-editor.js';
+import {personalCopy} from './personal-copy.js';
 import {createUserSelection} from './user-selection.js';
 import { createDraft as createMatrixDraft, buildPayload as buildMatrixPayload, parseQos as parseMatrixQos, setQosEntry as setMatrixQosEntry, getCustomText as getMatrixCustomText, setCustomText as setMatrixCustomText, addFup as addMatrixFup, removeFup as removeMatrixFup, removeQosFamilies as removeMatrixQosFamilies, groupKey as matrixGroupKey, SERVICE_GROUPS as matrixGroups } from './service-matrix.js';
 import { mountServicesWorkspace, resetServicesWorkspace } from './services-workspace.js';
@@ -995,7 +997,7 @@ function clearlineGrid(page,rows) {
   if(!actor||actor.role!=='admin'||actor.read_only)return null;
   const options={actor,api,request:(path,opts)=>api('/reference'+path,opts),toast,refresh:()=>loadPage()};
   if(page==='resellers')return resellerGrid({...options,rows,settings:state.settings,
-    openAccount:row=>{location.hash='#ref/resellers/edit/'+encodeURIComponent(row.id);}});
+    openAccount:row=>editReseller(row)});
   if(page==='nas')return createAdminCells({...options,
     save:async(row,changes)=>{
       await api('/nas/'+encodeURIComponent(row.id),{method:'PATCH',body:{...changes,revision:row.revision}});
@@ -1984,7 +1986,10 @@ function editor(title, description, fields, submitLabel, onSubmit, options = {})
   const cancel = () => { if (tabs) state.planEditors.delete(tabs); if (options.onCancel) options.onCancel(); else host.replaceChildren(); };
   const unique = `editor-${++settingsTabSequence}`;
   const buildField = spec => { const wrapper = field(spec), control = $('input,select', wrapper), label = $('label', wrapper); const id = `${unique}-${control.id}`; control.id = id; label.htmlFor = id;
-    if (spec.type === 'password' && spec.revealPassword) wrapper.append(passwordField(control, form));
+    if (spec.type === 'password' && spec.revealPassword) {
+      wrapper.append(passwordField(control, form));
+      spec.onPasswordInput?.(control);
+    }
     return wrapper; };
   if (options.planTabs) {
     const basic = e('div', { class: 'form-grid' }), fup = e('div', { class: 'form-grid' });
@@ -2008,7 +2013,7 @@ function editor(title, description, fields, submitLabel, onSubmit, options = {})
   return tabs;
 }
 async function save(path, method, data, message) { await api(path, { method, body: data }); await loadPage(); toast(message); }
-async function assignedPurchase(data,id=null){
+async function assignedPurchase(data,id=null,afterPassword){
   const view=createReferencePages({api,actor:state.actor,settings:state.settings,toast,navigate:path=>{location.hash='#ref'+path;}});
   try{
     const owner=isAdmin()?data.reseller_id:state.actor.reseller_id;
@@ -2017,7 +2022,8 @@ async function assignedPurchase(data,id=null){
     if(quote.payment_mode!=='reseller_wallet')throw Error('Subscriber assignment changed. Reload and review billing again.');
     const body=id?{expected_valid_until:quote.expected_valid_until??null}:{...data,reseller_id:owner};
     const intent=crypto.randomUUID();
-    await view.confirmPurchase(quote,()=>view.request(id?base+'/renew':base,{method:'POST',body:{...body,quote_token:quote.quote_token,request_id:intent}}),id?'renew':'add user');
+    const result=await view.confirmPurchase(quote,()=>view.request(id?base+'/renew':base,{method:'POST',body:{...body,quote_token:quote.quote_token,request_id:intent}}),id?'renew':'add user');
+    if(!id&&data.password)await afterPassword?.(result.user?.id,data.password);
     await loadPage();toast('Service purchased from the reseller wallet.');
   }finally{view.dispose();}
 }
@@ -2056,6 +2062,7 @@ async function manageSubscriber(row) {
     if(!active())return;
     const view=await subscriberEditor({api,data,actor,currency:state.settings.billing_currency,
       onCancel:()=>{if(active())host.replaceChildren();},
+      onChangeService:()=>{if(active())location.hash='#ref/users/edit/'+id+'?tab=change-service';},
       onActions:()=>{if(active())location.hash='#ref/users/edit/'+id+'?tab=actions';},
       onSaved:()=>{if(active()){toast('Subscriber updated.');loadPage();}}});
     if(!active())return;
@@ -2070,11 +2077,13 @@ async function editSubscriber(r) {
   const options=await loadEditorChoices(isAdmin()?['/plans','/resellers']:['/plans']);
   if(!options)return;
   const [plans,resellers]=options;
+  let afterPassword;
   if (!plans?.length) { toast('Create a service plan before adding a subscriber.'); location.hash = 'plans'; return; }
   const fields = [
     { name:'name',label:'Full name',required:true,maxlength:120 },
     { name:'username',label:'PPP username',required:true,maxlength:64,autocomplete:'off',help:'The login used on the subscriber’s router.' },
-    { name:'password',label:'PPP password',type:'password',revealPassword: true, minlength: 1, autocomplete:'new-password',help:'Optional. PPP login stays off until a password is set.' },
+    { name:'password',label:'PPP password',type:'password',revealPassword: true, minlength: 1, autocomplete:'new-password',help:'Optional. PPP login stays off until a password is set.',
+      onPasswordInput:input=>{afterPassword=personalCopy(input,{actor:state.actor,api,kind:'subscriber'});} },
     { name:'plan_id',label:'Service plan',type:'select',options:plans.map(p=>[p.id,`${p.name} · ${money(p.price_cents,p.currency)}`]),required:true },
     { name:'framed_ip',label:'Static subscriber IPv4 (optional)',autocomplete:'off',placeholder:'10.20.0.15',help:'Leave blank to use an address pool or the NAS default.' },
     { name:'framed_pool',label:'NAS address pool (optional)',autocomplete:'off',placeholder:'subscribers',help:'Choose either a static IP or an address pool configured on accel-ppp.' },
@@ -2089,8 +2098,10 @@ async function editSubscriber(r) {
     data.framed_ip=data.framed_ip||null;
     data.framed_pool=data.framed_pool||null;
     if(data.framed_ip&&data.framed_pool)throw new Error('Choose a static subscriber IP or a NAS pool. Clear the other field to continue.');
-    if(data.reseller_id||!isAdmin())return assignedPurchase(data);
-    await save('/subscribers','POST',data,'Subscriber created with a pending invoice. Record payment in Billing to activate service.');
+    if(data.reseller_id||!isAdmin())return assignedPurchase(data,null,afterPassword);
+    const result=await api('/subscribers',{method:'POST',body:data});
+    if(data.password)await afterPassword?.(result.id,data.password);
+    await loadPage();toast('Subscriber created with a pending invoice. Record payment in Billing to activate service.');
   });
 }
 function editPlan(r, options = {}) {
@@ -2335,7 +2346,24 @@ function editImportedService(row, options = {}) {
 function editAllServices() {
   beginPlanTableEditing();
 }
-function editReseller() { editor('Create reseller account', 'This login can manage only subscribers assigned to this reseller.', [{ name: 'name', label: 'Reseller name', required: true, maxlength: 120 }, { name: 'email', label: 'Login email', type: 'email', required: true, autocomplete: 'off' }, { name: 'password', label: 'Login password', type: 'password', revealPassword: true, required: true, minlength: 12, autocomplete: 'new-password', help: 'At least 12 characters. Share through a secure channel.' }], 'Create reseller', d => save('/resellers', 'POST', Object.fromEntries(d), 'Reseller account created.')); }
+async function editReseller(selected) {
+  const actor=state.actor,host=$('#editor-host'),page=navigationTurn;
+  if(!host||!isAdmin()||actor.read_only||!leaveAdminPage())return;
+  const turn=++editorTurn,active=()=>actor===state.actor&&page===navigationTurn&&turn===editorTurn&&host.isConnected;
+  const request=(path,opts)=>api('/reference'+path,opts);
+  host.replaceChildren(loading());
+  try{
+    const row=selected?await request('/resellers/'+encodeURIComponent(selected.id)):null;
+    if(!active())return;
+    const view=resellerEditor({actor,api,rows:state.data.resellers,row,settings:state.settings,request,
+      onCancel:()=>{if(active())host.replaceChildren();},
+      onServices:()=>{if(active()&&row)navigateServices('service-resellers',{reseller_id:row.id});},
+      onSaved:()=>{if(active()){toast(row?'Reseller updated.':'Reseller created.');loadPage();}}});
+    host.replaceChildren(view);
+    host.scrollIntoView({block:'start'});
+    view.querySelector('[name="login"]')?.focus({preventScroll:true});
+  }catch(error){if(active()){host.replaceChildren();toast(error.message,true);}}
+}
 async function editInvoice() {
   const options=await loadEditorChoices(['/subscribers']);
   if(!options)return;
