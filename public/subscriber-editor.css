@@ -6,7 +6,8 @@
 .subscriber-editor .se-indicator{color:var(--secondary);display:inline-flex;align-items:center;gap:5px;font-size:12px}
 .subscriber-editor .se-indicator::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
 .subscriber-editor .se-indicator.is-live{color:var(--success)}
-.subscriber-editor .se-head .se-button{margin-inline-start:auto}
+.subscriber-editor .se-head .se-indicator+.se-button{margin-inline-start:auto}
+.subscriber-editor .se-review{flex-basis:100%;padding:8px 10px;background:var(--canvas);border-inline-start:3px solid var(--accent);border-radius:4px;font:inherit;font-size:13px;line-height:1.45;overflow-wrap:anywhere}
 html .subscriber-editor form.se-grid{margin:0;padding:12px 18px 0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 16px;align-items:start}
 html .subscriber-editor .se-grid .rf-field{display:flex;min-width:0;flex-direction:column;gap:4px}
 html .subscriber-editor .se-grid .rf-form-section{display:flex;align-items:center;gap:10px;padding:0;margin:6px 0 1px;border:0;font-size:13px;font-weight:650;color:var(--rf-purple-ink,var(--accent));grid-column:1/-1}

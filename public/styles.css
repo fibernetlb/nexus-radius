@@ -409,3 +409,26 @@ html .password-visibility>input.control,html[data-dashboard-style="reference"] .
 .password-visibility-button:enabled:is(:hover,:focus-visible){background:#e6f1ff;color:#1658a5}
 .password-visibility-button:focus-visible{outline:2px solid #1658a5;outline-offset:1px}
 .password-visibility-button:disabled{opacity:.5;cursor:default}
+.profile-password{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0;min-height:35px}
+.profile-password [hidden]{display:none!important}
+.profile-password>.password-visibility{flex:1 1 130px}
+.profile-password-status{display:inline-flex;align-items:center;gap:7px;color:var(--secondary);font-size:12px}
+.profile-password-status span{color:var(--ink);letter-spacing:1px;line-height:1}
+.profile-password-change{font:inherit;font-size:12px;font-weight:600;line-height:1.4;color:var(--rf-purple-ink,var(--accent));background:transparent;padding:4px 3px;cursor:pointer;border:0;border-radius:4px}
+.profile-password-change:enabled:hover{background:var(--accent-hover)}
+.profile-password-change:disabled{display:none}
+.profile-password-change:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.pc-view,.pc-choice{display:inline-flex;align-items:center;align-self:flex-start;gap:6px;font-size:12px;line-height:1.35;color:var(--secondary);cursor:pointer}
+.pc-view .rf-icon{width:16px;height:16px;flex-shrink:0}
+.pc-view[hidden],.pc-choice[hidden]{display:none!important}
+.pc-choice input[type=checkbox]{width:16px;height:16px;flex-shrink:0;accent-color:var(--accent)}
+.pc-dialog{width:min(410px,93vw);box-sizing:border-box;padding:22px;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:12px;box-shadow:0 16px 60px #0f172a35}
+.pc-dialog::backdrop{background:#0f172a70}
+.pc-dialog h2{font-size:18px;line-height:1.35;margin:0}
+.pc-dialog p{color:var(--secondary);line-height:1.5;font-size:13px;margin:8px 0 14px}
+.pc-dialog button,.pc-entry{box-sizing:border-box;border:1px solid var(--control-line);border-radius:7px;background:var(--surface);color:var(--ink);padding:8px 10px;font:inherit}
+.pc-dialog button{cursor:pointer;font-weight:600;font-size:13px}
+.pc-dialog .pc-primary{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+.pc-dialog button:enabled:hover{border-color:var(--accent-dark);box-shadow:0 1px 4px #0f172a21}
+.pc-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:10px;margin-top:18px}
+.pc-entry{display:block;overflow-wrap:anywhere;white-space:pre-wrap;font:16px/1.5 monospace;user-select:all}

@@ -1,4 +1,5 @@
 import {referenceElement as el, referenceForm} from './reference-layout.js';
+import {personalCopy} from './personal-copy.js';
 
 const paid=user=>Date.parse(user.valid_until)>Date.now();
 const locked=(user,actor)=>actor?.role!=='admin'||actor.read_only||user.online||user.archived_at||user.line_cancelled;
@@ -9,13 +10,42 @@ const has=(obj,name)=>Object.hasOwn(obj,name);
 const stored=(user,key)=>key==='framed_ip'?user.configured_framed_ip:
   key==='mac_address'?(user.profile_mac_address??user.mac_address):user[key];
 const prices=(user,actor)=>user.own_price_editable??(actor.role==='admin');
+const canCorrect=(u,actor,allowed)=>allowed&&actor.role==='admin'&&!actor.read_only&&!u.archived_at;
+const dateLabel=value=>value?new Date(value).toLocaleString():'No paid period';
+// datetime-local omits a zero seconds component. Preserve the original instant
+// (including milliseconds or a repeated DST hour) when its display is unchanged.
+const normalTime=value=>value.replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'').replace(/(T\d\d:\d\d):00$/,'$1');
+function localExpiry(value){
+  const time=Date.parse(value);
+  if(!Number.isFinite(time))return '';
+  const local=new Date(time-new Date(time).getTimezoneOffset()*60000).toISOString().slice(0,-1);
+  return normalTime(local);
+}
+function expiryInstant(value){
+  if(value==='')return null;
+  const time=new Date(value);
+  if(!/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,3})?)?$/.test(value)||!Number.isFinite(time.getTime())||
+    time.getUTCFullYear()<1900||time.getUTCFullYear()>9998)
+    throw Error('Choose a valid expiry date and time.');
+  const result=time.toISOString();
+  if(normalTime(value)!==localExpiry(result))throw Error('That date or time does not exist in your local timezone.');
+  return result;
+}
+const sameOwner=(a,b)=>(a||null)===(b||null);
+const corrections=(u,v)=>{
+  const changes={};
+  if(has(v,'reseller_id')&&!sameOwner(u.reseller_id,v.reseller_id))changes.reseller_id=v.reseller_id||null;
+  if(has(v,'valid_until')&&normalTime(v.valid_until)!==localExpiry(u.valid_until))changes.valid_until=expiryInstant(v.valid_until);
+  if(u.line_cancelled&&v.restore_line)changes.restore_line=true;
+  return changes;
+};
 const currentChoice=(rows,value,label)=>{
   const options=rows.map(r=>item(r.id,r.name));
   if(value&&!options.some(o=>o.value===value))options.unshift(item(value,label||'Current selection'));
   return options;
 };
 
-export function subscriberFields({user:u,actor,plans,customers,currency='USD'}){
+export function subscriberFields({user:u,actor,plans,customers,currency='USD',resellers,allowCorrections=false}){
   const fields=[];
   const group=label=>fields.push({type:'section',label});
   function add(name,label,config={}){
@@ -27,22 +57,37 @@ export function subscriberFields({user:u,actor,plans,customers,currency='USD'}){
   group('Account');
   add('username','PPP username',{required:true,disabled:locked(u,actor),autocomplete:'off',props:{maxlength:64},
     help:u.online?'Rename when offline.':actor.role!=='admin'?'Only an administrator can rename a login.':undefined});
-  add('password','New PPP password',{type:'password',value:'',revealPassword:true,props:{minlength:1},autocomplete:'new-password',
-    disabled:u.archived_at||u.line_cancelled,help:u.provisioning_required?'PPP login is off until a password is set.':'Leave blank to keep the current password.'});
+  add('password','PPP password',{type:'password',value:'',revealPassword:true,props:{minlength:1},autocomplete:'new-password',
+    savedPassword:!u.provisioning_required,disabled:u.archived_at||u.line_cancelled,
+    help:u.provisioning_required?'PPP login is off until a password is set.':undefined});
   add('name','Full name',{required:true,props:{maxlength:120}});
   select('status','Account access',[item('active','Active'),item('suspended','Stopped')],{disabled:u.archived_at||u.line_cancelled});
   group('Service & billing');
   select('plan_id','Service plan',currentChoice(plans||[],u.plan_id,u.plan_name),{required:true,disabled:paid(u)||!plans,
     help:paid(u)?'Use Change Service for a paid period.':!plans?'Plans unavailable. Reopen to retry.':undefined});
-  add('owner','Reseller',{value:u.reseller_username||u.reseller_name||(u.reseller_id?'Assigned reseller':'Direct account'),disabled:true});
-  add('expiry','Expiry date',{value:u.valid_until?new Date(u.valid_until).toLocaleString():'No paid period',disabled:true,
-    help:'Use Renew or Add Days in Actions.'});
+  const owner=u.reseller_username||u.reseller_name||(u.reseller_id?'Assigned reseller':'Direct account');
+  if(canCorrect(u,actor,allowCorrections)){
+    const active=(resellers||[]).filter(r=>r.status==='active'&&!r.deleted_at)
+      .map(r=>({id:r.id,name:[r.login||r.email,r.name].filter(Boolean).join(' · ')}))
+      .sort((a,b)=>a.name.localeCompare(b.name));
+    select('reseller_id','Reseller',[item('','Direct account'),...currentChoice(active,u.reseller_id,owner)],{
+      disabled:!resellers,help:resellers?undefined:'Resellers unavailable. Reopen to retry.'});
+    add('valid_until','Expiry date',{type:'datetime-local',step:'any',value:localExpiry(u.valid_until),
+      help:'Local time · '+Intl.DateTimeFormat().resolvedOptions().timeZone});
+  }else{
+    add('owner','Reseller',{value:owner,disabled:true});
+    add('expiry','Expiry date',{value:dateLabel(u.valid_until),disabled:true,help:'Use Renew or Add Days in Actions.'});
+  }
   add('collector_name','Collector');
   add('own_price','Custom price',{type:'checkbox',value:!!u.own_price,disabled:!canPrice});
   add('own_price_cents','Price ('+currency+')',{type:'number',value:u.own_price_cents==null?'':u.own_price_cents/100,min:0,max:10000000,step:.01,disabled:!canPrice});
   add('discount_percent','Customer discount (%)',{type:'number',min:0,max:100,step:.01,value:u.discount_percent??0,disabled:!u.discount_supported,
     help:!u.discount_supported?'Requires separate customer billing.':undefined});
   add('invoice_due_days','Invoice due after (days)',{type:'number',min:0,max:3650,step:1,required:true,value:u.invoice_due_days??1});
+  if(canCorrect(u,actor,allowCorrections)){
+    if(u.line_cancelled)add('restore_line','Restore cancelled line',{type:'checkbox',value:false,help:'The account stays stopped until you activate it.'});
+    add('correction_reason','Reason for correction',{value:'',wide:true,props:{minlength:3,maxlength:300},placeholder:'Explain the change for the audit trail'});
+  }
   group('Customer & contact');
   const matching=(customers||[]).filter(c=>(c.reseller_id??null)===(u.reseller_id??null));
   select('customer_id','Linked customer',[item('','No customer'),...currentChoice(matching,u.customer_id,u.customer_name)],{
@@ -74,7 +119,7 @@ export function subscriberFields({user:u,actor,plans,customers,currency='USD'}){
 
 // Compare typed values to the exact record loaded. Never post a computed IP,
 // an unrelated field, a stored password or a disabled financial setting.
-export function subscriberPatch({user:u,actor,revision,values:v}){
+export function subscriberPatch({user:u,actor,revision,values:v,allowCorrections=false}){
   if(actor.read_only)throw Error('This account is read-only.');
   const patch={revision};
   const changed=(key,initial=stored(u,key),value=v[key])=>{
@@ -117,6 +162,14 @@ export function subscriberPatch({user:u,actor,revision,values:v}){
   }
   if(u.discount_supported)changed('discount_percent',u.discount_percent??0);
   changed('invoice_due_days',u.invoice_due_days??1);
+  if(canCorrect(u,actor,allowCorrections)){
+    const changes=corrections(u,v);
+    if(Object.keys(changes).length){
+      if(has(patch,'plan_id'))throw Error('Save the plan change separately before making a correction.');
+      patch.admin_correction={expected_reseller_id:u.reseller_id??null,expected_valid_until:u.valid_until??null,
+        expected_plan_id:u.plan_id,...changes,reason:v.correction_reason?.trim()||'',preview:true};
+    }
+  }
   return patch;
 }
 
@@ -136,12 +189,14 @@ async function customerChoices(api){
   return rows;
 }
 
-export async function subscriberEditor({api,data,actor,currency,onSaved,onCancel,onActions}){
+export async function subscriberEditor({api,data,actor,currency,onSaved,onCancel,onActions,onChangeService}){
   const {user,revision}=data;
-  const [plans,customers]=await Promise.all([
-    paid(user)?null:api('/plans').catch(()=>null),customerChoices(api).catch(()=>null)
+  const allowCorrections=canCorrect(user,actor,data.capabilities?.admin_correction);
+  const [plans,customers,resellers]=await Promise.all([
+    paid(user)?null:api('/plans').catch(()=>null),customerChoices(api).catch(()=>null),
+    allowCorrections?api('/resellers').catch(()=>null):null
   ]);
-  const fields=subscriberFields({user,actor,plans,customers,currency});
+  const fields=subscriberFields({user,actor,plans,customers,currency,resellers,allowCorrections});
   const note=el('p',{role:'alert',class:'se-error',hidden:true,tabindex:-1});
   const live=el('span',{class:'se-state',role:'status'},'');
   const save=el('button',{type:'submit',class:'se-save'},'Save changes');
@@ -150,15 +205,53 @@ export async function subscriberEditor({api,data,actor,currency,onSaved,onCancel
   const warning=el('label',{class:'se-warning',hidden:true},approve,
     'I understand that this change can interrupt service or change the next bill.');
   const more=onActions?el('button',{type:'button',class:'se-button',onclick:onActions},'Service actions'):null;
-  let saving=false;
-  const form=referenceForm(fields,{className:'se-grid',actions:[warning,note,live,discard,save],onSubmit:submit});
+  const changePlan=paid(user)&&onChangeService&&!actor.read_only?
+    el('button',{type:'button',class:'se-button',onclick:()=>onChangeService()},'Change Service'):null;
+  const impact=el('div',{class:'se-review',hidden:true,role:'status'});
+  let saving=false,review=null;
+  const form=referenceForm(fields,{className:'se-grid',actions:[impact,warning,note,live,discard,save],onSubmit:submit});
   const controls=form.controls;
   const control=name=>controls.get(name);
+  const afterPassword=personalCopy(control('password'),{actor,api,kind:'subscriber',id:user.id});
   const values=()=>Object.fromEntries([...controls].filter(([,c])=>!c.disabled).map(([key,c])=>
     [key,c.type==='checkbox'?c.checked:c.type==='number'?(c.value===''?null:Number(c.value)):c.value]));
-  const patch=()=>subscriberPatch({user,actor,revision,values:values()});
+  const patch=()=>subscriberPatch({user,actor,revision,values:values(),allowCorrections});
+  const reason=control('correction_reason');
+  const assignment=control('reseller_id'),linked=control('customer_id');
+  const choices=new Map([[user.reseller_id||'',user.customer_id||'']]);
+  let currentOwner=user.reseller_id||'';
+  function updateOwner(){
+    if(!assignment||assignment.value===currentOwner||!customers)return;
+    choices.set(currentOwner,linked.value);
+    currentOwner=assignment.value;
+    const matching=customers.filter(c=>sameOwner(c.reseller_id,currentOwner));
+    const initial=sameOwner(user.reseller_id,currentOwner)?user.customer_id:null;
+    const options=currentChoice(matching,initial,user.customer_name);
+    linked.replaceChildren(el('option',{value:''},'No customer'),...options.map(o=>el('option',{value:o.value},o.label)));
+    linked.value=choices.get(currentOwner)||'';
+  }
+  function showReview(body,summary){
+    const lines=[],change=body.admin_correction;
+    if(has(change,'reseller_id')){
+      lines.push('The subscriber record and access will move to '+assignment.selectedOptions[0].textContent+'.');
+      if(user.customer_id)lines.push('The old customer link will be removed.');
+    }
+    if(has(change,'valid_until'))lines.push('Expiry changes from '+dateLabel(user.valid_until)+' to '+dateLabel(summary.valid_until)+'.');
+    if(summary.restore_line)lines.push('The restored line will stay stopped until activated.');
+    if(summary.invoice){
+      const i=summary.invoice,price=(value,code)=>code+' '+(value/100).toFixed(2);
+      lines.push('Pending invoice '+i.number+' will be updated from '+price(i.previous_cents,i.previous_currency)+' to '+price(i.amount_cents,i.currency)+'.');
+      if(i.customer_total_cents!=null)lines.push('Customer total on payment will be '+price(i.customer_total_cents,i.currency)+'.');
+      if(i.period_end)lines.push('The invoiced period ends on '+dateLabel(i.period_end)+'.');
+    }
+    lines.push('This correction makes no payment, refund or wallet entry.');
+    impact.textContent=lines.join(' ');
+    impact.hidden=false;
+    review=summary;
+  }
   function refresh(){
     if(saving)return;
+    updateOwner();
     control('line_id').disabled=actor.read_only||control('line_type').value==='none';
     control('own_price_cents').disabled=actor.read_only||!prices(user,actor)||!control('own_price').checked;
     control('own_price_cents').required=!control('own_price_cents').disabled;
@@ -166,18 +259,34 @@ export async function subscriberEditor({api,data,actor,currency,onSaved,onCancel
       const input=control(k);
       return !input.disabled&&input.value!==(stored(user,k)??'');
     });
-    warning.hidden=!impactful;
-    if(!impactful)approve.checked=false;
-    let count=0,invalid=false;
-    try{count=Object.keys(patch()).filter(k=>!['revision','original_username'].includes(k)).length;}
+    let count=0,invalid=false,correcting=false;
+    try{
+      const edits=patch();
+      correcting=!!edits.admin_correction;
+      count=Object.keys(edits).filter(k=>!['revision','original_username','admin_correction'].includes(k)).length;
+      if(correcting)count+=Object.keys(edits.admin_correction).filter(k=>['reseller_id','valid_until','restore_line'].includes(k)).length;
+    }
     catch{invalid=true;}
+    if(reason){
+      reason.closest('.rf-field').hidden=!correcting;
+      reason.disabled=!correcting;
+      reason.required=correcting;
+    }
+    warning.hidden=correcting?!review:!impactful;
+    if(warning.hidden)approve.checked=false;
+    save.textContent=correcting?(review?'Confirm and save':'Review changes'):'Save changes';
     live.textContent=invalid?'Review changes':count?count+(count===1?' change':' changes'):'No changes';
     save.disabled=actor.read_only||(!count&&!invalid);
     if(more)more.disabled=!!count||invalid;
+    if(changePlan)changePlan.disabled=!!count||invalid;
   }
   function changed(event){
     note.hidden=true;
-    if(event.target!==approve)approve.checked=false;
+    if(event.target!==approve){
+      approve.checked=false;
+      review=null;
+      impact.hidden=true;
+    }
     refresh();
   }
   function error(message){
@@ -193,17 +302,32 @@ export async function subscriberEditor({api,data,actor,currency,onSaved,onCancel
     let body;
     try{body=patch();}catch(e){error(e.message);return;}
     saving=true;
-    const enabled=[...controls.values(),save,discard,approve,more].filter(c=>c&&!c.disabled);
+    const preview=body.admin_correction&&!review;
+    if(preview)delete body.password;
+    else if(body.admin_correction)Object.assign(body.admin_correction,{preview:false,review_token:review.review_token});
+    const enabled=[...controls.values(),save,discard,approve,more,changePlan].filter(c=>c&&!c.disabled);
     for(const field of enabled)field.disabled=true;
-    save.textContent='Saving…';
+    save.textContent=preview?'Reviewing…':'Saving…';
     form.setAttribute('aria-busy','true');
     note.hidden=true;
     let result;
     try{
       result=await api('/reference/users/'+encodeURIComponent(user.id),{method:'PATCH',body});
+      if(preview){
+        if(!result.correction_preview?.review_token)throw Error('Review unavailable. Reload the subscriber and try again.');
+        showReview(body,result.correction_preview);
+        for(const field of enabled)field.disabled=false;
+        saving=false;
+        form.removeAttribute('aria-busy');
+        refresh();
+        approve.focus();
+        return;
+      }
     }catch(e){
       for(const field of enabled)field.disabled=false;
       saving=false;
+      review=null;
+      impact.hidden=true;
       approve.checked=false;
       form.removeAttribute('aria-busy');
       save.textContent='Save changes';
@@ -212,6 +336,7 @@ export async function subscriberEditor({api,data,actor,currency,onSaved,onCancel
       return;
     }
     control('password').value='';
+    if(body.password)await afterPassword?.(result.user?.id,body.password);
     save.textContent='Saved';
     form.removeAttribute('aria-busy');
     onSaved(result);
@@ -220,6 +345,6 @@ export async function subscriberEditor({api,data,actor,currency,onSaved,onCancel
   form.addEventListener('change',changed);
   refresh();
   const header=el('header',{class:'se-head'},el('h2',{},'Edit subscriber'),el('bdi',{},user.username),
-    el('span',{class:'se-indicator'+(user.online?' is-live':'')},user.online?'Online':'Offline'),more);
+    el('span',{class:'se-indicator'+(user.online?' is-live':'')},user.online?'Online':'Offline'),changePlan,more);
   return el('section',{class:'subscriber-editor','aria-label':'Edit subscriber'},header,form);
 }

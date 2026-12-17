@@ -147,3 +147,124 @@ test('the configured IP stays separate from the current lease and omitted import
   assert.throws(()=>f.edit(sub,{revision:1,line_id:'bad'}),{status:400});
   assert.throws(()=>f.edit(sub,{revision:1,mac_address:'bad'}),{status:400});
 });
+
+function correction(f,sub,changes,extra={}){
+  const {user,revision}=f.read(sub);
+  const admin_correction={expected_reseller_id:user.reseller_id,expected_plan_id:user.plan_id,
+    expected_valid_until:user.valid_until,reason:'Account correction',preview:true,...changes};
+  const request={revision,...extra,admin_correction};
+  const preview=()=>f.edit(sub,request).correction_preview;
+  const save=(quote,fields={})=>f.edit(sub,{...request,...fields,admin_correction:{
+    ...admin_correction,preview:false,review_token:quote.review_token}});
+  return {preview,save,request};
+}
+
+test('expiry correction previews without writing, preserves paid history and requires a fresh review',t=>{
+  const f=fixture(t),sub=f.add('expiry-correction');
+  f.pay('service');
+  const {user,capabilities}=f.read(sub),history=f.history();
+  assert.equal(capabilities.admin_correction,true);
+  const valid_until='2032-05-05T09:00:12.975Z';
+  const edit=correction(f,sub,{valid_until},{mobile:'123'});
+  const quote=edit.preview();
+  assert.equal(quote.valid_until,valid_until);
+  assert.equal(quote.invoice,null);
+  assert.ok(quote.review_token);
+  assert.deepEqual(f.read(sub).user,user);
+  assert.equal(f.rows("SELECT * FROM audit WHERE action='Subscriber service corrected'").length,0);
+  assert.throws(()=>edit.save({review_token:'wrong'}),{status:409});
+  assert.throws(()=>edit.save(quote,{email:'not-an-email'}),{status:400});
+  assert.deepEqual(f.read(sub).user,user);
+  const saved=edit.save(quote);
+  assert.equal(saved.user.valid_until,valid_until);
+  assert.equal(saved.user.mobile,'123');
+  assert.equal(saved.revision,user.revision+1);
+  assert.deepEqual(f.history(),history);
+  const audit=JSON.parse(f.rows("SELECT detail FROM audit WHERE action='Subscriber service corrected'")[0].detail);
+  assert.equal(audit.reason,'Account correction');
+  assert.equal(audit.previous_valid_until,user.valid_until);
+  assert.equal(audit.valid_until,valid_until);
+  assert.throws(()=>edit.save(quote),{status:409});
+  const clear=correction(f,sub,{valid_until:null});
+  const next=clear.preview();
+  f.act(sub,'add-days',{days:1,confirm_complimentary:true,reason:'One free day'});
+  assert.throws(()=>clear.save(next),{status:409});
+  const fresh=correction(f,sub,{valid_until:null});
+  assert.equal(fresh.save(fresh.preview()).user.valid_until,null);
+  assert.deepEqual(f.history(),history);
+});
+
+test('only a full admin may review corrections and invoice terms must still match at commit',t=>{
+  const f=fixture(t),sub=f.add('owner-change'),password=randomUUID();
+  const seller=f.s.createReseller(f.admin,{name:'New branch',email:'new-owner@example.test',password});
+  const owner=f.s.login(seller.email,password).actor;
+  const rule=f.s.createResellerService(f.admin,{reseller_id:seller.id,plan_id:f.plan.id,price_cents:325});
+  const customer=f.call('/customers','POST',{name:'Direct customer'});
+  const linked=f.call('/customers','POST',{name:'Branch customer',reseller_id:seller.id});
+  f.edit(sub,{revision:0,customer_id:customer.id});
+  const move={reseller_id:seller.id};
+  assert.throws(()=>correction(f,sub,move).preview(),{status:409});
+  assert.throws(()=>correction(f,sub,move,{customer_id:customer.id}).preview(),{status:400});
+  const edit=correction(f,sub,move,{customer_id:linked.id});
+  const before=f.history(),quote=edit.preview();
+  assert.deepEqual(f.history(),before);
+  assert.equal(quote.invoice.previous_cents,500);
+  assert.equal(quote.invoice.amount_cents,325);
+  f.s.updateResellerService(f.admin,rule.id,{price_cents:350});
+  assert.throws(()=>edit.save(quote),{status:409});
+  assert.deepEqual(f.history(),before);
+  const saved=edit.save(edit.preview());
+  assert.equal(saved.user.reseller_id,seller.id);
+  assert.equal(saved.user.customer_id,linked.id);
+  const current=f.call('/users/'+sub.id,'GET',{},owner);
+  assert.equal(current.capabilities.admin_correction,false);
+  assert.equal(current.tabs.invoices.items[0].amount_cents,350);
+  assert.equal(current.tabs.invoices.items[0].status,'pending');
+  assert.equal(f.rows('SELECT * FROM reference_wallet_entries').length,0);
+  const back=correction(f,sub,{reseller_id:null},{customer_id:null});
+  assert.throws(()=>f.edit(sub,back.request,owner),{status:403});
+  assert.throws(()=>f.edit(sub,back.request,{...owner,role:'admin'}));
+  assert.throws(()=>f.call('/users/bulk','POST',{mode:'update',dry_run:true,rows:[{id:sub.id,...back.request}]}),{status:400});
+  const reverted=back.save(back.preview());
+  assert.equal(reverted.user.reseller_id,null);
+  assert.equal(reverted.user.customer_id,null);
+  assert.throws(()=>f.call('/users/'+sub.id,'GET',{},owner),{status:404});
+  f.pay('service');
+  assert.throws(()=>correction(f,sub,move).preview(),/invoice or wallet history/);
+});
+
+test('corrections check dates, customer and reseller limits, wallet activity and scheduled recharge',t=>{
+  const f=fixture(t),sub=f.add('review-limits');
+  const valid_until='2031-05-05T09:00:00.000Z';
+  for(const value of ['2031-02-30T00:00:00.000Z','2031-05-05','',123,{},'invalid'])
+    assert.throws(()=>correction(f,sub,{valid_until:value}).preview(),{status:400});
+  for(const reason of ['','no',123])assert.throws(()=>correction(f,sub,{valid_until,reason}).preview(),{status:400});
+  assert.throws(()=>correction(f,sub,{reseller_id:'missing'}).preview(),{status:400});
+  const seller=f.s.createReseller(f.admin,{name:'New branch',email:'other-seller@example.test',password:randomUUID()});
+  const rule=f.s.createResellerService(f.admin,{reseller_id:seller.id,plan_id:f.plan.id,limit_mode:'fixed',limit_value:0});
+  const move=correction(f,sub,{reseller_id:seller.id});
+  assert.throws(move.preview,{status:409});
+  f.s.updateResellerService(f.admin,rule.id,{limit_value:1});
+  const reviewed=move.preview();
+  f.call('/users/'+sub.id+'/wallet','POST',{direction:'add',amount_cents:120,confirm_amount_cents:120,request_id:randomUUID()});
+  assert.throws(()=>move.save(reviewed),/invoice or wallet history/);
+  f.s.db.prepare(`INSERT INTO auto_recharge(subscriber_id,reseller_id,plan_id,authorized_by,enabled,mode,
+    amount_cents,currency,terms_hash,expected_valid_until,next_at,revision,last_status,updated_at)
+    VALUES (?,?,?,?,1,'once',500,'USD',hex(zeroblob(32)),?,?,1,'scheduled',?)`)
+    .run(sub.id,seller.id,f.plan.id,f.admin.id,valid_until,valid_until,new Date().toISOString());
+  assert.throws(()=>correction(f,sub,{valid_until}).preview(),/scheduled renewal/);
+});
+
+test('restoring a cancelled line keeps it stopped until separately activated',t=>{
+  const f=fixture(t),sub=f.add('cancelled-line');
+  const request=f.call('/users/'+sub.id+'/line-requests','POST',{reason:'Cancel this line'});
+  f.call('/line-requests/'+request.id+'/approve','POST',{revision:request.revision});
+  assert.equal(f.read(sub).user.line_cancelled,true);
+  const edit=correction(f,sub,{restore_line:true}),quote=edit.preview();
+  assert.equal(quote.restore_line,true);
+  assert.throws(()=>edit.save(quote,{status:'active'}),{status:409});
+  const restored=edit.save(quote);
+  assert.equal(restored.user.status,'suspended');
+  assert.equal(restored.user.line_cancelled,false);
+  assert.equal(f.edit(sub,{revision:restored.revision,status:'active'}).user.status,'active');
+});

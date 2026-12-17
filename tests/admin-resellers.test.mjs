@@ -104,6 +104,78 @@ test('only writable administrators get a reseller grid',()=>{
     assert.equal(resellerGrid({rows:[],actor}),null);
 });
 
+test('an operator and the reseller company have separate names and sign-in switches',t=>{
+  const {s,call,add,patch,password}=fixture(t);
+  const row=add('partner-one',{name:'North region',operator_name:'Dispatch',login_status:'active'});
+  assert.equal(row.password_configured,true);
+  assert.equal(row.operator_name,'Dispatch');
+  const session=s.login(row.login,password);
+  const scoped=call('GET','/resellers/'+row.id,{},session.actor);
+  const listed=call('GET','/resellers').items[0];
+  for(const key of ['operator_name','login_status','password_configured','password_hash']){
+    assert.ok(!(key in scoped));
+    assert.ok(!(key in listed));
+  }
+  assert.throws(()=>patch(row,{login_status:'suspended'},session.actor),{status:403});
+  const form=resellerForm({rows:[row],row,settings});
+  assert.equal(form.values.login_status,'active');
+  assert.equal(form.values.operator_name,'Dispatch');
+  assert.deepEqual(form.body({...form.values,new_password:''}),{revision:0});
+  const update=form.body({...form.values,name:'North branch',operator_name:'Desk',login_status:'suspended',new_password:''});
+  assert.deepEqual(update,{revision:0,name:'North branch',operator_name:'Desk',login_status:'suspended'});
+  const saved=patch(row,update);
+  assert.equal(saved.name,'North branch');
+  assert.equal(saved.status,'active');
+  assert.equal(saved.login_status,'suspended');
+  assert.equal(saved.operator_name,'Desk');
+  assert.equal(s.authenticate(session.token),null);
+  assert.throws(()=>s.login(row.login,password),{status:401});
+  const suspended=patch(saved,{status:'suspended'});
+  const resumed=patch(suspended,{status:'active'});
+  assert.equal(resumed.login_status,'suspended');
+  assert.throws(()=>s.login(row.login,password),{status:401});
+  const allowed=patch(resumed,{login_status:'active'});
+  assert.equal(s.login(row.login,password).actor.name,'Desk');
+  for(const fields of [{operator_name:''},{login_status:'admin'},{password_configured:true},{operator_name:'a'.repeat(161)}])
+    assert.throws(()=>patch(allowed,fields),{status:400});
+  assert.throws(()=>patch(saved,{login_status:'active'}),{status:409});
+});
+
+test('a suspended imported login needs both an explicit enable and an actual password',t=>{
+  const {s,call,add,patch}=fixture(t);
+  const original=add('new-branch');
+  const missing='unprovisioned:'+randomUUID();
+  s.db.prepare("UPDATE operators SET status='suspended',password_hash=? WHERE reseller_id=?").run(missing,original.id);
+  const row=call('GET','/resellers/'+original.id);
+  assert.equal(row.password_configured,false);
+  assert.equal(row.login_status,'suspended');
+  assert.equal(JSON.stringify(row).includes(missing),false);
+  const form=resellerForm({rows:[row],row,settings});
+  const enabled={...form.values,login_status:'active',new_password:''};
+  assert.throws(()=>form.body(enabled),/password/);
+  assert.throws(()=>patch(row,{login_status:'active',new_password:''}),{status:400});
+  assert.throws(()=>patch(row,{login_status:'active',new_password:'short'}),{status:400});
+  assert.deepEqual(call('GET','/resellers/'+row.id),row);
+  const password=randomUUID();
+  const ready=patch(row,form.body({...enabled,new_password:password}));
+  assert.equal(ready.password_configured,true);
+  assert.equal(ready.login_status,'active');
+  assert.equal(ready.status,'active');
+  assert.equal(JSON.stringify(ready).includes(password),false);
+  assert.equal(s.login(row.login,password).actor.reseller_id,row.id);
+});
+
+test('parent selector excludes descendants and inactive branches',()=>{
+  const row={id:'p',name:'Root',status:'active'};
+  const rows=[row,{id:'c',status:'active',parent_reseller_id:'p'},
+    {id:'g',status:'active',parent_reseller_id:'c'},
+    {id:'x',status:'suspended'},{id:'y',status:'active',parent_reseller_id:'x'},
+    {id:'z',status:'active',name:'Valid'}];
+  const form=resellerForm({rows,row,settings});
+  assert.deepEqual(form.fields.find(f=>f.name==='parent_reseller_id').options,
+    [{value:'',label:'No parent'},{value:'z',label:'Valid'}]);
+});
+
 test('the grid resolves parent names outside the filter and posts one versioned PATCH per changed row',async t=>{
   const elements=[];
   class Control {
@@ -114,21 +186,31 @@ test('the grid resolves parent names outside the filter and posts one versioned 
     append(...parts){this.children.push(...parts);}
     replaceChildren(...parts){this.children=parts;}
     focus(){}
+    addEventListener(event,handler){this['on'+event]=handler;}
   }
   const previous=globalThis.document;
   t.after(()=>{if(previous===undefined)delete globalThis.document;else globalThis.document=previous;});
   globalThis.document={
     createElement(){const node=new Control();elements.push(node);return node;},
+    createTextNode(value){return value;},
     querySelectorAll(){return elements.filter(node=>node.className==='ae-cell');}
   };
+  const previousNode=globalThis.Node;
+  t.after(()=>{if(previousNode===undefined)delete globalThis.Node;else globalThis.Node=previousNode;});
+  globalThis.Node=Control;
   const parent={id:'a',login:'parent-login',status:'active'};
   const branch={id:'b',name:'Branch',login:'branch-login',parent_reseller_id:'a',status:'active',revision:3,
     credit_limit_currency:'USD',credit_limit_cents:555,skip_transfer_approval:true};
   const second={...branch,id:'c',name:'Second',login:'other-login',revision:7};
-  const calls=[];let refreshes=0;
+  const calls=[];let refreshes=0,opened;
   const {columns,bar}=resellerGrid({rows:[branch,second],allRows:[parent,branch,second],settings,actor:{role:'admin'},
-    request:(path,opts)=>calls.push({path,...opts}),refresh:()=>refreshes++});
+    openAccount:row=>{opened=row;},request:(path,opts)=>calls.push({path,...opts}),refresh:()=>refreshes++});
   const column=key=>columns.find(c=>c.key===key);
+  const link=column('login').render(branch);
+  assert.equal(link['aria-label'],'Edit reseller branch-login');
+  link.onclick();
+  assert.equal(opened,branch);
+  assert.equal(column('actions'),undefined);
   assert.equal(column('parent_reseller_id').value(branch),'parent-login');
   assert.equal(column('balance').render,undefined);
   assert.equal(column('new_password'),undefined);

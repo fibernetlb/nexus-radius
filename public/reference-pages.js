@@ -1,5 +1,7 @@
 import { referenceElement as el, referenceButton as button, referenceHeading as heading, referencePanel as panel, referenceTable as table, referenceTabs as tabs, referenceForm as form, referenceDialog as dialog, renderReferenceDashboard } from './reference-layout.js';
 import {subscriberEditor} from './subscriber-editor.js';
+import {resellerEditor} from './reseller-editor.js';
+import {personalCopy} from './personal-copy.js';
 import {createAdminCells} from './admin-cells.js';
 import {userGrid,additionalUserFields} from './admin-users.js';
 import {createUserSelection} from './user-selection.js';
@@ -92,7 +94,7 @@ export function createReferencePages(ctx) {
     if(control){control.disabled=true;control.setAttribute('aria-busy','true');}
     try{return await action();}catch(error){toast(error.message,true);if(error.pendingIntent&&intents.pending().some(p=>p.key===error.pendingIntent.key))reviewPending(error.pendingIntent);}finally{if(control?.isConnected){control.disabled=false;control.removeAttribute('aria-busy');if(label)control.textContent=label;}}
   }
-  function editor(title,fields,{values={},save,afterSave=refresh,key=currentRoute,submitLabel='Save changes',cancel=true,success='Changes saved',safeRead=false}={}) {
+  function editor(title,fields,{values={},save,afterSave=refresh,key=currentRoute,submitLabel='Save changes',cancel=true,success='Changes saved',safeRead=false,individualSubscriber=false}={}) {
     const error=el('p',{class:'rf-form-error',role:'alert',hidden:true});
     const ownSecurity=key.startsWith('/settings/two-factor-auth')||key==='/account/password';
     const readOnly=actor.read_only&&!ownSecurity&&!safeRead;
@@ -104,8 +106,15 @@ export function createReferencePages(ctx) {
     const f=form(fields.map(x=>{let value=defaults[x.name];if(x.money&&value!=null)value/=100;if(x.type==='datetime-local'&&value){const d=new Date(value);if(Number.isFinite(d.getTime()))value=new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);}return {...x,label:x.money&&!/\([A-Z]{3}\)/.test(x.label)?`${x.label} (${settings.billing_currency})`:x.label,disabled:readOnly||x.disabled,...(x.name&&Object.hasOwn(defaults,x.name)?{value}:{})};}),{actions:[cancel?button('Discard changes',()=>{drafts.delete(key);refresh();}):null,saveButton],onSubmit:async(data)=>{
       if(readOnly)return;
       error.hidden=true;saveButton.disabled=true;saveButton.setAttribute('aria-busy','true');saveButton.querySelector('span').textContent='Saving…';
-      try{const result=await save(canonicalValues(data));drafts.delete(key);if(success)toast(success);await afterSave?.(result);}catch(e){error.textContent=e.message;if(e.pendingIntent&&intents.pending().some(p=>p.key===e.pendingIntent.key))error.append(button('Review recorded outcome',()=>reviewPending(e.pendingIntent),{variant:'quiet'}));error.hidden=false;error.tabIndex=-1;error.focus();}finally{saveButton.disabled=false;saveButton.removeAttribute('aria-busy');saveButton.querySelector('span').textContent=submitLabel;}
+      try{
+        const result=await save(canonicalValues(data));
+        drafts.delete(key);
+        if(afterPassword&&data.password){f.controls.get('password').value='';await afterPassword(result.user?.id,data.password);}
+        if(success)toast(success);
+        await afterSave?.(result);
+      }catch(e){error.textContent=e.message;if(e.pendingIntent&&intents.pending().some(p=>p.key===e.pendingIntent.key))error.append(button('Review recorded outcome',()=>reviewPending(e.pendingIntent),{variant:'quiet'}));error.hidden=false;error.tabIndex=-1;error.focus();}finally{saveButton.disabled=false;saveButton.removeAttribute('aria-busy');saveButton.querySelector('span').textContent=submitLabel;}
     }});
+    const afterPassword=individualSubscriber?personalCopy(f.controls.get('password'),{actor,api,kind:'subscriber'}):null;
     f.addEventListener('input',()=>{try{drafts.set(key,canonicalValues(Object.fromEntries([...f.controls].filter(([k])=>!newPasswords.has(k)).map(([k,c])=>[k,c.multiple?[...c.selectedOptions].map(o=>o.value):c.type==='checkbox'?c.checked:c.type==='number'?(c.value===''?null:Number(c.value)):c.value]))));}catch{}});
     f.prepend(error);return panel(title,f);
   }
@@ -344,6 +353,7 @@ export function createReferencePages(ctx) {
       else if(name==='info'){
         const reload=()=>{if(host.isConnected)navigate('/users/edit/'+encodeURIComponent(id)+'?tab=info',{reload:true});};
         node=profileEditor??=await subscriberEditor({api,data,actor,currency:settings.billing_currency,
+          onChangeService:()=>changeService(u),
           onCancel:reload,onActions:()=>userActions(u),onSaved:()=>{toast('Subscriber updated.');reload();}});
       }
       else if(name==='location')node=editor('Location',[number('latitude','Latitude',{min:-90,max:90,step:'any'}),number('longitude','Longitude',{min:-180,max:180,step:'any'}),text('address'),text('region'),text('building')],{values:u,key:`user/${id}/location`,save:values=>request('/users/'+encodeURIComponent(id),{method:'PATCH',body:{...values,revision:data.revision}})});
@@ -383,10 +393,11 @@ export function createReferencePages(ctx) {
     const selected=requestedTab||userTabs.get(id)||'overview',entries=names.map(label=>({label,value:label.toLowerCase().replace(' ','_')})),initial=entries.some(e=>e.value===selected)?selected:'overview';
     const setupNote=u.provisioning_required===true?el('p',{class:'rf-chart-caption',role:'note'},'PPP login is off. Set a password in Info to enable login.'):null;
     replace(main,heading(u.username,[button('Back to users',()=>navigate('/users')),!actor.read_only?button('Change Service',()=>changeService(u)):null,!actor.read_only?button('Actions',()=>userActions(u)):null]),setupNote,tabs(entries,show,{label:'User sections',value:initial}),host);await show(initial);
-    if(requestedTab==='actions'&&!actor.read_only&&host.isConnected){
+    if(['actions','change-service'].includes(requestedTab)&&!actor.read_only&&host.isConnected){
       currentRoute='/users/edit/'+encodeURIComponent(id);
       history.replaceState(null,'','#ref'+currentRoute);
-      await userActions(u);
+      if(requestedTab==='change-service')await changeService(u);
+      else await userActions(u);
     }
   }
   function liveGraphPanel(id) {
@@ -643,7 +654,7 @@ export function createReferencePages(ctx) {
       else if(path==='/retail-invoices')await customerInvoicesPage(main,query);
       else if(path==='/billing')await legacy('invoices',main,query);
       else if(['/users','/users/archived'].includes(path))await userList(main,path,query);
-      else if(path==='/users/add')replace(main,heading('Add User'),editor('New user',await userFields(),{values:{line_type:'none'},submitLabel:'Review & add user',save:async values=>{const body={...values,reseller_id:actor.role==='admin'?values.reseller_id||null:actor.reseller_id};if(!body.password)delete body.password;for(const k of ['framed_ip','framed_pool','latitude','longitude'])if(body[k]===''||body[k]==null)delete body[k];if(!body.own_price)delete body.own_price_cents;const quote=await request('/user-purchase-quote',{method:'POST',body:{plan_id:body.plan_id,reseller_id:body.reseller_id,discount_percent:body.discount_percent??0,invoice_due_days:body.invoice_due_days??1,...(body.own_price?{own_price:true,own_price_cents:body.own_price_cents}:{})}});return confirmPurchase(quote,()=>request('/users',{method:'POST',body:{...body,quote_token:quote.quote_token,request_id:crypto.randomUUID()}}));},afterSave:value=>navigate('/users/edit/'+encodeURIComponent(value.user?.id||value.id))}));
+      else if(path==='/users/add')replace(main,heading('Add User'),editor('New user',await userFields(),{individualSubscriber:true,values:{line_type:'none'},submitLabel:'Review & add user',save:async values=>{const body={...values,reseller_id:actor.role==='admin'?values.reseller_id||null:actor.reseller_id};if(!body.password)delete body.password;for(const k of ['framed_ip','framed_pool','latitude','longitude'])if(body[k]===''||body[k]==null)delete body[k];if(!body.own_price)delete body.own_price_cents;const quote=await request('/user-purchase-quote',{method:'POST',body:{plan_id:body.plan_id,reseller_id:body.reseller_id,discount_percent:body.discount_percent??0,invoice_due_days:body.invoice_due_days??1,...(body.own_price?{own_price:true,own_price_cents:body.own_price_cents}:{})}});return confirmPurchase(quote,()=>request('/users',{method:'POST',body:{...body,quote_token:quote.quote_token,request_id:crypto.randomUUID()}}));},afterSave:value=>navigate('/users/edit/'+encodeURIComponent(value.user?.id||value.id))}));
       else if(/^\/users\/edit\//.test(path))await userDetail(main,decodeURIComponent(path.split('/').at(-1)),query.get('tab'));
       else if(['/settings/change-bulk','/users/add-bulk','/users/update-bulk'].includes(path))await bulkWorkspace(main,path,query,token);
       else if(path==='/users/locations'){const data=await request('/users/export');replace(main,heading('Users Locations'),panel('',recordTable(items(data).filter(u=>u.latitude!=null&&u.longitude!=null),['username','name','latitude','longitude','address','region','building'])));}
@@ -847,21 +858,19 @@ export function createReferencePages(ctx) {
     replace(main,heading('Database Backups',[create]),tabs(data.tabs,show,{label:'Backup sections'}),content);show('Backups');
   }
   async function resellerPage(main,path) {
-    const [{resellerGrid,resellerForm},result]=await Promise.all([import('./admin-resellers.js'),collection('/resellers')]);
-    const rows=items(result),editing=path.startsWith('/resellers/edit/');
+    const editing=path.startsWith('/resellers/edit/');
+    if((editing||path==='/resellers/add')&&(actor.role!=='admin'||actor.read_only))throw Error('Full administrator access required.');
+    const [{resellerGrid},result]=await Promise.all([import('./admin-resellers.js'),collection('/resellers')]);
+    const rows=items(result);
     if(editing||path==='/resellers/add'){
       const endpoint=editing?'/resellers/'+encodeURIComponent(decodeURIComponent(path.split('/').at(-1))):'/resellers';
       const row=editing?await request(endpoint):null;
-      const passwordField=text(editing?'new_password':'password',editing?'New password':'Password',{type:'password',revealPassword:true,
-        required:!editing,autocomplete:'new-password',props:{minlength:12,maxlength:256},
-        help:editing?'Leave blank to keep the existing password.':'Use 12 to 256 characters.'});
-      const {fields,values,body}=resellerForm({rows,row,settings,passwordField});
+      if(!main.isConnected)return;
       const back=()=>navigate('/resellers/list');
-      replace(main,heading(editing?'Reseller settings':'Add Reseller',[button('Back to resellers',back)]),
-        editor(editing?'Account':'Reseller',fields,{
-          values,submitLabel:editing?'Save changes':'Add Reseller',afterSave:editing?refresh:back,
-          save:data=>request(endpoint,{method:editing?'PATCH':'POST',body:body(data)})
-        }));
+      replace(main,heading(editing?row.name:'Add Reseller',[button('Back to resellers',back)]),
+        resellerEditor({actor,api,rows,row,settings,request,onCancel:back,
+          onServices:()=>navigate('/services/reseller?reseller_id='+encodeURIComponent(row.id)),
+          onSaved:()=>{if(main.isConnected){toast(editing?'Reseller updated.':'Reseller created.');if(editing)refresh();else back();}}}));
       return;
     }
     const adminOnly=path.endsWith('admin-list'),visible=resellerListRows(rows,adminOnly);

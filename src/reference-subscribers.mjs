@@ -2,6 +2,7 @@ import { creditLimit } from './reseller-credit.mjs';
 import { createSubscriberDirectory, resellerUsernames } from './subscriber-directory.mjs';
 import { createBulkProfiles } from './bulk-profiles.mjs';
 import { createRenameGuard, writeSingleRename } from './subscriber-rename.mjs';
+import { subscriberCorrections } from './subscriber-corrections.mjs';
 import { createTransferSettlements, TRANSFER_BALANCES_SQL, OPEN_TRANSFER_SQL } from './transfer-settlements.mjs';
 import { createHash, createHmac } from 'node:crypto';
 import { directionColumns, withDirections } from './flow-directions.mjs';
@@ -109,8 +110,7 @@ export function createReferenceSubscribers(ctx) {
   function descendants(resellerId){if(!get('SELECT id FROM resellers WHERE id=?',resellerId))fail(404,'Reseller not found');const found=new Set([resellerId]),rows=all('SELECT reseller_id,parent_reseller_id FROM reference_reseller_profiles');for(let depth=0;depth<64;depth++){let added=false;for(const row of rows)if(found.has(row.parent_reseller_id)&&!found.has(row.reseller_id)){found.add(row.reseller_id);added=true;}if(!added)return found;}fail(400,'Reseller hierarchy exceeds its supported depth');}
   function dateRange(q){const end=new Date().toISOString().slice(0,10),start=new Date(Date.parse(end+'T00:00:00Z')-29*86400000).toISOString().slice(0,10);const from=q.from??start,to=q.to??end;for(const value of[from,to])if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||!Number.isFinite(Date.parse(value+'T00:00:00Z'))||new Date(value+'T00:00:00Z').toISOString().slice(0,10)!==value)fail(400,'Use valid YYYY-MM-DD report dates');const span=Date.parse(to)-Date.parse(from);if(span<0||span>366*86400000)fail(400,'Report range must cover at most366 days');return{from,to,start:from+'T00:00:00.000Z',end:new Date(Date.parse(to+'T00:00:00Z')+86400000).toISOString(),timezone:'UTC'};}
   function operation(actor,requestId,action,payload,work){actorCheck(actor);if(typeof requestId!=='string'||!/^[A-Za-z0-9_-]{8,128}$/.test(requestId))fail(400,'A request_id of8–128 letters, digits, dash or underscore is required');const hash=operationDigest({operator_id:actor.id,action,body:payload});return tx(()=>{const old=get('SELECT * FROM reference_operations WHERE operator_id=? AND request_id=?',actor.id,requestId);if(old){if(old.action!==action||old.payload_hash!==hash)fail(409,'This request_id was already used for a different operation');return JSON.parse(old.result_json);}const result=work();const encoded=JSON.stringify(result);if(Buffer.byteLength(encoded)>2*1024*1024)fail(413,'Operation result exceeds its bound');run('INSERT INTO reference_operations VALUES(?,?,?,?,?,?)',actor.id,requestId,action,hash,encoded,iso());return result;});}
-  function ownPrice(sub,effective){
-    const settings=profile(sub.id).settings;
+  function ownPrice(sub,effective,settings=profile(sub.id).settings){
     const override=settings.own_price&&!settings.retail_only_price&&!separateCustomerPrice(service,sub.reseller_id);
     const price=override?integer(settings.own_price_cents,'Own price in cents'):integer(effective.price_cents,'Price in cents');
     return {...effective,price_cents:price,currency:currency()};
@@ -221,11 +221,12 @@ export function createReferenceSubscribers(ctx) {
     };
     return Object.hasOwn(data,'request_id')?operation(actor,data.request_id,'create-user',data,work):tx(work);
   };
+  const corrections=subscriberCorrections(ctx,{get,run,fail,keys,text,ownPrice,operationDigest});
   api.updateUser=(actor,subscriberId,data)=>{
     if(actor?.read_only)fail(403,'This account is read-only');
     actor=service.authorizeApi?.(actor,'PATCH','/api/reference/users/'+encodeURIComponent(id(subscriberId)))??actor;
     const guarded=Object.hasOwn(object(data),'expected_username');
-    keys(data,guarded?['revision','expected_username','password']:[...CORE_UPDATE,...USER_FIELDS,'email','revision','username','original_username']);
+    keys(data,guarded?['revision','expected_username','password']:[...CORE_UPDATE,...USER_FIELDS,'email','revision','username','original_username','admin_correction']);
     return tx(()=>{
       const sub=scopedSub(actor,subscriberId),p=profile(sub.id);revision(data,p.revision);
       if(guarded){
@@ -254,14 +255,21 @@ export function createReferenceSubscribers(ctx) {
       if(Object.hasOwn(data,'mac_address')&&get('SELECT 1 FROM reference_mac_bindings WHERE subscriber_id=? AND mac_address IS NOT NULL',sub.id))
         fail(409,'This MAC is bound to the subscriber. Use the individual MAC controls.');
       if(typeof data.line_id==='string'&&data.line_id.trim()&&(data.line_type??p.settings.line_type)==='none')fail(400,'Choose a line type before entering a line ID');
-      const settings=normalizedUser(data,p.settings),customerId=Object.hasOwn(data,'customer_id')?customerLink(actor,data.customer_id,sub):p.customer_id;ownPricePermission(actor,data,sub,settings,p.settings);
+      const correction=corrections.prepare(actor,sub,p,data),target=correction?.target??sub;
+      const settings=normalizedUser(data,p.settings),customerId=Object.hasOwn(data,'customer_id')?customerLink(actor,data.customer_id,target):p.customer_id;
+      ownPricePermission(actor,data,target,settings,p.settings);
+      if(correction){
+        const preview=corrections.review(actor,sub,p,correction,settings,customerId);
+        if(preview)return {correction_preview:preview};
+      }
       saveProfile(sub,p,settings,customerId);
       if(rename)writeSingleRename(ctx,run,fail,actor,sub,rename);
       const patch=Object.fromEntries(CORE_UPDATE.filter(key=>Object.hasOwn(data,key)&&!(key==='password'&&data[key]==='')).map(key=>[key,data[key]]));
       if(Object.keys(patch).length)service.updateSubscriber(actor,sub.id,patch,{returnDetails:false});
       if(Object.hasOwn(data,'email'))run('UPDATE subscribers SET email=? WHERE id=?',email(data.email)||null,sub.id);
       const changed_fields=Object.keys(data).filter(key=>!['password','revision','username','original_username'].includes(key));
-      if(changed_fields.length||data.password)event(actor,sub,'updated','User details updated',{changed_fields});
+      if(changed_fields.length||data.password)event(actor,target,'updated','User details updated',{changed_fields});
+      if(correction)service.reconcile([sub.id]);
       return api.getUser(actor,sub.id);
     });
   };
@@ -320,7 +328,10 @@ export function createReferenceSubscribers(ctx) {
     if(Object.hasOwn(data,'nas_ips')){if(!Array.isArray(data.nas_ips)||data.nas_ips.length>128)fail(400,'Supply at most128 NAS IPs');try{settings.nas_ips=[...new Set(data.nas_ips.map(normalizeIp))];}catch{fail(400,'NAS IP metadata must contain numeric IP addresses');}}
     return settings;
   }
-  const resellerFields=['name','login','password','new_password','status','parent_reseller_id',...Object.keys(DEFAULT_RESELLER),'services','service_mode','revision'];
+  const resellerFields=['name','login','operator_name','login_status','password','new_password','status','parent_reseller_id',...Object.keys(DEFAULT_RESELLER),'services','service_mode','revision'];
+  function configuredLogin(hash){return /^scrypt:[0-9a-f]{32}:[0-9a-f]{128}$/.test(hash??'');}
+  function loginStatus(value){return choice(value,['active','suspended'],'dashboard login status');}
+  function currentLoginStatus(op){return op?.status==='active'&&configuredLogin(op.password_hash)?'active':'suspended';}
   function resellerRow(actor,core,subscribers=service.listSubscribers(actor)){
     const p=resellerProfile(core.id),operator=primaryResellerOperator(core.id),users=subscribers.filter(row=>row.reseller_id===core.id);
     p.settings.skip_transfer_approval=p.settings.skip_transfer_approval_confirmed===true&&p.settings.skip_transfer_approval===true;
@@ -332,22 +343,43 @@ export function createReferenceSubscribers(ctx) {
     const seen=new Set();for(const entry of entries){keys(entry,['plan_id','price_cents','limit_mode','limit_value','enabled']);if(seen.has(entry.plan_id))fail(400,'A service may appear only once');seen.add(entry.plan_id);const existing=get('SELECT id FROM reseller_services WHERE reseller_id=? AND plan_id=?',resellerId,entry.plan_id);if(existing)service.updateResellerService(actor,existing.id,entry);else service.createResellerService(actor,{...entry,reseller_id:resellerId});}
   }
   api.listReferenceResellers=(actor,query={})=>{actorCheck(actor);const q=queryObject(query,['permission_group']),search=(q.search??'').toLowerCase(),subscribers=service.listSubscribers(actor);let rows=all(`SELECT * FROM resellers${actor.role==='admin'?'':' WHERE id=?'} ORDER BY name,id`,...(actor.role==='admin'?[]:[actor.reseller_id])).map(row=>resellerRow(actor,row,subscribers));if(q.permission_group!==undefined)choice(q.permission_group,['reseller','admin_reseller'],'permission group');rows=rows.filter(row=>!row.deleted_at&&(!q.permission_group||row.permission_group===q.permission_group)&&(!search||`${row.name} ${row.login} ${row.phone} ${row.contact_email}`.toLowerCase().includes(search)));return paginate(rows,q);};
-  api.getReferenceReseller=(actor,resellerId)=>resellerRow(actor,scopedReseller(actor,resellerId));
+  api.getReferenceReseller=(actor,resellerId)=>{
+    const row=resellerRow(actor,scopedReseller(actor,resellerId));
+    if(actor.role==='admin'&&!actor.read_only){
+      const op=primaryResellerOperator(row.id);
+      row.operator_name=op?.name??null;
+      row.login_status=currentLoginStatus(op);
+      row.password_configured=configuredLogin(op?.password_hash);
+    }
+    return row;
+  };
   api.createReferenceReseller=(actor,data)=>{
     actorCheck(actor,true);keys(data,resellerFields);const login=normalizeOperatorLogin(data.login),secret=password(data.password,'Reseller password'),name=text(data.name,'Reseller name'),settings=resellerData(data),resellerId=randomId(),parentId=parentValid(resellerId,data.parent_reseller_id??null),status=choice(data.status??'active',['active','suspended'],'reseller status');if(data.new_password!==undefined)fail(400,'Use password when creating a reseller');if(data.revision!==undefined)fail(400,'A new reseller has no revision');
-    return tx(()=>{const now=iso();run('INSERT INTO resellers VALUES(?,?,?,?)',resellerId,name,status,now);run('INSERT INTO operators VALUES(?,?,?,?,?,?,?,?)',randomId(),'reseller',resellerId,login,name,hashPassword(secret),status,now);run('INSERT INTO reference_reseller_profiles VALUES(?,?,?,?,?,?,NULL)',resellerId,parentId,JSON.stringify(settings),0,now,now);applyResellerServices(actor,resellerId,data,parentId);audit(actor,'Reseller created',name,resellerId);return api.getReferenceReseller(actor,resellerId);});
+    const operatorName=data.operator_name===undefined?name:text(data.operator_name,'Operator name');
+    const access=data.login_status===undefined?'active':loginStatus(data.login_status);
+    return tx(()=>{const now=iso();run('INSERT INTO resellers VALUES(?,?,?,?)',resellerId,name,status,now);run('INSERT INTO operators VALUES(?,?,?,?,?,?,?,?)',randomId(),'reseller',resellerId,login,operatorName,hashPassword(secret),access,now);run('INSERT INTO reference_reseller_profiles VALUES(?,?,?,?,?,?,NULL)',resellerId,parentId,JSON.stringify(settings),0,now,now);applyResellerServices(actor,resellerId,data,parentId);audit(actor,'Reseller created',name,resellerId);return api.getReferenceReseller(actor,resellerId);});
   };
   api.updateReferenceReseller=(actor,resellerId,data)=>{
     actorCheck(actor,true);keys(data,resellerFields);return tx(()=>{const core=scopedReseller(actor,resellerId),p=resellerProfile(core.id);revision(data,p.revision);if(p.deleted_at)fail(409,'This reseller is archived');const parentId=Object.hasOwn(data,'parent_reseller_id')?parentValid(core.id,data.parent_reseller_id):p.parent_reseller_id,settings=resellerData(data,p.settings),name=data.name===undefined?core.name:text(data.name,'Reseller name'),status=choice(data.status??core.status,['active','suspended'],'reseller status');
       if(settings.credit_limit_cents<p.settings.credit_limit_cents&&walletSummary('reseller',core.id).some(row=>row.balance_cents < -settings.credit_limit_cents))fail(409,'Collect outstanding credit before lowering the limit below the current debt');
       const op=primaryResellerOperator(core.id);if(!op)fail(409,'Reseller operator is missing');const login=data.login===undefined?op.email:normalizeOperatorLogin(data.login);if(data.password!==undefined)fail(400,'Use new_password when editing a reseller');const hash=data.new_password===undefined||data.new_password===''?op.password_hash:hashPassword(password(data.new_password,'Reseller password'));
-      // An imported primary login may be suspended independently of its active reseller.
-      // Preserve that state on profile-only updates, including forms resending the current status.
-      const operatorStatus=status===core.status?op.status:status;
+      // Web access is independent of subscriber service. Authentication also checks
+      // the reseller status, so lifting a suspension cannot unlock a disabled login.
+      const operatorStatus=data.login_status===undefined?currentLoginStatus(op):loginStatus(data.login_status);
+      if(operatorStatus==='active'&&!configuredLogin(hash))fail(400,'Set a password before enabling dashboard login');
+      const operatorName=data.operator_name===undefined?op.name:text(data.operator_name,'Operator name');
       run('UPDATE resellers SET name=?,status=? WHERE id=?',name,status,core.id);
-      run('UPDATE operators SET email=?,name=?,password_hash=?,status=? WHERE id=?',login,data.name===undefined?op.name:name,hash,operatorStatus,op.id);
-      if(status!==core.status)run('DELETE FROM login_sessions WHERE operator_id IN (SELECT id FROM operators WHERE reseller_id=?)',core.id);else if(login!==op.email||hash!==op.password_hash)run('DELETE FROM login_sessions WHERE operator_id=?',op.id);
-      const now=iso();run('INSERT INTO reference_reseller_profiles VALUES(?,?,?,?,?,?,NULL) ON CONFLICT(reseller_id) DO UPDATE SET parent_reseller_id=excluded.parent_reseller_id,settings_json=excluded.settings_json,revision=excluded.revision,updated_at=excluded.updated_at',core.id,parentId,JSON.stringify(settings),p.revision+1,p.created_at??now,now);applyResellerServices(actor,core.id,data,parentId);audit(actor,'Reseller updated',name,core.id);service.reconcile();return api.getReferenceReseller(actor,core.id);});
+      run('UPDATE operators SET email=?,name=?,password_hash=?,status=? WHERE id=?',login,operatorName,hash,operatorStatus,op.id);
+      if(status!==core.status)run('DELETE FROM login_sessions WHERE operator_id IN (SELECT id FROM operators WHERE reseller_id=?)',core.id);
+      else if(login!==op.email||hash!==op.password_hash||operatorStatus!==op.status)run('DELETE FROM login_sessions WHERE operator_id=?',op.id);
+      const now=iso();
+      run('INSERT INTO reference_reseller_profiles VALUES(?,?,?,?,?,?,NULL) ON CONFLICT(reseller_id) DO UPDATE SET parent_reseller_id=excluded.parent_reseller_id,settings_json=excluded.settings_json,revision=excluded.revision,updated_at=excluded.updated_at',core.id,parentId,JSON.stringify(settings),p.revision+1,p.created_at??now,now);
+      applyResellerServices(actor,core.id,data,parentId);
+      audit(actor,'Reseller updated',name,core.id);
+      if(operatorStatus!==op.status)audit(actor,operatorStatus==='active'?'Reseller login enabled':'Reseller login disabled',name,core.id);
+      if(status!==core.status)service.reconcile();
+      return api.getReferenceReseller(actor,core.id);
+    });
   };
   api.deleteReferenceReseller=(actor,resellerId,data)=>tx(()=>{actorCheck(actor,true);keys(data,['revision']);const core=scopedReseller(actor,resellerId),p=resellerProfile(core.id);revision(data,p.revision);if(get('SELECT COUNT(*) n FROM subscribers WHERE reseller_id=?',core.id).n||get('SELECT COUNT(*) n FROM reference_reseller_profiles WHERE parent_reseller_id=? AND deleted_at IS NULL',core.id).n||walletSummary('reseller',core.id).some(row=>row.balance_cents!==0)||get(`SELECT 1 FROM (${TRANSFER_BALANCES_SQL}) WHERE (from_reseller_id=? OR to_reseller_id=?) AND ${OPEN_TRANSFER_SQL} LIMIT 1`,core.id,core.id))fail(409,'Move users and children, then settle all balances and open transfers before archiving');const now=iso();run('INSERT INTO reference_reseller_profiles VALUES(?,?,?,?,?,?,?) ON CONFLICT(reseller_id) DO UPDATE SET deleted_at=excluded.deleted_at,revision=excluded.revision,updated_at=excluded.updated_at',core.id,p.parent_reseller_id,JSON.stringify(p.settings),p.revision+1,p.created_at??now,now,now);run('UPDATE resellers SET status=\'suspended\' WHERE id=?',core.id);run('UPDATE operators SET status=\'suspended\' WHERE reseller_id=?',core.id);run('DELETE FROM login_sessions WHERE operator_id IN (SELECT id FROM operators WHERE reseller_id=?)',core.id);audit(actor,'Reseller archived',core.name,core.id);return{archived:true};});
   function walletOwner(actor,kind,ownerId){choice(kind,['reseller','subscriber','customer'],'wallet owner kind');const owner=kind==='reseller'?scopedReseller(actor,ownerId):kind==='subscriber'?scopedSub(actor,ownerId):scopedCustomer(actor,ownerId,{archived:true});return{kind,id:owner.id,owner};}
@@ -453,7 +485,9 @@ export function createReferenceSubscribers(ctx) {
     const events=all('SELECT e.id,e.type,e.summary,e.details_json,e.created_at,o.name operator_name FROM reference_user_events e LEFT JOIN operators o ON o.id=e.operator_id WHERE e.subscriber_id=? ORDER BY e.created_at DESC,e.id LIMIT 500',sub.id).map(({details_json,...row})=>({...row,details:JSON.parse(details_json)}));
     const refills=invoices.filter(row=>row.kind==='refill').map(row=>({...row,credit:get('SELECT day,quota_bytes,created_at FROM policy_refill_credits WHERE invoice_id=?',row.id),used_bytes:null,usage_allocation_supported:false}));
     const info={...user,password_configured:!user.provisioning_required,password_read:false,discount_supported:user.discount_supported,unsupported:{...(!user.discount_supported?{discount:'Discounts require separate customer invoicing.'}:{}),custom_first_expiry:'Use the billing controls to manage the service period.',mac_binding:'A stored MAC describes the device. Change access bindings separately.'}};
-    return{user,revision:user.revision,tabs:{overview:{user,sessions:sessions.slice(0,10),invoices:{pending:invoices.filter(row=>row.status==='pending').length,paid:invoices.filter(row=>row.status==='paid').length},wallet:user.wallet},info,location:{latitude:user.latitude,longitude:user.longitude,revision:user.revision},documents:api.userDocuments(actor,sub.id),quota:{daily,monthly,hourly:[],hourly_supported:true,measured_history_only:true},live_graph:{sessions,series:[],live_stream_supported:false,help:'Accounting snapshots are retained; no per-second traffic stream has been recorded.'},invoices:{items:invoices.slice(0,500),total:invoices.length,limit:500},wallet:api.getWallet(actor,{owner_kind:'subscriber',owner_id:sub.id,page_size:100}),counters:{items:counters,limit:1000},refills:{items:refills,total:refills.length},logs:{items:events,authentication_replies:[],authentication_reply_history_supported:false,measured_events_only:true}},capabilities:{...capabilities,own_price:user.own_price_editable,discount:user.discount_supported}};
+    const canCorrect=actor.role==='admin'&&!actor.read_only&&!user.archived_at;
+    if(canCorrect)delete info.unsupported.custom_first_expiry;
+    return{user,revision:user.revision,tabs:{overview:{user,sessions:sessions.slice(0,10),invoices:{pending:invoices.filter(row=>row.status==='pending').length,paid:invoices.filter(row=>row.status==='paid').length},wallet:user.wallet},info,location:{latitude:user.latitude,longitude:user.longitude,revision:user.revision},documents:api.userDocuments(actor,sub.id),quota:{daily,monthly,hourly:[],hourly_supported:true,measured_history_only:true},live_graph:{sessions,series:[],live_stream_supported:false,help:'Accounting snapshots are retained; no per-second traffic stream has been recorded.'},invoices:{items:invoices.slice(0,500),total:invoices.length,limit:500},wallet:api.getWallet(actor,{owner_kind:'subscriber',owner_id:sub.id,page_size:100}),counters:{items:counters,limit:1000},refills:{items:refills,total:refills.length},logs:{items:events,authentication_replies:[],authentication_reply_history_supported:false,measured_events_only:true}},capabilities:{...capabilities,admin_correction:canCorrect,custom_first_expiry:canCorrect,own_price:user.own_price_editable,discount:user.discount_supported}};
   };
   api.disconnectUser=(actor,subscriberId,data)=>{keys(data,['revision','request_id']);const sub=scopedSub(actor,subscriberId);return operation(actor,data.request_id,'disconnect-user',{subscriber_id:subscriberId,...data},()=>{revision(data,profile(sub.id).revision);const changed=ctx.disconnectSessions(actor,sub.id);service.reconcile([sub.id]);event(actor,sub,'disconnect','Controlled disconnect requested',{sessions:changed});return{queued_sessions:changed,confirmed:false,help:'Delivery is confirmed only by the existing CoA acknowledgement/session state.'};});};
   api.renewUser=(actor,subscriberId,data)=>{keys(data,['request_id',...(ctx.purchaseServiceInvoice?['quote_token','expected_valid_until']:[])]);if(ctx.purchaseServiceInvoice)ctx.purchaseServiceInvoice({actor,authorize_only:true});const sub=scopedSub(actor,subscriberId);if(!api.referenceAccessAllowed(sub))fail(409,'Restore this user before creating a renewal');return operation(actor,data.request_id,'renew-user',{subscriber_id:sub.id,...data},()=>{const fresh=scopedSub(actor,sub.id),pending=get('SELECT id FROM invoices WHERE subscriber_id=? AND kind=\'service\' AND status=\'pending\'',sub.id),invoice=service.createInvoice(actor,{subscriber_id:sub.id});if(!ctx.purchaseServiceInvoice)return invoice;const purchase=ctx.purchaseServiceInvoice({actor,sub:fresh,invoice,mode:'renew',quote_token:data.quote_token,expected_valid_until:data.expected_valid_until,pending_invoice_id:pending?.id??null,request_id:data.request_id});return {...purchase.invoice,purchase};});};
@@ -498,6 +532,24 @@ export function createReferenceSubscribers(ctx) {
     const customerResult=retail.handle({actor,method,path,body,query});
     if(customerResult)return customerResult;
     const respond=(data,status=200)=>({data,...(status===200?{}:{status})});
+    // A browser keeps its own non-exportable key for an opt-in personal copy.
+    // Bind it to the authenticated admin and one profile. No password, hash,
+    // local key or encrypted copy is read or accepted by this endpoint.
+    if(path==='/personal-copy/context'){
+      if(method!=='POST')fail(405,'Use POST for a profile context.');
+      actorCheck(actor,true);
+      if(actor.read_only||!get("SELECT 1 FROM operators WHERE id=? AND role='admin' AND status='active'",actor.id))
+        fail(403,'Full administrator access required.');
+      keys(query,[]);keys(body,['kind','id']);
+      const kind=choice(body.kind,['subscriber','reseller'],'account type'),recordId=id(body.id);
+      const found=kind==='subscriber'
+        ?get('SELECT id FROM subscribers WHERE id=?',recordId)
+        :get('SELECT id FROM resellers WHERE id=?',recordId);
+      if(!found)fail(404,'Account not found.');
+      const context=createHmac('sha256',operationKey).update('nexus-personal-copy-v1\0')
+        .update(JSON.stringify([actor.id,kind,found.id])).digest('hex');
+      return respond({operator_id:actor.id,context});
+    }
     const only=(allowed,callback)=>{if(!allowed.includes(method))fail(405,`Use ${allowed.join(' or ')} for this resource`);return callback();};
     if(path==='/users')return only(['GET','POST'],()=>respond(method==='GET'?api.listUsers(actor,query):api.createUser(actor,body),method==='POST'?201:200));
     if(path==='/users/directory')return only(['GET'],()=>respond(directory(actor,query)));
