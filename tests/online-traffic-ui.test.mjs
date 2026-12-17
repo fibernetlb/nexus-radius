@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {currentUptime} from '../public/online-traffic.js';
+import {applyQuotaUsage,createQuotaPoller,currentUptime,quotaFeedWarning,validateQuotaSnapshot} from '../public/online-traffic.js';
 import {formatTrafficRate,trafficRateView,trafficPollDelay,unavailableOnlineTraffic,expireNasPresence,validateOnlineTrafficSnapshot,mergeOnlineTraffic,createOnlineUsersPoller,onlineUsersStyleRoute,onlineTrafficStateLabel,createTrafficCellBindings,retainTrafficRows,localOnlineRow} from '../public/online-traffic.js';
 
 const now=Date.parse('2026-12-16T12:00:00.000Z');
@@ -10,6 +10,44 @@ const settle=()=>new Promise(resolve=>setImmediate(resolve));
 function scheduling(){let next=0;const tasks=new Map(),delays=[];return{tasks,delays,schedule(fn,delay){assert.ok(Number.isFinite(delay)&&delay>=1&&delay<=180000);delays.push(delay);tasks.set(++next,fn);return next;},cancel(id){tasks.delete(id);},async run(){const[id,fn]=tasks.entries().next().value??[];assert.ok(fn);tasks.delete(id);fn();await settle();}};}
 class Page extends EventTarget{hidden=false;change(hidden){this.hidden=hidden;this.dispatchEvent(new Event('visibilitychange'));}}
 function poll(options={}){const scheduler=scheduling(),documentRef=new Page(),updates=[],states=[];const controller=createOnlineUsersPoller({initialRows:[row()],loadTraffic:async()=>snapshot([row()]),reloadRows:async()=>[row()],onRows:(rows,value)=>updates.push({rows,value}),onState:state=>states.push(state),documentRef,schedule:scheduler.schedule,cancel:scheduler.cancel,...options});return{controller,scheduler,documentRef,updates,states};}
+
+const quotaSample=(used_bytes=1045)=>({...snapshot([{id:'one',used_bytes,bypass_bytes:86}]),day:'2026-12-16'});
+test('quota overlay updates only matching daily counters, including a new day with zero usage',()=>{
+ const rows=[row('one',{used_bytes:2,username:'retained'}),row('two',{used_bytes:7})],original=rows[0];
+ const update=value=>applyQuotaUsage(rows,new Map(validateQuotaSnapshot(value).items.map(item=>[item.id,item])));
+ assert.equal(update(quotaSample()),true);assert.equal(update(quotaSample()),false);
+ assert.equal(rows[0],original);assert.equal(rows[0].username,'retained');
+ assert.equal(rows[0].used_bytes,1045);assert.equal(rows[0].bypass_bytes,86);
+ assert.equal(rows[0].download_bps,12e6);assert.equal(rows[1].used_bytes,7);
+ assert.equal(update({...quotaSample(0),day:'2026-12-17'}),true);assert.equal(rows[0].used_bytes,0);
+ const value=quotaSample(),[first]=value.items;
+ for(const invalid of [{truncated:true},{complete:false},{total:2},{items:[first,first],total:2},
+   {items:[{...first,bypass_bytes:-1}]},{items:[{...first,used_bytes:1.5}]}]){
+  assert.throws(()=>update({...value,...invalid}),/Invalid quota/);
+ }
+ assert.equal(rows[0].used_bytes,0);
+});
+test('quota collection warning uses server time and requires collector visibility',()=>{
+ const status=collector=>quotaFeedWarning(validateQuotaSnapshot({...quotaSample(),collector}));
+ assert.equal(status(undefined),'');
+ assert.match(status({accepted_batches:0,last_seen:null}),/No NetFlow batches accepted/);
+ const age=ms=>status({accepted_batches:14,last_seen:new Date(now-ms).toISOString()});
+ assert.equal(age(299999),'');assert.match(age(300000),/5 minutes/);
+});
+test('quota poll waits for completion, retries failed loads, skips hidden tabs and discards late responses',async()=>{
+ const page=new Page(),queue=scheduling(),updates=[],pending=[],errors=[];
+ const poller=createQuotaPoller({load:({signal})=>new Promise(resolve=>pending.push({signal,resolve})),
+  onSnapshot:value=>updates.push(value.items[0].used_bytes),onError:e=>errors.push(e),
+  documentRef:page,schedule:queue.schedule,cancel:queue.cancel});
+ poller.start();poller.start();assert.equal(pending.length,1);assert.equal(queue.tasks.size,0);
+ pending[0].resolve(quotaSample(43));await settle();assert.deepEqual(updates,[43]);assert.deepEqual(queue.delays,[20000]);
+ await queue.run();pending[1].resolve(quotaSample(-1));await settle();assert.equal(errors.length,1);
+ assert.deepEqual(updates,[43]);await queue.run();page.change(true);assert.equal(pending[2].signal.aborted,true);
+ assert.equal(queue.tasks.size,0);page.change(false);pending[3].resolve(quotaSample(51));await settle();
+ pending[2].resolve(quotaSample(49));await settle();assert.deepEqual(updates,[43,51]);assert.equal(queue.tasks.size,1);
+ await queue.run();poller.stop();pending[4].resolve(quotaSample(56));await settle();
+ assert.deepEqual(updates,[43,51]);assert.equal(queue.tasks.size,0);page.change(true);page.change(false);assert.equal(pending.length,5);
+});
 
 test('uptime advances between measurements, expires on stale accounting and resets after reconnect',t=>{
  let tick=200;

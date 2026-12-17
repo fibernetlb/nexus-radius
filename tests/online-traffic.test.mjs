@@ -32,6 +32,67 @@ function fixture(t,liveTrafficClient=null){
 function contents(db){const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');return Object.fromEntries(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(({name})=>[name,digest(db.prepare('SELECT * FROM "'+name+'"').all().map(row=>JSON.stringify(row)).sort())]));}
 function watchSql(db,work){const original=db.prepare,queries=[];db.prepare=function(sql){queries.push(sql);return original.call(db,sql);};try{return{result:work(),queries};}finally{db.prepare=original;}}
 
+test('quota snapshots track classified NetFlow through free time, bypass, disconnect and policy midnight',t=>{
+ const f=fixture(t),sub=f.user(),read=()=>f.ref('/users/quota-usage');
+ const billing=f.s.getBillingSettings(f.admin);
+ f.s.updateBillingSettings(f.admin,{currency:billing.currency,quota_bytes_per_mb:billing.quota_bytes_per_mb,
+  daily_reset_timezone:'Asia/Beirut',revision:billing.revision});
+ const extras=f.s.getPlanExtras(f.admin,f.plan.id);
+ extras.settings.free_time={...extras.settings.free_time,enabled:true,start_time:'00:00',end_time:'12:00',
+  timezone:'Asia/Beirut',download_percent:0,upload_percent:0};
+ f.s.updatePlanExtras(f.admin,f.plan.id,extras);
+ f.s.createBypass(f.admin,{name:'Free local traffic',cidr:'198.51.100.0/24'});
+ f.advance(Date.parse('2034-06-17T09:00:00Z')-f.now()); // Local noon.
+ f.measured(sub,'quota-session');
+ const zero={id:sub.id,used_bytes:0,bypass_bytes:0};
+ assert.deepEqual(read().items,[zero],'RADIUS session octets alone do not consume daily quota');
+ const ip='100.64.31.2',remote='203.0.113.9',at=ms=>new Date(f.now()+ms).toISOString();
+ const record=(src,dst,bytes,offset=0)=>({src,dst,bytes,started_at:at(offset),ended_at:at(offset)});
+ const batch={exporter_ip:f.nas.exporter_ip,batch_id:'quota-synthetic',records:[
+  record(remote,ip,100,-1000),record(ip,remote,200,-1000),record(remote,ip,400),record(ip,remote,800),
+  record('198.51.100.5',ip,1600),record(remote,'100.64.31.3',50),record(ip,remote,-1)
+ ]};
+ assert.equal(f.s.ingestFlow(batch).accepted,5);
+ assert.equal(f.s.ingestFlow(batch).duplicate,true);
+ const result=read();
+ assert.deepEqual(result,{day:'2034-06-17',observed_at:at(0),total:1,complete:true,truncated:false,
+  items:[{id:sub.id,used_bytes:1200,bypass_bytes:1900}],
+  collector:{last_seen:at(0),accepted_batches:1,rejected_batches:0,rejected_records:1,unmapped_records:1,ambiguous_records:0}});
+ assert.equal(f.ref('/users/directory').items[0].used_bytes,result.items[0].used_bytes);
+ f.account(sub,'quota-session',{'Acct-Status-Type':'Stop','Acct-Session-Time':60});
+ assert.deepEqual(read().items,result.items,'Disconnect must not clear the daily ledger');
+ f.advance(12*3600000);
+ assert.equal(read().day,'2034-06-18');
+ assert.deepEqual(read().items,[zero],'The new policy day begins before UTC midnight');
+ assert.equal(f.get('SELECT chargeable_bytes FROM daily_usage WHERE subscriber_id=?',sub.id).chargeable_bytes,1200);
+});
+
+test('quota snapshots project stored user-list permissions and withhold global diagnostics outside full admin',t=>{
+ const f=fixture(t),owner=f.reseller(),other=f.reseller(),owned=f.user({reseller_id:owner.reseller_id});
+ f.user({reseller_id:other.reseller_id});f.user();
+ const reader=f.readonly(owner,['view_users']),denied=f.readonly(owner,['view_dashboard_active']);
+ const path='/users/quota-usage',read=actor=>f.ref(path,actor);
+ f.run('INSERT INTO daily_usage(subscriber_id,day,chargeable_bytes,bypass_bytes) VALUES(?,?,?,?)',owned.id,'2034-06-16',30,70);
+ const before=contents(f.db);
+ for(const actor of [owner,reader.actor,{...owner,role:'admin',reseller_id:null},{...reader.actor,read_only:false,role:'admin'}]){
+  const capture=watchSql(f.db,()=>read(actor)),snapshot=capture.result;
+  assert.deepEqual(snapshot.items,[{id:owned.id,used_bytes:30,bypass_bytes:70}]);
+  assert.equal(snapshot.total,1);
+  assert.ok(!Object.hasOwn(snapshot,'collector'));
+  assert.ok(capture.queries.every(sql=>!sql.includes('collector_stats')));
+ }
+ assert.equal(read(f.admin).total,3);
+ assert.deepEqual(contents(f.db),before);
+ assert.throws(()=>read({...denied.actor,permissions:['view_users']}),{status:403});
+ assert.throws(()=>read(null),{status:401});
+ assert.throws(()=>f.ref(path,f.admin,{reseller_id:owner.reseller_id}),{status:400});
+ assert.throws(()=>f.write(path,{}),{status:405});
+ const payload=JSON.parse(f.get('SELECT payload_json FROM reference_resources WHERE id=?',reader.group.id).payload_json);
+ payload.permissions=[];
+ f.run('UPDATE reference_resources SET payload_json=? WHERE id=?',JSON.stringify(payload),reader.group.id);
+ assert.throws(()=>read(reader.actor),{status:403});
+});
+
 test('subscriber uptime advances from accounting without a watch, resets on reconnect and stops at expiry',t=>{
  const f=fixture(t),sub=f.user(),read=()=>f.ref('/users/online-traffic',f.admin,{watch:''});
  const check=(seconds,remaining)=>{
@@ -222,6 +283,10 @@ test('lightweight polls read one indexed latest-sample batch without financial w
  const addSub=f.db.prepare('INSERT INTO subscribers(id,name,username,secret,plan_id,status,created_at) VALUES(?,?,?,?,?,?,?)'),addSession=f.db.prepare('INSERT INTO sessions(id,nas_id,acct_session_id,subscriber_id,started_at,last_seen,last_event) VALUES(?,?,?,?,?,?,?)'),addSample=f.db.prepare('INSERT INTO reference_accounting_samples(subscriber_id,session_id,observed_at,input_bytes,output_bytes,session_time,elapsed_seconds,upload_bps,download_bps,counter_reset) VALUES(?,?,?,?,?,?,?,?,?,?)');
  const admit=f.db.prepare('INSERT INTO accounting_admissions(session_id,reply_id) VALUES(?,?)');
  f.db.exec('BEGIN');try{for(let number=1;number<2000;number++){const id='bulk-user-'+number,session='bulk-session-'+number;addSub.run(id,'Synthetic bulk user',id,original.secret,f.plan.id,'active',at);addSession.run(session,f.nas.id,session,id,at,at,at);admit.run(session,'bulk-accept-'+number);addSample.run(id,session,at,6000,60000,60,60,800,8000,0);}f.db.exec('COMMIT');}catch(error){f.db.exec('ROLLBACK');throw error;}
+ const usage=watchSql(f.db,()=>f.ref('/users/quota-usage'));
+ assert.equal(usage.result.total,2000);assert.ok(usage.result.items.every(row=>row.used_bytes===0&&row.bypass_bytes===0));
+ assert.equal(usage.queries.filter(sql=>sql.includes('daily_usage')).length,1);
+ assert.ok(usage.queries.every(sql=>!/(?:FROM|JOIN) (?:sessions|nas|reference_accounting_samples|invoices|payments|plans|reference_wallet_\w+)/i.test(sql)));
  const capture=watchSql(f.db,()=>f.ref());assert.equal(capture.result.total,2000);assert.ok(capture.result.items.every(row=>row.download_bps===8000&&row.upload_bps===800));
  assert.equal(capture.queries.filter(sql=>sql.includes('FROM sessions t')).length,1);assert.equal(capture.queries.filter(sql=>sql.includes('reference_accounting_samples')).length,1);assert.ok(capture.queries.every(sql=>!/(?:FROM|JOIN) (?:invoices|payments|plans|daily_usage|reference_wallet_\w+)/i.test(sql)));
  const query=capture.queries.find(sql=>sql.includes('FROM sessions t')),plan=f.db.prepare('EXPLAIN QUERY PLAN '+query).all(new Date(f.now()-180000).toISOString(),at);assert.ok(plan.some(row=>row.detail.includes('reference_accounting_samples_session')),'Latest sample uses the existing per-session index');
