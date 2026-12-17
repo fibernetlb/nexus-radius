@@ -1,8 +1,10 @@
+import { expiredPoolCIDR, expiredPoolSettingPrefix, normalizeExpiredPoolCIDR } from './expired-pool.mjs';
+
 // API connection credentials share the existing encrypted private settings store.
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const NATIVE = ['name','ip','exporter_ip','coa_port','rate_profile','secret'];
-const META = ['type','api_user','api_password','api_port','counters_enabled','accounting_method','ping_via_api'];
+const META = ['type','api_user','api_password','api_port','counters_enabled','accounting_method','ping_via_api','expired_pool_cidr'];
 const DEFAULTS = Object.freeze({type:null,api_user:'',api_port:8728,counters_enabled:true,ping_via_api:false});
 const CAPABILITIES = Object.freeze({nas_settings:true,secret_reveal:true,safe_delete:true,netflow:true,ip_accounting:false,remote_api:false,ping_via_api:false,device_telemetry:false,counters_toggle:true});
 const failDefault = (status,message) => { throw Object.assign(new Error(message),{status}); };
@@ -47,6 +49,9 @@ export function createReferenceNases(ctx) {
        !Number.isSafeInteger(row.revision)||row.revision<1||secrets.api_password!==undefined&&(typeof secrets.api_password!=='string'||secrets.api_password.length>2048))fail(500,'The saved NAS metadata is invalid');
     return {values:{...DEFAULTS,...values},secrets,revision:row.revision,updated_at:row.updated_at};
   }
+  function editableMetadata(id) {
+    return {...metadata(id),expired_pool_cidr:expiredPoolCIDR(get,id)};
+  }
   function normalized(data,before,creating=false) {
     unsupported(data);
     const values={...before.values},secrets={...before.secrets};
@@ -60,7 +65,11 @@ export function createReferenceNases(ctx) {
       if(typeof data.api_password!=='string'||data.api_password.length>256||/[\u0000-\u001f\u007f]/.test(data.api_password))fail(400,'API password must contain at most 256 printable characters');
       if(data.api_password!=='')secrets.api_password=box.encrypt(data.api_password);
     }
-    return {values,secrets};
+    let expired_pool_cidr=before.expired_pool_cidr;
+    if(data.expired_pool_cidr!==undefined){
+      try{expired_pool_cidr=normalizeExpiredPoolCIDR(data.expired_pool_cidr);}catch{fail(400,'Enter an IPv4 CIDR with a prefix from 1 to 32, or leave it blank');}
+    }
+    return {values,secrets,expired_pool_cidr};
   }
   function expect(data,before,native) {
     if(data.metadata_revision===undefined||data.revision===undefined)fail(428,'Reload the NAS settings before saving; both revisions are required');
@@ -69,8 +78,19 @@ export function createReferenceNases(ctx) {
     if(data.metadata_revision!==before.revision||data.revision!==native.revision)fail(409,'Reload the NAS settings before saving; another edit changed this access server');
   }
   function persist(id,before,next,actor) {
+    const revision=before.revision+1,updatedAt=iso();
     run('INSERT INTO reference_settings(section,payload_json,secrets_json,revision,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(section) DO UPDATE SET payload_json=excluded.payload_json,secrets_json=excluded.secrets_json,revision=excluded.revision,updated_at=excluded.updated_at',
-      'nas:'+id,JSON.stringify(next.values),JSON.stringify(next.secrets),before.revision+1,iso());
+      'nas:'+id,JSON.stringify(next.values),JSON.stringify(next.secrets),revision,updatedAt);
+    if(next.expired_pool_cidr!==before.expired_pool_cidr){
+      const section=expiredPoolSettingPrefix+id;
+      if(next.expired_pool_cidr){
+        run(`INSERT INTO reference_settings(section,payload_json,secrets_json,revision,updated_at) VALUES(?,?,'{}',?,?)
+          ON CONFLICT(section) DO UPDATE SET payload_json=excluded.payload_json,revision=excluded.revision,updated_at=excluded.updated_at`,
+          section,JSON.stringify({expired_pool_cidr:next.expired_pool_cidr}),revision,updatedAt);
+      }else{
+        run('DELETE FROM reference_settings WHERE section=?',section);
+      }
+    }
     audit(actor,'Reference NAS settings updated',id);
     ctx.nasApiChanged?.(id);
   }
@@ -88,15 +108,15 @@ export function createReferenceNases(ctx) {
   }
   function safe(row,before,activity) {
     const history=activity||{online_sessions:0,online_users:0,last_accounting_at:null,accounting_records:0,authentication_history:0};
-    return {...row,...before.values,metadata_revision:before.revision,metadata_updated_at:before.updated_at,
+    return {...row,...before.values,metadata_revision:before.revision,metadata_updated_at:before.updated_at,expired_pool_cidr:before.expired_pool_cidr,
       has_secret:true,has_api_password:Boolean(before.secrets.api_password),accounting_method:'netflow',ping_via_api:before.values.ping_via_api===true,
       online_sessions:history.online_sessions,online_users:history.online_users,last_accounting_at:history.last_accounting_at,
       has_accounting_history:history.accounting_records>0,has_authentication_history:Boolean(history.authentication_history),can_delete:true};
   }
-  function detail(actor,id) {actor=admin(actor);id=identifier(id);return safe(native(actor,id),metadata(id),stats().get(id));}
+  function detail(actor,id) {actor=admin(actor);id=identifier(id);return safe(native(actor,id),editableMetadata(id),stats().get(id));}
   function list(actor,query={}) {
     actor=admin(actor);object(query,[]);
-    const activity=stats(),items=service.listNas(actor).map(row=>safe(row,metadata(row.id),activity.get(row.id)));
+    const activity=stats(),items=service.listNas(actor).map(row=>safe(row,editableMetadata(row.id),activity.get(row.id)));
     if(items.length>10000)fail(409,'The NAS directory exceeds the supported display bound');
     return {items,summary:{nases:items.length,online_sessions:items.reduce((sum,row)=>sum+row.online_sessions,0),mikrotik:items.filter(row=>row.type==='mikrotik').length,linux:items.filter(row=>row.type==='linux').length,unknown:items.filter(row=>row.type===null).length,counters_on:items.filter(row=>row.counters_enabled).length},
       generated_at:iso(),definitions:{online_freshness_seconds:180,online_sessions:'Unended RADIUS accounting sessions with an event within the last 180 seconds; a subscriber can have multiple sessions.',counters:'When disabled, future attributed flows are measured as quota bypass and service counters pause. Queue and hourly measurements continue; existing usage is retained.',type:'Operator-specified device category; it does not select or change a shaper profile.',api:ctx.liveTrafficClient?.snapshot().configured?'API user, encrypted password and port are used by the restricted NAS connection for live counters and scoped diagnostics.':'API credentials are encrypted. Install the restricted NAS connector before using remote operations.'},
@@ -104,12 +124,12 @@ export function createReferenceNases(ctx) {
   }
   function create(actor,data) {
     object(data,[...NATIVE,...META]);
-    return tx(()=>{actor=admin(actor);const before={values:{...DEFAULTS},secrets:{},revision:0},next=normalized(data,before,true),payload=Object.fromEntries(NATIVE.filter(key=>Object.hasOwn(data,key)).map(key=>[key,data[key]]));
+    return tx(()=>{actor=admin(actor);const before={values:{...DEFAULTS},secrets:{},revision:0,expired_pool_cidr:''},next=normalized(data,before,true),payload=Object.fromEntries(NATIVE.filter(key=>Object.hasOwn(data,key)).map(key=>[key,data[key]]));
       const saved=service.createNas(actor,payload);persist(saved.id,before,next,actor);return {nas:detail(actor,saved.id),sync_required:true};});
   }
   function update(actor,id,data) {
     object(data,[...NATIVE,...META,'revision','metadata_revision']);id=identifier(id);
-    return tx(()=>{actor=admin(actor);const row=native(actor,id),before=metadata(id);expect(data,before,row);const next=normalized(data,before),previousConfig=service.nasConfigurationRevision();
+    return tx(()=>{actor=admin(actor);const row=native(actor,id),before=editableMetadata(id);expect(data,before,row);const next=normalized(data,before),previousConfig=service.nasConfigurationRevision();
       const payload=Object.fromEntries([...NATIVE,'revision'].filter(key=>Object.hasOwn(data,key)).map(key=>[key,data[key]]));
       service.updateNas(actor,id,payload);persist(id,before,next,actor);return {nas:detail(actor,id),sync_required:service.nasConfigurationRevision()!==previousConfig};});
   }

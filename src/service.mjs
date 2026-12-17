@@ -2,6 +2,7 @@ import { openDatabase, transaction } from './db.mjs';
 import { addDirections, directionColumns, directionValues } from './flow-directions.mjs';
 import { hashPassword, verifyPassword, secretBox, randomId, tokenHash, normalizeOperatorLogin } from './security.mjs';
 import { normalizeIp, canonicalCidr, matchesCidr } from './ip.mjs';
+import { expiredPoolCIDR } from './expired-pool.mjs';
 import { validateRateProfile, buildRatePolicy, policyFields as basePolicyFields, rateAttributes } from './rate-profile.mjs';
 import { normalizeCatalogue, editImportedService, selectImportedStage } from './imported-service.mjs';
 import { snapshotBillingTerms, extendServiceTerm, serviceInvoiceAmount, staleServiceCycle } from './billing-term.mjs';
@@ -213,23 +214,49 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     ON CONFLICT(subscriber_id,day) DO UPDATE SET chargeable_bytes=chargeable_bytes+excluded.chargeable_bytes,
       bypass_bytes=bypass_bytes+excluded.bypass_bytes,${addDirections}`);
   function usage(subscriberId, day = planDay(null, Date.now())) { return get('SELECT chargeable_bytes,bypass_bytes FROM daily_usage WHERE subscriber_id=? AND day=?', subscriberId, day) ?? { chargeable_bytes: 0, bypass_bytes: 0 }; }
-  function policyFor(sub, rateProfile = 'filter-id', now = Date.now(), lookup = plan) {
+  const expiredPoolName = 'expired';
+  const expiredSessionSeconds = 3600;
+  const addressGraceSeconds = 75; // one 60-second interim plus delivery time
+  function policyFor(sub, rateProfile, now, lookup, allowExpired) {
     const resellerActive = !sub.reseller_id || get('SELECT status FROM resellers WHERE id=?', sub.reseller_id)?.status === 'active';
-    if (sub.status !== 'active' || !resellerActive || !sub.valid_until || Date.parse(sub.valid_until) <= now || referenceSubscribers && !referenceSubscribers.referenceAccessAllowed(sub)) return 'disconnect';
+    const expiry = Date.parse(sub.valid_until);
+    if (sub.status !== 'active' || !resellerActive || !Number.isFinite(expiry) ||
+        (expiry <= now && !allowExpired) || (referenceSubscribers && !referenceSubscribers.referenceAccessAllowed(sub))) {
+      return 'disconnect';
+    }
     const p = lookup(sub.plan_id), u = usage(sub.id, planDay(p,now));
     const policy = buildRatePolicy(p, u.chargeable_bytes, rateProfile);
     const effective=policies.effectivePolicy({ sub, plan: p, used_bytes: u.chargeable_bytes, policy, rate_profile: rateProfile, now });
     return referencePunishment?referencePunishment.apply({sub,policy:effective,rate_profile:rateProfile}):effective;
   }
-  const sessionPolicy = (sub, session, lookup) => {
-    if (session.force_disconnect || commerce.sessionMustReconnect(sub, session) || (sub.static_ip && session.framed_ip && sub.static_ip !== session.framed_ip)) return 'disconnect';
+  const sessionPolicy = (sub, session, lookup, nas, now) => {
+    if (!nas || session.force_disconnect) return 'disconnect';
     // A successful Disconnect closes this session; wait for Stop instead of
     // pretending a subsequent rate CoA can reactivate it before accounting ends.
     if (session.applied_policy === 'disconnect') return 'disconnect';
-    const nas=get('SELECT rate_profile FROM nas WHERE id=? AND deleted_at IS NULL',session.nas_id);
-    if(!nas)return 'disconnect';
-    const desired = policyFor(sub, nas.rate_profile, Date.now(), lookup);
-    if (session.applied_policy && desired !== session.applied_policy && desired !== 'disconnect' && networkServicePolicyChanged(session.applied_policy, desired)) {
+    const inExpiredPool = Boolean(nas.expiredPool && session.framed_ip &&
+      matchesCidr(session.framed_ip, nas.expiredPool));
+    if (nas.expiredPool) {
+      const started=Date.parse(session.started_at);
+      const age=Math.max(session.session_time,(now-started)/1000);
+      const expiry=Date.parse(sub.valid_until);
+      if(inExpiredPool && expiry<=now && age>=expiredSessionSeconds)return 'disconnect';
+      // Some NASes send Start before assigning the lease. Only wait for a
+      // fresh Start linked to a real Access-Accept for this subscriber/NAS.
+      // A missing address must never extend a previously paid session.
+      if(!session.framed_ip && !session.applied_policy && expiry<=now && expiry<=started+1000 &&
+          age<addressGraceSeconds && get('SELECT 1 FROM accounting_admissions WHERE session_id=?',session.id)){
+        return policyFor(sub,nas.rate_profile,now,lookup,true)==='disconnect'?'disconnect':null;
+      }
+    }
+    // A session on the dedicated subnet is intentionally dynamic, even for
+    // a subscriber who has a normal static address or a rental.
+    if (!inExpiredPool && (commerce.sessionMustReconnect(sub, session) ||
+        (sub.static_ip && session.framed_ip && sub.static_ip !== session.framed_ip))) {
+      return 'disconnect';
+    }
+    const desired = policyFor(sub, nas.rate_profile, now, lookup, inExpiredPool);
+    if (session.applied_policy && desired !== session.applied_policy && desired !== 'disconnect' && networkServicePolicyChanged(session.applied_policy, desired, {overridePool:inExpiredPool})) {
       run('UPDATE sessions SET force_disconnect=1 WHERE id=?', session.id);
       return 'disconnect';
     }
@@ -330,10 +357,18 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   const recovery=createAccountingRecovery({db,get,all,run,iso,randomId,activeNasSession});
   function reconcileSessions(targets) {
     const lookup = batchPlanLookup();
+    const nasByID = new Map();
+    const now = Date.now();
     const scope = targets ? ' AND subscriber_id IN (SELECT value FROM json_each(?))' : '';
-    const active = all(`SELECT * FROM sessions WHERE ended_at IS NULL AND ${activeNasSession()} AND ${managedSession} AND last_seen>?${scope}`, iso(Date.now() - 180000), ...(targets ? [JSON.stringify(targets)] : []));
+    const active = all(`SELECT * FROM sessions WHERE ended_at IS NULL AND ${activeNasSession()} AND ${managedSession} AND last_seen>?${scope}`, iso(now - 180000), ...(targets ? [JSON.stringify(targets)] : []));
     for (const session of active) {
-      const sub = get('SELECT * FROM subscribers WHERE id=?', session.subscriber_id), desired = sessionPolicy(sub, session, lookup), action = get('SELECT * FROM coa_actions WHERE session_id=?', session.id);
+      if (!nasByID.has(session.nas_id)) {
+        const nas = get('SELECT rate_profile FROM nas WHERE id=? AND deleted_at IS NULL', session.nas_id);
+        nasByID.set(session.nas_id, nas && {...nas, expiredPool: expiredPoolCIDR(get, session.nas_id)});
+      }
+      const sub = get('SELECT * FROM subscribers WHERE id=?', session.subscriber_id);
+      const desired = sessionPolicy(sub, session, lookup, nasByID.get(session.nas_id), now);
+      const action = get('SELECT * FROM coa_actions WHERE session_id=?', session.id);
       if (desired === session.applied_policy) { if (action) run('DELETE FROM coa_actions WHERE id=?', action.id); continue; }
       if (action?.policy === desired) continue;
       if (action) run('DELETE FROM coa_actions WHERE id=?', action.id);
@@ -774,12 +809,19 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       const nas = get('SELECT id,rate_profile FROM nas WHERE ip=? AND deleted_at IS NULL', nasIp); if (!nas) fail(403, 'NAS is not registered','nas_unregistered');
       const stored = get('SELECT * FROM subscribers WHERE username=?', typeof name === 'string' ? name : ''); if (!stored) fail(404, 'Subscriber not found','subscriber_unknown');
       if(stored.secret.startsWith('unprovisioned:')) fail(403,'Subscriber login setup is required','policy_rejected');
-      const sub = commerce.authorizedSubscriber(stored), p = plan(sub.plan_id);
+      const now = Date.now();
+      const expiry = Date.parse(stored.valid_until);
+      const useExpiredPool = expiry <= now && Boolean(expiredPoolCIDR(get, nas.id));
+      const sub = useExpiredPool
+        ? { ...stored, static_ip: null, framed_pool: expiredPoolName }
+        : commerce.authorizedSubscriber(stored, now);
+      const p = plan(sub.plan_id);
       try{referenceUserControls?.authorizeMac(attributes,sub);}catch(error){if(error?.status===403)error.radius_code='mac_binding';throw error;}
-      const leaseSeconds = commerce.authorizationLeaseSeconds(sub.id);
+      const leaseSeconds = useExpiredPool ? null : commerce.authorizationLeaseSeconds(sub.id, now);
       if (leaseSeconds !== null && leaseSeconds < 1) fail(403, 'The static IP rental is expiring; reconnect after its expiry or renewal');
-      const policy = policyFor(sub, nas.rate_profile); if (policy === 'disconnect') fail(403, 'Service is inactive or unpaid','policy_rejected');
-      const limits = policies.authorizeLimits({ sub, plan: p, now: Date.now() }); if (!limits.allowed) fail(403, 'The daily online time allowance is exhausted','time_quota');
+      const policy = policyFor(sub, nas.rate_profile, now, plan, useExpiredPool);
+      if (policy === 'disconnect') fail(403, 'Service is inactive or unpaid','policy_rejected');
+      const limits = policies.authorizeLimits({ sub, plan: p, now }); if (!limits.allowed) fail(403, 'The daily online time allowance is exhausted','time_quota');
       const attr = value => ({ value: [value], op: ':=', do_xlat: false });
       const fields=policyFields(policy),rates={};
       if(fields.reply_attributes){
@@ -794,7 +836,16 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       }else{
         Object.assign(rates,Object.fromEntries(Object.entries(rateAttributes(fields)).map(([name,value])=>['reply:'+name,attr(value)])));
       }
-      return { 'control:Cleartext-Password': attr(box.decrypt(sub.secret)), ...rates, 'reply:Acct-Interim-Interval': attr(60), 'reply:Session-Timeout': attr(Math.max(1, Math.min(86400, leaseSeconds ?? 86400, limits.session_timeout ?? 86400, Math.floor((Date.parse(sub.valid_until) - Date.now()) / 1000)))), ...(sub.static_ip ? { 'reply:Framed-IP-Address': attr(sub.static_ip) } : {}), ...(sub.framed_pool ? { 'reply:Framed-Pool': attr(sub.framed_pool) } : {}) };
+      const serviceSeconds = useExpiredPool ? expiredSessionSeconds : Math.floor((expiry - now) / 1000);
+      const sessionTimeout = Math.max(1, Math.min(86400, leaseSeconds ?? 86400, limits.session_timeout ?? 86400, serviceSeconds));
+      return {
+        'control:Cleartext-Password': attr(box.decrypt(sub.secret)),
+        ...rates,
+        'reply:Acct-Interim-Interval': attr(60),
+        'reply:Session-Timeout': attr(sessionTimeout),
+        ...(sub.static_ip ? { 'reply:Framed-IP-Address': attr(sub.static_ip) } : {}),
+        ...(sub.framed_pool ? { 'reply:Framed-Pool': attr(sub.framed_pool) } : {})
+      };
     },
     accounting(attributes) {
       const nasIp = ip(radiusValue(attributes, 'NAS-IP-Address')), nas = get('SELECT * FROM nas WHERE ip=? AND deleted_at IS NULL', nasIp); if (!nas) fail(403, 'NAS is not registered','nas_unregistered');
@@ -859,7 +910,12 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
         }
         // Session-Time is in whole seconds. Align the quota interval to the
         // same precision so splitting it at midnight cannot lose a second.
-        if(!previous && imported)recovery.classify({sub,nas,sessionId:persistedSessionId,status,elapsed,event,received});
+        if(!previous){
+          const admission={sub,nas,sessionId:persistedSessionId,status,elapsed,event,received};
+          if(imported)recovery.classify(admission);
+          else if(status==='Start'&&!framedIp&&Date.parse(sub.valid_until)<=received&&expiredPoolCIDR(get,nas.id))
+            recovery.claimAdmission(admission);
+        }
         policies.onAccounting({ subscriber_id: sub.id, session_id: `${nas.id}:${sessionId}`, status, event_at: Math.floor(event / 1000) * 1000, session_time: uptime });
         if (status === 'Stop') run('DELETE FROM coa_actions WHERE session_id=?', persistedSessionId);
         referenceTelemetry.recordAccounting({id:persistedSessionId});

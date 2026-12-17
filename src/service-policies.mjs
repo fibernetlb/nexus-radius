@@ -190,9 +190,11 @@ export function decodeServicePolicy(policy) {
   const reply_attributes = reply.filter(a => a.name !== 'Mikrotik-Address-List'); if (address) reply_attributes.push({ name: 'Mikrotik-Address-List', value: address });
   return { ...fields, reply_attributes };
 }
-export function networkServicePolicyChanged(before, after) {
+export function networkServicePolicyChanged(before, after, {overridePool=false}={}) {
   if (!before || !after || before === 'disconnect' || after === 'disconnect') return false;
-  const network = policy => (decodeServicePolicy(policy).reply_attributes || []).filter(a => !['Filter-Id', 'Mikrotik-Rate-Limit', 'Cisco-AVPair'].includes(a.name)).map(a => [a.name, a.value]).sort((a, b) => a[0].localeCompare(b[0]));
+  const ignored=['Filter-Id','Mikrotik-Rate-Limit','Cisco-AVPair'];
+  if(overridePool)ignored.push('Framed-Pool','Framed-IP-Address');
+  const network = policy => (decodeServicePolicy(policy).reply_attributes || []).filter(a => !ignored.includes(a.name)).map(a => [a.name, a.value]).sort((a, b) => a[0].localeCompare(b[0]));
   return JSON.stringify(network(before)) !== JSON.stringify(network(after));
 }
 
