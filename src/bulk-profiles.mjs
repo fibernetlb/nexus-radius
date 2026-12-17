@@ -1,5 +1,4 @@
-import { importedUsername } from './accounting-recovery.mjs';
-import { indexLiveTraffic } from './live-traffic.mjs';
+import { createRenameGuard } from './subscriber-rename.mjs';
 
 const fields=[
   'username','name','mobile','address','building','switch_name','device','line_id','note','line_type',
@@ -22,7 +21,7 @@ function atRow(index,work) {
 
 // All validation happens against the original batch state. No plan, password,
 // session or invoice code is invoked by this editor, even for a preview.
-export function createBulkProfiles({ctx,get,run,iso,operation,profile,saveProfile,revision,event,keys,text,email,normalizedUser,fail}) {
+export function createBulkProfiles({ctx,get,run,operation,profile,saveProfile,revision,event,keys,text,email,normalizedUser,fail}) {
   const {service,audit,tx}=ctx;
   function subscriber(actor,id) {
     if(typeof id!=='string'||!id.trim()||id.length>128||id.trim()!==id)fail(400,'Choose a valid subscriber');
@@ -48,19 +47,7 @@ export function createBulkProfiles({ctx,get,run,iso,operation,profile,saveProfil
   }
 
   function prepare(actor,rows) {
-    const ids=new Set(),targets=new Set();
-    let live;
-    function checkOffline(sub,username){
-      const now=Date.now();
-      // The dashboard may observe an existing PPPoE session before the NAS
-      // sends its first accounting packet. Use only the local telemetry cache.
-      live??=new Set([...indexLiveTraffic(ctx.liveTrafficClient?.snapshot?.(),now).keys()]
-        .map(key=>JSON.parse(key)[1]));
-      if(live.has(sub.username)||live.has(username)||get(`SELECT 1 FROM sessions
-          WHERE subscriber_id=? AND ended_at IS NULL AND last_seen>=?
-          AND ${ctx.activeNasSession?.('sessions')??'1=1'} LIMIT 1`,sub.id,iso(now-180000)))
-        fail(409,'Wait until the subscriber is offline to change the PPP username');
-    }
+    const ids=new Set(),checkRename=createRenameGuard(ctx,get,fail);
     return rows.map((row,index)=>atRow(index,()=>{
       keys(row,columns,'profile field');
       const sub=subscriber(actor,row.id);
@@ -79,16 +66,10 @@ export function createBulkProfiles({ctx,get,run,iso,operation,profile,saveProfil
       for(const field of fields){
         if(!Object.hasOwn(row,field))continue;
         if(field==='username'){
-          if(actor.role!=='admin')fail(403,'Only administrators may change a PPP username');
-          username=text(row.username,'PPP username',64);
-          if(!/^[A-Za-z0-9._@:-]+$/.test(username))fail(400,'Use letters, digits, dot, underscore, @, colon or dash for PPP usernames');
-          if(username===sub.username)continue;
-          if(targets.has(username)||get('SELECT 1 FROM subscribers WHERE username=?',username))
-            fail(409,'This PPP username is already in use');
-          targets.add(username);
-          checkOffline(sub,username);
-          source=importedUsername(get,sub);
-          if(source===false)fail(409,'The imported identity does not match this account');
+          const rename=checkRename(actor,sub,row.username);
+          if(!rename)continue;
+          username=rename.username;
+          source=rename.source_username;
           changes.push({field,before:sub.username,after:username});
         }else if(field==='name'){
           name=text(row.name,'Customer name');

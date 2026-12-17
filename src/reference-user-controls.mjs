@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { managedSession } from './accounting-recovery.mjs';
+import { createRenameGuard, writeSingleRename } from './subscriber-rename.mjs';
 
 export const REFERENCE_USER_CONTROLS_SCHEMA = `
 CREATE TABLE reference_mac_bindings(subscriber_id TEXT PRIMARY KEY REFERENCES subscribers(id),mac_address TEXT CHECK(mac_address IS NULL OR length(mac_address)=17),revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),updated_by TEXT NOT NULL REFERENCES operators(id),updated_at TEXT NOT NULL);
@@ -207,13 +208,9 @@ export function createReferenceUserControls(ctx) {
     };
     allowed(body,fields[name]);
     const mac=name==='bind-mac'?normalizeMac(body.mac_address):null;
-    let reason=null,days=null,username=null;
+    let reason=null,days=null;
     if(['reset-fup','reset-monthly-quota','add-days'].includes(name))reason=grantReason(body,paid);
     if(name==='add-days')days=integer(body.days,'Complimentary days',1,366);
-    if(name==='rename'){
-      if(typeof body.username!=='string'||body.username.trim().length<1||body.username.trim().length>64||!/^[A-Za-z0-9._@:-]+$/.test(body.username.trim()))error(400,'PPP username must contain1–64 letters, digits, dot, underscore, @, colon or dash');
-      username=body.username.trim();
-    }
     return operation(actor,sub,name,body,requestId=>{
       const current=subscriber(actor,sub.id,ADMIN_ACTIONS.has(name));
       if(name==='bind-mac'||name==='reset-mac'){
@@ -224,12 +221,18 @@ export function createReferenceUserControls(ctx) {
         return {subscriber_id:current.id,mac_address:binding,mac_binding_active:binding!==null,queued_sessions:queued,policy_delivery_confirmed:false};
       }
       if(name==='rename'){
-        if(get(`SELECT id FROM sessions WHERE subscriber_id=? AND ended_at IS NULL AND ${ctx.activeNasSession?.('sessions')??'1=1'} AND last_seen>=? LIMIT 1`,current.id,iso(now()-180000)))error(409,'Disconnect this user and wait until no fresh online session remains before renaming');
-        if(get('SELECT id FROM subscribers WHERE username=? AND id<>?',username,current.id))error(409,'This PPP username is already in use');
-        run('UPDATE subscribers SET username=? WHERE id=?',username,current.id);
-        service.reconcile();
-        audit(actor,'PPP user renamed',`${current.username} to ${username}; offline account; prior history retained`,current.reseller_id);
-        return {subscriber_id:current.id,previous_username:current.username,username,history_preserved:true};
+        const profile=get('SELECT archived_at,settings_json FROM reference_subscriber_profiles WHERE subscriber_id=?',current.id);
+        if(profile?.archived_at||profile&&JSON.parse(profile.settings_json).line_cancelled)
+          error(409,'Restore the archived or cancelled line before renaming');
+        const rename=createRenameGuard(ctx,get,error)(actor,current,body.username);
+        if(rename){
+          writeSingleRename(ctx,run,error,actor,current,rename);
+          const at=iso();
+          run(`INSERT INTO reference_subscriber_profiles(subscriber_id,settings_json,revision,created_at,updated_at)
+            VALUES(?,'{}',1,?,?) ON CONFLICT(subscriber_id) DO UPDATE SET revision=revision+1,updated_at=excluded.updated_at`,current.id,at,at);
+          service.reconcile([current.id]);
+        }
+        return {subscriber_id:current.id,previous_username:current.username,username:rename?.username??current.username,history_preserved:true};
       }
       const p=policyPeriods(current);
       if(name==='reset-fup'){
