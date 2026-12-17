@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { timingSafeEqual } from 'node:crypto';
 import { createService } from './service.mjs';
 import { NetflowDecoder } from './netflow.mjs';
+import { createFlowQueue } from './flow-ingest.mjs';
 import { normalizeIp } from './ip.mjs';
 import { createPolicyDispatcher, DISPATCH_INTERVAL_MS } from './policy-dispatch.mjs';
 import { requestUpdates, validateUpdateRequest, disabledUpdateStatus, UpdateClientError } from './update-client.mjs';
@@ -306,6 +307,17 @@ const internal=http.createServer(async(req,res)=>{
 const web=tls?https.createServer({cert:readFileSync(env.TLS_CERT_PATH),key:readFileSync(env.TLS_KEY_PATH),minVersion:'TLSv1.2'},webHandler):http.createServer(webHandler);
 for(const server of [web,internal]){server.requestTimeout=server===web?120000:15000;server.headersTimeout=10000;server.maxHeadersCount=64;server.on('error',err=>{service.logRadiusOperationalEvent('LISTENER_FAILED',{source:'node_service'});console.error('Listener failed:',err.message);process.exitCode=1;shutdown();});}
 const udp=dgram.createSocket('udp4');
+const flowQueue=createFlowQueue({
+  ingest:batches=>service.ingestFlowBatches(batches),
+  onError(error,packet){
+    collector.ingest_errors++;
+    collector.last_error=error.message.slice(0,300);
+    if(Date.now()-lastFlowLog>5000){
+      service.logRadiusOperationalEvent('FLOW_INGEST_FAILED',{source:'netflow_collector'},packet.exporter_ip);
+      console.warn('Flow datagram rejected:',collector.last_error);lastFlowLog=Date.now();
+    }
+  }
+});
 udp.on('message',(packet,rinfo)=>{
   if(closing)return;
   collector.packets++;collector.last_packet=new Date().toISOString();
@@ -313,11 +325,11 @@ udp.on('message',(packet,rinfo)=>{
   try{
     const ip=normalizeIp(rinfo.address);
     // Check the configured exporter allowlist before allocating template state.
-    const allowed=service.isExporterAllowed(ip);
+    const allowed=service.flowExporterId(ip);
     if(!allowed){if(Date.now()-lastFlowLog>5000){service.logRadiusOperationalEvent('FLOW_EXPORTER_UNREGISTERED',{source:'netflow_collector'},ip);lastFlowLog=Date.now();}return;}
     batch=decoder.decode(packet,ip,rinfo.port);
     if(batch.warnings?.length){collector.last_error=batch.warnings.join('; ').slice(0,300);if(Date.now()-lastFlowLog>5000){service.logRadiusOperationalEvent('FLOW_PROTOCOL_WARNING',{source:'netflow_collector'},ip);lastFlowLog=Date.now();}}
-    if(batch.records.length)service.ingestFlow({exporter_ip:ip,batch_id:batch.batch_id,records:batch.records});
+    if(batch.records.length)flowQueue.push({exporter_ip:ip,nas_id:allowed,batch_id:batch.batch_id,records:batch.records});
   }catch(error){
     if(batch)collector.ingest_errors++;else collector.decode_errors++;
     collector.last_error=String(error.message).slice(0,300);
@@ -336,11 +348,16 @@ function shutdown(){
   secureBackups.stop();
   liveTrafficClient?.close();
   try{udp.close();}catch{}
+  flowQueue.flush();
   web.close();internal.close();
   const finish=async()=>{if(!dispatcher.busy){await service.close();process.exit(process.exitCode||0);}else setTimeout(finish,100).unref();};
   setTimeout(finish,100).unref();setTimeout(()=>process.exit(process.exitCode||0),8000).unref();
 }
 process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);
 internal.listen(internalPort,internalBind,()=>console.log(`RADIUS policy backend on ${internalBind}:${internalPort}`));
-udp.bind(flowPort,env.NETFLOW_BIND_ADDRESS || '0.0.0.0',()=>console.log(`NetFlow/IPFIX collector on UDP ${flowPort}`));
+udp.bind(flowPort,env.NETFLOW_BIND_ADDRESS || '0.0.0.0',()=>{
+  // Request headroom for bursts within the kernel's current socket limit.
+  try{if(udp.getRecvBufferSize()<1048576)udp.setRecvBufferSize(1048576);}catch{ /* keep the platform default */ }
+  console.log(`NetFlow/IPFIX collector on UDP ${flowPort}`);
+});
 web.listen(port,bind,()=>{service.logRadiusOperationalEvent('SERVICE_STARTED',{source:'node_service'});console.log(`Nexus RADIUS listening on ${tls?'https':'http'}://${bind}:${port}${demo?' (demonstration data)':''}`);service.startReferenceMaintenance();tick();});

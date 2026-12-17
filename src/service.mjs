@@ -1,5 +1,6 @@
 import { openDatabase, transaction } from './db.mjs';
-import { addDirections, directionColumns, directionValues } from './flow-directions.mjs';
+import { addDirections, directionColumns } from './flow-directions.mjs';
+import { createFlowIngest } from './flow-ingest.mjs';
 import { hashPassword, verifyPassword, secretBox, randomId, tokenHash, normalizeOperatorLogin } from './security.mjs';
 import { normalizeIp, canonicalCidr, matchesCidr } from './ip.mjs';
 import { expiredPoolCIDR } from './expired-pool.mjs';
@@ -119,8 +120,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     return Number.isFinite(time) && time <= now && dayOf(time).slice(0, 7) === dayOf(now).slice(0, 7);
   };
   const policyDayFormats=new Map();
-  const planDay=(p,time)=>{
-    const zone=dailyResetTimezone();
+  const planDay=(p,time,zone=dailyResetTimezone())=>{
     if(zone===timezone)return dayOf(time);
     if(!policyDayFormats.has(zone))policyDayFormats.set(zone,new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}));
     return policyDayFormats.get(zone).format(new Date(time));
@@ -742,7 +742,8 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     nasConfigurationRevision() { return tokenHash(JSON.stringify(all('SELECT * FROM nas WHERE deleted_at IS NULL ORDER BY id').map(nasRow).sort((a,b)=>a.id.localeCompare(b.id)).map(row=>[row.id,row.revision]))); },
     radiusClients() { return all('SELECT name,ip,exporter_ip,rate_profile,secret FROM nas WHERE deleted_at IS NULL ORDER BY name').map(n => ({ ...n, secret: box.decrypt(n.secret) })); },
     knownExporterIps() { return all('SELECT exporter_ip FROM nas WHERE deleted_at IS NULL').map(n => n.exporter_ip); },
-    isExporterAllowed(address) { try { return !!get('SELECT id FROM nas WHERE exporter_ip=? AND deleted_at IS NULL', normalizeIp(address)); } catch { return false; } },
+    isExporterAllowed(address) { return flowIngest.exporterId(address)!==null; },
+    flowExporterId(address) { return flowIngest.exporterId(address); },
     createNas(actor, data) {
       check(actor, true); validateNasInput(data);
       const id = randomId(), name = text(data.name, 'Name'), nasIp = ip(data.ip), exporterIp = ip(data.exporter_ip, 'Flow exporter IP'), port = integer(data.coa_port ?? 3799, 'CoA port', 1, 65535), encrypted = box.encrypt(password(data.secret, 'RADIUS secret', 8));
@@ -772,7 +773,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       const now=Date.now();
       return all(`SELECT ${localAdmission()} admitted,t.id,t.acct_session_id session_id,t.nas_id,t.framed_ip,t.started_at,t.ended_at,t.last_seen,t.input_bytes,t.output_bytes,t.applied_policy,t.session_time,s.username,s.name subscriber_name,s.reseller_id,n.name nas_name,n.ip nas_ip,n.deleted_at nas_deleted_at,a.attempts coa_attempts,a.last_error coa_error FROM sessions t JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id LEFT JOIN coa_actions a ON a.session_id=t.id WHERE 1=1${where} ORDER BY t.started_at DESC LIMIT 1000`, ...args).map(({admitted,...s}) => ({ ...s, online: !!admitted && !s.nas_deleted_at && !s.ended_at && Date.parse(s.last_seen) > now - 180000 && Date.parse(s.last_seen)<=now }));
     },
-    overview(actor) {
+    overview(actor, project = null) {
       check(actor); const now = Date.now(), generatedAt = iso(now), today = dayOf(now), trafficToday = planDay(null,now), month = today.slice(0, 7), monthStart = `${month}-01`;
       const rows = service.listSubscribers(actor, now), [where, args] = scoped(actor), defaultCurrency = billingCurrency();
       const pending = all(`SELECT i.currency,COUNT(*) invoice_count,SUM(i.amount_cents) amount_cents
@@ -820,13 +821,17 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       const incomeByCurrency = billingByCurrency.filter(row=>paidCurrencies.has(row.currency))
         .map(row=>({currency:row.currency,amount_cents:row.gross_cents}));
       const online = rows.filter(s => s.online).length;
-      const traffic = [];
-      for (let d = 6; d >= 0; d--) {
-        const day = new Date(Date.parse(`${trafficToday}T12:00:00Z`) - d * 86400000).toISOString().slice(0, 10), stats = get(`SELECT COALESCE(SUM(u.chargeable_bytes),0) chargeable_bytes,COALESCE(SUM(u.bypass_bytes),0) bypass_bytes FROM daily_usage u JOIN subscribers s ON s.id=u.subscriber_id WHERE u.day=?${where}`, day, ...args);
-        traffic.push({ day, ...stats });
-      }
+      // Keep subscribers first in SQLite's join order so the index on
+      // (subscriber_id, day) reads only the selected week for each user.
+      const noon = Date.parse(`${trafficToday}T12:00:00Z`);
+      const days = Array.from({ length: 7 }, (_, i) => new Date(noon - (6 - i) * 86400000).toISOString().slice(0, 10));
+      const usageByDay = new Map(all(`SELECT u.day,SUM(u.chargeable_bytes) chargeable_bytes,SUM(u.bypass_bytes) bypass_bytes
+        FROM subscribers s CROSS JOIN daily_usage u ON u.subscriber_id=s.id
+        WHERE u.day BETWEEN ? AND ?${where} GROUP BY u.day`, days[0], trafficToday, ...args).map(row => [row.day, row]));
+      const traffic = days.map(day => usageByDay.get(day) ?? { day, chargeable_bytes: 0, bypass_bytes: 0 });
       const events = actor.role === 'admin' ? all('SELECT * FROM audit ORDER BY created_at DESC LIMIT 12') : all('SELECT * FROM audit WHERE reseller_id=? ORDER BY created_at DESC LIMIT 12', actor.reseller_id);
-      return { generated_at: generatedAt, definitions: { timezone, daily_reset_timezone:dailyResetTimezone(), month_start: monthStart, period_label: new Intl.DateTimeFormat('en', { timeZone: timezone, month: 'long', year: 'numeric' }).format(new Date(now)), expiring_days: 7, online_freshness_seconds: 180, active: 'Account enabled, prepaid service unexpired, and reseller enabled when assigned.', stopped: 'Subscriber account explicitly suspended.', expiring_soon: 'Active service expires within the next seven 24-hour days.', income: 'Gross invoice payments this month, including manual and wallet payments. Net payments deduct refunds recorded this month. Top-ups are separate.', outstanding: 'Unpaid invoice amounts; currencies are kept separate.' }, metrics: { subscribers: rows.length, online, offline: rows.length - online, active: rows.filter(s => s.active).length, inactive: rows.filter(s => s.inactive).length, stopped: rows.filter(s => s.stopped).length, expiring_soon: rows.filter(s => s.expiring_soon).length, new_this_month: rows.filter(s => s.new_this_month).length, unpaid_invoices: pending.reduce((total,row)=>total+row.invoice_count,0), resellers: actor.role === 'admin' ? get('SELECT COUNT(*) total FROM resellers r LEFT JOIN reference_reseller_profiles rp ON rp.reseller_id=r.id WHERE rp.deleted_at IS NULL').total : null, billing_by_currency: billingByCurrency, income_by_currency: incomeByCurrency, income_cents: incomeByCurrency.length > 1 ? null : incomeByCurrency[0]?.amount_cents ?? 0, income_currency: incomeByCurrency.length > 1 ? 'MULTI' : incomeByCurrency[0]?.currency ?? defaultCurrency, fup: rows.filter(s => s.fup).length, chargeable_bytes: rows.reduce((a, s) => a + s.used_bytes, 0), bypass_bytes: rows.reduce((a, s) => a + s.bypass_bytes, 0), outstanding_cents: pending.length > 1 ? null : pending[0]?.amount_cents ?? 0, currency: pending.length > 1 ? 'MULTI' : pending[0]?.currency ?? defaultCurrency, outstanding_by_currency: pending.map(({currency,amount_cents})=>({currency,amount_cents})) }, traffic, events, collector: actor.role === 'admin' ? get('SELECT * FROM collector_stats WHERE id=1') : { last_seen: null, accepted_batches: null, rejected_batches: null } };
+      const overview = { generated_at: generatedAt, definitions: { timezone, daily_reset_timezone:dailyResetTimezone(), month_start: monthStart, period_label: new Intl.DateTimeFormat('en', { timeZone: timezone, month: 'long', year: 'numeric' }).format(new Date(now)), expiring_days: 7, online_freshness_seconds: 180, active: 'Account enabled, prepaid service unexpired, and reseller enabled when assigned.', stopped: 'Subscriber account explicitly suspended.', expiring_soon: 'Active service expires within the next seven 24-hour days.', income: 'Gross invoice payments this month, including manual and wallet payments. Net payments deduct refunds recorded this month. Top-ups are separate.', outstanding: 'Unpaid invoice amounts; currencies are kept separate.' }, metrics: { subscribers: rows.length, online, offline: rows.length - online, active: rows.filter(s => s.active).length, inactive: rows.filter(s => s.inactive).length, stopped: rows.filter(s => s.stopped).length, expiring_soon: rows.filter(s => s.expiring_soon).length, new_this_month: rows.filter(s => s.new_this_month).length, unpaid_invoices: pending.reduce((total,row)=>total+row.invoice_count,0), resellers: actor.role === 'admin' ? get('SELECT COUNT(*) total FROM resellers r LEFT JOIN reference_reseller_profiles rp ON rp.reseller_id=r.id WHERE rp.deleted_at IS NULL').total : null, billing_by_currency: billingByCurrency, income_by_currency: incomeByCurrency, income_cents: incomeByCurrency.length > 1 ? null : incomeByCurrency[0]?.amount_cents ?? 0, income_currency: incomeByCurrency.length > 1 ? 'MULTI' : incomeByCurrency[0]?.currency ?? defaultCurrency, fup: rows.filter(s => s.fup).length, chargeable_bytes: rows.reduce((a, s) => a + s.used_bytes, 0), bypass_bytes: rows.reduce((a, s) => a + s.bypass_bytes, 0), outstanding_cents: pending.length > 1 ? null : pending[0]?.amount_cents ?? 0, currency: pending.length > 1 ? 'MULTI' : pending[0]?.currency ?? defaultCurrency, outstanding_by_currency: pending.map(({currency,amount_cents})=>({currency,amount_cents})) }, traffic, events, collector: actor.role === 'admin' ? get('SELECT * FROM collector_stats WHERE id=1') : { last_seen: null, accepted_batches: null, rejected_batches: null } };
+      return project ? project(actor, overview, rows, now) : overview;
     },
     authorize(attributes) {
       const name = radiusValue(attributes, 'User-Name'), nasIp = ip(radiusValue(attributes, 'NAS-IP-Address'));
@@ -947,49 +952,8 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       if(!recovery.observed(accountingResult.session_id))service.reconcile([sub.id]);
       return accountingResult;
     },
-    ingestFlow({ exporter_ip, batch_id, records }) {
-      const exporterIp = ip(exporter_ip, 'Exporter IP'), nas = get('SELECT * FROM nas WHERE exporter_ip=? AND deleted_at IS NULL', exporterIp);
-      if (!nas) { run('UPDATE collector_stats SET rejected_batches=rejected_batches+1 WHERE id=1'); fail(403, 'Flow exporter is not registered'); }
-      text(batch_id, 'Flow batch ID', 8, 256); if (!Array.isArray(records) || records.length > 10000) fail(400, 'Flow batch must contain at most 10000 records');
-      const previous = get('SELECT batch_id FROM flow_batches WHERE exporter_ip=? AND batch_id=?', exporterIp, batch_id); if (previous) return { duplicate: true, accepted: 0, rejected: 0, unmapped: 0, ambiguous: 0 };
-      const bypasses = all('SELECT cidr FROM bypasses'), stats = { duplicate: false, accepted: 0, rejected: 0, unmapped: 0, ambiguous: 0 };
-      const affected = new Set(), lookup = batchPlanLookup();
-      tx(() => {
-        if(!get('SELECT id FROM nas WHERE id=? AND deleted_at IS NULL',nas.id))fail(403,'Flow exporter is not registered');
-        run('INSERT INTO flow_batches VALUES(?,?,?)', exporterIp, batch_id, iso());
-        const countersEnabled=referenceNases.countersEnabled(nas.id),reuseCutoff=nasReuseCutoff(nas);
-        const flowRules = policies.flowRules();
-        for (const record of records) {
-          let src, dst, bytes, start, end;
-          try {
-            src = ip(record.src); dst = ip(record.dst); bytes = integer(record.bytes, 'Flow bytes', 0, 1000000000000000);
-            start = Date.parse(record.started_at); end = Date.parse(record.ended_at);
-            if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || end > Date.now() + 300000 || start < Date.now() - 48 * 3600000) throw new Error('Invalid flow time');
-            if(reuseCutoff!==null&&start<reuseCutoff)throw new Error('Flow predates this NAS registration');
-          } catch { stats.rejected++; continue; }
-          const resolve = address => all('SELECT DISTINCT subscriber_id FROM sessions WHERE nas_id=? AND framed_ip=? AND started_at<=? AND (ended_at>=? OR (ended_at IS NULL AND last_seen>=?))', nas.id, address, iso(start), iso(end), iso(end - 180000));
-          const from = resolve(src), to = resolve(dst);
-          if (from.length > 1 || to.length > 1) { stats.ambiguous++; continue; }
-          const charges = new Map();
-          if (from.length) charges.set(from[0].subscriber_id, { remote: dst, direction: 'upload' });
-          if (to.length && !charges.has(to[0].subscriber_id)) charges.set(to[0].subscriber_id, { remote: src, direction: 'download' });
-          if (!charges.size) { stats.unmapped++; continue; }
-          for (const [subscriberId, { remote, direction }] of charges) {
-            affected.add(subscriberId);
-            const owner=get('SELECT * FROM subscribers WHERE id=?',subscriberId), p = lookup(owner.plan_id);
-            const bypass = !countersEnabled || bypasses.some(rule => matchesCidr(remote, rule.cidr)), day = planDay(p,end), existing = usage(subscriberId, day);
-            const classified = policies.onFlow({ sub: owner, plan: p, subscriber_id: subscriberId, remote_ip: remote, direction, bytes, base_bypass: bypass, counters_enabled:countersEnabled, started_at: iso(start), ended_at: iso(end), time: end, day },flowRules);
-            const charged = classified.chargeable_bytes, excluded = classified.bypass_bytes;
-            if (!Number.isSafeInteger(existing.chargeable_bytes + charged) || !Number.isSafeInteger(existing.bypass_bytes + excluded)) fail(400, 'Daily usage exceeds safe integer capacity');
-            writeDailyUsage.run(subscriberId, day, charged, excluded, ...directionValues(direction, charged, excluded));
-            referenceTelemetry.recordFlow({subscriber_id:subscriberId,plan_id:p.id,policy_day:day,timestamp:end,chargeable_bytes:charged,bypass_bytes:excluded,direction});
-          }
-          stats.accepted++;
-        }
-        run('UPDATE collector_stats SET last_seen=?,accepted_batches=accepted_batches+1,rejected_records=rejected_records+?,unmapped_records=unmapped_records+?,ambiguous_records=ambiguous_records+? WHERE id=1', iso(), stats.rejected, stats.unmapped, stats.ambiguous);
-      });
-      service.reconcile([...affected]); return stats;
-    },
+    ingestFlow(batch) { return flowIngest.ingest([batch])[0]; },
+    ingestFlowBatches(batches) { return flowIngest.ingest(batches); },
     reconcile(targets = null) {
       if (targets && !targets.length) return;
       // All sessions of an affected subscriber share daily usage and credits.
@@ -1080,6 +1044,8 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   const referenceAuthLog=createReferenceAuthLog(referenceContext);
   const referenceRadiusLogs=createReferenceRadiusLogs({...referenceContext,store:radiusEvents});
   referenceNases=createReferenceNases(referenceContext);
+  const flowIngest=createFlowIngest({db,tx,all,run,fail,text,ip,integer,nasReuseCutoff,batchPlanLookup,
+    planDay,dailyResetTimezone,writeDailyUsage,policies,referenceNases,referenceTelemetry,service});
   const referenceLiveTraffic=createReferenceLiveTraffic(referenceContext);
   // Internal startup seam only; no HTTP route exposes decrypted API credentials.
   service.liveTrafficConnection=host=>referenceNases.trafficConnection(host);

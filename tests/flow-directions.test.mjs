@@ -4,6 +4,8 @@ import { mkdtempSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createService } from '../src/service.mjs';
+import { createFlowQueue } from '../src/flow-ingest.mjs';
+import { protectConnection } from '../src/sql-policy.mjs';
 import { restoreUsageSchema21 } from './fixtures/migration-tools.mjs';
 
 const client = '100.64.100.1', remote = '198.51.100.1';
@@ -51,6 +53,59 @@ function check(row,down,up,freeDown=0,freeUp=0) {
   assert.equal(row.bypass_download_bytes,freeDown);
   assert.equal(row.bypass_upload_bytes,freeUp);
 }
+
+const packet=(id,...records)=>({exporter_ip:'192.0.2.46',batch_id:'queued-flow-'+id,records});
+test('short flow groups keep replay identity, counter rounding and exact ledger totals',t=>{
+  const f=fixture(t),s=f.service;
+  s.createCounter(f.actor,{name:'Half free',subnets:['198.51.100.0/24'],action:'bypass',free_percent:50});
+  protectConnection(s.db);
+  const first=packet(1,f.flow(remote,client,101),f.flow(client,remote,11));
+  const next=packet(2,f.flow(remote,client,101),f.flow(remote,client,-1),f.flow(remote,'203.0.113.1',123));
+  const [a,b,c]=s.ingestFlowBatches([first,next,first]);
+  assert.deepEqual(a,{accepted:2,rejected:0,unmapped:0,ambiguous:0,duplicate:false});
+  assert.deepEqual(b,{accepted:1,rejected:1,unmapped:1,ambiguous:0,duplicate:false});
+  assert.equal(c.duplicate,true);
+  assert.ok(s.ingestFlowBatches([next,first]).every(row=>row.duplicate));
+  const stats=s.db.prepare('SELECT accepted_batches,rejected_records,unmapped_records FROM collector_stats').get();
+  assert.deepEqual({...stats},{accepted_batches:2,rejected_records:1,unmapped_records:1});
+  for(const series of Object.values(f.history()))check(series[0],102,6,100,5);
+  s.createBypass(f.actor,{name:'New exemption',cidr:'198.51.100.0/24'});
+  s.ingestFlowBatches([packet(3,f.flow(remote,client,101))]);
+  for(const series of Object.values(f.history()))check(series[0],102,6,201,5);
+});
+
+test('collector retries valid neighbours on rollback and drains its bounded queue once',t=>{
+  const f=fixture(t),s=f.service,rejected=[],sizes=[],timers=new Set();
+  const q=createFlowQueue({
+    ingest:group=>{sizes.push(group.length);return s.ingestFlowBatches(group);},
+    onError:(e,p)=>rejected.push(p.batch_id),
+    schedule:(fn,ms)=>{assert.equal(ms,20);timers.add(fn);return fn;},cancel:fn=>timers.delete(fn)
+  });
+  const record=f.flow(remote,client,20),bad={...packet(2,record),batch_id:'bad'};
+  q.push(packet(1,record));q.push(bad);q.push(packet(3,record));
+  assert.equal(timers.size,1);assert.deepEqual(sizes,[]);
+  [...timers][0]();
+  assert.deepEqual(sizes,[3,1,1,1]);assert.deepEqual(rejected,['bad']);
+  assert.equal(timers.size,0);
+  for(let i=4;i<20;i++)q.push(packet(i,record));
+  assert.equal(sizes.at(-1),16);assert.equal(timers.size,0);
+  q.push(packet(21,record));q.flush();q.flush();
+  assert.equal(timers.size,0);
+  for(const series of Object.values(f.history()))check(series[0],19*20,0);
+  // A retired exporter must not pass ownership to a different NAS in the queue.
+  q.push({...packet(22,record),nas_id:'previous-registration'});q.flush();
+  assert.deepEqual(rejected,['bad','queued-flow-22']);
+  assert.equal(s.db.prepare('SELECT count(*) n FROM flow_batches').get().n,19);
+});
+
+test('ambiguous flow endpoints do not count and an unrelated packet still commits',t=>{
+  const f=fixture(t),s=f.service;
+  f.subscribe('conflicting-user',client);
+  const other='100.64.100.99',peer=f.subscribe('other-user',other);
+  const [a,b]=s.ingestFlowBatches([packet(1,f.flow(client,other,100)),packet(2,f.flow(remote,other,200))]);
+  assert.equal(a.ambiguous,1);assert.equal(b.accepted,1);
+  for(const series of Object.values(f.history(peer.id)))check(series[0],200,0);
+});
 
 test('subscriber traffic retains each direction once after rounding, bypass, duplicate and rejected flows',t=>{
   const f=fixture(t),cache='203.0.113.1';

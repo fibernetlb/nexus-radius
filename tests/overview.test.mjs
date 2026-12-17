@@ -38,6 +38,54 @@ test('empty production overview returns real zero counts and explicit metric win
   assert.equal(data.definitions.period_label, 'December 2026');
 });
 
+test('reference overview uses one scoped subscriber snapshot and one weekly usage query', t => {
+  const { service, actor, standard, plan, reseller, subscriber, setSubscriber, now } = fixture(t);
+  const owner = reseller(), mine = subscriber({reseller_id:owner.id}), otherPlan = plan(), other = subscriber({plan_id:otherPlan.id});
+  const partner = service.login(owner.email, 'ResellerPassword123!').actor;
+  setSubscriber(mine, {created_at:'2026-07-01T00:00:00.000Z', valid_until:new Date(now).toISOString()});
+  setSubscriber(other, {created_at:'2026-06-30T23:59:59.999Z', valid_until:new Date(now+1).toISOString()});
+  const usage=service.db.prepare('INSERT INTO daily_usage(subscriber_id,day,chargeable_bytes,bypass_bytes) VALUES(?,?,?,?)');
+  usage.run(mine.id,'2026-12-02',100,80);
+  usage.run(mine.id,'2026-12-03',130,70);
+  usage.run(mine.id,'2026-12-09',1000,30);
+  usage.run(other.id,'2026-12-09',750,21);
+  const list=service.listSubscribers.bind(service),prepare=service.db.prepare.bind(service.db);
+  let reads=0,weeks=0;
+  t.mock.method(service,'listSubscribers',(...args)=>{reads++;return list(...args);});
+  t.mock.method(service.db,'prepare',(sql,...args)=>{
+    if(/GROUP BY u\.day/.test(sql)&&/daily_usage/.test(sql))weeks++;
+    return prepare(sql,...args);
+  });
+  const ref=(actor,path='/overview',query={})=>service.referenceRequest({actor,method:'GET',path,query,body:{}}).data;
+  for(const current of [actor,partner]){
+    const plain=service.overview(current),admin=current===actor;
+    assert.equal('growth' in plain,false);
+    reads=weeks=0;
+    const data=ref(current);
+    assert.equal(reads,1);
+    assert.equal(weeks,1);
+    assert.deepEqual(data.metrics,plain.metrics);
+    assert.equal(data.metrics.subscribers,admin?2:1);
+    assert.equal(data.metrics.fup,1);
+    assert.equal(data.top_services.length,admin?2:1);
+    assert.deepEqual(data.top_services.find(x=>x.id===standard.id),{id:standard.id,name:standard.name,users:1,fup:1});
+    assert.deepEqual(data.fup.by_service.find(x=>x.name===standard.name),{name:standard.name,users:1});
+    assert.equal(data.growth.length,6);
+    assert.deepEqual(data.growth[0],{month:'2026-07',new:1,expired:0});
+    assert.deepEqual(data.growth[5],{month:'2026-12',new:0,expired:1});
+    assert.equal(data.traffic.length,7);
+    assert.deepEqual(data.traffic[0],{day:'2026-12-03',chargeable_bytes:130,bypass_bytes:70});
+    assert.deepEqual(data.traffic[1],{day:'2026-12-04',chargeable_bytes:0,bypass_bytes:0});
+    assert.deepEqual(data.traffic[6],{day:'2026-12-09',chargeable_bytes:admin?1750:1000,bypass_bytes:admin?51:30});
+    assert.equal(JSON.stringify(data).includes(otherPlan.id),admin);
+    assert.equal('uptime_seconds' in data.server,admin);
+  }
+  reads=0;
+  assert.ok(ref(actor,'/audit').items.length);
+  assert.equal(reads,0);
+  assert.throws(()=>ref(actor,'/overview',{start:'invalid'}),{status:400});
+});
+
 test('online counts subscribers once and excludes ended sessions and the exact freshness boundary', t => {
   const { service, actor, subscriber, now } = fixture(t);
   const online = subscriber(), stale = subscriber(), ended = subscriber(), observed = subscriber();

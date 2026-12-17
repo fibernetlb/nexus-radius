@@ -131,6 +131,16 @@ test('Pulse keeps one direct sidebar link for every section with no dropdown nav
   assert.deepEqual(selected(activeTabs(view)),['#ref/users']);
 });
 
+test('Online users stays inside Users and highlights the parent sidebar link',t=>{
+  const {sidebar,view}=shell(t);
+  for(const path of ['/users?status=online','/users?line_type=fiber&status=1']){
+    view.setRoute(path);
+    assert.equal(link(sidebar,'/users?status=online'),undefined);
+    assert.deepEqual(selected(sidebar.querySelector('.rf-navigation')),['#ref/users']);
+    assert.deepEqual(selected(activeTabs(view)),['#ref/users?status=online']);
+  }
+});
+
 test('Every Pulse section exposes just its own page links and highlights the selected tab',t=>{
   const {view}=shell(t);
   for(const group of groups){

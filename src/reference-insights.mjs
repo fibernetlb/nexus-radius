@@ -88,6 +88,29 @@ export function createReferenceInsights({get,all,run,tx,check,audit,service,fail
       (truncated?` Showing the latest ${items.length} of ${total} matches. Narrow the filters to see older sessions.`:'');
     return {data:{items,total,truncated,basis}};
   }
+  // Use the same scoped snapshot and timestamp as the dashboard totals.
+  // Rebuilding the directory here doubles the work on large installations.
+  function dashboard(actor,overview,users,now) {
+    const current=new Date(now),groups=new Map(),byMonth=new Map();
+    for(let i=5;i>=0;i--){
+      const month=new Date(Date.UTC(current.getUTCFullYear(),current.getUTCMonth()-i,1)).toISOString().slice(0,7);
+      byMonth.set(month,{month,new:0,expired:0});
+    }
+    for(const u of users) {
+      const key=u.plan_id;
+      if(!groups.has(key))groups.set(key,{id:key,name:u.plan_name,users:0,fup:0});
+      const g=groups.get(key);g.users++;if(u.fup)g.fup++;
+      const created=byMonth.get(clean(u.created_at).slice(0,7)),expiry=byMonth.get(clean(u.valid_until).slice(0,7));
+      if(created)created.new++;
+      if(expiry&&Date.parse(u.valid_until)<=now)expiry.expired++;
+    }
+    let disk=null;try{if(dbPath!==':memory:'){const stat=statfsSync(dirname(dbPath));disk=100*(1-stat.bavail/stat.blocks);}}catch{}
+    return {...overview,updated_at:overview.generated_at,currency:overview.metrics.income_currency,
+      growth:[...byMonth.values()],growth_basis:'Current subscriber creation and current expiry dates; earlier renewal expiry dates are not retained.',
+      top_services:[...groups.values()].sort((a,b)=>b.users-a.users).slice(0,5),
+      fup:{users:overview.metrics.fup,active:overview.metrics.active,by_service:[...groups.values()].map(g=>({name:g.name,users:g.fup}))},
+      server:actor.role==='admin'?{uptime_seconds:os.uptime(),cpu_percent:cpuPercent(),memory_percent:100*(1-os.freemem()/os.totalmem()),disk_percent:disk}:{}};
+  }
   function handle({actor,method,path,body={},query={}}) {
     if(path==='/account' && method==='GET') {check(actor);return {data:{id:actor.id,name:actor.name,email:actor.email,role:actor.role}};}
     if(path==='/account' && method==='PATCH') {
@@ -109,19 +132,12 @@ export function createReferenceInsights({get,all,run,tx,check,audit,service,fail
     check(actor);
     if(path==='/reports/ip-audit')return ipAudit(actor,query);
     if(path==='/transactions')return transactions(actor,query);
-    const within=dates(query),users=service.listSubscribers(actor);
-    const selectedUsers=users.filter(u=>(!query.service_id||u.plan_id===query.service_id)&&(!query.reseller_id||u.reseller_id===query.reseller_id));
-    const ids=new Set(selectedUsers.map(u=>u.id));
+    const within=dates(query);
     const auditRows=()=>{const [where,args]=scope(actor);return all(`SELECT a.*,o.name operator_name FROM audit a LEFT JOIN operators o ON o.id=a.operator_id WHERE 1=1${where.replace('reseller_id','a.reseller_id')} ORDER BY a.created_at DESC LIMIT 10000`,...args).filter(x=>within(x.created_at));};
     const result=(items,extra={})=>({data:{items,total:items.length,...extra}});
     if(path==='/audit')return result(auditRows());
-    if(path==='/overview') {
-      const overview=service.overview(actor),groups=new Map();
-      for(const u of users) {const key=u.plan_id;if(!groups.has(key))groups.set(key,{id:key,name:u.plan_name,users:0,fup:0});const g=groups.get(key);g.users++;if(u.fup)g.fup++;}
-      const months=Array.from({length:6},(_,i)=>new Date(Date.UTC(new Date().getUTCFullYear(),new Date().getUTCMonth()-5+i,1)).toISOString().slice(0,7));
-      let disk=null;try{if(dbPath!==':memory:'){const stat=statfsSync(dirname(dbPath));disk=100*(1-stat.bavail/stat.blocks);}}catch{}
-      return {data:{...overview,updated_at:overview.generated_at,currency:overview.metrics.income_currency,growth:months.map(month=>({month,new:users.filter(u=>clean(u.created_at).startsWith(month)).length,expired:users.filter(u=>clean(u.valid_until).startsWith(month)&&Date.parse(u.valid_until)<=Date.now()).length})),growth_basis:'Current subscriber creation and current expiry dates; earlier renewal expiry dates are not retained.',top_services:[...groups.values()].sort((a,b)=>b.users-a.users).slice(0,5),fup:{users:overview.metrics.fup,active:overview.metrics.active,by_service:[...groups.values()].map(g=>({name:g.name,users:g.fup}))},server:actor.role==='admin'?{uptime_seconds:os.uptime(),cpu_percent:cpuPercent(),memory_percent:100*(1-os.freemem()/os.totalmem()),disk_percent:disk}:{}}};
-    }
+    if(path==='/overview')return {data:service.overview(actor,dashboard)};
+    const selectedUsers=service.listSubscribers(actor).filter(u=>(!query.service_id||u.plan_id===query.service_id)&&(!query.reseller_id||u.reseller_id===query.reseller_id));
     if(path==='/reports/heavy-users') {
       const above=Number(query.above_percent??0);if(!Number.isFinite(above)||above<0||above>10000)fail(400,'Above percentage must be0–10000');
       return result(selectedUsers.filter(u=>!above||u.quota_bytes>0&&u.used_bytes/u.quota_bytes*100>=above).map(u=>({...u,used_gb:u.used_bytes/1e9,today_percent:u.quota_bytes?100*u.used_bytes/u.quota_bytes:null})),{basis:'Current policy-day accepted flow usage; historical peak and billing-cycle percentages are unavailable.'});
@@ -138,7 +154,10 @@ export function createReferenceInsights({get,all,run,tx,check,audit,service,fail
       const groups=new Map();for(const u of selectedUsers){const key=u.plan_id;if(!groups.has(key))groups.set(key,{service_id:key,service:u.plan_name,total:0,online:0,active:0,used_bytes:0});const g=groups.get(key);g.total++;if(u.online)g.online++;if(u.active)g.active++;g.used_bytes+=u.used_bytes||0;}
       return result([...groups.values()],{basis:'Current snapshot. Historical online/active snapshots were not recorded before this feature was installed.'});
     }
-    if(path==='/report')return result(service.listInvoices(actor).filter(x=>within(x.created_at)&&ids.has(x.subscriber_id)),{basis:'Issued prepaid invoices, including recorded payment time. Wallet transfers are available in Wallet Transactions.'});
+    if(path==='/report'){
+      const ids=new Set(selectedUsers.map(u=>u.id));
+      return result(service.listInvoices(actor).filter(x=>within(x.created_at)&&ids.has(x.subscriber_id)),{basis:'Issued prepaid invoices, including recorded payment time. Wallet transfers are available in Wallet Transactions.'});
+    }
     return undefined;
   }
   return {handle};
