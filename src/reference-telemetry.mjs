@@ -132,18 +132,35 @@ export function createReferenceTelemetry(ctx){
   run('DELETE FROM reference_accounting_samples WHERE subscriber_id=? AND id<(SELECT id FROM reference_accounting_samples WHERE subscriber_id=? ORDER BY id DESC LIMIT 1 OFFSET 119)',stored.subscriber_id,stored.subscriber_id);
   return{recorded:true,sample_id:Number(inserted.lastInsertRowid),rates_available:upload!==null,counter_reset:reset};
  }
- let writeHourlyUsage;
+ let hourlyStatements;
  function recordFlow(value){
   requireTransaction();object(value,['subscriber_id','plan_id','policy_day','timestamp','chargeable_bytes','bypass_bytes','direction']);
   if(value.direction!==undefined&&!['download','upload'].includes(value.direction))fail(400,'Flow direction must be download or upload');
-  const subscriberId=id(value.subscriber_id),planId=id(value.plan_id),policyDay=day(value.policy_day),at=timestamp(value.timestamp),current=clock(),charged=integer(value.chargeable_bytes,'Chargeable bytes'),bypass=integer(value.bypass_bytes,'Bypass bytes');const sub=get('SELECT id,plan_id FROM subscribers WHERE id=?',subscriberId);if(!sub||sub.plan_id!==planId)fail(400,'Accepted flow plan must match the subscriber plan');if(at>current+300000)fail(400,'Flow end timestamp is too far in the future');
-  const latest=get('SELECT hour_utc FROM reference_hourly_usage WHERE subscriber_id=? ORDER BY hour_utc DESC LIMIT 1',subscriberId),edge=Math.max(Math.floor(current/HOUR)*HOUR,Math.floor(at/HOUR)*HOUR,latest?Date.parse(latest.hour_utc):0),cutoff=utcHour(edge-743*HOUR),hour=utcHour(at);if(hour<cutoff)return{recorded:false,reason:'outside_hourly_retention'};
-  const old=get('SELECT chargeable_bytes,bypass_bytes,dimensions_json FROM reference_hourly_usage WHERE subscriber_id=? AND hour_utc=?',subscriberId,hour),dimensions=old?JSON.parse(old.dimensions_json):[];if(!Array.isArray(dimensions)||dimensions.length>32)fail(500,'Hourly telemetry dimensions require review');let target=dimensions.find(item=>item.plan_id===planId&&item.policy_day===policyDay);if(!target){if(dimensions.length>=32)fail(429,'An hourly bucket supports at most 32 plan/policy-day combinations');target={plan_id:planId,policy_day:policyDay,chargeable_bytes:0,bypass_bytes:0};dimensions.push(target);}target.chargeable_bytes=add(integer(target.chargeable_bytes,'Stored dimension bytes'),charged);target.bypass_bytes=add(integer(target.bypass_bytes,'Stored dimension bytes'),bypass);const total=add(old?.chargeable_bytes||0,charged),free=add(old?.bypass_bytes||0,bypass);
-  writeHourlyUsage ??= db.prepare(`INSERT INTO reference_hourly_usage(subscriber_id,hour_utc,chargeable_bytes,bypass_bytes,dimensions_json,updated_at,${directionColumns}) VALUES(?,?,?,?,?,?,?,?,?,?)
-       ON CONFLICT(subscriber_id,hour_utc) DO UPDATE SET chargeable_bytes=excluded.chargeable_bytes,bypass_bytes=excluded.bypass_bytes,
-         dimensions_json=excluded.dimensions_json,updated_at=excluded.updated_at,${addDirections}`);
-  writeHourlyUsage.run(subscriberId,hour,total,free,JSON.stringify(dimensions),new Date(current).toISOString(),...directionValues(value.direction,charged,bypass));
-  run('DELETE FROM reference_hourly_usage WHERE subscriber_id=? AND hour_utc<?',subscriberId,cutoff);return{recorded:true,hour_utc:hour,policy_day:policyDay};
+  const subscriberId=id(value.subscriber_id),planId=id(value.plan_id),policyDay=day(value.policy_day),at=timestamp(value.timestamp),current=clock(),charged=integer(value.chargeable_bytes,'Chargeable bytes'),bypass=integer(value.bypass_bytes,'Bypass bytes');
+  // Prepare once per connection, keeping each ownership check and bucket
+  // read in the same transaction as the corresponding quota increment.
+  hourlyStatements ??= {
+   owner:db.prepare('SELECT plan_id FROM subscribers WHERE id=?'),
+   latest:db.prepare('SELECT hour_utc FROM reference_hourly_usage WHERE subscriber_id=? ORDER BY hour_utc DESC LIMIT 1'),
+   bucket:db.prepare('SELECT chargeable_bytes,bypass_bytes,dimensions_json FROM reference_hourly_usage WHERE subscriber_id=? AND hour_utc=?'),
+   write:db.prepare(`INSERT INTO reference_hourly_usage(subscriber_id,hour_utc,chargeable_bytes,bypass_bytes,dimensions_json,updated_at,${directionColumns}) VALUES(?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(subscriber_id,hour_utc) DO UPDATE SET chargeable_bytes=excluded.chargeable_bytes,bypass_bytes=excluded.bypass_bytes,
+     dimensions_json=excluded.dimensions_json,updated_at=excluded.updated_at,${addDirections}`),
+   prune:db.prepare('DELETE FROM reference_hourly_usage WHERE subscriber_id=? AND hour_utc<?')
+  };
+  const sub=hourlyStatements.owner.get(subscriberId);
+  if(!sub||sub.plan_id!==planId)fail(400,'Accepted flow plan must match the subscriber plan');
+  if(at>current+300000)fail(400,'Flow end timestamp is too far in the future');
+  const latest=hourlyStatements.latest.get(subscriberId),edge=Math.max(Math.floor(current/HOUR)*HOUR,Math.floor(at/HOUR)*HOUR,latest?Date.parse(latest.hour_utc):0),cutoff=utcHour(edge-743*HOUR),hour=utcHour(at);if(hour<cutoff)return{recorded:false,reason:'outside_hourly_retention'};
+  const old=hourlyStatements.bucket.get(subscriberId,hour),dimensions=old?JSON.parse(old.dimensions_json):[];
+  if(!Array.isArray(dimensions)||dimensions.length>32)fail(500,'Hourly telemetry dimensions require review');
+  let target=dimensions.find(item=>item.plan_id===planId&&item.policy_day===policyDay);
+  if(!target){if(dimensions.length>=32)fail(429,'An hourly bucket supports at most 32 plan/policy-day combinations');target={plan_id:planId,policy_day:policyDay,chargeable_bytes:0,bypass_bytes:0};dimensions.push(target);}
+  target.chargeable_bytes=add(integer(target.chargeable_bytes,'Stored dimension bytes'),charged);
+  target.bypass_bytes=add(integer(target.bypass_bytes,'Stored dimension bytes'),bypass);
+  const total=add(old?.chargeable_bytes||0,charged),free=add(old?.bypass_bytes||0,bypass);
+  hourlyStatements.write.run(subscriberId,hour,total,free,JSON.stringify(dimensions),new Date(current).toISOString(),...directionValues(value.direction,charged,bypass));
+  hourlyStatements.prune.run(subscriberId,cutoff);return{recorded:true,hour_utc:hour,policy_day:policyDay};
  }
  function currentActor(actor,path,permission){check?.(actor);const stored=actor?.id&&get('SELECT id,role,reseller_id,status FROM operators WHERE id=?',actor.id);if(!stored||stored.status!=='active'||!['admin','reseller'].includes(stored.role))fail(401,'Sign in to continue');if(stored.role==='reseller'&&(!stored.reseller_id||get('SELECT status FROM resellers WHERE id=?',stored.reseller_id)?.status!=='active'))fail(401,'This reseller account is disabled');const linked=!!get("SELECT name FROM sqlite_master WHERE type='table' AND name='reference_operator_access'")&&!!get('SELECT operator_id FROM reference_operator_access WHERE operator_id=?',stored.id),authorize=ctx.authorizeRequest||service?.authorizeApi;let current={...actor,...stored};if(typeof authorize==='function')current=authorize(current,'GET','/api/reference'+path);else if(linked||actor.read_only)fail(403,'Restricted telemetry reads require the central authorizer');if(!current||current.role!==stored.role||current.reseller_id!==stored.reseller_id)fail(401,'Telemetry scope changed; sign in again');if(linked||current.read_only){if(!Array.isArray(current.permissions)||!current.permissions.includes('view_users')||permission&&!current.permissions.includes(permission))fail(403,'This restricted account does not have the required telemetry view permission');}return current;}
  function subscriber(actor,value){const row=get('SELECT id,reseller_id FROM subscribers WHERE id=?',id(value));if(!row||actor.role!=='admin'&&row.reseller_id!==actor.reseller_id)fail(404,'User not found');return row;}

@@ -241,7 +241,8 @@ export function createServicePolicies(context) {
   const parseQueue = row => row ? { ...row, subnets: JSON.parse(row.subnets_json), subnets_json: undefined } : null;
   const parseRule = row => row ? { id: row.id, revision: row.revision, created_at: row.created_at, updated_at: row.updated_at, ...JSON.parse(row.settings_json) } : null;
   function revision(data, previous) { if (data.revision !== undefined && numeric(data.revision, 'Revision') !== previous.revision) fail('Reload this record before saving; another edit changed it', 409); }
-  function getExtras(planId, p = plan(planId)) { const row = get('SELECT * FROM plan_policies WHERE plan_id=?', planId); return { plan_id: planId, revision: row?.revision ?? 0, settings: row ? JSON.parse(row.settings_json) : defaultPlanExtras(planZone(p)) }; }
+  const readExtras = db.prepare('SELECT revision,settings_json FROM plan_policies WHERE plan_id=?');
+  function getExtras(planId, p = plan(planId)) { const row = readExtras.get(planId); return { plan_id: planId, revision: row?.revision ?? 0, settings: row ? JSON.parse(row.settings_json) : defaultPlanExtras(planZone(p)) }; }
   function validateRulePolicies(settings) {
     for (const row of all('SELECT id FROM plans')) {
       if (settings.plan_ids.length && !settings.plan_ids.includes(row.id)) continue;
@@ -253,6 +254,19 @@ export function createServicePolicies(context) {
     }
   }
   function networkExtras(settings) { return JSON.stringify({ monthly: settings.monthly_fup.enabled ? settings.monthly_fup.profile && Object.fromEntries(['framed_pool', 'dns_primary', 'dns_secondary', 'address_list'].map(k => [k, settings.monthly_fup.profile[k]])) : null, counters: settings.daily_counters.filter(c => c.override_address_list).map(c => [c.counter_id, c.threshold_mb, c.address_list]) }); }
+  // Reuse statements across flows. Running totals are read again for each
+  // record so all increments and overflow checks include previous writes.
+  const readFlowCounters = db.prepare('SELECT * FROM service_counters WHERE enabled=1 AND deleted_at IS NULL ORDER BY created_at,id');
+  const readFlowQueues = db.prepare('SELECT * FROM traffic_queues WHERE deleted_at IS NULL ORDER BY created_at,id');
+  const readCounterUsage = db.prepare('SELECT download_bytes,upload_bytes,chargeable_bytes,bypass_bytes FROM service_counter_usage WHERE counter_id=? AND subscriber_id=? AND day=?');
+  const writeCounterUsage = db.prepare(`INSERT INTO service_counter_usage(counter_id,subscriber_id,day,download_bytes,upload_bytes,chargeable_bytes,bypass_bytes,peak_quota_bytes)
+    VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(counter_id,subscriber_id,day) DO UPDATE SET
+    download_bytes=excluded.download_bytes, upload_bytes=excluded.upload_bytes,
+    chargeable_bytes=excluded.chargeable_bytes, bypass_bytes=excluded.bypass_bytes,
+    peak_quota_bytes=service_counter_usage.peak_quota_bytes+excluded.peak_quota_bytes`);
+  const readQueueUsage = db.prepare('SELECT download_bytes,upload_bytes FROM traffic_queue_usage WHERE queue_id=? AND subscriber_id=? AND day=?');
+  const writeQueueUsage = db.prepare('INSERT INTO traffic_queue_usage VALUES(?,?,?,?,?) ON CONFLICT(queue_id,subscriber_id,day) DO UPDATE SET download_bytes=excluded.download_bytes,upload_bytes=excluded.upload_bytes');
+  const readMonthlyUsage = db.prepare('SELECT chargeable_bytes FROM policy_monthly_usage WHERE subscriber_id=? AND month=?');
   const writeMonthlyUsage = db.prepare(`INSERT INTO policy_monthly_usage(subscriber_id,month,chargeable_bytes,${directionColumns}) VALUES(?,?,?,?,?,?,?)
     ON CONFLICT(subscriber_id,month) DO UPDATE SET chargeable_bytes=excluded.chargeable_bytes,${addDirections}`);
   const api = {
@@ -295,9 +309,16 @@ export function createServicePolicies(context) {
       return true;
     },
     flowRules() {
+      // The caller creates a new rules snapshot in each ingest transaction.
+      // Keep parsed plan settings no longer than that same snapshot.
+      const extras = new Map();
       return {
-        counters:compileNetworks(all('SELECT * FROM service_counters WHERE enabled=1 AND deleted_at IS NULL ORDER BY created_at,id').map(parseCounter)),
-        queues:compileNetworks(all('SELECT * FROM traffic_queues WHERE deleted_at IS NULL ORDER BY created_at,id').map(parseQueue)),
+        counters:compileNetworks(readFlowCounters.all().map(parseCounter)),
+        queues:compileNetworks(readFlowQueues.all().map(parseQueue)),
+        settings(p) {
+          if (!extras.has(p.id)) extras.set(p.id, getExtras(p.id, p).settings);
+          return extras.get(p.id);
+        },
         window:peakWindow()
       };
     },
@@ -306,7 +327,7 @@ export function createServicePolicies(context) {
       const p = input.plan ?? plan(sub.plan_id), time = typeof input.time === 'number' ? input.time : Date.parse(input.ended_at), day = input.day ?? policyDay(time, dailyZone(p));
       if (!Number.isFinite(time)) fail('Flow end time is invalid');
       const bytes = numeric(input.bytes, 'Flow bytes', 0, 1000000000000000), direction = input.direction; if (!['download', 'upload'].includes(direction)) fail('Flow direction must be download or upload');
-      const remote = normalizeIp(input.remote_ip), settings = getExtras(p.id, p).settings;
+      const remote = normalizeIp(input.remote_ip), settings = rules.settings(p);
       // The trusted per-NAS switch disables quota counters, including the raw
       // byte thresholds used by daily address-list policies. Ordinary subnet
       // bypass still records counter measurements when the switch is enabled.
@@ -317,20 +338,15 @@ export function createServicePolicies(context) {
       const charged = Number((BigInt(bytes) * BigInt(chargePercent) + 99n) / 100n), excluded = bytes - charged;
       const peak = counters.length ? peakUsage(time, p, charged, rules.window) : null;
       for (const counter of counters) {
-        const old = get('SELECT * FROM service_counter_usage WHERE counter_id=? AND subscriber_id=? AND day=?', counter.id, sub.id, day) ?? { download_bytes: 0, upload_bytes: 0, chargeable_bytes: 0, bypass_bytes: 0 };
+        const old = readCounterUsage.get(counter.id, sub.id, day) ?? { download_bytes: 0, upload_bytes: 0, chargeable_bytes: 0, bypass_bytes: 0 };
         const down = direction === 'download' ? bytes : 0, up = direction === 'upload' ? bytes : 0;
-        run(`INSERT INTO service_counter_usage(counter_id,subscriber_id,day,download_bytes,upload_bytes,chargeable_bytes,bypass_bytes,peak_quota_bytes)
-          VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(counter_id,subscriber_id,day) DO UPDATE SET
-          download_bytes=excluded.download_bytes, upload_bytes=excluded.upload_bytes,
-          chargeable_bytes=excluded.chargeable_bytes, bypass_bytes=excluded.bypass_bytes,
-          peak_quota_bytes=service_counter_usage.peak_quota_bytes+excluded.peak_quota_bytes`,
-          counter.id, sub.id, day, safeSum(old.download_bytes, down), safeSum(old.upload_bytes, up), safeSum(old.chargeable_bytes, charged), safeSum(old.bypass_bytes, excluded), peak);
+        writeCounterUsage.run(counter.id, sub.id, day, safeSum(old.download_bytes, down), safeSum(old.upload_bytes, up), safeSum(old.chargeable_bytes, charged), safeSum(old.bypass_bytes, excluded), peak);
       }
       for (const queue of rules.queues(remote)) {
-        const old = get('SELECT * FROM traffic_queue_usage WHERE queue_id=? AND subscriber_id=? AND day=?', queue.id, sub.id, day) ?? { download_bytes: 0, upload_bytes: 0 };
-        run('INSERT INTO traffic_queue_usage VALUES(?,?,?,?,?) ON CONFLICT(queue_id,subscriber_id,day) DO UPDATE SET download_bytes=excluded.download_bytes,upload_bytes=excluded.upload_bytes', queue.id, sub.id, day, safeSum(old.download_bytes, direction === 'download' ? bytes : 0), safeSum(old.upload_bytes, direction === 'upload' ? bytes : 0));
+        const old = readQueueUsage.get(queue.id, sub.id, day) ?? { download_bytes: 0, upload_bytes: 0 };
+        writeQueueUsage.run(queue.id, sub.id, day, safeSum(old.download_bytes, direction === 'download' ? bytes : 0), safeSum(old.upload_bytes, direction === 'upload' ? bytes : 0));
       }
-      const month = policyDay(time, planZone(p)).slice(0, 7), oldMonth = get('SELECT chargeable_bytes FROM policy_monthly_usage WHERE subscriber_id=? AND month=?', sub.id, month)?.chargeable_bytes ?? 0;
+      const month = policyDay(time, planZone(p)).slice(0, 7), oldMonth = readMonthlyUsage.get(sub.id, month)?.chargeable_bytes ?? 0;
       writeMonthlyUsage.run(sub.id, month, safeSum(oldMonth, charged, 'Monthly usage'), ...directionValues(direction, charged, excluded));
       return { chargeable_bytes: charged, bypass_bytes: excluded };
     },
