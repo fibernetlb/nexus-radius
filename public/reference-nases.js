@@ -189,7 +189,7 @@ export function createReferenceNases({api,actor={},toast}={}){
      el('td',{},mask(row,'secret')),
      el('td',{class:'rf-nas-api'},row.api_user?el('div',{class:'rf-nas-api-user'},el('strong',{},row.api_user),el('span',{},':'+row.api_port)):el('span',{class:'rf-nas-muted'},'Not configured'),mask(row,'api_password')),
      el('td',{},row.coa_port),
-     el('td',{},el('span',{class:'rf-nas-accounting',title:'NetFlow collector accepts v5, v9 and IPFIX.'},'NetFlow v7')),
+     el('td',{},el('span',{class:'rf-nas-accounting',title:'NetFlow collector accepts v5, v7, v9 and IPFIX.'},'NetFlow')),
      el('td',{},el('span',{class:'rf-nas-counter '+(row.counters_enabled?'is-on':'is-off')},row.counters_enabled?icon('check'):null,row.counters_enabled?'On':'Off')),
      el('td',{class:'rf-nas-col-actions'},rowActions(row)));
    }));
@@ -235,10 +235,10 @@ export function createReferenceNases({api,actor={},toast}={}){
    const coaPort=field('coa_port','CoA port',{type:'number',value:row?.coa_port??3799,min:1,max:65535,step:1,required:true},'Used to change speed or disconnect a session. It must match the port already configured on the NAS.');
    editor.append(typeSection,el('div',{class:'rf-nas-field--wide'},apiInfo),apiUser,apiPassword,apiPort,coaPort);
    const accountingBar=el('div',{class:'rf-nas-segments',role:'tablist','aria-label':'Accounting'}),accountingButtons=new Map();
-   for(const [value,label]of [['ip-accounting','IP Accounting (v6)'],['netflow','NetFlow (v7)']]){const control=action(label,()=>{accounting=value;drawAccounting();},{variant:'quiet',role:'tab','aria-selected':String(accounting===value)});accountingButtons.set(value,control);accountingBar.append(control);}
+   for(const [value,label]of [['ip-accounting','IP Accounting (v6)'],['netflow','NetFlow']]){const control=action(label,()=>{accounting=value;drawAccounting();},{variant:'quiet',role:'tab','aria-selected':String(accounting===value)});accountingButtons.set(value,control);accountingBar.append(control);}
    const unavailable=el('p',{class:'rf-nas-unavailable',hidden:true},'IP Accounting through a NAS API is unavailable. Choose NetFlow to collect usage on this installation.');
    const collector=data.collector||{},host=location.hostname.includes(':')?'['+location.hostname+']':location.hostname;
-   const collectorField=field('collector_target','NetFlow collector URL',{value:collector.target||'udp://'+host+':'+(collector.port||2055),readonly:true,wide:true},'Use an address of this RADIUS server that the NAS can reach. The UDP collector accepts NetFlow v5, v9 and IPFIX. This field does not configure the NAS.');
+   const collectorField=field('collector_target','NetFlow collector URL',{value:collector.target||'udp://'+host+':'+(collector.port||2055),readonly:true,wide:true},'Use an address of this RADIUS server that the NAS can reach. The UDP collector accepts NetFlow v5, v7, v9 and IPFIX. This field does not configure the NAS.');
    const netflowContent=el('div',{class:'rf-nas-field--wide rf-nas-netflow'},collectorField);
    const switchField=(name,label,checked,description,disabled=false)=>{
     const input=el('input',{type:'checkbox',id:'rf-nas-switch-'+(++sequence),name,checked,disabled,role:'switch'});controls[name]=input;

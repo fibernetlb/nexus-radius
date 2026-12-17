@@ -1,3 +1,4 @@
+import {trafficIntervalField} from './online-traffic.js';
 export function validateLiveTrafficSettings(value){
  if(!value||typeof value.configured!=='boolean'||typeof value.radius_enabled!=='boolean'||typeof value.nas_reachable!=='boolean'||!(typeof value.nas_enabled==='boolean'||value.nas_enabled===null&&!value.nas_reachable)||value.interval_seconds!==1)throw Error('Invalid live traffic settings');
  return{configured:value.configured,radius_enabled:value.radius_enabled,nas_enabled:value.nas_enabled,nas_reachable:value.nas_reachable,interval_seconds:1};
@@ -29,7 +30,7 @@ export function createLiveTrafficSettingsController({request,onChange=()=>{},isA
 }
 
 /** Shared controls use each dashboard's existing element, button and panel styles. */
-export function createLiveTrafficSettings({request,element,button,panel,isActive=()=>true,noteClass=''}={}){
+export function createLiveTrafficSettings({request,element,button,panel,isActive=()=>true,noteClass='',actorId}={}){
  const host=element('div',{}),status=element('p',{class:noteClass}),error=element('p',{role:'alert',hidden:true}),notice=element('p',{role:'status',hidden:true}),inputs={};
  let controller;
  const fields=[['radius_enabled','RADIUS collector','Receive live interface-counter rates on the RADIUS server.'],['nas_enabled','NAS reader','Provide live PPP interface-counter measurements from the NAS.']].map(([key,label,help])=>{
@@ -48,6 +49,8 @@ export function createLiveTrafficSettings({request,element,button,panel,isActive
  controller=createLiveTrafficSettingsController({request,isActive,onChange:paint});
  const grid=element('div',{},...fields);Object.assign(grid.style,{display:'grid',gap:'12px'});const actions=element('div',{},refresh);actions.style.marginTop='12px';
  status.style.marginBottom='12px';
- host.append(panel('Live Traffic',element('p',{class:noteClass},'One-second download and upload measurements for Online Users. These controls affect traffic monitoring only; PPPoE connections stay active.'),status,grid,error,notice,actions));
+ const interval=element('div',{},trafficIntervalField(element,actorId),element('div',{class:noteClass},'Applies to your dashboard in this browser. The default is 2 seconds.'));
+ grid.prepend(interval);
+ host.append(panel('Live Traffic',element('p',{class:noteClass},'Select Live beside a user to watch download and upload. Changing monitoring settings keeps PPPoE sessions connected.'),status,grid,error,notice,actions));
  paint(controller.state);return{element:host,load:controller.load,destroy:controller.destroy};
 }

@@ -1,0 +1,260 @@
+import {referenceElement as el,referenceButton as button,referenceHeading as heading,referencePanel as panel,referenceIcon as icon} from './reference-layout.js';
+
+const columns={
+  username:'New PPP username',name:'Customer name',mobile:'Mobile',
+  address:'Address',building:'Building',switch_name:'Switch',
+  line_type:'Line type',line_id:'Line ID',device:'Device',note:'Note'
+};
+const groups=[
+  ['Identity',['username','name','mobile']],
+  ['Location',['address','building','switch_name']],
+  ['Line & notes',['line_type','line_id','device','note']]
+];
+const lineTypes={none:'None',fiber:'Fiber',dsl:'DSL'};
+const option=(value,label)=>el('option',{value},label);
+const label=(n,s)=>n+' '+s+(n===1?'':'s');
+const clean=v=>String(v??'').trim();
+const original=(row,k)=>String(row[k]??(k==='line_type'?'none':''));
+const maxLength=k=>({username:64,address:500,note:2000})[k]||160;
+const limit=100;
+
+// Keep edits by immutable subscriber ID, including those outside the current page.
+// Never send a whole directory row or an arbitrary pasted property to /users/bulk.
+export function profileDraft(records,{admin=false}={}){
+  const source=new Map(records.filter(r=>!r.archived&&!r.archived_at).map(r=>[r.id,r]));
+
+  const edits=new Map();
+  function value(id,key){return edits.get(id)?.[key]??original(source.get(id),key);}
+  function set(id,key,raw){
+    const row=source.get(id);
+    if(!row||!Object.hasOwn(columns,key)||typeof raw!=='string')throw Error('Choose a valid profile field.');
+    if(key==='username'&&(!admin||row.online))throw Error('Only an administrator can rename an offline user.');
+    const patch={...edits.get(id)};
+    if(clean(raw)===clean(original(row,key)))delete patch[key];
+    else patch[key]=raw;
+    if(Object.keys(patch).length){
+      if(!edits.has(id)&&edits.size>=limit)throw Error('Review and save these 100 users before editing more.');
+      edits.set(id,patch);
+    }else edits.delete(id);
+  }
+  function fill(ids,key,raw){
+    if(!Object.hasOwn(columns,key)||key==='username'||!clean(raw))throw Error('Select a field and enter a shared value.');
+    const old=new Map(edits);
+    try{for(const id of ids)set(id,key,raw);}
+    catch(error){edits.clear();for(const [id,patch] of old)edits.set(id,patch);throw error;}
+  }
+  function rows(){
+    const names=new Set([...source.values()].map(r=>r.username));
+    const seen=new Set();
+    return Array.from(edits,([id,patch])=>{
+      const row=source.get(id),out={id,revision:row.revision,original_username:row.username};
+      for(const [field,v] of Object.entries(patch)){
+        const text=clean(v);
+        const invalid=field==='note'?/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/:/[\x00-\x1f\x7f]/;
+        if(text.length>maxLength(field)||invalid.test(text))throw Error(row.username+' · Check '+columns[field]+'.');
+        if(field==='name'&&!text)throw Error(row.username+' · Enter a customer name.');
+        if(field==='username'){
+          if(!/^[A-Za-z0-9._@:-]{1,64}$/.test(text))throw Error(row.username+' · Use 1–64 letters, numbers or . _ @ : - for the login.');
+          if(names.has(text)||seen.has(text))throw Error(row.username+' · That username is already in use.');
+          seen.add(text);
+        }
+        if(field==='line_type'&&!Object.hasOwn(lineTypes,text))throw Error(row.username+' · Choose a line type.');
+        out[field]=text;
+      }
+      return out;
+    });
+  }
+  return {source,edits,set,fill,value,rows};
+}
+
+function control(field,value,label){
+  const opts={'aria-label':label,class:'cb-control',autocomplete:'off',dir:'auto'};
+  if(field==='line_type'){
+    const pick=el('select',opts,...Object.entries(lineTypes).map(([v,t])=>option(v,t)));
+    pick.value=value||'none';return pick;
+  }
+  if(field==='note')return el('textarea',{...opts,rows:1,value,maxlength:maxLength(field)});
+  return el('input',{...opts,type:'text',value,maxlength:maxLength(field),spellcheck:'false'});
+}
+
+export async function showBulkProfiles(main,{request,actor,toast,navigate,selectedIds=[],active,reviewPending}){
+  const admin=actor.role==='admin'&&!actor.read_only;
+  if(actor.read_only){
+    main.replaceChildren(heading('Change Bulk'),panel('Read-only access','You need edit access to change subscriber information.'));
+    return;
+  }
+  main.replaceChildren(heading('Change Bulk'),el('p',{role:'status',class:'rf-message'},'Loading subscriber profiles…'));
+  const directory=await request('/users/directory?status=all&line_type=all');
+  if(!active())return;
+  const draft=profileDraft(directory.items,{admin}),{edits,source}=draft;
+  const all=[...source.values()].sort((a,b)=>a.username.localeCompare(b.username,undefined,{numeric:true}));
+  const selected=new Set(selectedIds.filter(id=>source.has(id)).slice(0,limit));
+  let group=0,page=0,scope=selectedIds.length?'selected':'all',pageSize=25,visible=[],phase='edit';
+  const root=el('div',{class:'cb-editor'}),grid=el('div',{class:'cb-scroll'}),footer=el('div',{class:'cb-foot'});
+  const status=el('span',{class:'cb-count',role:'status'}),warning=el('p',{class:'rf-message error',role:'alert',hidden:true});
+  const alert=error=>{warning.textContent=error?.message||error||'';warning.hidden=!warning.textContent;};
+  const actions=el('div',{class:'cb-actions'});
+  const search=el('input',{type:'search',class:'cb-control',placeholder:'Search users, names, mobile…','aria-label':'Search users',autocomplete:'off'});
+  const filter=el('select',{class:'cb-control','aria-label':'Show users'},option('all','All users'),option('selected','Selected'),option('dirty','Edited'),option('offline','Offline'),option('online','Online'));
+  filter.value=scope;
+  const choose=el('select',{class:'cb-control','aria-label':'Field to fill'},...Object.entries(columns).filter(([k])=>k!=='username').map(([k,v])=>option(k,v)));
+  choose.value='switch_name';
+  let fillInput;
+  const fillValue=el('div',{class:'cb-fill-value'});
+  function changeField(){
+    fillInput=control(choose.value,'','Shared '+columns[choose.value]);
+    fillInput.setAttribute('placeholder','Enter '+columns[choose.value].toLowerCase());
+    fillValue.replaceChildren(fillInput);
+  }
+  changeField();choose.addEventListener('change',changeField);
+  const fillButton=button('Fill selected',()=>{
+    try{
+      draft.fill(selected,choose.value,fillInput.value);
+      group=groups.findIndex(([,fields])=>fields.includes(choose.value));
+      filter.value=scope='selected';search.value='';page=0;alert('');render();
+    }catch(e){alert(e);}
+  });
+  const fill=el('div',{class:'cb-fill'},el('strong',{},'Set one value'),choose,fillValue,fillButton,button('Clear selection',()=>{
+    selected.clear();if(scope==='selected')filter.value=scope='all';render();
+  },'quiet'));
+  const reset=button('Discard edits',()=>{
+    if(!edits.size||!window.confirm('Discard all unsaved subscriber edits?'))return;
+    edits.clear();if(scope==='dirty')filter.value=scope='all';alert('');render();
+  },'quiet');
+  const review=button('Review changes',preview,{variant:'primary',icon:'check'});
+  const nav=el('div',{class:'cb-tabs',role:'group','aria-label':'Profile fields'});
+  const toolbar=el('div',{class:'cb-tools'},nav,el('div',{class:'cb-filter'},el('div',{class:'cb-search'},icon('search'),search),filter));
+  const explanation=el('div',{class:'cb-hint'},icon('info'),el('span',{},admin?
+    'Only offline users can be renamed. A new PPP username must also be set on the customer’s router.':
+    'You can edit your customers’ profile details. Only administrators can rename PPP logins.'));
+  const editView=el('div',{class:'cb-workspace'},toolbar,fill,explanation,grid,footer);
+  const previewView=el('div',{class:'cb-review'});
+  const size=el('select',{class:'cb-control','aria-label':'Rows per page'},...[25,50,100].map(n=>option(String(n),n+' / page')));
+  size.value='25';
+  const box=el('input',{type:'checkbox','aria-label':'Select this page'});
+  const buttons=el('div',{class:'cb-actions'},status,reset,review);
+  actions.append(buttons);
+  const header=heading('Change Bulk',[button('List users',()=>{if(!edits.size||window.confirm('Leave and discard unsaved edits?'))navigate('/users');},'quiet'),
+    button('CSV editor',()=>{if(!edits.size||window.confirm('Leave and discard unsaved edits?'))navigate('/users/update-bulk?format=csv');})]);
+  const workspace=panel({title:'Subscriber information',actions:[actions],className:'cb-panel'},warning,editView,previewView);
+  root.append(header,workspace);main.replaceChildren(root);
+  function updateCount(){
+    status.textContent=selected.size+' selected · '+edits.size+' / '+limit+' edited';
+    reset.disabled=!edits.size;review.disabled=!edits.size||phase!=='edit';
+    fill.hidden=!selected.size;fillButton.disabled=!selected.size;
+    const count=visible.filter(r=>selected.has(r.id)).length;
+    box.indeterminate=count>0&&count<visible.length;box.checked=count>0&&count===visible.length;box.disabled=!visible.length;
+  }
+  function changeScope(){page=0;scope=filter.value;render();}
+  filter.addEventListener('change',changeScope);search.addEventListener('input',changeScope);
+  size.addEventListener('change',()=>{pageSize=Number(size.value);page=0;render();});
+  box.addEventListener('change',()=>{
+    if(box.checked&&new Set([...selected,...visible.map(r=>r.id)]).size>limit){alert('Choose up to 100 users per batch.');updateCount();return;}
+    for(const r of visible)if(box.checked)selected.add(r.id);else selected.delete(r.id);
+    alert('');render();
+  });
+  function rowView(row,fields){
+    const id=row.id;
+    const tr=el('tr',{class:edits.has(id)?'is-edited':''});
+    const check=el('input',{type:'checkbox',checked:selected.has(id),'aria-label':'Select '+row.username});
+    check.addEventListener('change',()=>{
+      if(check.checked&&selected.size>=limit){check.checked=false;alert('Choose up to 100 users per batch.');return;}
+      if(check.checked)selected.add(id);else selected.delete(id);
+      alert('');if(scope==='selected')render();else updateCount();
+    });
+    const undo=button('Undo',()=>{edits.delete(id);alert('');render();},{variant:'quiet',disabled:!edits.has(id),'aria-label':'Undo edits for '+row.username});
+    tr.append(el('td',{},check),el('th',{scope:'row'},el('div',{class:'cb-id'},el('span',{class:row.online?'cb-dot online':'cb-dot',title:row.online?'Online':'Offline','aria-label':row.online?'Online':'Offline',role:'img'}),el('b',{title:row.username},row.username)),el('small',{},row.plan_name||'—')));
+    for(const k of fields){
+      const input=control(k,draft.value(id,k),columns[k]+' for '+row.username);
+      if(k==='username'&&(!admin||row.online)){
+        input.disabled=true;input.title=admin?'Wait for this subscriber to go offline.':'Administrator only';
+      }
+      const changed=()=>Object.hasOwn(edits.get(id)||{},k);
+      const td=el('td',{class:changed()?'is-changed':''},input);
+      input.addEventListener(k==='line_type'?'change':'input',()=>{
+        try{
+          draft.set(id,k,input.value);
+          td.classList.toggle('is-changed',changed());tr.classList.toggle('is-edited',edits.has(id));
+          undo.disabled=!edits.has(id);alert('');updateCount();
+        }catch(e){input.value=draft.value(id,k);alert(e);}
+      });
+      tr.append(td);
+    }
+    tr.append(el('td',{},undo));return tr;
+  }
+  function render(){
+    const q=clean(search.value).toLowerCase();
+    const found=all.filter(r=>{
+      if(scope==='selected'&&!selected.has(r.id)||scope==='dirty'&&!edits.has(r.id)||scope==='offline'&&r.online||scope==='online'&&!r.online)return false;
+      return !q||[r.username,r.name,r.reseller_name,r.plan_name,r.mobile,r.address,r.switch_name,...Object.values(edits.get(r.id)||{})].some(v=>v&&v.toLowerCase().includes(q));
+    });
+    const pages=Math.max(1,Math.ceil(found.length/pageSize));page=Math.min(page,pages-1);
+    visible=found.slice(page*pageSize,(page+1)*pageSize);
+    nav.replaceChildren(...groups.map(([title],index)=>button(title,()=>{group=index;render();},{variant:'quiet','aria-pressed':String(index===group)})));
+    const fields=groups[group][1].filter(k=>admin||k!=='username');
+    const titles=[box,'Current user',...fields.map(k=>columns[k]),''];
+    const headerRow=el('tr',{},...titles.map(v=>el('th',{scope:'col'},v)));
+    const table=el('table',{class:'cb-table cb-group-'+group,'aria-label':'Edit '+groups[group][0].toLowerCase()},
+      el('thead',{},headerRow),el('tbody',{},...visible.map(row=>rowView(row,fields))));
+    grid.replaceChildren(table);grid.scrollTop=0;grid.scrollLeft=0;
+    if(!visible.length)grid.append(el('p',{class:'cb-empty'},all.length?'No matching users. Change your search or filter.':'No users are available.'));
+    footer.replaceChildren(el('span',{},label(found.length,'user')),size,
+      button('Previous',()=>{page--;render();},{disabled:page===0}),el('span',{},(page+1)+' / '+pages),
+      button('Next',()=>{page++;render();},{disabled:page+1>=pages}));
+    updateCount();
+  }
+  function busy(value){
+    root.inert=value;root.setAttribute('aria-busy',String(value));
+    if(value)root.setAttribute('data-wait','');else root.removeAttribute('data-wait');
+  }
+  function showError(e,rows){
+    const index=e.row_index??(Number(/^Row (\d+)/.exec(e.message)?.[1])-1);
+    const login=rows[index]?.original_username;
+    alert((login?login+' · ':'')+e.message);
+    if(e.pendingIntent)reviewPending?.(e.pendingIntent);
+  }
+  async function preview(){
+    if(phase!=='edit'||!edits.size)return;
+    let rows=[];
+    try{
+      rows=draft.rows();
+      phase='previewing';alert('');busy(true);review.disabled=true;
+      const result=await request('/users/bulk',{method:'POST',body:{mode:'profile',dry_run:true,rows}});
+      if(!active())return;
+      if(!result.atomic||result.total!==rows.length||result.items?.some((item,i)=>item.id!==rows[i].id))throw Error('The preview no longer matches your selection. Reload the directory.');
+      const details=result.items.flatMap(item=>item.changes.map(({field,before,after})=>el('tr',{},
+        el('th',{scope:'row'},source.get(item.id).username),el('td',{},columns[field]),el('td',{dir:'auto'},before||'—'),el('td',{dir:'auto'},after||'—'))));
+      const back=button('Back to editing',()=>{phase='edit';previewView.replaceChildren();actions.replaceChildren(buttons);editView.hidden=false;alert('');updateCount();review.focus();});
+      const apply=button('Save all changes',()=>save(rows),{variant:'primary',icon:'check'});
+      const renames=rows.filter(r=>r.username).length;
+      previewView.replaceChildren(el('p',{class:'cb-summary'},label(details.length,'change')+' across '+label(rows.length,'user')+'. Nothing has been saved yet.'),
+        el('div',{class:'cb-hint',hidden:!renames},icon('info'),'Update the login on each affected router before its next connection.'),
+        el('div',{class:'cb-scroll'},el('table',{class:'cb-table cb-preview','aria-label':'Review subscriber changes'},
+          el('thead',{},el('tr',{},...['User','Field','Before','After'].map(t=>el('th',{scope:'col'},t)))),
+          el('tbody',{},details))));
+      editView.hidden=true;phase='preview';actions.replaceChildren(back,apply);
+      busy(false);back.focus();
+    }catch(e){phase='edit';showError(e,rows);}
+    finally{busy(false);updateCount();}
+  }
+  async function save(rows){
+    if(phase!=='preview')return;
+    phase='saving';busy(true);alert('');
+    try{
+      const response=await request('/users/bulk',{method:'POST',body:{mode:'profile',dry_run:false,rows,request_id:crypto.randomUUID()}});
+      if(!active())return;
+      if(!response.atomic||response.total!==rows.length)throw Error('Could not confirm all changes. Reload the directory before continuing.');
+      for(const item of response.items){
+        const record=source.get(item.id);
+        for(const change of item.changes)record[change.field]=change.after;
+        record.revision=item.revision;
+      }
+      phase='edit';edits.clear();selected.clear();actions.replaceChildren(buttons);
+      editView.hidden=false;previewView.replaceChildren();search.value='';filter.value=scope='all';page=0;
+      render();toast('Saved changes for '+label(response.total,'user')+'.');
+    }catch(e){phase='preview';showError(e,rows);}
+    finally{busy(false);}
+  }
+  render();
+  if(selectedIds.length>selected.size)alert('Some selected users are no longer available. Review the selection before editing.');
+}

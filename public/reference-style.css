@@ -1,4 +1,71 @@
 /* Every rule is confined to the optional reference interface. */
+/* Change Bulk keeps the current PPP identity visible while editing columns. */
+html[data-dashboard-style="reference"] .cb-editor{min-width:0}
+html[data-dashboard-style="reference"] .cb-panel{padding:16px 18px!important}
+html[data-dashboard-style="reference"] .cb-panel .rf-panel-heading,html[data-dashboard-style="reference"] .cb-panel .rf-panel-actions,html[data-dashboard-style="reference"] .cb-actions,html[data-dashboard-style="reference"] .cb-tools,html[data-dashboard-style="reference"] .cb-tabs,html[data-dashboard-style="reference"] .cb-filter,html[data-dashboard-style="reference"] .cb-fill,html[data-dashboard-style="reference"] .cb-foot,html[data-dashboard-style="reference"] .cb-id,html[data-dashboard-style="reference"] .cb-hint{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+html[data-dashboard-style="reference"] .cb-panel .rf-panel-heading,html[data-dashboard-style="reference"] .cb-tools{justify-content:space-between;margin-bottom:13px}
+html[data-dashboard-style="reference"] .cb-editor [hidden]{display:none!important}
+html[data-dashboard-style="reference"] .cb-editor[data-wait]{opacity:.72}
+html[data-dashboard-style="reference"] .cb-editor .rf-button{min-height:31px;padding:6px 10px;font-size:12px}
+html[data-dashboard-style="reference"] .cb-editor .cb-control{background:var(--rf-surface);color:var(--rf-text);border:1px solid var(--rf-control-line);height:33px;border-radius:7px;padding:5px 9px;font-size:13px;line-height:1.3;min-width:0;width:auto;box-sizing:border-box}
+html[data-dashboard-style="reference"] .cb-editor .cb-control:focus{outline:2px solid var(--rf-purple);outline-offset:-1px}
+html[data-dashboard-style="reference"] .cb-count,html[data-dashboard-style="reference"] .cb-hint,html[data-dashboard-style="reference"] .cb-foot{color:var(--rf-muted);font-size:12px}
+html[data-dashboard-style="reference"] .cb-hint{margin:8px 0 12px;flex-wrap:nowrap}
+html[data-dashboard-style="reference"] .cb-hint .rf-icon{width:15px;height:15px;flex:none}
+html[data-dashboard-style="reference"] .cb-tabs{gap:2px;border:1px solid var(--rf-line);border-radius:9px;padding:3px;background:var(--rf-canvas)}
+html[data-dashboard-style="reference"] .cb-tabs .rf-button{color:var(--rf-muted);border:0;min-height:28px}
+html[data-dashboard-style="reference"] .cb-tabs .rf-button[aria-pressed=true]{background:var(--rf-surface);color:var(--rf-purple-ink);box-shadow:0 1px 4px #22223c14}
+html[data-dashboard-style="reference"] .cb-search{position:relative;flex:1;min-width:125px}
+html[data-dashboard-style="reference"] .cb-search .rf-icon{position:absolute;width:15px;height:15px;top:9px;left:10px;pointer-events:none;color:var(--rf-muted)}
+html[data-dashboard-style="reference"] .cb-editor .cb-search input{width:100%;padding-left:31px}
+html[data-dashboard-style="reference"] .cb-filter{flex:1;max-width:450px;min-width:min(100%,300px)}
+html[data-dashboard-style="reference"] .cb-fill{font-size:12px;background:var(--rf-purple-soft);padding:10px 12px;border-radius:10px}
+html[data-dashboard-style="reference"] .cb-fill-value{flex:1;max-width:350px;min-width:138px}
+html[data-dashboard-style="reference"] .cb-editor .cb-fill-value .cb-control{width:100%}
+html[data-dashboard-style="reference"] .cb-scroll{max-width:100%;overflow:auto;max-height:clamp(275px,calc(100dvh - 370px),820px);border:1px solid var(--rf-line);border-radius:10px}
+html[data-dashboard-style="reference"] .cb-table{width:100%;font-size:13px;border-collapse:separate;border-spacing:0;text-align:left;table-layout:fixed;min-width:810px}
+html[data-dashboard-style="reference"] .cb-group-2{min-width:940px}
+html[data-dashboard-style="reference"] .cb-table th,html[data-dashboard-style="reference"] .cb-table td{padding:5px 7px;border-bottom:1px solid var(--rf-line);background:var(--rf-surface);vertical-align:middle;text-align:left}
+html[data-dashboard-style="reference"] .cb-table thead th{background:var(--rf-canvas);font-size:12px;font-weight:600;padding:10px 9px;color:var(--rf-muted);position:sticky;top:0;z-index:2}
+html[data-dashboard-style="reference"] .cb-table:not(.cb-preview) tr>:first-child{width:37px;text-align:center;position:sticky;left:0;z-index:1;box-sizing:border-box}
+html[data-dashboard-style="reference"] .cb-table:not(.cb-preview) tr>:nth-child(2){position:sticky;left:37px;width:166px;z-index:1;box-shadow:1px 0 var(--rf-line)}
+html[data-dashboard-style="reference"] .cb-table:not(.cb-preview) thead tr>:nth-child(-n+2){z-index:3}
+html[data-dashboard-style="reference"] .cb-table:not(.cb-preview) tr>:last-child{width:62px;text-align:center}
+html[data-dashboard-style="reference"] .cb-table .rf-button{min-height:26px;padding:3px 7px}
+html[data-dashboard-style="reference"] .cb-table .rf-button:disabled{visibility:hidden}
+html[data-dashboard-style="reference"] .cb-table .cb-control{width:100%;height:30px;border-color:transparent;background:transparent}
+html[data-dashboard-style="reference"] .cb-editor textarea.cb-control{display:block;resize:vertical;min-height:30px}
+html[data-dashboard-style="reference"] .cb-editor textarea.cb-control:focus{min-height:90px}
+html[data-dashboard-style="reference"] .cb-table .cb-control:disabled{color:var(--rf-muted);background:var(--rf-canvas);cursor:not-allowed;opacity:.85}
+html[data-dashboard-style="reference"] .cb-table input[type=checkbox]{width:15px;height:15px;accent-color:var(--rf-purple);cursor:pointer;vertical-align:middle}
+html[data-dashboard-style="reference"] .cb-table tbody tr:is(:hover,:focus-within)>*{background:var(--rf-hover)}
+html[data-dashboard-style="reference"] .cb-table .cb-control:enabled:hover{border-color:var(--rf-control-line);background:var(--rf-surface)}
+html[data-dashboard-style="reference"] .cb-table .is-changed .cb-control{background:var(--rf-purple-soft);border-color:var(--rf-purple);color:var(--rf-purple-ink)}
+html[data-dashboard-style="reference"] .cb-table .is-edited td:first-child{box-shadow:inset 3px 0 var(--rf-purple)}
+html[data-dashboard-style="reference"] .cb-id{flex-wrap:nowrap;gap:7px}
+html[data-dashboard-style="reference"] .cb-id b,html[data-dashboard-style="reference"] .cb-table small{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+html[data-dashboard-style="reference"] .cb-table small{padding-left:14px;font-size:11px;font-weight:400;color:var(--rf-muted)}
+html[data-dashboard-style="reference"] .cb-dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--rf-control-line)}
+html[data-dashboard-style="reference"] .cb-dot.online{background:var(--rf-green)}
+html[data-dashboard-style="reference"] .cb-foot{justify-content:flex-end;margin-top:12px}
+html[data-dashboard-style="reference"] .cb-foot span:first-child{margin-right:auto}
+html[data-dashboard-style="reference"] .cb-empty{text-align:center;color:var(--rf-muted);padding:18px}
+html[data-dashboard-style="reference"] .cb-summary{font-size:13px;margin:0 0 12px}
+html[data-dashboard-style="reference"] .cb-preview{min-width:590px}
+html[data-dashboard-style="reference"] .cb-preview th,html[data-dashboard-style="reference"] .cb-preview td{padding:9px 10px;white-space:pre-wrap;overflow-wrap:anywhere}
+html[data-dashboard-style="reference"] .cb-preview tbody td:last-child{color:var(--rf-green);font-weight:600}
+html[data-dashboard-style="reference"] .cb-preview tbody td:nth-child(3){color:var(--rf-muted)}
+html[data-dashboard-style="reference"] .cb-editor .rf-message.error{padding:9px 0}
+@media(max-width:680px){
+html[data-dashboard-style="reference"] .cb-panel{padding:12px!important}
+html[data-dashboard-style="reference"] .cb-editor .rf-panel-heading{align-items:flex-start}
+html[data-dashboard-style="reference"] .cb-editor .cb-filter{width:100%;max-width:none}
+html[data-dashboard-style="reference"] .cb-editor .cb-count{flex-basis:100%}
+html[data-dashboard-style="reference"] .cb-editor .cb-table:not(.cb-preview) tr>:nth-child(2){width:126px}
+html[data-dashboard-style="reference"] .cb-editor .cb-control{font-size:14px}
+html[data-dashboard-style="reference"] .cb-editor .cb-tabs .rf-button{padding:5px 7px}
+html[data-dashboard-style="reference"] .cb-editor .cb-scroll{max-height:51dvh}
+}
 html[data-dashboard-style="reference"] .rf-action-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 html[data-dashboard-style="reference"] .rf-action-grid .rf-button{justify-content:flex-start;min-height:40px;text-align:left}
 html[data-dashboard-style="reference"] .rf-user-overview{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
@@ -23,8 +90,7 @@ html[data-dashboard-style="reference"] .rf-shell *,html[data-dashboard-style="re
 html[data-dashboard-style="reference"] .rf-shell ::selection,html[data-dashboard-style="reference"] .rf-dialog ::selection{background:var(--rf-purple-soft);color:var(--rf-purple-ink)}
 html[data-dashboard-style="reference"] .rf-shell :is(button,input,select,textarea),html[data-dashboard-style="reference"] .rf-dialog :is(button,input,select,textarea){font:inherit;letter-spacing:normal;caret-color:var(--rf-purple-ink)}
 html[data-dashboard-style="reference"] .rf-shell :is(button,a,input,select,textarea,summary):focus-visible,html[data-dashboard-style="reference"] .rf-dialog :is(button,a,input,select,textarea):focus-visible{outline:2px solid var(--rf-purple);outline-offset:3px}
-html[data-dashboard-style="reference"] .rf-shell a,html[data-dashboard-style="reference"] .rf-dialog a{color:var(--rf-purple-ink);text-decoration:none;text-underline-offset:3px}
-html[data-dashboard-style="reference"] .rf-shell a:hover,html[data-dashboard-style="reference"] .rf-dialog a:hover{text-decoration:underline}
+html[data-dashboard-style="reference"] .rf-shell a,html[data-dashboard-style="reference"] .rf-dialog a{color:var(--rf-purple-ink);text-decoration:none}
 html[data-dashboard-style="reference"] .rf-shell button,html[data-dashboard-style="reference"] .rf-dialog button{cursor:pointer;box-shadow:none}
 html[data-dashboard-style="reference"] .rf-shell button:disabled,html[data-dashboard-style="reference"] .rf-dialog button:disabled{cursor:default;opacity:.52}
 html[data-dashboard-style="reference"] .rf-shell [hidden],html[data-dashboard-style="reference"] .rf-dialog [hidden]{display:none!important}
@@ -45,7 +111,6 @@ html[data-dashboard-style="reference"] .rf-navigation{overflow:auto;overscroll-b
 html[data-dashboard-style="reference"] .rf-nav-section{margin:0 0 9px}
 html[data-dashboard-style="reference"] .rf-nav-section-label{padding:15px 14px 7px;color:var(--rf-muted);font-size:10px;line-height:16px;font-weight:600;letter-spacing:.085em;white-space:nowrap}
 html[data-dashboard-style="reference"] .rf-nav-link{display:flex;width:100%;align-items:center;gap:13px;min-height:42px;padding:9px 14px;border:0;border-radius:7px;background:transparent;color:var(--rf-text);text-align:left;font-size:14px;font-weight:400;white-space:nowrap;margin:1px 0}
-html[data-dashboard-style="reference"] .rf-nav-link:hover{background:var(--rf-hover);text-decoration:none}
 html[data-dashboard-style="reference"] .rf-nav-link>.rf-icon:first-child{color:var(--rf-muted);width:19px;height:19px;flex-basis:19px}
 html[data-dashboard-style="reference"] .rf-nav-link.is-active{background:var(--rf-purple-soft);color:var(--rf-purple-ink);font-weight:600}
 html[data-dashboard-style="reference"] .rf-nav-link.is-active>.rf-icon:first-child,html[data-dashboard-style="reference"] .rf-nav-link.is-active-group>.rf-icon:first-child,html[data-dashboard-style="reference"] .rf-nav-link.is-active-group{color:var(--rf-purple-ink)}
@@ -53,8 +118,14 @@ html[data-dashboard-style="reference"] .rf-nav-link .rf-nav-chevron{width:14px;h
 html[data-dashboard-style="reference"] .rf-nav-link[aria-expanded="true"] .rf-nav-chevron{transform:rotate(90deg)}
 html[data-dashboard-style="reference"] .rf-nav-children{padding:2px 0 5px 35px}
 html[data-dashboard-style="reference"] .rf-nav-child{display:block;border-radius:6px;color:var(--rf-muted);font-size:13px;line-height:20px;padding:7px 12px;margin:1px 0}
-html[data-dashboard-style="reference"] .rf-nav-child:hover{background:var(--rf-hover);text-decoration:none;color:var(--rf-text)}
 html[data-dashboard-style="reference"] .rf-nav-child.is-active{background:var(--rf-purple-soft);color:var(--rf-purple-ink);font-weight:600}
+html[data-dashboard-style="reference"] .rf-sidebar :is(.rf-nav-link,.rf-nav-child){transition:background-color 140ms ease,color 140ms ease,box-shadow 140ms ease}
+@media(hover:hover){
+  html[data-dashboard-style="reference"] .rf-sidebar :is(.rf-nav-link,.rf-nav-child):hover{background:var(--rf-hover);color:var(--rf-purple-ink);box-shadow:inset 3px 0 var(--rf-purple)}
+  html[data-dashboard-style="reference"] .rf-sidebar .is-active:hover{background:var(--rf-purple-soft)}
+  html[data-dashboard-style="reference"] .rf-nav-link:hover>.rf-icon{color:currentColor}
+  html[data-dashboard-style="reference"] .rf-shell :is(.rf-table,.rf-breadcrumb,.rf-detail-grid) a:not(.rf-button):hover{background:var(--rf-purple-soft);color:var(--rf-purple-ink);border-radius:4px;box-shadow:0 0 0 3px var(--rf-purple-soft)}
+}
 html[data-dashboard-style="reference"] .rf-sidebar-footer{flex:0 0 auto;padding:10px 20px 15px;border-top:1px solid var(--rf-line);background:var(--rf-surface)}
 html[data-dashboard-style="reference"] .rf-sidebar-footer .rf-collapse{border:0;padding:6px 8px;color:var(--rf-muted);width:100%;justify-content:flex-start;background:transparent;font-weight:400;min-height:36px}
 html[data-dashboard-style="reference"] .rf-version{display:flex;justify-content:space-between;align-items:center;font-size:10px;color:var(--rf-muted);padding:8px 8px 0;gap:8px;white-space:nowrap}
@@ -96,6 +167,13 @@ html[data-dashboard-style="reference"] .rf-account-item{display:flex;width:100%;
 html[data-dashboard-style="reference"] .rf-account-item.rf-text-danger{color:var(--rf-danger)}
 html[data-dashboard-style="reference"] .rf-content{padding:24px 28px 32px}
 html[data-dashboard-style="reference"] .rf-main{width:100%;max-width:none;min-width:0;outline:none;padding:0;margin:0;display:block}
+/* The service grid fills the space left by the header. Its flex children
+   need a definite height even when the Reference header wraps. */
+html[data-dashboard-style="reference"] .rf-workspace:has(> .rf-content > .service-plans-page){
+  display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);height:100vh;height:100dvh
+}
+html[data-dashboard-style="reference"] .rf-content:has(> .service-plans-page){display:flex;flex-direction:column;min-width:0;min-height:0}
+html[data-dashboard-style="reference"] .rf-main.service-plans-page{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:auto}
 html[data-dashboard-style="reference"] .rf-page-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:0 0 21px;min-height:36px}
 html[data-dashboard-style="reference"] .rf-page-heading h1{font-size:17px;line-height:25px;font-weight:650;letter-spacing:.015em;color:var(--rf-text);margin:0;min-width:0}
 html[data-dashboard-style="reference"] .rf-heading-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:10px}

@@ -1,11 +1,13 @@
 import { referenceElement as el, referenceButton as button, referenceHeading as heading, referencePanel as panel, referenceTable as table, referenceTabs as tabs, referenceForm as form, referenceDialog as dialog, renderReferenceDashboard } from './reference-layout.js';
+import {showBulkProfiles} from './bulk-profiles.js';
 import {parseSubscriberCsv,csvCell} from './reference-csv.js';
 import {createReferenceIntents} from './reference-intents.js';
 import {accountingChart} from './reference-traffic.js';
 import {renderReferenceSystemControls} from './reference-system.js';
 import {createReferenceNases} from './reference-nases.js';
 import {createRadiusLogs} from './radius-logs.js';
-import {createOnlineUsersPoller,trafficRateView,formatTrafficRate,onlineTrafficStateLabel,createTrafficCellBindings,retainTrafficRows,sameTrafficDirectory,ONLINE_TRAFFIC_HELP} from './online-traffic.js';
+import {showPppoeClients} from './pppoe-clients.js';
+import {createOnlineUsersPoller,createTrafficWatch,trafficRateView,formatTrafficRate,onlineTrafficStateLabel,createTrafficCellBindings,retainTrafficRows,sameTrafficDirectory,expireNasPresence,ONLINE_TRAFFIC_HELP,PPPOE_ONLY_HELP} from './online-traffic.js';
 import {createLiveTrafficSettings} from './live-traffic-settings.js';
 import {canRunUserDiagnostics,pingSourceHelp,TORCH_HELP,createTorchController} from './user-diagnostics.js';
 
@@ -16,6 +18,12 @@ const shown = value => value == null || value === '' ? '—' : typeof value === 
 const money = (cents,currency='USD') => cents == null?'—':new Intl.NumberFormat(undefined,{style:'currency',currency}).format(cents/100);
 const date = value => value?new Date(value).toLocaleString():'—';
 const bytes = value => value==null?'—':`${(Number(value)/1e9).toLocaleString(undefined,{maximumFractionDigits:2})} GB`;
+const formatUsage=value=>{
+  if(value==null)return '—';
+  if(value<1000)return value+' B';
+  const unit=value>=1e9?'GB':value>=1e6?'MB':'KB';
+  return (value/({GB:1e9,MB:1e6,KB:1e3})[unit]).toLocaleString(undefined,{maximumFractionDigits:2})+' '+unit;
+};
 const text = (name,label=human(name),extra={}) => ({name,label,...extra});
 const number = (name,label=human(name),extra={}) => {
   const monetary=name.endsWith('_cents');
@@ -28,6 +36,9 @@ const option = (value,label) => ({value,label});
 const emptyOption = label => option('',label);
 const serviceRoutes = {'/services':'services','/services/add':'service-add','/services/reseller':'service-resellers','/services/static-ip':'static-ips','/services/static-price':'static-prices','/services/distribution':'service-distribution','/services/counters':'service-counters','/services/adjust-bandwidth/list':'bandwidth-rules','/services/traffic-queues':'traffic-queues','/services/table':'plans'};
 
+import { createPlanChange } from './plan-change.js';
+import { openRecharge } from './auto-recharge.js';
+import {archivedSnapshots,billingHistory,canReadHistory,historyOptions,historyKind,historySearchFields} from './billing-history.js';
 export function createReferencePages(ctx) {
   const {api,navigate,actor,settings,toast,legacy}=ctx;
   const nases=createReferenceNases({api,navigate,actor,settings,toast});
@@ -44,6 +55,7 @@ export function createReferencePages(ctx) {
     return{...first,items:all,page:1,page_size:all.length};
   }
   const refresh=()=>navigate(currentRoute,{reload:true});
+  const changeService=createPlanChange({api,request,actor,toast,refresh,reviewPending,money,date,navigate,intents});
   const message=(body,tone='')=>el('p',{class:`rf-message ${tone}`,role:tone==='error'?'alert':undefined},body);
   function recordTable(rows,columns,options={}) {
     return table({rows,columns:columns.map(c=>typeof c==='string'?{key:c,label:human(c.replace(/_cents$/,'')),filter:true,render:(row,v)=>/_bytes$/.test(c)?bytes(v):/_cents$/.test(c)?money(v,row.currency||settings.billing_currency):/(_at|valid_until|expires_at)$/.test(c)?date(v):shown(v)}:c),search:'Search records',caption:options.caption||'Records',...options});
@@ -68,13 +80,15 @@ export function createReferencePages(ctx) {
     const readOnly=actor.read_only&&!ownSecurity&&!safeRead;
     const saveButton=button(submitLabel,null,{variant:'primary',type:'submit',disabled:readOnly});
     const defaults={...values,...drafts.get(key)};
+    const newPasswords=new Set(fields.filter(field=>field.revealPassword).map(field=>field.name));
+    for(const name of newPasswords)delete defaults[name];
     function canonicalValues(data){const out={...data};for(const field of fields)if(field.money&&out[field.name]!=null){const raw=Number(out[field.name])*100,amount=Math.round(raw);if(!Number.isSafeInteger(amount)||Math.abs(raw-amount)>0.00001)throw Error('Use a monetary amount with at most two decimal places');out[field.name]=amount;}return out;}
     const f=form(fields.map(x=>{let value=defaults[x.name];if(x.money&&value!=null)value/=100;if(x.type==='datetime-local'&&value){const d=new Date(value);if(Number.isFinite(d.getTime()))value=new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);}return {...x,label:x.money&&!/\([A-Z]{3}\)/.test(x.label)?`${x.label} (${settings.billing_currency})`:x.label,disabled:readOnly||x.disabled,...(x.name&&Object.hasOwn(defaults,x.name)?{value}:{})};}),{actions:[cancel?button('Discard changes',()=>{drafts.delete(key);refresh();}):null,saveButton],onSubmit:async(data)=>{
       if(readOnly)return;
       error.hidden=true;saveButton.disabled=true;saveButton.setAttribute('aria-busy','true');saveButton.querySelector('span').textContent='Saving…';
       try{const result=await save(canonicalValues(data));drafts.delete(key);if(success)toast(success);await afterSave?.(result);}catch(e){error.textContent=e.message;if(e.pendingIntent&&intents.pending().some(p=>p.key===e.pendingIntent.key))error.append(button('Review recorded outcome',()=>reviewPending(e.pendingIntent),{variant:'quiet'}));error.hidden=false;error.tabIndex=-1;error.focus();}finally{saveButton.disabled=false;saveButton.removeAttribute('aria-busy');saveButton.querySelector('span').textContent=submitLabel;}
     }});
-    f.addEventListener('input',()=>{try{drafts.set(key,canonicalValues(Object.fromEntries([...f.controls].map(([k,c])=>[k,c.multiple?[...c.selectedOptions].map(o=>o.value):c.type==='checkbox'?c.checked:c.type==='number'?(c.value===''?null:Number(c.value)):c.value]))));}catch{}});
+    f.addEventListener('input',()=>{try{drafts.set(key,canonicalValues(Object.fromEntries([...f.controls].filter(([k])=>!newPasswords.has(k)).map(([k,c])=>[k,c.multiple?[...c.selectedOptions].map(o=>o.value):c.type==='checkbox'?c.checked:c.type==='number'?(c.value===''?null:Number(c.value)):c.value]))));}catch{}});
     f.prepend(error);return panel(title,f);
   }
   function modalEditor(title,fields,options) {
@@ -103,58 +117,191 @@ export function createReferencePages(ctx) {
   }
   async function userFields() {
     const [plans,resellers,customers]=await Promise.all([api('/plans'),actor.role==='admin'?api('/resellers'):[],collection('/customers').catch(()=>({items:[]}))]);
-    return [section('Login'),text('username','Username',{required:true,props:{maxlength:64,autocomplete:'off'}}),text('password','Password',{type:'password',required:true,autocomplete:'new-password'}),text('name','Full name',{required:true}),text('email','Email',{type:'email'}),section('Service'),select('plan_id','Service',plans.map(p=>option(p.id,p.name)),{required:true}),...(actor.role==='admin'?[select('reseller_id','Reseller',[emptyOption('Direct account'),...resellers.map(r=>option(r.id,r.name))])]:[]),section('Customer details'),select('customer_id','Customer',[emptyOption('No customer'),...items(customers).map(c=>option(c.id,c.name))]),text('mobile','Mobile'),text('nationality'),text('address'),text('region'),text('building'),text('cable_tag','Cable tag'),text('landline','Phone line'),select('line_type','Line type',['none','fiber','dsl'].map(x=>option(x,human(x)))),text('line_id','Line ID'),text('switch_name','Switch'),text('collector_name','Collector'),text('device'),text('mac_address','MAC address'),text('note','Notes',{type:'textarea',wide:true}),section('Tenant'),text('tenant_name','Tenant name'),text('tenant_phone','Tenant phone'),section('Billing'),check('own_price','Own price'),number('own_price_cents',`Own price (${settings.billing_currency} cents)`,{help:'Applies to future service invoices. Paid invoices keep their original amount.'}),number('invoice_due_days','Invoice due after (days)',{max:365,value:1})];
+    return [section('Login'),text('username','Username',{required:true,props:{maxlength:64,autocomplete:'off'}}),text('password','Password',{type:'password',revealPassword:true,props:{minlength:1},help:'Optional. PPP login stays off until a password is set.',autocomplete:'new-password'}),text('name','Full name',{required:true}),text('email','Email',{type:'email'}),section('Service'),select('plan_id','Service',plans.map(p=>option(p.id,p.name)),{required:true}),...(actor.role==='admin'?[select('reseller_id','Reseller',[emptyOption('Direct account'),...resellers.map(r=>option(r.id,r.name))])]:[]),section('Customer details'),select('customer_id','Customer',[emptyOption('No customer'),...items(customers).map(c=>option(c.id,c.name))]),text('mobile','Mobile'),text('nationality'),text('address'),text('region'),text('building'),text('cable_tag','Cable tag'),text('landline','Phone line'),select('line_type','Line type',['none','fiber','dsl'].map(x=>option(x,human(x)))),text('line_id','Line ID'),text('switch_name','Switch'),text('collector_name','Collector'),text('device'),text('mac_address','MAC address'),text('note','Notes',{type:'textarea',wide:true}),section('Tenant'),text('tenant_name','Tenant name'),text('tenant_phone','Tenant phone'),section('Billing'),check('own_price','Own price'),number('own_price_cents',`Own price (${settings.billing_currency} cents)`,{help:'Applies to future customer invoices. The reseller rate is set under Services.'}),number('discount_percent','Customer discount (%)',{min:0,max:100,step:0.01,value:0}),number('invoice_due_days','Invoice due after (days)',{max:365,value:1})];
   }
   async function userList(main,path,query) {
     const statusNames={'1':'online','3':'active','5':'stopped','6':'expiring_soon'},archived=path.endsWith('/archived'),status=archived?'archived':statusNames[query.get('status')]||query.get('status')||'all',line=query.get('line_type')||'all';
-    const ticket=generation;let disposed=false,live=null,currentTable=null;
+    const imported=archived&&query.get('tab')==='imported';
+    const archiveTabs=archived&&actor.role==='admin'&&!actor.read_only?tabs([
+      {value:'restorable',label:'Restorable users'},{value:'imported',label:'Imported snapshots'}
+    ],value=>navigate(value==='imported'?path+'?tab=imported':path),
+    {label:'Archived users',value:imported?'imported':'restorable'}):null;
+    if(imported){
+      const snapshots=archivedSnapshots({actor,request,search:query.get('search')||''});
+      replace(main,heading('Archived Users'),archiveTabs,snapshots.node);
+      return snapshots.ready;
+    }
+    const ticket=generation;let disposed=false,live=null,currentTable=null,watch=null;
     const active=()=>!disposed&&ticket===generation&&main.isConnected;
-    stopView=()=>{disposed=true;live?.stop();live=null;};
-    const endpoint='/users/export?'+new URLSearchParams({status,line_type:line}),data=await request(endpoint);if(!active())return;
-    let rows=items(data),selected=[];
-    const rateCells=createTrafficCellBindings(el);let repaintPending=false;
+    const rateCells=createTrafficCellBindings(el);
+    stopView=()=>{disposed=true;live?.stop();live=null;watch?.destroy();rateCells.clear();};
+    const title=archived?'Archived Users':status==='online'?'Online Users':'Users';
+    const params=new URLSearchParams({status,line_type:line}),endpoint='/users/directory?'+params;
     const host=el('div'),selection=el('span',{'aria-live':'polite'},'No users selected'),liveState=el('span',{class:'rf-table-status',title:ONLINE_TRAFFIC_HELP,hidden:true});
     const statuses=['all','online','offline','active','inactive','stopped','expired','expiring_soon','pending_refill','no_pending_refill','has_freetime','has_static_ip','monthly_fup','overdue','owes_money','line_cancelled','top_daily','top_monthly'];
-    const filters=form([select('status','Status',archived?[option('archived','Archived')]:statuses.map(v=>option(v,human(v))),{value:status}),select('line_type','Line type',['all','none','fiber','dsl'].map(v=>option(v,human(v))),{value:line})],{actions:[button('Filter',null,{type:'submit'})],onSubmit:values=>navigate(path+'?'+new URLSearchParams(values))});filters.classList.add('rf-user-filter-form');
-    const definitions=[{key:'username',label:'User',filter:true,render:u=>el('a',{href:'#ref/users/edit/'+encodeURIComponent(u.id)},u.username)},{key:'name',label:'Customer',filter:true},{key:'mobile',label:'Mobile',filter:true},{key:'plan_name',label:'Service',filter:true},{key:'reseller_name',label:'Reseller',filter:true},{key:'online',label:'Online',filter:true,searchValue:u=>u.online?'Online':'Offline',render:u=>el('span',{class:`rf-status ${u.online?'is-success':''}`},u.online?'Online':'Offline')},{key:'valid_until',label:'Expiry date',filter:true,render:u=>date(u.valid_until)},'status','used_bytes','monthly_recorded_bytes','price_cents','framed_ip','mac_address','last_activity','uptime_seconds','created_at','address','building','switch_name','device','line_type','line_id','note'].map(c=>typeof c==='string'?{key:c,label:human(c.replace(/_cents$/,'')),filter:true,render:(u,v)=>/_bytes$/.test(c)?bytes(v):/_cents$/.test(c)?money(v,settings.billing_currency):/(_at|last_activity)$/.test(c)?date(v):shown(v)}:c);
-    if(!archived)definitions.splice(6,0,...['download','upload'].map(direction=>({key:direction+'_bps',label:direction==='download'?'Download':'Upload',filter:true,align:'right',value:u=>trafficRateView(u,direction).value,searchValue:u=>trafficRateView(u,direction).text,render:u=>rateCells.render(u,direction)})));
+    const filters=form([
+      select('status','Status',archived?[option('archived','Archived')]:statuses.map(v=>option(v,human(v))),{value:status}),
+      select('line_type','Line type',['all','none','fiber','dsl'].map(v=>option(v,human(v))),{value:line})
+    ],{className:'rf-user-filter-form',onSubmit:values=>navigate(path+'?'+new URLSearchParams(values))});
+    filters.addEventListener('change',()=>filters.requestSubmit());
+    replace(main,heading(title),archiveTabs,panel('Filters',filters),el('p',{class:'rf-message',role:'status'},'Loading users…'));
+    const data=await request(endpoint);if(!active())return;
+    if(!archived)watch=createTrafficWatch({element:el,actorId:actor.id});
+    const masked=row=>watch?watch.mask(row):row;
+    const fullAdmin=!archived&&actor.role==='admin'&&!actor.read_only;
+    const allowed=u=>fullAdmin||u.presence_source!=='pppoe_only';
+    const pppoeOnly=u=>fullAdmin&&u.online&&u.presence_source==='pppoe_only';
+    const onlineLabel=u=>pppoeOnly(u)?'PPPoE only':u.online?'Online':'Offline';
+    const onlineColumn={key:'online',label:'Online',filter:true,liveKey:onlineLabel,
+      searchValue:u=>pppoeOnly(u)?'Online PPPoE only':onlineLabel(u),
+      render:u=>el('span',{class:`rf-status ${pppoeOnly(u)?'is-warning':u.online?'is-success':''}`,title:pppoeOnly(u)?PPPOE_ONLY_HELP:null},onlineLabel(u))};
+    let rows=expireNasPresence(items(data).filter(allowed)).map(masked),selected=[],exporting=false;
+    let waitingForPresence=fullAdmin&&data.pppoe_pending===true,ratesVisible=false;
+    const needsPresence=()=>fullAdmin&&(waitingForPresence||rows.some(pppoeOnly));
+    const definitions=[{key:'username',label:'User',filter:true,render:u=>{const link=el('a',{href:'#ref/users/edit/'+encodeURIComponent(u.id)},u.username);return u.provisioning_required&&!archived?el('span',{},link,' ',el('span',{class:'rf-status is-warning'},'PPP password needed')):link;}},{key:'name',label:'Customer',filter:true},{key:'mobile',label:'Mobile',filter:true},{key:'plan_name',label:'Service',filter:true},{key:'reseller_name',label:'Reseller',filter:true},onlineColumn,{key:'valid_until',label:'Expiry date',filter:true,render:u=>date(u.valid_until)},'status','used_bytes','monthly_recorded_bytes','price_cents','framed_ip','mac_address','last_activity','uptime_seconds','created_at','address','building','switch_name','device','line_type','line_id','note'].map(c=>typeof c==='string'?{key:c,label:human(c.replace(/_cents$/,'')),filter:true,render:(u,v)=>/_bytes$/.test(c)?bytes(v):/_cents$/.test(c)?money(v,settings.billing_currency):/(_at|last_activity)$/.test(c)?date(v):shown(v)}:c);
+    if(!archived)definitions.splice(6,0,...['download','upload'].map(direction=>({key:direction+'_bps',liveRate:true,label:direction==='download'?'Download':'Upload',filter:true,align:'right',value:u=>trafficRateView(u,direction).value,searchValue:u=>trafficRateView(u,direction).text,render:u=>rateCells.render(u,direction)})));
     const chosen=new Set(['username','name','mobile','plan_name','reseller_name','online','valid_until','status','used_bytes']);
     if(status==='online'){chosen.add('download_bps');chosen.add('upload_bps');}
-    const update=button('Edit selected',()=>{const batch=rows.filter(r=>selected.includes(r.id));if(batch.length>100){toast('Choose at most100 users for one batch.',true);return;}drafts.set('/users/update-bulk',{csv:[['id','revision','name','mobile','status'].join(','),...batch.map(r=>[r.id,r.revision,r.name,r.mobile,r.status].map(csvCell).join(','))].join('\r\n')});navigate('/users/update-bulk');},{disabled:true});
-    const download=button('Download selected',()=>exportCsv(rows.filter(r=>selected.includes(r.id)),'selected-users'),{disabled:true});
-    const selectionChanged=ids=>{selected=ids;selection.textContent=ids.length?`${ids.length} users selected`:'No users selected';update.disabled=download.disabled=!ids.length;};
-    const syncLive=()=>{
-      const enabled=!archived&&(status==='online'||chosen.has('download_bps')||chosen.has('upload_bps'));liveState.hidden=!enabled;
-      if(!enabled){live?.stop();live=null;return;}if(live)return;
-      live=createOnlineUsersPoller({initialRows:rows,startImmediately:true,loadTraffic:()=>request('/users/online-traffic',{timeoutMs:3000}),reloadRows:async()=>items(await request(endpoint,{timeoutMs:3000})),onRows:next=>{
-        const stable=sameTrafficDirectory(rows,next),sortsRates=[...host.querySelectorAll('th[aria-sort]')].some(th=>th.getAttribute('aria-sort')!=='none'&&['Download','Upload'].includes(th.textContent.trim())),filtersRates=[...host.querySelectorAll('input[aria-label="Filter Download"],input[aria-label="Filter Upload"],input[aria-label="Search users"]')].some(input=>input.value.trim());
-        rows=retainTrafficRows(rows,next);rateCells.update(rows);
-        if(stable&&!sortsRates&&!filtersRates&&!repaintPending)return;
-        const focus=document.activeElement;if(stable&&focus?.closest('.rf-pagination')&&currentTable?.contains(focus)){repaintPending=true;return;}
-        const scroll=host.querySelector('.rf-table-scroll'),left=scroll?.scrollLeft??0,focusLabel=currentTable?.contains(focus)?focus?.getAttribute('aria-label'):null,focusHref=currentTable?.contains(focus)?focus?.closest('tr')?.querySelector('a[href]')?.getAttribute('href'):null,focusText=focus?.tagName==='BUTTON'?focus.textContent:null;
-        currentTable?.setRows(rows);repaintPending=false;selectionChanged(currentTable?.getSelected()??[]);if(scroll)scroll.scrollLeft=left;
-        const replacement=focusLabel?[...host.querySelectorAll('input,button,a')].find(node=>node.getAttribute('aria-label')===focusLabel):focusHref&&focusText?[...host.querySelectorAll('a[href]')].find(node=>node.getAttribute('href')===focusHref)?.closest('tr')?.querySelector('button'):null;if(replacement)replacement.focus({preventScroll:true});
-      },onState:(value,context)=>{liveState.textContent=onlineTrafficStateLabel(value,context);},isActive:active,eligible:u=>!u.archived&&(line==='all'||u.line_type===line),onlineOnly:status==='online'});
+    const update=button('Edit selected',()=>{if(selected.length>100){toast('Choose up to 100 users per batch.',true);return;}drafts.set('bulkSelection',[...selected]);navigate('/users/update-bulk');},{disabled:true});
+    const download=button('Download selected',()=>downloadUsers(true),{disabled:true});
+    const downloadAll=button('Download',()=>downloadUsers(false));
+    const syncDownloads=()=>{download.disabled=exporting||!selected.length;downloadAll.disabled=exporting;};
+    const selectionChanged=ids=>{selected=ids;selection.textContent=ids.length?`${ids.length} users selected`:'No users selected';update.disabled=!ids.length;syncDownloads();};
+    async function downloadUsers(selectedOnly){
+      if(!active()||exporting||selectedOnly&&(actor.read_only||!selected.length))return;
+      // Hold the clicked selection stable while the server rechecks access.
+      const ids=selectedOnly?new Set(selected):null,control=selectedOnly?download:downloadAll;
+      exporting=true;syncDownloads();control.setAttribute('aria-busy','true');
+      try{
+        const full=items(await request('/users/export?'+params)).filter(allowed);
+        if(!active())return;
+        const records=ids?full.filter(row=>ids.has(row.id)):full;
+        if(ids&&records.length!==ids.size){toast('Some selected users are no longer available. Refresh the list and select them again.',true);return;}
+        exportCsv(records.map(masked),selectedOnly?'selected-users':'users');
+      }catch(error){if(active())toast(error.message,true);}
+      finally{exporting=false;control.removeAttribute('aria-busy');syncDownloads();}
+    }
+    const syncLive=enabled=>{
+      ratesVisible=enabled;liveState.hidden=!enabled;
+      if(!enabled&&!needsPresence()){live?.stop();live=null;return;}if(live)return;
+      // The traffic feed covers the whole authorized directory. Don't request
+      // a new filtered list just because a different subscriber came online.
+      const scopedIds=status==='online'||status==='all'?null:new Set(rows.map(u=>u.id));
+      const eligible=u=>allowed(u)&&!u.archived&&(line==='all'||u.line_type===line)&&(!scopedIds||scopedIds.has(u.id));
+      live=createOnlineUsersPoller({watch,initialRows:rows,startImmediately:true,
+        loadTraffic:({query})=>request('/users/online-traffic'+(ratesVisible?query:'?watch='),{timeoutMs:3000}),
+        reloadRows:async()=>items(await request(endpoint,{timeoutMs:3000})).filter(allowed),onRows:(next,snapshot)=>{
+        if(snapshot)waitingForPresence=fullAdmin&&snapshot.pppoe_pending===true;
+        if(status==='offline')next=next.filter(u=>!u.online);
+        const stable=sameTrafficDirectory(rows,next)&&rows.every((row,i)=>row.username===next[i].username&&pppoeOnly(row)===pppoeOnly(next[i])&&(row.traffic?.status==='restricted')===(next[i].traffic?.status==='restricted'));
+        rows=retainTrafficRows(rows,next);
+        if(!stable||ratesVisible&&currentTable.hasLiveQuery()){
+          currentTable.setRows(rows);
+          const ids=currentTable.getSelected();
+          if(ids.length!==selected.length)selectionChanged(ids);
+        }
+        if(ratesVisible)rateCells.update(rows);
+        if(snapshot&&!ratesVisible&&!needsPresence()){live?.stop();live=null;}
+      },onState:(value,context)=>{
+        if(value==='unavailable'&&!ratesVisible&&!needsPresence()){live?.stop();live=null;}
+        const text=onlineTrafficStateLabel(value,context);
+        if(liveState.textContent!==text)liveState.textContent=text;
+      },isActive:active,eligible,onlineOnly:status==='online'});
     };
-    const renderRows=()=>{selectionChanged([]);currentTable=recordTable(rows,[...definitions.filter(c=>chosen.has(c.key)),{key:'actions',label:'Actions',sortable:false,filter:false,render:u=>button('Actions',()=>userActions(u),{variant:'quiet'})}],{search:'Search users',selectable:!actor.read_only,onSelectionChange:selectionChanged,caption:'Subscribers'});replace(host,currentTable);syncLive();};
+    const renderRows=()=>{
+      selectionChanged([]);rateCells.clear();
+      const visible=definitions.filter(c=>chosen.has(c.key));
+      const ratesAt=visible.findIndex(c=>c.key==='download_bps'||c.key==='upload_bps');
+      // The Live control follows the rate columns. It never enters the bulk selection set.
+      if(ratesAt>=0)visible.splice(ratesAt,0,{key:'live',label:'Live',width:'1%',align:'center',sortable:false,filter:false,liveKey:u=>JSON.stringify([u.username,u.online,u.traffic?.status==='restricted']),render:u=>watch.checkbox(u)});
+      visible.push({key:'actions',label:'Actions',sortable:false,filter:false,render:u=>button('Actions',()=>userActions(u),{variant:'quiet'})});
+      currentTable=recordTable(rows,visible,{search:'Search users',liveRows:ratesAt>=0||needsPresence(),selectable:!actor.read_only,onSelectionChange:selectionChanged,caption:'Subscribers'});
+      if(ratesAt>=0){
+        const toolbar=currentTable.querySelector('.rf-table-toolbar');
+        toolbar.style.flexWrap='wrap';toolbar.append(watch.controls);
+      }
+      replace(host,currentTable);syncLive(ratesAt>=0);
+    };
     const columns=el('details',{class:'rf-column-options'},el('summary',{},'Columns'),el('div',{class:'rf-column-options-list'},...definitions.map(c=>el('label',{},el('input',{type:'checkbox',checked:chosen.has(c.key),disabled:c.key==='username',onchange:event=>{event.target.checked?chosen.add(c.key):chosen.delete(c.key);renderRows();}}),c.label))));
-    replace(main,heading(archived?'Archived Users':status==='online'?'Online Users':'Users',[liveState,button('Download',()=>exportCsv(rows,'users')),!actor.read_only?button('Add User',()=>navigate('/users/add'),{variant:'primary'}):null]),panel('Filters',filters),columns,!actor.read_only?el('div',{class:'rf-selection-toolbar'},selection,update,download):null,panel('',host));renderRows();
+    const clients=status==='online'&&actor.role==='admin'&&!actor.read_only?el('a',{class:'rf-button rf-button--secondary',href:'#ref/pppoe-clients'},'All PPPoE clients'):null;
+    replace(main,heading(title,[liveState,clients,downloadAll,!actor.read_only?button('Add User',()=>navigate('/users/add'),{variant:'primary'}):null]),archiveTabs,panel('Filters',filters),columns,!actor.read_only?el('div',{class:'rf-selection-toolbar'},selection,update,download):null,panel('',host));renderRows();
+  }
+  function customerLedger(rows, onRecorded, summary=[]) {
+    const actions=r=>{
+      const base='/users/'+encodeURIComponent(r.subscriber_id)+'/retail-invoices';
+      const history=button('Receipts',e=>withBusy(e.currentTarget,async()=>{
+        const info=Array.isArray(r.payments)?r:items(await request(base)).find(x=>x.id===r.id);
+        if(!info)throw Error('Invoice has moved. Reload to review the latest receipts.');
+        const body=el('div',{},details({original:money(info.base_cents,info.currency),discount:money(info.discount_cents,info.currency),total:money(info.total_cents,info.currency),remaining:money(info.remaining_cents,info.currency),due:date(info.due_at)}),
+          recordTable((info.payments||[]).map(p=>({...p,currency:info.currency})),['created_at','amount_cents','reference'],{emptyText:'No payments recorded.'}));
+        const d=dialog('Customer invoice '+info.number,body,{onClose:()=>d.remove()});
+        document.body.append(d);d.showModal();
+      }),{variant:'quiet'});
+      const collect=button('Record payment',()=>{
+        const request_id=crypto.randomUUID();
+        modalEditor('Collect '+r.number,[
+          text('balance','Remaining',{readOnly:true,value:money(r.remaining_cents,r.currency)}),
+          number('amount_cents','Amount ('+r.currency+')',{required:true,min:1,max:r.remaining_cents}),
+          text('reference','Receipt reference',{required:true,props:{maxlength:100},help:'Enter a unique cash or transfer receipt number.'})
+        ],{key:base+'/'+r.id+'/payment',values:{amount_cents:r.remaining_cents},success:'Customer payment recorded',submitLabel:'Record payment',
+          save:values=>request(base+'/'+encodeURIComponent(r.id)+'/payments',{method:'POST',body:{request_id,amount_cents:values.amount_cents,reference:values.reference}}),
+          afterSave:onRecorded});
+      },{variant:'quiet'});
+      return el('div',{class:'rf-row-actions'},history,...(actor.read_only||r.remaining_cents===0?[]:[collect]));
+    };
+    return panel('Customer invoices',
+      summary.length?message(summary.map(x=>money(x.total_cents,x.currency)+' billed · '+money(x.paid_cents,x.currency)+' paid · '+money(x.remaining_cents,x.currency)+' due').join('   /   ')):null,
+      recordTable(rows,['number','username','service_name','total_cents','paid_cents','remaining_cents','due_at',
+      {key:'status',label:'Status',filter:true,render:r=>r.overdue?'Overdue · '+human(r.status):human(r.status)},
+      {key:'actions',label:'Actions',render:actions}],{emptyText:'No customer invoices for this selection.'}));
+  }
+  async function customerInvoicesPage(main,query) {
+    const status=query.get('status')||'all', search=query.get('search')||'', page=Math.max(1,parseInt(query.get('page'),10)||1);
+    const url=(n,s=status,q=search)=>'/retail-invoices?'+new URLSearchParams({status:s,search:q,page:String(n),page_size:'100'});
+    const result=await request(url(page));
+    const filter=editor('Filters',[select('status','Payment status',['all','unpaid','pending','partial','overdue','paid'].map(k=>option(k,human(k)))),text('search','Search')],
+      {values:{status,search},key:'customer-ledger',safeRead:true,cancel:false,success:null,submitLabel:'Search',save:async values=>values,afterSave:v=>navigate(url(1,v.status,v.search||''))});
+    replace(main,heading('Customer billing'),filter,customerLedger(items(result),refresh,result.totals_by_currency),
+      el('div',{class:'rf-row-actions'},button('Previous',()=>navigate(url(page-1)),{disabled:page<=1,variant:'quiet'}),
+        el('span',{},result.total+' invoices · Page '+page+' of '+Math.max(1,Math.ceil(result.total/result.page_size))),
+        button('Next',()=>navigate(url(page+1)),{disabled:page*result.page_size>=result.total,variant:'quiet'})));
   }
   async function userDetail(main,id,requestedTab) {
     const data=await request('/users/'+encodeURIComponent(id)),u=data.user;
     const host=el('div',{class:'rf-user-tab-content'});let ticket=0,stopUserView=null;
     stopView=()=>{ticket++;stopUserView?.();};
     const show=async name=>{stopUserView?.();stopUserView=null;userTabs.set(id,name);const turn=++ticket;replace(host,message('Loading…'));try{let node;
-      if(name==='overview')node=el('div',{class:'rf-user-overview'},panel('Account',details({name:u.name,username:u.username,service:u.plan_name,reseller:u.reseller_name||'Direct',status:u.status,online:u.online,expiry:u.valid_until?date(u.valid_until):'Unpaid',phone:u.mobile,email:u.email,created:date(u.created_at)})),panel('Usage & billing',details({daily_usage:bytes(u.used_bytes),bypass_usage:bytes(u.bypass_bytes),daily_allowance:bytes(u.quota_bytes),fup:u.fup,level:u.fup_level,unpaid_invoices:data.tabs.overview.invoices.pending,paid_invoices:data.tabs.overview.invoices.paid})),panel('Recent sessions',details(data.tabs.overview.sessions)));
+      if(name==='overview')node=el('div',{class:'rf-user-overview'},panel('Account',details({name:u.name,username:u.username,service:u.plan_name,reseller:u.reseller_name||'Direct',status:u.status,online:u.online,expiry:u.valid_until?date(u.valid_until):'Unpaid',phone:u.mobile,email:u.email,created:date(u.created_at)})),panel('Usage & billing',details({daily_usage:bytes(u.used_bytes),bypass_usage:bytes(u.bypass_bytes),daily_allowance:bytes(u.quota_bytes),fup:u.fup,level:u.fup_level,customer_due:u.customer_outstanding_by_currency?.map(v=>money(v.amount_cents,v.currency)).join(' · ')||'—',unpaid_customer_invoices:u.unpaid_customer_invoices||0,unpaid_invoices:data.tabs.overview.invoices.pending,paid_invoices:data.tabs.overview.invoices.paid})),panel('Recent sessions',details(data.tabs.overview.sessions)));
       else if(name==='info'&&actor.read_only)node=panel('Info',details(Object.fromEntries(['name','username','email','mobile','address','region','building','line_type','line_id','tenant_name','tenant_phone','note'].map(k=>[k,u[k]]))));
-      else if(name==='info'){const fields=(await userFields()).filter(f=>!['username','password','reseller_id'].includes(f.name));fields.splice(0,0,select('status','Status',[option('active','Active'),option('suspended','Stopped')]),text('password','New password',{type:'password',help:'Leave blank to keep the current password.',autocomplete:'new-password'}));node=editor('Info',fields.map(f=>actor.role!=='admin'&&['own_price','own_price_cents'].includes(f.name)?{...f,disabled:true}:f),{values:u,key:`user/${id}/info`,save:values=>{if(!values.password)delete values.password;if(actor.role!=='admin'){delete values.own_price;delete values.own_price_cents;}return request('/users/'+encodeURIComponent(id),{method:'PATCH',body:{...values,revision:data.revision}});}});}
+      else if(name==='info'){const fields=(await userFields()).filter(f=>!['username','password','reseller_id'].includes(f.name)&&!(f.name==='plan_id'&&Date.parse(u.valid_until)>Date.now()));fields.splice(0,0,select('status','Status',[option('active','Active'),option('suspended','Stopped')]),text('password','New password',{type:'password',revealPassword:true,props:{minlength:1},help:'Leave blank to keep the current password.',autocomplete:'new-password'}));node=editor('Info',fields,{values:u,key:`user/${id}/info`,save:values=>{if(!values.password)delete values.password;if(!values.own_price)delete values.own_price_cents;return request('/users/'+encodeURIComponent(id),{method:'PATCH',body:{...values,revision:data.revision}});}});}
       else if(name==='location')node=editor('Location',[number('latitude','Latitude',{min:-90,max:90,step:'any'}),number('longitude','Longitude',{min:-180,max:180,step:'any'}),text('address'),text('region'),text('building')],{values:u,key:`user/${id}/location`,save:values=>request('/users/'+encodeURIComponent(id),{method:'PATCH',body:{...values,revision:data.revision}})});
-      else if(name==='invoices')node=panel('Invoices',recordTable(items(data.tabs.invoices),['number','plan_name','amount_cents','currency','status','created_at',{key:'actions',label:'Actions',render:r=>r.status==='pending'&&!actor.read_only?button('Record payment',()=>navigate('/billing?id='+encodeURIComponent(r.id)),{variant:'quiet'}):null}]));
+      else if(name==='invoices'){
+        const retail=actor.read_only?null:await request('/users/'+encodeURIComponent(id)+'/retail-invoices');
+        const purchases=panel('Service purchases',recordTable(items(data.tabs.invoices),['number','plan_name','amount_cents','currency','status','created_at',{key:'actions',label:'Actions',render:r=>r.status==='pending'&&!actor.read_only?button('Record payment',()=>navigate('/billing?id='+encodeURIComponent(r.id)),{variant:'quiet'}):null}]));
+        const archive=turn===ticket&&canReadHistory(actor)?billingHistory({actor,request,subscriberId:id}):null;
+        node=el('div',{},retail?customerLedger(items(retail),()=>show('invoices'),retail.totals_by_currency):null,purchases,archive?.node);
+      }
       else if(name==='wallet')node=walletPanel(u,data.tabs.wallet);
       else if(name==='documents')node=await documentPanel(u,data.tabs.documents);
       else if(name==='logs')node=authenticationLogPanel(id,data.tabs.logs);
       else if(name==='quota'){
-        const value=data.tabs.quota,content=el('div');let quotaTurn=0;const showQuota=async key=>{const sequence=++quotaTurn;try{if(key!=='hourly'){replace(content,details(value[key]));return;}replace(content,message('Loading hourly measurements…'));const hourly=await request(`/users/${encodeURIComponent(id)}/quota/hourly`);if(sequence===quotaTurn)replace(content,message(hourly.basis),recordTable(hourly.items,['hour_utc','chargeable_bytes','bypass_bytes'],{emptyText:'No hourly measurements recorded in the last31 days.'}));}catch(error){if(sequence===quotaTurn)replace(content,message(error.message,'error'));}};
+        const value=data.tabs.quota,content=el('div');
+        let quotaTurn=0;
+        const showQuota=async key=>{
+          const sequence=++quotaTurn;
+          try{
+            let rows=value[key], period=key==='daily'?'day':'month';
+            if(key==='hourly'){
+              replace(content,message('Loading hourly measurements…'));
+              const result=await request(`/users/${encodeURIComponent(id)}/quota/hourly`);
+              rows=result.items;period='hour_utc';
+            }
+            if(sequence!==quotaTurn)return;
+            const measures=[['download_bytes','Download'],['upload_bytes','Upload'],['chargeable_bytes','Quota'],['bypass_bytes','Free'],['chargeable_download_bytes','Quota down'],['chargeable_upload_bytes','Quota up'],['bypass_download_bytes','Free down'],['bypass_upload_bytes','Free up']];
+            const columns=[period,...measures.map(([key,label])=>({key,label,filter:true,render:(_row,v)=>el('span',{title:v==null?'No directional history':Number(v).toLocaleString()+' bytes'},formatUsage(v))}))];
+            replace(content,recordTable(rows,columns,{caption:key==='hourly'?'Hourly usage (UTC)':human(key)+' usage',emptyText:'No measurements recorded for this period.'}));
+          }catch(error){if(sequence===quotaTurn)replace(content,message(error.message,'error'));}
+        };
         node=panel('Quota',tabs(['Daily','Monthly','Hourly'].map(label=>({label,value:label.toLowerCase()})),showQuota,{label:'Usage period'}),content);showQuota('daily');
       }else if(name==='live_graph'){const graph=liveGraphPanel(id);node=graph.node;if(turn===ticket){stopUserView=graph.dispose;graph.start();}}
       else {const value=data.tabs?.[name]??await request(`/users/${encodeURIComponent(id)}/${name}`);node=panel(human(name),details(value));}
@@ -162,7 +309,8 @@ export function createReferencePages(ctx) {
     }catch(e){if(turn===ticket)replace(host,message(e.message,'error'));}};
     const names=['Overview','Info','Location','Documents','Quota','Live graph','Invoices','Wallet','Counters','Refills','Logs'];
     const selected=requestedTab||userTabs.get(id)||'overview',entries=names.map(label=>({label,value:label.toLowerCase().replace(' ','_')})),initial=entries.some(e=>e.value===selected)?selected:'overview';
-    replace(main,heading(u.username,[button('Back to users',()=>navigate('/users')),!actor.read_only?button('Actions',()=>userActions(u)):null]),tabs(entries,show,{label:'User sections',value:initial}),host);await show(initial);
+    const setupNote=u.provisioning_required===true?el('p',{class:'rf-chart-caption',role:'note'},'PPP login is off. Set a password in Info to enable login.'):null;
+    replace(main,heading(u.username,[button('Back to users',()=>navigate('/users')),!actor.read_only?button('Change Service',()=>changeService(u)):null,!actor.read_only?button('Actions',()=>userActions(u)):null]),setupNote,tabs(entries,show,{label:'User sections',value:initial}),host);await show(initial);
   }
   function liveGraphPanel(id) {
     const content=el('div'),state=el('p',{class:'rf-chart-status','aria-live':'polite'});let disposed=false,timer=null,busy=false;
@@ -187,14 +335,26 @@ export function createReferencePages(ctx) {
       const grant=(action,label,days=false)=>modalEditor(label,[...(days?[number('days','Days',{required:true,min:1,max:366})]:[]),text('reason','Reason',{required:true,type:'textarea'}),check('confirm_complimentary','Confirm this is a complimentary grant without a charge')],{save:values=>request(base+'/actions/'+action,{method:'POST',body:{...values,request_id:crypto.randomUUID()}})});
       add('Edit',()=>tab('info'));add('View User Sessions',()=>tab('live_graph'));add('Wallet',()=>tab('wallet'));add('Copy Details',async()=>{await navigator.clipboard.writeText(`${user.username}\n${user.name}\n${user.plan_name}\n${user.framed_ip||''}`);toast('User details copied');});
       if(!actor.read_only){
-        add('Renew',async()=>{const quote=await request(base+'/renewal-quote');const invoice=await confirmPurchase(quote,()=>request(base+'/renew',{method:'POST',body:{request_id:crypto.randomUUID(),quote_token:quote.quote_token,expected_valid_until:quote.expected_valid_until??null}}),'renew');if(invoice.purchase?.payment_mode==='reseller_wallet'){toast('User renewed; reseller wallet debited');refresh();}else navigate('/billing?id='+encodeURIComponent(invoice.id));});
+        add('Renew',()=>openRecharge({base,user,request,confirmPurchase,details,message,money,date,toast,refresh,navigate}));
         add('Bind MAC',()=>modalEditor('Bind MAC',[text('mac_address','MAC address',{required:true,value:user.mac_address||'',help:'The NAS must include Calling-Station-Id in RADIUS requests. A changed binding reconnects active sessions.'})],{save:values=>request(base+'/actions/bind-mac',{method:'POST',body:{...values,request_id:crypto.randomUUID()}})}));
         add('Reset Mac',()=>execute('actions/reset-mac'));
         add('In/active',async()=>{await request(base,{method:'PATCH',body:{revision:data.revision,status:user.status==='active'?'suspended':'active'}});refresh();});
         add('Disconnect',()=>execute('disconnect',{revision:data.revision}));
-        add('Reset FUP',()=>grant('reset-fup','Reset daily FUP'),{disabled:actor.role!=='admin',reason:'Administrator approval is required for complimentary quota.'});
+        const fee=data.controls?.daily_reset_charge;
+        if(fee){
+          const amount=money(fee.amount_cents,fee.currency);
+          add('Reset FUP · '+amount,()=>modalEditor('Reset daily FUP',[
+            text('payer','Reseller wallet',{readOnly:true,value:fee.reseller_name}),
+            text('fee','Charge',{readOnly:true,value:amount}),
+            text('reason','Reason',{required:true,type:'textarea'}),
+            check('confirm_charge','Debit '+amount+' and reset the current daily quota')
+          ],{key:base+'/reset-fup',submitLabel:'Confirm reset',save:values=>request(base+'/actions/reset-fup',{method:'POST',body:{
+            request_id:crypto.randomUUID(),reason:values.reason,confirm_charge:values.confirm_charge,confirm_amount_cents:fee.amount_cents,
+            reseller_id:fee.reseller_id,plan_id:fee.plan_id,day:fee.day,currency:fee.currency,quote_token:fee.quote_token}})}),
+          {disabled:actor.role!=='admin'||!fee.can_reset,reason:fee.unavailable_reason||'Requires a funded reseller wallet'});
+        }else add('Reset FUP',()=>grant('reset-fup','Reset daily FUP'),{disabled:actor.role!=='admin',reason:'Administrator approval is required for complimentary quota.'});
         add('Reset Monthly Quota',()=>grant('reset-monthly-quota','Reset monthly FUP'),{disabled:actor.role!=='admin',reason:'Administrator approval is required for complimentary quota.'});
-        add('Change Service',()=>tab('info'));
+        add('Change Service',()=>changeService(user));
         add('Refill',async()=>{const extra=await api('/plans/'+encodeURIComponent(user.plan_id)+'/extras'),packages=extra.settings.refills.filter(r=>r.enabled);if(!packages.length)throw Error('This service has no enabled refill packages');modalEditor('Refill',[select('refill_id','Refill package',packages.map(p=>option(p.id,`${p.name} · ${p.quota_mb} MB · ${money(p.price_cents,p.currency)}`)),{required:true})],{save:values=>request(base+'/refills',{method:'POST',body:{...values,request_id:crypto.randomUUID()}}),afterSave:invoice=>navigate('/billing?id='+encodeURIComponent(invoice.id))});});
         add('Add Days',()=>grant('add-days','Complimentary days',true),{disabled:actor.role!=='admin'});
         add('Add Overdue Days',()=>modalEditor('Add Overdue Days',[number('days','Additional days',{required:true,min:1,max:365}),text('current_deadline','Current invoice due after (days)',{readOnly:true,value:String(user.invoice_due_days),help:'Extends the payment deadline. Paid expiry and subscriber access remain unchanged.'})],{save:values=>{const due=Number(user.invoice_due_days||0)+values.days;if(due>365)throw Error('The total invoice due period cannot exceed365 days');return request(base,{method:'PATCH',body:{revision:data.revision,invoice_due_days:due}});}}));
@@ -214,7 +374,15 @@ export function createReferencePages(ctx) {
   function confirmPurchase(quote,submit,action='add user') {
     return new Promise((resolve,reject)=>{
       let settled=false,inFlight=false,d;const paid=quote.payment_mode==='reseller_wallet',error=el('p',{class:'rf-form-error',role:'alert',hidden:true});
-      const review=el('div',{},details({price:money(quote.amount_cents,quote.currency),...(paid?{reseller:quote.reseller_name||quote.reseller_id,wallet_before:money(quote.wallet_before_cents,quote.currency),wallet_after:money(quote.wallet_after_cents,quote.currency)}:{}),billing_terms:quote.billing_terms}),message(paid?'Confirm this charge to the assigned reseller’s prepaid wallet.':'This direct account uses an unpaid invoice. Record a payment to activate its service.'),quote.can_purchase===false?message('The reseller wallet has insufficient funds. Add funds and request a new quote.','error'):null,error);
+      const terms=quote.billing_terms||{}, customer=quote.customer_invoice;
+      const review=el('div',{},details({
+        ...(paid?{reseller:quote.reseller_name||quote.reseller_id,reseller_cost:money(quote.amount_cents,quote.currency),
+          wallet_before:money(quote.wallet_before_cents,quote.currency),wallet_after:money(quote.wallet_after_cents,quote.currency),credit_limit:money(quote.credit_limit_cents||0,quote.currency),...(quote.credit_draw_cents?{new_credit_used:money(quote.credit_draw_cents,quote.currency),debt_after:money(quote.credit_after_cents,quote.currency)}:{})}:{invoice:money(quote.amount_cents,quote.currency)}),
+        ...(terms.period_end?{paid_through:date(terms.period_end),billing_days:terms.period_days+' / '+terms.cycle_days,renews:'Day '+terms.anchor_day+' · '+terms.expiry_time+' '+terms.timezone}:{term:(terms.count||1)+' '+(terms.unit||'period')}),
+        ...(customer?{customer_price:money(customer.base_cents,customer.currency),discount:money(customer.discount_cents,customer.currency),
+          customer_invoice:money(customer.total_cents,customer.currency),due_in_days:customer.due_days}:{})}),
+        message(paid?'Confirm the debit to the assigned reseller wallet.':'Record payment on the service invoice to activate this direct account.'),
+        quote.can_purchase===false?message('The cost exceeds the reseller’s balance and available credit.','error'):null,error);
       const apply=button(paid?'Debit wallet & '+action:action==='renew'?'Create renewal invoice':'Add user',async()=>{
         inFlight=true;for(const control of d.querySelectorAll('button'))control.disabled=true;apply.setAttribute('aria-busy','true');error.hidden=true;
         try{const result=await submit();settled=true;d.close();resolve(result);}catch(e){error.textContent=e.message;if(e.pendingIntent&&intents.pending().some(p=>p.key===e.pendingIntent.key))error.append(button('Review recorded outcome',()=>reviewPending(e.pendingIntent),{variant:'quiet'}));error.hidden=false;}finally{inFlight=false;if(apply.isConnected){for(const control of d.querySelectorAll('button'))control.disabled=false;apply.disabled=quote.can_purchase===false;apply.removeAttribute('aria-busy');}}
@@ -275,17 +443,69 @@ export function createReferencePages(ctx) {
   async function bulkUsers(main,update=false) {
     let preview=null;const previewHost=el('div');
     const fields=[text('csv','CSV rows',{type:'textarea',rows:12,wide:true,required:true,help:update?'Header: id,revision,name,mobile,status. Only supplied supported fields change.':'Header: username,password,name,plan_id,reseller_id,mobile. Maximum100 rows.'})];
-    replace(main,heading(update?'Update Bulk':'Add Bulk'),editor('Choose users',fields,{submitLabel:'Preview',save:async values=>{
+    replace(main,heading(update?'Update Bulk · CSV':'Add Bulk',update?[button('Table editor',()=>navigate('/users/update-bulk'))]:[]),editor('Choose users',fields,{submitLabel:'Preview',save:async values=>{
       const rows=parseSubscriberCsv(values.csv);
+      if(update&&rows.some(r=>Object.keys(r).some(k=>/password|secret/i.test(k))))throw Error('Credentials cannot be changed in bulk.');
       preview={mode:update?'update':'create',dry_run:true,rows};return request('/users/bulk',{method:'POST',body:preview});
     },afterSave:result=>{if(result.batch_quote_token)preview.batch_quote_token=result.batch_quote_token;replace(previewHost,panel('Preview',!update?message('Review every wallet charge below. Apply debits the assigned resellers’ wallets and creates the entire batch in one transaction.'):null,details(result),button(update?'Apply changes':'Confirm charges & add users',async e=>{await withBusy(e.currentTarget,async()=>{const result=await request('/users/bulk',{method:'POST',body:{...preview,dry_run:false,request_id:crypto.randomUUID()}});toast('Batch applied');replace(previewHost,panel('Result',details(result)));});},{variant:'primary'})));}}),previewHost);
   }
   async function report(main,path,title,query) {
     const [plans,resellers]=await Promise.all([api('/plans').catch(()=>[]),actor.role==='admin'?api('/resellers'):[]]);
     const fields=[text('from','Start date',{type:'date'}),text('to','End date',{type:'date'}),select('reseller_id','Reseller',[emptyOption('All resellers'),...resellers.map(r=>option(r.id,r.name))]),select('service_id','Service',[emptyOption('All services'),...plans.map(p=>option(p.id,p.name))]),...(path==='/reports/ip-audit'?[text('ip','IP address')]:[]),...(path==='/reports/heavy-users'?[number('above_percent','Above %')]:[])];
-    const output=el('div');let lastRows=[];
-    const load=async values=>{const params=new URLSearchParams(Object.entries(values).filter(([,v])=>v!==''&&v!=null));const value=await request(path+(params.size?'?'+params:''));lastRows=items(value);const cols=lastRows.length?Object.keys(lastRows[0]).filter(k=>!['secret','resource_snapshot','billing_terms','password_hash'].includes(k)).slice(0,16):['date','user','amount'];replace(output,value?.basis?message(value.basis):null,panel('',recordTable(lastRows,cols)));};
-    replace(main,heading(title,[button('Download',()=>exportCsv(lastRows,title.toLowerCase().replace(/\W+/g,'-')))]),editor('Filters',fields,{values:Object.fromEntries(query),submitLabel:'Search',cancel:false,success:null,safeRead:true,save:load,afterSave:()=>{}}),output);await load(Object.fromEntries(query));
+    const counterReport=path==='/users/counter-statistics';
+    if(counterReport){
+      const counters=await api('/counters').catch(()=>[]);
+      fields.push(select('period','Period',[option('daily','Daily'),option('monthly','Monthly')]));
+      if(Array.isArray(counters)&&counters.length)fields.push(select('counter_id','Counter',[emptyOption('All counters'),...counters.map(c=>option(c.id,c.name))]));
+    }
+    const output=el('div');let lastRows=[],reportTurn=0;
+    const download=button('Download',()=>{if(!download.disabled)exportCsv(lastRows,title.toLowerCase().replace(/\W+/g,'-'));});
+    const showHistory=path==='/transactions'&&canReadHistory(actor);
+    function transactionFields(category,f) {
+      const history=Boolean(historyKind(category));
+      f.controls.get('service_id').disabled=category==='transfers';
+      for(const {name} of historySearchFields){
+        const input=f.controls.get(name);
+        if(!input)continue;
+        input.disabled=!history;
+        const field=input.closest?.('.rf-field');
+        if(field)field.hidden=!history;
+      }
+      if(history)download.hidden=download.disabled=true;
+    }
+    if(path==='/transactions'){
+      fields.find(f=>f.name==='service_id').disabled=query.get('category')==='transfers';
+      fields.push(select('category','Transaction type',[option('invoices','Invoices'),option('commissions','Commissions'),option('transfers','Transfers'),...(showHistory?historyOptions:[])],
+        {onChange:(value,input)=>{transactionFields(value,input.form);input.form.requestSubmit?.();}}));
+      if(showHistory)fields.push(...historySearchFields);
+    }
+    const load=async values=>{
+      const turn=++reportTurn;
+      const params=new URLSearchParams(Object.entries(values).filter(([,v])=>v!==''&&v!=null));
+      if(path==='/transactions'){
+        const kind=historyKind(params.get('category'));
+        lastRows=[];
+        download.hidden=download.disabled=Boolean(kind)||params.has('history');
+        if(params.has('history'))throw Error('Select an imported transaction type to view history.');
+        if(kind){
+          if(!showHistory)throw Error('You do not have access to imported billing history.');
+          const report=billingHistory({actor,request,kind,filters:values});
+          replace(output,report.node);
+          return report.ready;
+        }
+        params.delete('search');
+        if(!query.has('status')||historyKind(query.get('category')))params.delete('status');
+      }
+      if(path==='/transactions'&&params.get('category')==='transfers'){
+        const transferHost=el('div');lastRows=[];replace(output,transferHost);
+        return transferPage(transferHost,false,params,rows=>{if(turn===reportTurn&&transferHost.isConnected)lastRows=rows;});
+      }
+      const commissions=path==='/transactions'&&params.get('category')==='commissions';if(path==='/transactions')params.delete('category');if(commissions)params.set('type','comisson');const value=await collection((commissions?'/report':path)+(params.size?'?'+params:''));
+      if(turn!==reportTurn)return;
+      lastRows=items(value);const cols=commissions?value.columns:counterReport?['day','username','reseller_name','counter_name','plan_name',...[['quota_bytes','Quota'],['free_quota_bytes','Free quota'],['peak_quota_bytes','Peak quota'],['download_bytes','Download'],['upload_bytes','Upload']].map(([key,label])=>({key,label,filter:true,render:(_row,v)=>formatUsage(v)}))]:lastRows.length?Object.keys(lastRows[0]).filter(k=>!['secret','resource_snapshot','billing_terms','password_hash'].includes(k)).slice(0,16):['date','user','amount'];replace(output,value?.basis?message(value.basis):null,value?.total>lastRows.length?message('Showing '+lastRows.length+' of '+value.total+' results. Narrow the filters to see a smaller range.'):null,panel('',recordTable(lastRows,cols)));};
+    const filter=editor('Filters',fields,{values:Object.fromEntries(query),submitLabel:'Search',cancel:false,success:null,safeRead:true,save:load,afterSave:()=>{}});
+    if(path==='/transactions')transactionFields(query.get('category'),filter.querySelector('form'));
+    replace(main,heading(title,[download]),filter,output);await load(Object.fromEntries(query));
   }
   async function generatedReports(main,query) {
     const [initial,plans,resellers,counters]=await Promise.all([request('/report'),api('/plans').catch(()=>[]),actor.role==='admin'?request('/resellers?page_size=500').then(items):[],api('/counters').catch(()=>[])]);
@@ -313,16 +533,24 @@ export function createReferencePages(ctx) {
       else if(serviceRoutes[path]||/^\/services\/edit\//.test(path))await legacy(serviceRoutes[path]||'service-edit',main,/^\/services\/edit\//.test(path)?new URLSearchParams({id:decodeURIComponent(path.split('/').at(-1))}):query);
       else if(path==='/nases'){stopView=()=>nases.destroy();await nases.render(main,query);}
       else if(path==='/radius-logs'){stopView=()=>radiusLogs.destroy();await radiusLogs.render(main,query);}
+      else if(path==='/pppoe-clients')stopView=showPppoeClients(main,{actor,request,isActive:()=>token===generation&&main.isConnected,back:ctx.onlineBack?.()??'#ref/users?status=online'});
       else if(path==='/updates')await legacy('updates',main,query);
+      else if(path==='/retail-invoices')await customerInvoicesPage(main,query);
       else if(path==='/billing')await legacy('invoices',main,query);
       else if(['/users','/users/archived'].includes(path))await userList(main,path,query);
-      else if(path==='/users/add')replace(main,heading('Add User'),editor('New user',(await userFields()).filter(f=>actor.role==='admin'||!['own_price','own_price_cents'].includes(f.name)),{values:{line_type:'none'},submitLabel:'Review & add user',save:async values=>{const body={...values,reseller_id:actor.role==='admin'?values.reseller_id||null:actor.reseller_id},quote=await request('/user-purchase-quote',{method:'POST',body:{plan_id:body.plan_id,reseller_id:body.reseller_id,...(body.own_price?{own_price:true,own_price_cents:body.own_price_cents}:{})}});return confirmPurchase(quote,()=>request('/users',{method:'POST',body:{...body,quote_token:quote.quote_token,request_id:crypto.randomUUID()}}));},afterSave:value=>navigate('/users/edit/'+encodeURIComponent(value.user?.id||value.id))}));
+      else if(path==='/users/add')replace(main,heading('Add User'),editor('New user',await userFields(),{values:{line_type:'none'},submitLabel:'Review & add user',save:async values=>{const body={...values,reseller_id:actor.role==='admin'?values.reseller_id||null:actor.reseller_id};if(!body.password)delete body.password;if(!body.own_price)delete body.own_price_cents;const quote=await request('/user-purchase-quote',{method:'POST',body:{plan_id:body.plan_id,reseller_id:body.reseller_id,discount_percent:body.discount_percent??0,invoice_due_days:body.invoice_due_days??1,...(body.own_price?{own_price:true,own_price_cents:body.own_price_cents}:{})}});return confirmPurchase(quote,()=>request('/users',{method:'POST',body:{...body,quote_token:quote.quote_token,request_id:crypto.randomUUID()}}));},afterSave:value=>navigate('/users/edit/'+encodeURIComponent(value.user?.id||value.id))}));
       else if(/^\/users\/edit\//.test(path))await userDetail(main,decodeURIComponent(path.split('/').at(-1)),query.get('tab'));
+      else if(path==='/settings/change-bulk'||(path==='/users/update-bulk'&&query.get('format')!=='csv')){
+        const ids=path==='/users/update-bulk'?drafts.get('bulkSelection')??[]:[];
+        drafts.delete('bulkSelection');
+        await showBulkProfiles(main,{request,actor,navigate,toast,selectedIds:ids,reviewPending,active:()=>token===generation&&main.isConnected});
+      }
       else if(path==='/users/add-bulk'||path==='/users/update-bulk')await bulkUsers(main,path.endsWith('update-bulk'));
       else if(path==='/users/locations'){const data=await request('/users/export');replace(main,heading('Users Locations'),panel('',recordTable(items(data).filter(u=>u.latitude!=null&&u.longitude!=null),['username','name','latitude','longitude','address','region','building'])));}
       else if(path==='/report')await generatedReports(main,query);
+      else if(path==='/transactions/admin-transfers')await transferPage(main,false,query);
       else if(path.startsWith('/reports/')||path.startsWith('/transactions/')||path==='/audit/list'||/^\/users\/(fup-log|counter-fup-log|counter-statistics)$/.test(path)){
-        const apiPath=path==='/audit/list'?'/audit':path==='/transactions/list'?'/transactions':path==='/transactions/admin-transfers'?'/money/transfers':path==='/reports/wallet-transactions'?'/reports/wallet':path;
+        const apiPath=path==='/audit/list'?'/audit':path==='/transactions/list'?'/transactions':path==='/reports/wallet-transactions'?'/reports/wallet':path;
         await report(main,apiPath,({'/audit/list':'Audit Log','/transactions/list':'Transactions'})[path]||human(path.split('/').at(-1).replace(/-/g,'_')),query);
       }
       else await renderModule(main,path,query);
@@ -360,7 +588,7 @@ export function createReferencePages(ctx) {
       replace(main,heading('Network'),panel('Current interfaces',data.interfaces_available===false?message('Interface details are unavailable under the server’s security restrictions.'):recordTable(rows,['interface','family','address','netmask','cidr','internal'])),panel('DNS',data.dns_available===false?message('DNS server details are temporarily unavailable.'):details({servers:data.dns_servers.join(', ')||'No DNS servers reported',observed:date(data.observed_at)})),message('Network configuration is read-only. Live address changes require a privileged network worker with timed rollback.'));
       return;
     }
-    if(path==='/settings/change-bulk')return bulkUsers(main,true);
+
     if(path==='/settings/services') {stopView=renderReferenceSystemControls(main,{api,actor,toast,navigate});return;}
     if(path==='/account'||path==='/account/password')return accountPage(main,path.endsWith('/password'));
     if(path==='/load-balance/list-reports'){const data=await request('/load-balance/list-reports');replace(main,heading('LB Detection'),panel('Reports',message(data.reason),recordTable(items(data),['id','created_at','status','threshold','created_by','nas_ids'])));return;}
@@ -401,18 +629,28 @@ export function createReferencePages(ctx) {
     const data=await request('/settings/preferences'),content=el('div');if(disposed||ticket!==generation)return;
     const canManageLive=actor.role==='admin'&&!actor.read_only;
     const show=async slug=>{const turn=++preferenceTurn;liveSettings?.destroy();liveSettings=null;try{
-      if(slug==='live-traffic'&&canManageLive){liveSettings=createLiveTrafficSettings({request:api,element:el,button:(label,action)=>button(label,action,{variant:'quiet'}),panel,noteClass:'rf-chart-status',isActive:()=>!disposed&&turn===preferenceTurn&&ticket===generation&&main.isConnected});replace(content,liveSettings.element);await liveSettings.load();return;}
+      if(slug==='live-traffic'&&canManageLive){liveSettings=createLiveTrafficSettings({actorId:actor.id,request:api,element:el,button:(label,action)=>button(label,action,{variant:'quiet'}),panel,noteClass:'rf-chart-status',isActive:()=>!disposed&&turn===preferenceTurn&&ticket===generation&&main.isConnected});replace(content,liveSettings.element);await liveSettings.load();return;}
       const row=data.sections.find(s=>s.section===slug),schema=data.schema[slug],fields=await schemaFields(schema.fields);if(turn!==preferenceTurn)return;
+      if(slug==='billing-cycle'){
+        const names={enabled:'Monthly cycle for imported plans',day:'Renewal day of month',expiry_time:'Local expiry time',prorate:'Prorate first period',separate_customer_price:'Separate customer price and discount',retail_invoices:'Issue customer invoices',allow_reseller_credit:'Allow configured reseller credit limits',charge_daily_reset:'Charge reseller for confirmed daily FUP resets'};
+        for(const field of fields)if(names[field.name])field.label=names[field.name];
+      }
       const activeCurrency=row.application==='billing_currency_only';
-      const description=activeCurrency?'System currency applies to future billing. Existing invoices and payments retain their recorded currency. Exchange-rate and portal fields are saved configuration drafts.':row.application==='local_daily_snapshots'?'Records one daily observation at the configured local time. Missing days are not reconstructed. Retention is capped at366 days, including when0 is selected.':row.application==='local_ticket_cap_only'?'The open-ticket limit is enforced for local helpdesk tickets.':'These reference preferences are configuration drafts. They take effect only when their corresponding integration is available.';
-      replace(content,message(description),editor(row.title,fields,{values:row.values,key:'preference/'+slug,submitLabel:activeCurrency||['local_ticket_cap_only','local_daily_snapshots'].includes(row.application)?'Save changes':'Save configuration draft',save:values=>request('/settings/preferences/'+slug,{method:'PATCH',body:{revision:row.revision,values:normalizeSchemaValues(values,schema.fields),...(activeCurrency?{billing_revision:row.billing_revision}:{})}})}));
+      if(slug==='user-policies'){
+        const labels={audit_transfers:'Require a second approval step for administrator transfers',fund_transfers_on_approval:'Credit approved transfers before full collection',
+          allow_downgrade:'Allow downgrades',allow_downgrade_no_refund:'Allow downgrades without refund',
+          autorecharge_on_renew:'Offer auto-recharge when renewing before expiry',pay_parent_commissions:'Credit the parent reseller with the service price difference'};
+        for(const field of fields)if(labels[field.name])field.label=labels[field.name];
+      }
+      const description=row.application==='local_user_policies'?'Transfer approval, funding, downgrade refunds, parent commissions and auto-recharge affect new transactions. Other fields are drafts.':row.application==='service_change_fees'?'Zero fees match the current plans. A nonzero upgrade or downgrade fee stops the change for manual review. Other fees are drafts.':row.application==='invoice_cycle'?'Changes apply to future invoices. Existing invoices keep their terms. A zero credit limit requires prepayment.':row.application==='local_peak_quota'?'Peak hours measure the charged traffic in each counter, in the daily reset timezone. The end minute is included. Leave both times empty to turn peak tracking off. Other fields here are saved as drafts.':activeCurrency?'System currency applies to future billing. Existing invoices and payments retain their recorded currency. Exchange-rate and portal fields are saved configuration drafts.':row.application==='local_daily_snapshots'?'Records one daily observation at the configured local time. Missing days are not reconstructed. Retention is capped at366 days, including when0 is selected.':row.application==='local_ticket_cap_only'?'The open-ticket limit is enforced for local helpdesk tickets.':'These reference preferences are configuration drafts. They take effect only when their corresponding integration is available.';
+      replace(content,message(description),editor(row.title,fields,{values:row.values,key:'preference/'+slug,submitLabel:activeCurrency||['local_ticket_cap_only','local_daily_snapshots','local_peak_quota','invoice_cycle','local_user_policies','service_change_fees'].includes(row.application)?'Save changes':'Save configuration draft',save:values=>request('/settings/preferences/'+slug,{method:'PATCH',body:{revision:row.revision,values:normalizeSchemaValues(values,schema.fields),...(activeCurrency?{billing_revision:row.billing_revision}:{})}})}));
       if(slug==='currency'||slug==='expiry'){
         const billing=await api('/billing-settings');if(turn!==preferenceTurn)return;
         const fields=slug==='currency'?[select('quota_bytes_per_mb','Quota unit',[option(1000000,'Decimal MB · 1,000,000 bytes'),option(1048576,'Binary MiB · 1,048,576 bytes')])]:[text('daily_reset_timezone','Daily reset timezone',{required:true,help:'Daily quotas reset at midnight in this IANA timezone.'})];
         content.append(editor(slug==='currency'?'Quota units':'Daily quota reset',fields,{values:billing,key:'global-billing/'+slug,save:values=>api('/billing-settings',{method:'PATCH',body:{revision:billing.revision,currency:billing.currency,quota_bytes_per_mb:values.quota_bytes_per_mb==null?billing.quota_bytes_per_mb:Number(values.quota_bytes_per_mb),daily_reset_timezone:values.daily_reset_timezone||billing.daily_reset_timezone}})}));
       }
     }catch(error){if(turn===preferenceTurn)replace(content,message(error.message,'error'));}};
-    const initial=canManageLive&&query.get('tab')==='live-traffic'?'live-traffic':data.sections[0].section;
+    const initial=canManageLive&&query.get('tab')==='live-traffic'?'live-traffic':data.sections.some(x=>x.section===query.get('tab'))?query.get('tab'):'expiry';
     replace(main,heading('Preferences'),tabs([...data.sections.map(s=>({label:s.title,value:s.section})),...(canManageLive?[{label:'Live Traffic',value:'live-traffic'}]:[])],show,{label:'Preference sections',value:initial}),content);await show(initial);
   }
   async function systemPage(main,path) {
@@ -468,19 +706,92 @@ export function createReferencePages(ctx) {
   async function resellerPage(main,path) {
     const data=await collection('/resellers'),rows=items(data),opts=[emptyOption('No parent'),...rows.map(r=>option(r.id,r.name))];
     const editing=path.startsWith('/resellers/edit/');
-    const fields=[section('Login'),text('login','Username',{required:true}),text(editing?'new_password':'password','Password',{type:'password',required:!editing,autocomplete:'new-password',help:'Leave blank while editing to retain the current password.'}),section('Contact'),text('name','Name',{required:true}),text('phone'),text('contact_email','Email',{type:'email'}),text('address'),section('Account'),select('status','Status',['active','suspended']),select('parent_reseller_id','Parent reseller',opts)];
+    const fields=[section('Login'),text('login','Username',{required:true}),text(editing?'new_password':'password','Password',{type:'password',revealPassword:true,required:!editing,autocomplete:'new-password',help:'Leave blank while editing to retain the current password.'}),section('Contact'),text('name','Name',{required:true}),text('phone'),text('contact_email','Email',{type:'email'}),text('address'),section('Account'),select('status','Status',['active','suspended']),select('parent_reseller_id','Parent reseller',opts),check('skip_transfer_approval','Skip approval for admin transfers to this reseller'),number('credit_limit_cents','Service credit limit ('+settings.billing_currency+')',{value:0,min:0,max:1000000000,help:'Zero requires prepayment. The limit applies only to service purchases in the billing currency.'})];
     if(path==='/resellers/add'){replace(main,heading('Add Reseller',[button('Back to resellers',()=>navigate('/resellers/list'))]),editor('Reseller',fields,{submitLabel:'Add Reseller',save:values=>request('/resellers',{method:'POST',body:values}),afterSave:()=>navigate('/resellers/list')}));return;}
-    if(/^\/resellers\/edit\//.test(path)){const id=decodeURIComponent(path.split('/').at(-1)),row=await request('/resellers/'+encodeURIComponent(id));replace(main,heading('Edit Reseller'),editor('Account',fields,{values:row,save:values=>{if(!values.new_password)delete values.new_password;return request('/resellers/'+encodeURIComponent(id),{method:'PATCH',body:{...values,revision:row.revision}});} }));return;}
-    replace(main,heading(path.endsWith('admin-list')?'List Admin Resellers':'List Resellers',[button('Download',()=>exportCsv(rows,'resellers')),button('Add Reseller',()=>navigate('/resellers/add'),{variant:'primary'})]),panel('',recordTable(rows.filter(r=>!path.endsWith('admin-list')||r.permission_group==='admin_reseller'),['name','login','parent_reseller_id','total_users','active_users','online_users','status',{key:'balance',label:'Balance',render:r=>shown(r.wallet)},{key:'actions',label:'Actions',render:r=>button('Edit',()=>navigate('/resellers/edit/'+encodeURIComponent(r.id)),{variant:'quiet'})}],{search:'Search resellers'})));
+    if(/^\/resellers\/edit\//.test(path)){const id=decodeURIComponent(path.split('/').at(-1)),row=await request('/resellers/'+encodeURIComponent(id));replace(main,heading('Edit Reseller'),editor('Account',fields,{values:{...row,credit_limit_cents:row.credit_limit_currency===settings.billing_currency?row.credit_limit_cents:0},save:values=>{if(!values.new_password)delete values.new_password;return request('/resellers/'+encodeURIComponent(id),{method:'PATCH',body:{...values,revision:row.revision}});} }));return;}
+    replace(main,heading(path.endsWith('admin-list')?'List Admin Resellers':'List Resellers',[button('Download',()=>exportCsv(rows,'resellers')),button('Add Reseller',()=>navigate('/resellers/add'),{variant:'primary'})]),panel('',recordTable(rows.filter(r=>!path.endsWith('admin-list')||r.permission_group==='admin_reseller'),['name','login','parent_reseller_id','total_users','active_users','online_users','status',{key:'balance',label:'Balance',render:r=>r.wallet?.length?r.wallet.map(w=>money(w.balance_cents,w.currency)).join(' · '):money(0,settings.billing_currency)},{key:'credit_limit_cents',label:'Credit limit',render:r=>money(r.credit_limit_currency===settings.billing_currency?r.credit_limit_cents:0,settings.billing_currency)},{key:'outstanding_by_currency',label:'Unpaid purchases',render:r=>r.outstanding_by_currency?.length?r.outstanding_by_currency.map(w=>money(w.amount_cents,w.currency)).join(' · '):'—'},{key:'actions',label:'Actions',render:r=>button('Edit',()=>navigate('/resellers/edit/'+encodeURIComponent(r.id)),{variant:'quiet'})}],{search:'Search resellers'})));
+  }
+  const transferMethods=['cash','western_union','whish','cheque','discount','maintenance'].map(v=>option(v,v==='western_union'?'WU':human(v)));
+  const transferParties=row=>`${row.from_reseller||row.from_reseller_id||'Admin'} → ${row.to_reseller||row.to_reseller_id||'Admin'}`;
+  const transferMethod={key:'method',label:'Method',filter:true,value:r=>transferMethods.find(m=>m.value===r.method)?.label||human(r.method)};
+  const transferPath=row=>'/money/transfers/'+encodeURIComponent(row.id);
+  async function transferHistory(row) {
+    const data=await request(transferPath(row)+'/payments'),r=data.transfer;
+    const summary=el('dl',{class:'rf-detail-grid'},...[['From → To',transferParties(r)],['Amount',money(r.amount_cents,r.currency)],['Paid',money(r.paid_cents,r.currency)],['Left',money(r.remaining_cents,r.currency)],['Wallet posted',date(r.posted_at)]].flatMap(([k,v])=>[el('dt',{},k),el('dd',{},v)]));
+    const receipts=data.history_available?recordTable(items(data),['created_at','amount_cents',transferMethod,'reference','operator_name','comment'],{caption:'Transfer payments',emptyText:'No payments recorded.'}):message('This transfer has a payment status only. No individual receipts were recorded.');
+    const d=dialog('Payment history',el('div',{},summary,receipts),{onClose:()=>d.remove()});
+    document.body.append(d);d.showModal();
+  }
+  function transferPayment(row,afterSave) {
+    const fullOnly=row.funding_mode==='prepaid',limits={required:true,min:1,max:row.remaining_cents};
+    const fields=[section(transferParties(row)),section(`Paid ${money(row.paid_cents,row.currency)} · Left ${money(row.remaining_cents,row.currency)}`),
+      ...(fullOnly?[section('Full payment posts this transfer to the wallet.')]:[number('amount_cents',`Payment (${row.currency})`,limits)]),
+      number('confirm_amount_cents',`Confirm amount (${row.currency})`,limits),
+      ...(!fullOnly?[select('method','Method',transferMethods),text('reference','Reference',{maxLength:160}),text('comment','Comment',{type:'textarea',wide:true,maxLength:1000})]:[])];
+    modalEditor('Pay transfer',fields,{key:transferPath(row)+'/payments/'+row.revision,values:{amount_cents:row.remaining_cents,method:'cash'},
+      submitLabel:fullOnly?'Record full payment':'Record payment',success:'Payment recorded',afterSave,
+      save:values=>{
+        const amount=fullOnly?row.remaining_cents:values.amount_cents;
+        if(!Number.isSafeInteger(amount)||amount<1||amount>row.remaining_cents)throw Error('Enter a payment within the remaining balance.');
+        if(amount!==values.confirm_amount_cents)throw Error('The amount and confirmation must match.');
+        const body={request_id:crypto.randomUUID(),revision:row.revision};
+        if(!fullOnly)Object.assign(body,values,{currency:row.currency});
+        return request(transferPath(row)+(fullOnly?'/mark-paid':'/payments'),{method:'POST',body});
+      }});
+  }
+  async function transferPage(main,pending,query=new URLSearchParams(),reportRows=null) {
+    const admin=actor.role==='admin'&&!actor.read_only,host=el('div'),title=pending?'Pending Transfers':'Admin Transfers';
+    const choices=pending?['All','Pending','Approved','Rejected']:['All','Paid','Partial','Unpaid'];
+    const statusKey=pending?'status':'payment_status',states=choices.map(label=>option(label==='Unpaid'?'not_paid':label.toLowerCase(),label));
+    const fields=[text('from','Start date',{type:'date'}),text('to','End date',{type:'date'})];
+    if(!pending&&actor.role==='admin'&&!reportRows){
+      const resellers=items(await collection('/resellers'));
+      fields.push(select('reseller_id','Reseller',[emptyOption('All resellers'),...resellers.map(r=>option(r.id,r.name))]));
+    }
+    let rows=[],visible=[],selected=states.find(s=>s.value===query.get(statusKey))?.value||'all',filters=Object.fromEntries(fields.filter(f=>query.has(f.name)).map(f=>[f.name,query.get(f.name)]));
+    function actions(r) {
+      const controls=[];
+      if(admin&&pending&&r.status==='pending')for(const action of ['approve','reject']){
+        controls.push(button(human(action),e=>withBusy(e.currentTarget,async()=>{
+          await request(transferPath(r)+'/'+action,{method:'POST',body:{revision:r.revision,request_id:crypto.randomUUID()}});
+          await reload();
+        }),{variant:action==='approve'?'primary':'quiet'}));
+      }
+      if(admin&&(r.can_record_payment||r.funding_mode==='prepaid'&&r.status==='approved'&&!r.posted_at&&r.payment_status==='not_paid'))
+        controls.push(button('Pay',()=>transferPayment(r,reload),{variant:'primary'}));
+      if(!actor.read_only)controls.push(button('Payment history',e=>withBusy(e.currentTarget,()=>transferHistory(r)),{variant:'quiet'}));
+      return el('div',{class:'rf-row-actions'},...controls);
+    }
+    const columns=[{key:'requested_at',label:'Date',render:r=>date(r.requested_at)},
+      {key:'parties',label:'From → To',value:transferParties,filter:true},...(pending?['kind']:[]),'amount_cents',
+      {key:'paid_cents',label:'Paid / Left',render:r=>money(r.paid_cents,r.currency)+' / '+money(r.remaining_cents,r.currency)},
+      {key:'payment_status',label:pending?'Payment':'Status',filter:true,value:r=>r.payment_status==='not_paid'?'Unpaid':human(r.payment_status)},
+      ...(pending?[{key:'status',label:'Approval',filter:true,value:r=>human(r.status)},{key:'posted_at',label:'Wallet',value:r=>r.posted_at?'Posted':r.status==='rejected'?'Rejected':r.funding_mode==='prepaid'&&r.payment_status==='not_paid'?'Awaiting payment':'Awaiting approval'}]:[]),
+      transferMethod,'comment',...(!actor.read_only?[{key:'actions',label:'Actions',sortable:false,render:actions}]:[])];
+    function show(status) {
+      selected=status;
+      visible=rows.filter(r=>status==='all'||r[statusKey]===status);
+      reportRows?.(visible);
+      replace(host,panel('',recordTable(visible,columns,{caption:title,search:'Search transfers'})));
+    }
+    async function load(values) {
+      const params=new URLSearchParams(Object.entries(values).filter(([,v])=>v!==''&&v!=null));
+      if(!pending){params.set('kind','transfer');params.set('status','approved');}
+      const data=await collection('/money/transfers'+(params.size?'?'+params:''));
+      filters=values;rows=items(data);show(selected);
+    }
+    async function reload() {
+      try{await load(filters);}catch(error){replace(host,message(error.message,'error'),button('Reload transfers',reload));}
+    }
+    if(reportRows&&query.get('reseller_id'))filters.reseller_id=query.get('reseller_id');
+    const controls=pending||reportRows?null:editor('Filters',fields,{values:filters,submitLabel:'Search',cancel:false,success:null,safeRead:true,save:load,afterSave:()=>{}});
+    replace(main,reportRows?null:heading(title,[button('Download',()=>exportCsv(visible,'transfers'))]),controls,tabs(states,show,{value:selected,label:pending?'Approval status':'Payment status'}),host);
+    await reload();
   }
   async function moneyPage(main,path) {
-    if(path==='/money/pending') {
-      const data=await collection('/money/transfers'),rows=items(data),host=el('div');
-      const show=status=>replace(host,panel('',recordTable(rows.filter(r=>status==='all'||r.status===status),['requested_at','from_reseller_id','to_reseller_id','amount_cents','currency','method','payment_status','status','comment',{key:'actions',label:'Actions',render:r=>el('div',{class:'rf-row-actions'},...(r.status==='pending'&&actor.role==='admin'?['approve','reject'].map(action=>button(human(action),e=>withBusy(e.currentTarget,async()=>{await request(`/money/transfers/${r.id}/${action}`,{method:'POST',body:{revision:r.revision,request_id:crypto.randomUUID()}});refresh();}),{variant:action==='approve'?'primary':'quiet'})):[]),r.status==='approved'&&r.payment_status==='not_paid'&&actor.role==='admin'?button('Record paid',e=>withBusy(e.currentTarget,async()=>{await request(`/money/transfers/${r.id}/mark-paid`,{method:'POST',body:{revision:r.revision,request_id:crypto.randomUUID()}});refresh();})):null)}])));
-      replace(main,heading('Pending Transfers'),message('Local reseller wallet ledger. A transfer credits the wallet after approval and payment are recorded.'),tabs(['All','Pending','Approved','Rejected'].map(x=>({label:x,value:x.toLowerCase()})),show,{label:'Transfer status'}),host);show('all');return;
-    }
-    const withdraw=path.endsWith('/withdraw'),resellers=actor.role==='admin'?items(await collection('/resellers')):[],fields=[...(actor.role==='admin'?[select('reseller_id','Reseller',[emptyOption('Choose reseller'),...resellers.map(r=>option(r.id,r.name))],{required:true})]:[]),number('amount_cents',`Amount (${settings.billing_currency} cents)`,{min:1,required:true}),number('confirm_amount_cents','Confirm amount (cents)',{min:1,required:true}),text('comment','Comment',{type:'textarea',wide:true}),...(!withdraw?[select('method','Money Transfer Method',['cash','western_union','whish','cheque','discount','maintenance'].map(v=>option(v,human(v)))),select('payment_status','Payment',[{value:'paid',label:'Paid',disabled:actor.role!=='admin'},option('not_paid','Not paid yet')])]:[])];
-    replace(main,heading('Money Management'),message(withdraw?'Take money out of a reseller’s local balance.':'Add money to a reseller’s local balance. This records manual collection; it does not send money through an external provider.'),editor(withdraw?'Withdraw Money':'Transfer Money',fields,{values:{payment_status:actor.role==='admin'?'paid':'not_paid'},submitLabel:withdraw?'Withdraw money':'Add money',save:values=>{if(values.amount_cents!==values.confirm_amount_cents)throw Error('The amount and confirmation must match');const owner=values.reseller_id||actor.reseller_id;delete values.reseller_id;return request(withdraw?'/money/withdrawals':'/money/transfers',{method:'POST',body:{...values,[withdraw?'from_reseller_id':'to_reseller_id']:owner,currency:settings.billing_currency,request_id:crypto.randomUUID()}});},afterSave:()=>navigate('/money/pending')}));
+    if(path==='/money/pending')return transferPage(main,true);
+    const withdraw=path.endsWith('/withdraw'),resellers=actor.role==='admin'?items(await collection('/resellers')):[],fields=[...(actor.role==='admin'?[select('reseller_id','Reseller',[emptyOption('Choose reseller'),...resellers.map(r=>option(r.id,r.name))],{required:true})]:[]),number('amount_cents',`Amount (${settings.billing_currency} cents)`,{min:1,required:true}),number('confirm_amount_cents','Confirm amount (cents)',{min:1,required:true}),text('comment','Comment',{type:'textarea',wide:true}),...(!withdraw?[select('method','Money Transfer Method',transferMethods),select('payment_status','Payment',[{value:'paid',label:'Paid',disabled:actor.role!=='admin'},option('not_paid','Not paid yet')])]:[])];
+    replace(main,heading('Money Management'),message(withdraw?'Take money out of a reseller’s local balance.':'With funding on approval enabled, the full transfer reaches the reseller wallet on approval. Record later installments under Admin Transfers. No external payment is sent.'),editor(withdraw?'Withdraw Money':'Transfer Money',fields,{values:{payment_status:actor.role==='admin'?'paid':'not_paid'},submitLabel:withdraw?'Withdraw money':'Add money',save:values=>{if(values.amount_cents!==values.confirm_amount_cents)throw Error('The amount and confirmation must match');const owner=values.reseller_id||actor.reseller_id;delete values.reseller_id;return request(withdraw?'/money/withdrawals':'/money/transfers',{method:'POST',body:{...values,[withdraw?'from_reseller_id':'to_reseller_id']:owner,currency:settings.billing_currency,request_id:crypto.randomUUID()}});},afterSave:()=>navigate('/money/pending')}));
   }
   async function cancellationPage(main) {
     const [data,users]=await Promise.all([request('/users/cancel-line'),request('/users?page_size=500')]);
@@ -510,5 +821,5 @@ export function createReferencePages(ctx) {
     const data=await request('/notifications');
     await resource(main,{title:'Notifications',path:'/notifications',data,fields:'schema',columns:['name','status','expires_at','updated_at'],canDelete:true,description:'Deliver announcements to reseller inboxes in this dashboard. Email, SMS, WhatsApp and push require configured delivery providers.',actions:r=>el('div',{class:'rf-row-actions'},button('Preview',async()=>{const value=await request(`/notifications/${r.id}/preview`),d=dialog('Preview',details(value),{onClose:()=>d.remove()});document.body.append(d);d.showModal();},{variant:'quiet'}),button('Deliver in app',e=>withBusy(e.currentTarget,async()=>{const result=await request(`/notifications/${r.id}/deliver`,{method:'POST',body:{revision:r.revision,channel:'in_app'}});toast(`${result.delivered} local inbox deliveries recorded`);} ),{disabled:r.status!=='enabled'}))});
   }
-  return {render,reviewPending,pendingActions:()=>intents.pending(),stopLiveView(){stopView?.();stopView=null;},dispose(){generation++;stopView?.();stopView=null;drafts.clear();userTabs.clear();intents.dispose();},get hasDrafts(){return drafts.size>0;}};
+  return {render,reviewPending,confirmPurchase,request,pendingActions:()=>intents.pending(),stopLiveView(){stopView?.();stopView=null;},dispose(){generation++;stopView?.();stopView=null;drafts.clear();userTabs.clear();intents.dispose();},get hasDrafts(){return drafts.size>0;}};
 }
