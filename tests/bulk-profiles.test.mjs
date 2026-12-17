@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { createService } from '../src/service.mjs';
+import { clientSheets, readClients } from '../public/client-excel.js';
 
 // Synthetic in-memory route tests. No dispatcher, listeners or external databases.
 function fixture(t, liveTrafficClient = null) {
@@ -42,6 +43,38 @@ function fixture(t, liveTrafficClient = null) {
 }
 const change = (user, patch) => ({
   id: user.id, revision: user.revision ?? 0, original_username: user.username, ...patch
+});
+
+test('Excel mapping uses the scoped export, guarded profile preview and explicit new-client purchase quote',async t=>{
+  const f=fixture(t),actor=f.admin;
+  const existing=f.add('excel.fixture');
+  const load=()=>({actor,users:f.call('/users/export',{},actor,'GET').items,
+    plans:f.service.listPlans(actor),resellers:f.service.listResellers(actor)});
+  const before=f.state(),sheets=await clientSheets(load());
+  const [header,row]=sheets[0].rows;
+  assert.equal((await readClients(sheets,load(),'profile')).entries.length,0);
+  row[header.indexOf('Mobile')]='00961234';
+  row[header.indexOf('Region')]='North';
+  const [edit]=(await readClients(sheets,load(),'profile')).entries;
+  assert.equal(f.preview([edit.data]).items[0].changes.length,2);
+  assert.deepEqual(f.state(),before);
+  f.apply([edit.data]);
+  assert.equal(f.detail(existing).mobile,'00961234');
+  assert.equal(f.detail(existing).region,'North');
+  const fresh=await clientSheets(load());
+  const addition=header.map(()=>''),afterUpdate=f.state();
+  addition[header.indexOf('Username')]='excel.new';
+  addition[header.indexOf('Customer name')]='New fixture';
+  addition[header.indexOf('Service')]=load().plans[0].name;
+  fresh[0].rows.push(addition);
+  const rows=(await readClients(fresh,load(),'create')).entries.map(e=>e.data);
+  const quote=f.call('/users/bulk',{mode:'create',dry_run:true,rows});
+  assert.equal(quote.purchases[0].payment_mode,'unpaid_invoice');
+  assert.equal(quote.items[0].username,'excel.new');
+  assert.deepEqual(f.state(),afterUpdate);
+  const saved=f.call('/users/bulk',{mode:'create',dry_run:false,rows,request_id:randomUUID(),batch_quote_token:quote.batch_quote_token});
+  assert.equal(saved.items[0].provisioning_required,true);
+  assert.equal(load().users.length,2);
 });
 
 test('profile preview is read-only, reports changed fields, and one save updates only the selected subscribers', t => {
@@ -95,6 +128,77 @@ test('profile preview is read-only, reports changed fields, and one save updates
   assert.equal(f.detail(first).line_id,'');
 });
 
+test('profile import shares contact, descriptive MAC and coordinate rules with the individual editor', t => {
+  const f=fixture(t), user=f.add('contact');
+  const patch={
+    email:' Contact@Example.TEST ',nationality:'Lebanese',region:'بيروت',cable_tag:'00007',
+    landline:'01234567',tenant_name:'A. Person',tenant_phone:'000421',collector_name:'North',
+    mac_address:'02-00-00-00-aa-ff',latitude:33.894,longitude:35.501
+  };
+  const expected={...patch,email:'contact@example.test',mac_address:'02:00:00:00:AA:FF'};
+  const rows=[change(user,patch)],before=f.state();
+  const review=f.preview(rows);
+  assert.deepEqual(f.state(),before);
+  assert.deepEqual(Object.fromEntries(review.items[0].changes.map(x=>[x.field,x.after])),expected);
+  assert.equal(review.items[0].changes.find(x=>x.field==='latitude').before,null);
+  assert.deepEqual(f.apply(rows).items,review.items);
+  const saved=f.detail(user);
+  for(const [key,value] of Object.entries(expected))assert.equal(saved[key],value,key);
+  const settings=()=>JSON.parse(f.all('SELECT settings_json FROM reference_subscriber_profiles WHERE subscriber_id=?',user.id)[0].settings_json);
+  assert.ok(!Object.hasOwn(settings(),'email'));
+  assert.equal(f.all('SELECT * FROM reference_mac_bindings').length,0);
+  const logs=JSON.stringify([f.all('SELECT * FROM audit'),f.all('SELECT * FROM reference_user_events')]);
+  assert.ok(!logs.includes(expected.email)&&!logs.includes(expected.tenant_name));
+  const correction=[change(saved,{longitude:-0.25})];
+  f.apply(correction);
+  const adjusted=f.detail(user);
+  assert.equal(adjusted.longitude,-0.25);
+  assert.equal(adjusted.latitude,patch.latitude);
+  const erase=[change(adjusted,{email:'',mac_address:'',tenant_name:'',latitude:null,longitude:null})];
+  assert.equal(f.preview(erase).items[0].changes.find(x=>x.field==='longitude').after,null);
+  f.apply(erase);
+  const cleared=f.detail(user);
+  assert.equal(cleared.email,null);
+  assert.equal(cleared.mac_address,'');
+  assert.equal(cleared.tenant_name,'');
+  assert.equal(cleared.latitude,null);
+  assert.equal(cleared.longitude,null);
+  assert.equal(cleared.tenant_phone,'000421');
+  assert.deepEqual(f.business(),{billing:before.billing,access:before.access,sessions:before.sessions});
+});
+
+test('invalid contact data and active MAC bindings block an entire import without side effects', t=>{
+  const f=fixture(t), a=f.add('first'), b=f.add('second');
+  const first=change(a,{email:'first@example.test',tenant_phone:'00300'});
+  const before=f.state();
+  for(const patch of [
+    {email:'bad'}, {email:null}, {email:'a'.repeat(250)+'@b.test'}, {tenant_phone:123},
+    {collector_name:'x'.repeat(161)}, {mac_address:'not a MAC'}, {mac_binding_active:true},
+    {latitude:90}, {longitude:-180}, {latitude:91,longitude:1}, {latitude:0,longitude:180.5},
+    {latitude:'0',longitude:0}, {customer_id:null}, {discount_percent:10}, {invoice_due_days:1}
+  ])for(const send of [f.preview,f.apply])
+    assert.throws(()=>send([first,change(b,patch)]),e=>e.status===400&&e.row_index===1);
+  assert.deepEqual(f.state(),before);
+  const rows=[first,change(b,{mac_address:'02:00:00:00:00:01'})];
+  f.preview(rows);
+  f.call('/users/'+b.id+'/actions/bind-mac',{request_id:randomUUID(),mac_address:'02:00:00:00:00:02'});
+  const bound=f.state();
+  for(const send of [f.preview,f.apply])assert.throws(()=>send(rows),e=>e.status===409&&e.row_index===1);
+  assert.deepEqual(f.state(),bound);
+  assert.equal(f.detail(b).mac_address,'02:00:00:00:00:02');
+});
+
+test('updating one profile field preserves unrelated legacy values exactly',t=>{
+  const f=fixture(t), user=f.add('legacy');
+  f.apply([change(user,{mobile:'00015'})]);
+  const original={mobile:'00015',mac_address:'legacy format',latitude:10,longitude:null,old_metadata:'unchanged'};
+  f.db.prepare('UPDATE reference_subscriber_profiles SET settings_json=? WHERE subscriber_id=?')
+    .run(JSON.stringify(original),user.id);
+  f.apply([change({...user,revision:1},{region:'New region'})]);
+  const saved=f.all('SELECT settings_json FROM reference_subscriber_profiles WHERE subscriber_id=?',user.id)[0];
+  assert.deepEqual(JSON.parse(saved.settings_json),{...original,region:'New region'});
+});
+
 test('invalid row, stale revision or changed original login prevents the whole batch, including audit and receipt writes', t => {
   const f = fixture(t), a = f.add('existing-a'), b = f.add('existing-b');
   const first = change(a, {mobile:'00001'}), second = change(b, {building:'Block B'});
@@ -142,7 +246,7 @@ test('resellers can change their own profiles only, logins are admin-only, and a
   f.call('/readonly-users/'+profile.id+'/activate',{revision:profile.revision,reseller_id:reseller.id,password:viewPass});
   const reader = f.service.login('profile-viewer',viewPass).actor;
   assert.equal(reader.read_only,true);
-  const row = change(own,{name:'Customer profile',address:'Avenue 7'});
+  const row = change(own,{name:'Customer profile',address:'Avenue 7',email:'contact@example.test',region:'North'});
   const before = f.state();
   for (const send of [f.preview,f.apply]) {
     assert.throws(() => send([row],reader), {status:403});
@@ -155,6 +259,8 @@ test('resellers can change their own profiles only, logins are admin-only, and a
   f.preview([row],owner);
   f.apply([row],owner,requestId);
   assert.equal(f.detail(own).address,'Avenue 7');
+  assert.equal(f.detail(own).email,'contact@example.test');
+  assert.equal(f.detail(own).region,'North');
   assert.equal(f.detail(own).name,'Customer profile');
   assert.equal(auditRows(), prior+1);
   assert.ok(f.all('SELECT id FROM reference_user_events WHERE subscriber_id=? AND operator_id=? AND reseller_id=?',own.id,owner.id,reseller.id).length>0);
