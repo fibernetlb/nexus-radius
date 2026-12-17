@@ -9,6 +9,15 @@ import {BILLING_HISTORY_SCHEMA,createBillingHistory} from '../src/billing-histor
 // Render the actual report and user tab with synthetic records. The historical
 // handler runs against a query-only database and all HTTP-like calls are reads.
 class Element {
+  classList={
+    contains:name=>(this.className||'').split(/\s+/).includes(name),
+    toggle:(name,on)=>{
+      const names=new Set((this.className||'').split(/\s+/).filter(Boolean));
+      if(on??!names.has(name))names.add(name);else names.delete(name);
+      this.className=[...names].join(' ');
+      return names.has(name);
+    }
+  };
   constructor(tag){this.tag=tag;this.children=[];this.events={};this.value='';this.style={};this.isConnected=true;}
   append(...nodes){for(const n of nodes){if(n instanceof Element)n.parent=this;this.children.push(n);}}
   insertBefore(node,before){node.parent=this;this.children.splice(before?this.children.indexOf(before):this.children.length,0,node);}
