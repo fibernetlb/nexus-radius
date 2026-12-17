@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID, createHash } from 'node:crypto';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, statSync, mkdirSync, symlinkSync, unlinkSync, linkSync, chmodSync } from 'node:fs';
 import { once } from 'node:events';
+import { gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { REFERENCE_SYSTEM_SCHEMA, createReferenceSystem } from '../src/reference-system.mjs';
@@ -49,6 +50,99 @@ test('actual WAL-backed snapshots are checked, hashed, downloaded and request-id
  const list=await call('GET','/settings/backups');assert.equal(list.items.length,1);assert.equal(list.capabilities.restore,false);assert.match(list.notice,/original server encryption key/);
  if(process.platform!=='win32'){assert.equal(statSync(join(directory,'backups')).mode&0o777,0o700);assert.equal(statSync(pathFor(row.id)).mode&0o777,0o600);}
  assert.equal(typeof create,'function');
+});
+
+test('manual and scheduled snapshots both compact private SQLite copies and keep the live database intact',async t=>{
+ const {db,call,clock,create,pathFor,system}=fixture(t);
+ db.exec("CREATE TABLE login_sessions(token_hash TEXT);INSERT INTO login_sessions VALUES('synthetic session');INSERT INTO sessions VALUES('sample');");
+ const manual=await create();
+ await call('PATCH','/settings/backups/schedule',{revision:0,enabled:true,interval_hours:1,retention_days:0});
+ const timed=await system.tick(clock.now);
+ assert.equal(timed.success,true);
+ for(const row of [manual,timed.backup]){
+  const copy=new DatabaseSync(pathFor(row.id),{readOnly:true});
+  try{
+   assert.equal(copy.prepare('SELECT COUNT(*) AS n FROM login_sessions').get().n,0);
+   assert.equal(copy.prepare('SELECT COUNT(*) AS n FROM sessions').get().n,0);
+   assert.equal(copy.prepare('SELECT COUNT(*) AS n FROM reference_backups').get().n,0);
+   assert.equal(copy.prepare('SELECT COUNT(*) AS n FROM subscribers').get().n,1);
+   assert.equal(copy.prepare('PRAGMA foreign_key_check').get(),undefined);
+  }finally{copy.close();}
+ }
+ assert.equal(db.prepare('SELECT COUNT(*) AS n FROM login_sessions').get().n,1);
+ assert.equal(db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n,1);
+ assert.equal(db.prepare('SELECT COUNT(*) AS n FROM reference_backups').get().n,2);
+});
+
+test('a confirmed SQL export recompacts a verified older snapshot and preserves the stored file and live state',async t=>{
+ const {request,db,create,pathFor,admin,ctx,directory}=fixture(t);
+ db.exec("CREATE TABLE login_sessions(token_hash TEXT); INSERT INTO login_sessions VALUES('synthetic login')");
+ const row=await create(),path=pathFor(row.id),url='/settings/backups/'+row.id+'/sql-export';
+ // Emulate a previously issued full SQLite snapshot exclusively with local fixtures.
+ const historical=new DatabaseSync(path);
+ try{
+  historical.exec("INSERT INTO sessions VALUES('sample acct'); INSERT INTO login_sessions VALUES('old login');");
+ }finally{historical.close();}
+ const original=readFileSync(path);
+ db.prepare('UPDATE reference_backups SET size=?,sha256=? WHERE id=?').run(original.length,createHash('sha256').update(original).digest('hex'),row.id);
+ db.exec("INSERT INTO subscribers VALUES('extra','New subscriber','fixture')");
+ const task=request('POST',url,{confirm:true}),other=createReferenceSystem(ctx);
+ await assert.rejects(other.handle({actor:admin,method:'POST',path:url,body:{confirm:true}}),{status:409});
+ const result=await task,download=result.download;
+ assert.equal(download.media_type,'application/gzip');
+ assert.equal(download.filename,'Nexus-RADIUS-V1.2.3-2026-12-14-12-00-00.sql.gz');
+ assert.equal(Object.hasOwn(result,'data'),false);
+ assert.equal(JSON.stringify(result).includes(directory),false);
+ assert.equal(JSON.stringify(result).includes('stream'),false);
+ await assert.rejects(request('GET','/settings/backups/'+row.id+'/file'),{status:409});
+ const chunks=[];
+ for await(const chunk of download.stream)chunks.push(chunk);
+ const bytes=Buffer.concat(chunks);
+ assert.equal(bytes.length,download.size);
+ assert.equal(createHash('sha256').update(bytes).digest('hex'),download.sha256);
+ const copy=new DatabaseSync(':memory:');
+ try{
+  copy.exec(gunzipSync(bytes).toString('utf8'));
+  assert.equal(copy.prepare('SELECT COUNT(*) AS n FROM sessions').get().n,0);
+  assert.equal(copy.prepare('SELECT COUNT(*) AS n FROM login_sessions').get().n,0);
+  assert.equal(copy.prepare('SELECT COUNT(*) AS n FROM subscribers').get().n,1);
+  assert.equal(copy.prepare('SELECT name FROM subscribers').get().name,'Local test subscriber');
+  assert.equal(copy.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+ }finally{copy.close();}
+ assert.deepEqual(readFileSync(path),original);
+ assert.deepEqual(readdirSync(dirname(path)),['snapshot.sqlite']);
+ assert.equal(db.prepare('SELECT COUNT(*) AS n FROM login_sessions').get().n,1);
+ assert.equal(db.prepare('SELECT COUNT(*) AS n FROM subscribers').get().n,2);
+ assert.deepEqual(db.prepare("SELECT action FROM system_audit WHERE action LIKE 'Database SQL export%' ORDER BY rowid").all().map(r=>r.action),
+   ['Database SQL export requested','Database SQL export completed']);
+ assert.equal((await request('GET','/settings/backups/'+row.id+'/download')).data.size,original.length);
+});
+
+test('SQL exports require admin approval for a ready, unchanged snapshot and release their slot on refusal',async t=>{
+ const {request,db,create,pathFor,reseller,admin,state}=fixture(t);
+ const row=await create(),url='/settings/backups/'+row.id+'/sql-export',confirm={confirm:true};
+ await assert.rejects(request('POST',url,confirm,reseller),{status:403});
+ await assert.rejects(request('GET',url),{status:405});
+ for(const body of [{},{confirm:false},{confirm:'true'},{confirm:true,filename:'backup'}])await assert.rejects(request('POST',url,body),{status:400});
+ await assert.rejects(request('POST',url,confirm,admin,{include:'all'}),{status:400});
+ db.prepare("UPDATE reference_backups SET state='failed' WHERE id=?").run(row.id);
+ await assert.rejects(request('POST',url,confirm),{status:409});
+ db.prepare("UPDATE reference_backups SET state='ready',size=? WHERE id=?").run(1073741825,row.id);
+ await assert.rejects(request('POST',url,confirm),{status:413});
+ db.prepare('UPDATE reference_backups SET size=? WHERE id=?').run(row.size,row.id);
+ const path=pathFor(row.id),original=readFileSync(path),damaged=Buffer.from(original);
+ damaged[damaged.length-1]^=1;
+ writeFileSync(path,damaged);
+ await assert.rejects(request('POST',url,confirm),{status:409});
+ writeFileSync(path,original);
+ state.failAudit=true;
+ await assert.rejects(request('POST',url,confirm),{status:503});
+ state.failAudit=false;
+ assert.equal(db.prepare("SELECT COUNT(*) AS n FROM system_audit WHERE action='Database SQL export completed'").get().n,0);
+ const next=await request('POST',url,confirm);
+ const closed=once(next.download.stream,'close');
+ next.download.stream.destroy();await closed;
+ assert.equal((await request('GET','/settings/backups/'+row.id+'/download')).data.size,original.length);
 });
 
 test('concurrent retries share one actual snapshot rather than duplicating files',async t=>{
