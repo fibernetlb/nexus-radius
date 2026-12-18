@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
+import {canShowOnlineTorch,createTorchController,TORCH_HELP} from '../public/user-diagnostics.js';
 
 const source=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 function section(start,end) {
@@ -116,4 +117,41 @@ test('Clearline prevents a selection larger than the shared action limit',()=>{
   f.header.onchange();
   assert.equal(f.chosen.length,10000);
   assert.ok(!f.chosen.includes(rows[0].id));
+});
+
+test('Clearline offers one manual Torch sample for an eligible online subscriber only',async()=>{
+  const state={actor:{role:'admin'}},calls=[];
+  const element=(tag,props={},...children)=>({tag,...props,children:children.flat(Infinity),
+    append(...nodes){this.children.push(...nodes);},replaceChildren(...nodes){this.children=nodes;},
+    setAttribute(k,v){this[k]=v;},addEventListener(k,fn){this['on'+k]=fn;}});
+  const dialog=element('dialog',{open:true}),body=element('div'),actions=element('div');
+  const code=section('openOnlineTorch','subscriberIdentity');
+  const view=runInNewContext(code+'\n onlineTorchAction',{
+    e:element,canShowOnlineTorch,createTorchController,TORCH_HELP,state,
+    detailsDialog:()=>({dialog,body,actions}),date:()=>'',formatTrafficRate:String,
+    button:(label,onclick)=>element('button',{label,onclick}),planAction:(label,name,onclick)=>({label,name,onclick}),
+    rowActions:action=>action,api:async(path,options)=>{
+      calls.push({path,options});
+      return {subscriber_id:'demo',source:'nas_api',target:'198.51.100.10',at:'2030-01-01T00:00:00Z',
+        packets:1,sample_seconds:1,limited:false,packet_limit:512,
+        flows:[{src:'198.51.100.10',dst:'192.0.2.120',protocol:'TCP',src_port:1234,dst_port:443,upload_bps:4000,download_bps:0,packets:1}]};
+    }
+  });
+  const row={id:'demo',username:'demo-user',online:true};
+  for(const change of [{online:false},{presence_source:'pppoe_only'},{accounting_fresh:false},{archived:true},{traffic:{status:'restricted'}}]){
+    assert.equal(view({...row,...change}),'—');
+  }
+  state.actor.read_only=true;assert.equal(view(row),'—');state.actor.read_only=false;
+  const action=view(row);
+  assert.equal(action.name,'Torch for demo-user');
+  action.onclick();assert.equal(calls.length,0);
+  const run=actions.children[1];
+  assert.equal(run.label,'Run Torch');
+  run.onclick();run.onclick();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls.length,1);assert.equal(calls[0].path,'/reference/users/demo/actions/torch');
+  assert.equal(calls[0].options.method,'POST');assert.deepEqual(Object.keys(calls[0].options.body),[]);
+  assert.match(JSON.stringify(body.children),/192\.0\.2\.120/);
+  row.online=false;run.onclick();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls.length,1);assert.equal(run.disabled,true);assert.doesNotMatch(JSON.stringify(body.children),/192\.0\.2\.120/);
+  dialog.onclose();
 });
