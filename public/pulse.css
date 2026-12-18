@@ -1,3 +1,9 @@
+html[data-pulse] .pl-torch-controls,
+html[data-pulse] .pl-torch-controls label{display:flex;align-items:center;gap:8px}
+html[data-pulse] .pl-torch-controls{flex-wrap:wrap;gap:8px 18px;margin-bottom:12px}
+html[data-pulse] .pl-torch-controls label{font-size:13px;font-weight:650}
+html[data-pulse] .pl-torch-controls .rf-input{width:72px;min-height:32px;padding:5px 8px;font-variant-numeric:tabular-nums}
+html[data-pulse] .pl-torch-controls .rf-chart-status{margin:0}
 /* Pulse branding for sign-in and the authenticated dashboard. */
 .login,.boot{
  --pl-brand:#ff791c;--pl-on-brand:#15110e;--accent:var(--pl-brand);--on-accent:var(--pl-on-brand);

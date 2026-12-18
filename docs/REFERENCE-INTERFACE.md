@@ -26,6 +26,18 @@ Authentication supports an authenticator app and one-use recovery codes. Save
 recovery codes when first displayed. Enabling, disabling or replacing recovery
 codes invalidates existing sessions and requires a new sign-in.
 
+## Live Torch
+
+Open **Online Users**, choose **Torch** for a subscriber and click **Run Torch**.
+Set **Refresh every** to a whole number from 1 to 60 seconds. The default is
+1 second. You can change it while Torch runs. This browser remembers your
+choice for your operator account.
+
+The interval runs from the start of one request to the start of the next.
+If the NAS needs longer, Torch waits for the current sample to finish.
+Rates are estimates. **Stop Torch**, closing the dialog or hiding the tab
+ends live updates. A new PPP session requires a fresh start.
+
 ## Users and prepaid billing
 
 Create a user with a PPP login, service, owner and contact details. Adding or

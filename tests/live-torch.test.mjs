@@ -9,7 +9,7 @@ const sample=(i,changes={})=>({
  limited:false,flows:[],packets:0,...changes
 });
 function fixture(t,read=sample){
- t.mock.timers.enable({apis:['setTimeout']});
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2030-01-01T00:00:00Z')});
  const page=new EventTarget(),view=new EventTarget(),calls=[];
  const controller=createTorchController({subscriberId:'user',page,view,request:async(path,{body})=>{
   calls.push(body);return read(calls.length);
@@ -19,10 +19,11 @@ function fixture(t,read=sample){
  return {page,view,controller,calls,advance};
 }
 
-test('Live refresh waits five seconds after completion, keeps the previous result and rejects overlapping starts',async t=>{
+test('Live refresh defaults to one second, keeps the previous result and rejects overlapping starts',async t=>{
  const next=Promise.withResolvers();
  const {controller:c,calls,advance}=fixture(t,i=>i===2?next.promise:sample(i));
- await c.start();await c.run();await advance(4999);
+ assert.equal(c.state.intervalSeconds,1);
+ await c.start();await c.run();await advance(999);
  assert.deepEqual(calls,[{}]);
  const previous=c.state.result;
  await advance(1);await advance(30000);
@@ -33,6 +34,43 @@ test('Live refresh waits five seconds after completion, keeps the previous resul
  next.resolve(sample(2));await advance(50000);
  assert.equal(calls.length,2);assert.equal(c.state.result,null);
  await c.start();assert.deepEqual(calls[2],{});
+});
+
+test('Editing during a request uses the latest interval and a slow reading never queues catch-up requests',async t=>{
+ const first=Promise.withResolvers(),second=Promise.withResolvers();
+ const {controller:c,calls,advance}=fixture(t,i=>i===1?first.promise:i===2?second.promise:sample(i));
+ const pending=c.start();
+ await advance(400);
+ assert.equal(c.setIntervalSeconds(4),true);
+ first.resolve(sample(1));await pending;
+ await advance(3599);assert.equal(calls.length,1);
+ await advance(1);assert.equal(calls.length,2);
+ c.setIntervalSeconds(1);await advance(7300);assert.equal(calls.length,2);
+ second.resolve(sample(2));await setImmediate();await advance(0);
+ assert.equal(calls.length,3);
+ await advance(999);assert.equal(calls.length,3);
+ await advance(1);assert.equal(calls.length,4);
+});
+
+test('Only whole seconds from 1 to 60 are accepted and reducing the interval removes the old timer',async t=>{
+ const {controller:c,calls,advance}=fixture(t);
+ assert.equal(c.setIntervalSeconds(60),true);
+ for(const n of [0,-1,'3',1.5,61,NaN,Infinity,null])assert.equal(c.setIntervalSeconds(n),false);
+ assert.equal(c.state.intervalSeconds,60);
+ await c.start();await advance(59000);assert.equal(calls.length,1);
+ c.setIntervalSeconds(2);await advance(0);assert.equal(calls.length,2);
+ await advance(1000);assert.equal(calls.length,2);
+ await advance(1000);assert.equal(calls.length,3);
+});
+
+test('Corrupt or blocked browser preferences leave a working one-second default',async t=>{
+ for(const store of [{getItem:()=>'-9'},{getItem:()=>'3.1'},null]){
+  const view={get localStorage(){if(!store)throw Error('Storage blocked');return store;}};
+  const c=createTorchController({subscriberId:'user',operatorId:'local',view,request:async()=>sample(1)});
+  t.after(()=>c.destroy());
+  assert.equal(c.state.intervalSeconds,1);
+  assert.equal(c.setIntervalSeconds(4),true);assert.equal(c.state.intervalSeconds,4);
+ }
 });
 
 for(const event of ['visibilitychange','pagehide','hashchange']){
@@ -56,7 +94,8 @@ test('A busy NAS gets one delayed retry per sample, keeping the session check',a
  });
  await c.start();await advance();
  assert.equal(c.state.live,true);assert.match(c.state.status,/Retrying/);
- await advance();await advance();
+ await advance(4999);assert.equal(calls.length,2);
+ await advance(1);await advance();
  assert.deepEqual(calls,[{},{expected_session_id:'session'},{expected_session_id:'session'}]);
  assert.equal(c.state.live,false);assert.equal(c.state.result,null);
  assert.doesNotMatch(c.state.error,/transport detail/);

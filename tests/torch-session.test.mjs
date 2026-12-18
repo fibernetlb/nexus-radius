@@ -3,19 +3,23 @@ import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {createService} from '../src/service.mjs';
 
-function fixture(t,{owned=false}={}){
-  t.mock.timers.enable({apis:['Date'],now:Date.parse('2034-06-16T12:00:00Z')});
+function fixture(t,{owned=false,timers=false}={}){
+  t.mock.timers.enable({apis:timers?['Date','setTimeout']:['Date'],now:Date.parse('2034-06-16T12:00:00Z')});
   const iso=()=>new Date().toISOString(),password=randomUUID(),host='192.0.2.20';
   const row={sid:'SID01',username:'torch-fixture',ip:'198.51.100.20',instance:1,ifname:'ppp1',ifindex:1,
     interval_seconds:1,download_bps:3000,upload_bps:2000,observed_at:iso()};
   const frame={configured:true,host,radius_enabled:true,nas_enabled:true,nas_reachable:true,status:'live',
     has_credentials:true,interval_seconds:1,observed_at:iso(),items:[row]};
-  const advance=ms=>{t.mock.timers.tick(ms);frame.observed_at=row.observed_at=iso();};
+  const advance=ms=>{
+    t.mock.timers.tick(ms);
+    frame.observed_at=iso();
+    for(const item of frame.items)item.observed_at=frame.observed_at;
+  };
   const calls=[],client={
     snapshot:()=>frame,demand(){},invalidate(){},close(){},
     async diagnostic(action,identity){
       calls.push({action,identity});
-      client.onSample?.();
+      await client.onSample?.();
       return action==='ping'?{at:iso(),reachable:true,rtt_ms:2,bytes:64,ttl:64}:
         {at:iso(),packets:0,flows:[],sample_seconds:1,packet_limit:512,limited:false};
     }
@@ -31,31 +35,128 @@ function fixture(t,{owned=false}={}){
   const sub=s.createSubscriber(admin,{name:'Torch fixture',username:row.username,password,plan_id:plan.id,reseller_id:owner?.id});
   s.referenceRequest({actor:admin,method:'POST',path:'/nases',query:{},body:{type:'linux',name:'Fixture',
     ip:host,exporter_ip:host,secret:randomUUID(),api_user:'fixture',api_password:randomUUID(),api_port:8443,ping_via_api:true}});
-  function account(status){
-    if(status==='Start')s.recordRadiusPostAuth({nas_ip:host,username_hex:Buffer.from(sub.username).toString('hex'),reply_code:'Access-Accept'});
-    s.accounting({'User-Name':sub.username,'NAS-IP-Address':host,'Acct-Session-Id':row.sid,
-      'Framed-IP-Address':row.ip,'Acct-Status-Type':status,'Event-Timestamp':iso()});
+  function account(status,reading=row){
+    if(status==='Start')s.recordRadiusPostAuth({nas_ip:host,username_hex:Buffer.from(reading.username).toString('hex'),reply_code:'Access-Accept'});
+    s.accounting({'User-Name':reading.username,'NAS-IP-Address':host,'Acct-Session-Id':reading.sid,
+      'Framed-IP-Address':reading.ip,'Acct-Status-Type':status,'Event-Timestamp':iso()});
   }
   account('Start');
-  const request=async(body={},actor=admin,action='torch',query={})=>
-    (await s.referenceRequest({actor,method:'POST',path:'/users/'+sub.id+'/actions/'+action,body,query})).data;
-  return {s,admin,sub,owner,reseller,password,calls,client,row,request,advance,account};
+  const target=id=>async(body={},actor=admin,action='torch',query={})=>
+    (await s.referenceRequest({actor,method:'POST',path:'/users/'+id+'/actions/'+action,body,query})).data;
+  function anotherSubscriber(resellerId){
+    const reading={...row,username:'another-fixture',sid:'SID99',ip:'198.51.100.99',ifname:'ppp99',ifindex:99};
+    const user=s.createSubscriber(admin,{name:'Another fixture',username:reading.username,password,plan_id:plan.id,reseller_id:resellerId});
+    frame.items.push(reading);
+    account('Start',reading);
+    return target(user.id);
+  }
+  return {s,admin,sub,owner,reseller,password,calls,client,row,request:target(sub.id),anotherSubscriber,advance,account};
 }
 
-test('Torch repeats after five seconds using the returned session and only the server-selected NAS identity',async t=>{
+test('Torch repeats at one second using the returned session and only the server-selected NAS identity',async t=>{
   const {request,calls,advance,row}=fixture(t);
   const first=await request(),body={expected_session_id:first.session_id};
   assert.ok(first.session_id);
   assert.notEqual(first.session_id,row.sid);
   assert.equal(first.target,row.ip);
-  advance(4999);
+  advance(850);
   await assert.rejects(request(body),{status:429});
   assert.equal(calls.length,1);
-  advance(1);
+  advance(150);
   const next=await request(body);
   assert.equal(next.session_id,first.session_id);
   assert.notEqual(next.at,first.at);
-  assert.deepEqual(calls,Array(2).fill({action:'torch',identity:{instance:row.instance,sid:row.sid,username:row.username}}));
+  advance(899);
+  await assert.rejects(request(body),{status:429});
+  advance(101);
+  assert.equal((await request(body)).session_id,first.session_id);
+  assert.deepEqual(calls,Array(3).fill({action:'torch',identity:{instance:row.instance,sid:row.sid,username:row.username}}));
+});
+
+test('early same-session refresh reserves its slot, waits for one second and checks again before sampling',async t=>{
+  const {request,advance,account,calls}=fixture(t,{timers:true});
+  const first=await request(),body={expected_session_id:first.session_id};
+  advance(990);
+  const pending=request(body);
+  await assert.rejects(request(body),{status:429});
+  advance(9);
+  await Promise.resolve();
+  assert.equal(calls.length,1);
+  advance(1);
+  assert.equal(Date.parse((await pending).at)-Date.parse(first.at),1000);
+  assert.equal(calls.length,2);
+  advance(900);
+  const stopped=request(body);
+  advance(50);
+  account('Stop');
+  advance(50);
+  await assert.rejects(stopped,{status:409});
+  assert.equal(calls.length,2);
+});
+
+test('fast refresh is specific to the previous operator, subscriber and successful Torch session',async t=>{
+  const {s,owner,password,request,advance,calls,anotherSubscriber}=fixture(t,{owned:true});
+  const other=anotherSubscriber(owner.id),partner=s.login(owner.email,password).actor;
+  const body={expected_session_id:(await request()).session_id};
+  const ping=await request({},partner,'ping');
+  assert.equal(ping.session_id,body.expected_session_id);
+  advance(1000);
+  await assert.rejects(request(body,partner),{status:429});
+  await assert.rejects(other(body),{status:429});
+  await assert.rejects(request({expected_session_id:'different-session'}),{status:429});
+  assert.equal(calls.length,2);
+  await request(body);
+  advance(4999);
+  await assert.rejects(request(),{status:429});
+  await assert.rejects(other(),{status:429});
+  await assert.rejects(request({},undefined,'ping'),{status:429});
+  advance(1);
+  await request({},undefined,'ping');
+  advance(4999);
+  await assert.rejects(request(body),{status:429});
+  await assert.rejects(request({},undefined,'ping'),{status:429});
+  advance(1);
+  await other();
+  assert.deepEqual(calls.map(call=>call.action),['torch','ping','torch','ping','torch']);
+});
+
+test('Torch measures start to start and a failed sample loses fast refresh eligibility',async t=>{
+  const {request,client,advance,calls}=fixture(t);
+  client.onSample=()=>advance(850);
+  const body={expected_session_id:(await request()).session_id};
+  advance(150);
+  assert.equal((await request(body)).session_id,body.expected_session_id);
+  client.onSample=()=>{throw new Error('Synthetic sample unavailable');};
+  advance(150);
+  await assert.rejects(request(body),/Synthetic sample unavailable/);
+  client.onSample=undefined;
+  advance(4999);
+  await assert.rejects(request(body),{status:429});
+  advance(1);
+  await request(body);
+  assert.equal(calls.length,4);
+});
+
+test('long samples never overlap for one operator and keep the shared two-job limit',async t=>{
+  const {request,anotherSubscriber,s,owner,reseller,password,client,advance,calls}=fixture(t,{owned:true});
+  const second=reseller('other'),other=anotherSubscriber(second.id);
+  const partner=s.login(owner.email,password).actor,third=s.login(second.email,password).actor;
+  const body={expected_session_id:(await request()).session_id};
+  advance(1000);
+  const hold=Promise.withResolvers();
+  client.onSample=()=>hold.promise;
+  const firstJob=request(body);
+  advance(6000);
+  await assert.rejects(request(body),{status:429});
+  await assert.rejects(request({},undefined,'ping'),{status:429});
+  const secondJob=request({},partner);
+  await assert.rejects(other({},third),{status:429});
+  assert.equal(calls.length,3);
+  hold.resolve();
+  await Promise.all([firstJob,secondJob]);
+  await request(body);
+  await other({},third);
+  assert.equal(calls.length,5);
 });
 
 test('Torch accepts only an optional session ID, and NAS ping still requires an empty body',async t=>{
