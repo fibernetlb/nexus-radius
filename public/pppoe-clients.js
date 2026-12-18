@@ -1,16 +1,29 @@
 import {referenceElement as el,referenceHeading as heading,referencePanel as panel,referenceTable as table} from './reference-layout.js';
 import {createTrafficWatch,createTrafficCellBindings,trafficRateView,trafficPollDelay} from './online-traffic.js';
 
-const labels={pppoe_local:'PPPoE server',this_radius:'This RADIUS',other_radius:'Other RADIUS target',
- unverified:'RADIUS unverified',unavailable:'Source unavailable',conflict:'Conflicting records',unknown:'Unverified'};
-const sourceName=row=>[labels[row.source]||labels.unknown,row.target].filter(Boolean).join(' · ');
-const sourceHelp=row=>({
+const labels={
+ pppoe_local:'PPPoE server',this_radius:'This RADIUS',external_radius:'Other RADIUS',radius_owner:'RADIUS owner',
+ accounting_only:'Accounting only',other_radius:'Configured target',proxy_target:'RADIUS proxy',
+ unverified:'Owner unconfirmed',unavailable:'No owner data',conflict:'Conflicting records',unknown:'Owner unconfirmed'
+};
+export function sourceName(row){
+ const label=labels[row.source]||labels.unknown;
+ if(['this_radius','external_radius','radius_owner'].includes(row.source)&&row.owner)return label+' · '+row.owner;
+ if(row.target&&row.source==='other_radius')return label+' · '+row.target+' · unconfirmed';
+ if(row.target&&['unavailable','unverified'].includes(row.source))return label+' · target '+row.target;
+ return label;
+}
+export const sourceHelp=row=>({
  pppoe_local:'The local login record matches this PPPoE instance, session and username.',
- this_radius:'A fresh accounting session matches a login accepted by this RADIUS.',
- other_radius:'The instance targets this address. A fallback server may have accepted the login.',
- unavailable:'The PPPoE server did not provide a usable login inventory. Any address shown is the configured target.',
- conflict:'The PPPoE login record and RADIUS session do not agree.'
-}[row.source]||'No matching local acceptance. The PPPoE instance does not identify which server accepted this login.');
+ this_radius:'Fresh accounting matches a login accepted by this RADIUS.'+(row.owner?' The PPPoE proxy confirms the session owner.':''),
+ external_radius:'The PPPoE proxy reports this RADIUS server as the owner of the matching session. The current server priority may differ.',
+ radius_owner:'The PPPoE proxy confirms the session owner. This dashboard has no matching local acceptance with fresh accounting.',
+ accounting_only:'This RADIUS received accounting without a matching local acceptance. The PPPoE proxy did not identify the owner.',
+ other_radius:'This is the configured destination. It cannot identify the RADIUS server that accepted this login.',
+ proxy_target:'The configured destination is a proxy. No individual server has been confirmed for this session.',
+ unavailable:'The PPPoE monitoring API supplied no matching owner or local login inventory. Check that the BNG dashboard and Nexus both support session ownership.',
+ conflict:'Session identifiers, subscriber addresses or login records disagree. No owner is assumed.'
+}[row.source]||'The PPPoE server did not identify a matching session owner or local login. A configured target alone cannot confirm a login.');
 const availability={disabled:'RADIUS collection is off',nas_disabled:'NAS monitoring is off',unreachable:'NAS unreachable',authentication_failed:'Check NAS API login',credentials_required:'NAS API login required',not_configured:'NAS monitoring is not configured',configuration_error:'Check NAS configuration',protocol_error:'NAS reply unavailable',stale:'Waiting for a fresh NAS sample'};
 export function clientRates(row,rate){
  const measured=rate&&Number.isFinite(rate.download_bps)&&Number.isFinite(rate.upload_bps);
@@ -49,7 +62,7 @@ export function showPppoeClients(main,{actor,request,isActive,back}){
  const grid=table({rows:[],liveRows:true,caption:'Connected PPPoE clients',search:'Search connected clients',pageSize:30,emptyText:'No matching sessions.',columns:[
   {key:'username',label:'Username',filter:true,render:row=>el('bdi',{},row.username)},
   {key:'instance',label:'Server',filter:true,render:row=>'PPPoE '+row.instance},
-  {key:'source',label:'RADIUS / login source',value:sourceName,filter:true,render:row=>el('span',{class:'rf-status'+(row.source==='pppoe_local'||row.source==='this_radius'?' is-success':''),title:sourceHelp(row)},sourceName(row))},
+  {key:'source',label:'RADIUS / login source',value:sourceName,liveKey:sourceName,filter:true,render:row=>el('span',{class:'rf-status'+(['pppoe_local','this_radius','external_radius','radius_owner'].includes(row.source)?' is-success':''),title:sourceHelp(row)},sourceName(row))},
   {key:'ip',label:'Client IP',filter:true},{key:'ifname',label:'Interface',filter:true},
   {key:'live',label:'Live',width:'1%',filter:false,sortable:false,align:'center',render:row=>watch.checkbox(row)},
   ...['download','upload'].map(direction=>({key:direction+'_bps',liveRate:true,label:direction==='download'?'Download':'Upload',filter:false,align:'right',
@@ -57,7 +70,7 @@ export function showPppoeClients(main,{actor,request,isActive,back}){
  ]});
  const bar=grid.querySelector('.rf-table-toolbar');
  Object.assign(bar.style,{flexWrap:'wrap',gap:'10px'});bar.append(filter,watch.controls);
- const help=el('span',{tabindex:'0',class:'rf-status',title:'This RADIUS requires a matching acceptance and fresh accounting. PPPoE server means a verified local login. Addresses show configured targets. Fallback logins can remain unverified.'},'!');
+ const help=el('span',{tabindex:'0',class:'rf-status',title:'Owner IPs come from a matching live PPPoE session. This RADIUS requires local acceptance and fresh accounting. A configured target alone cannot confirm the owner.'},'!');
  main.replaceChildren(heading('All PPPoE clients',[state,el('a',{class:'rf-button',href:back},'Online Users')]),panel('',el('div',{style:{display:'flex',alignItems:'center',gap:'8px',padding:'8px 12px'}},status,help),grid));
  let stopped=false,busy=false,timer,expiry,epoch=0,again=false,revision='',rows=[],rated=new Set(),opened=performance.now();
  const active=()=>!stopped&&isActive()&&!document.hidden;
