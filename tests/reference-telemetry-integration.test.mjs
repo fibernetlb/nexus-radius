@@ -53,9 +53,28 @@ test('native flow classification/deduplication records exact hourly bytes with t
 });
 
 test('a later hourly failure rolls the complete native flow batch, daily/monthly usage and prior bucket writes back',t=>{
- const f=fixture(t);f.account();const collector=f.get('SELECT accepted_batches FROM collector_stats').accepted_batches;f.s.db.exec("CREATE TRIGGER telemetry_fixture_fail BEFORE UPDATE ON reference_hourly_usage WHEN NEW.chargeable_bytes=300 BEGIN SELECT RAISE(ABORT,'Synthetic hourly failure'); END;");
- assert.throws(()=>f.flow([f.record(100),f.record(200)]),/Synthetic hourly failure/);for(const table of['flow_batches','daily_usage','policy_monthly_usage','reference_hourly_usage'])assert.equal(f.get(`SELECT COUNT(*) n FROM ${table}`).n,0);assert.equal(f.get('SELECT accepted_batches FROM collector_stats').accepted_batches,collector);assert.equal(f.get('SELECT COUNT(*) n FROM reference_accounting_samples').n,1);
- f.s.db.exec('DROP TRIGGER telemetry_fixture_fail');assert.equal(f.flow([f.record(100),f.record(200)]).duplicate,false);assert.equal(f.ref(`/users/${f.sub.id}/quota/hourly`).items[0].chargeable_bytes,300);
+ // Two records in the same hour now produce one write. Force failure in a
+ // later bucket, after the prior hour has been written in this transaction.
+ t.mock.timers.enable({apis:['Date'],now:Date.UTC(2030,1,3,12,1,30)});
+ const f=fixture(t);f.account();
+ const collector=f.get('SELECT accepted_batches FROM collector_stats').accepted_batches;
+ const earlier=f.record(47,{started_at:new Date(Date.now()-110000).toISOString(),ended_at:new Date(Date.now()-100000).toISOString()});
+ const records=[earlier,f.record(100),f.record(200)];
+ f.s.db.exec("CREATE TRIGGER telemetry_fixture_fail BEFORE INSERT ON reference_hourly_usage WHEN NEW.chargeable_bytes=300 AND EXISTS (SELECT 1 FROM reference_hourly_usage WHERE chargeable_bytes=47) BEGIN SELECT RAISE(ABORT,'Synthetic hourly failure'); END;");
+ assert.throws(()=>f.flow(records),/Synthetic hourly failure/);
+ for(const table of ['flow_batches','daily_usage','policy_monthly_usage','reference_hourly_usage'])
+  assert.equal(f.get(`SELECT COUNT(*) n FROM ${table}`).n,0);
+ assert.equal(f.get('SELECT accepted_batches FROM collector_stats').accepted_batches,collector);
+ assert.equal(f.get('SELECT COUNT(*) n FROM reference_accounting_samples').n,1);
+ f.s.db.exec('DROP TRIGGER telemetry_fixture_fail');
+ assert.equal(f.flow(records).duplicate,false);
+ assert.deepEqual(f.ref(`/users/${f.sub.id}/quota/hourly`).items.map(x=>x.chargeable_bytes).sort((a,b)=>a-b),[47,300]);
+ // A failure updating an existing bucket must preserve both original hours.
+ f.s.db.exec("CREATE TRIGGER telemetry_fixture_fail BEFORE UPDATE ON reference_hourly_usage WHEN NEW.chargeable_bytes=600 BEGIN SELECT RAISE(ABORT,'Synthetic hourly failure'); END;");
+ assert.throws(()=>f.flow(records,'native-second-batch'),/Synthetic hourly failure/);
+ assert.deepEqual(f.ref(`/users/${f.sub.id}/quota/hourly`).items.map(x=>x.chargeable_bytes).sort((a,b)=>a-b),[47,300]);
+ assert.equal(f.get('SELECT SUM(chargeable_bytes) n FROM daily_usage').n,347);
+ assert.equal(f.get('SELECT COUNT(*) n FROM flow_batches').n,1);
 });
 
 test('integrated telemetry routes enforce live readonly grants, stored identity and reseller ownership',t=>{
