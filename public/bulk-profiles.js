@@ -16,7 +16,49 @@ const label=(n,s)=>n+' '+s+(n===1?'':'s');
 const clean=v=>String(v??'').trim();
 const original=(row,k)=>String(row[k]??(k==='line_type'?'none':''));
 const maxLength=k=>({username:64,address:500,note:2000})[k]||160;
-const limit=100;
+const limit=10000;
+const groupLimit=100;
+const limitMessage='Choose up to 10,000 users at a time.';
+
+// Leave space for the request envelope and the before / after values in the response.
+function profileBatches(rows){
+  const encoder=new TextEncoder(),batches=[];
+  let bytes=0,batch;
+  for(const row of rows){
+    const size=encoder.encode(JSON.stringify(row)).length+1;
+    if(!batch||batch.rows.length===groupLimit||bytes+size>512*1024){
+      batch={rows:[]};batches.push(batch);bytes=0;
+    }
+    batch.rows.push(row);bytes+=size;
+  }
+  return batches;
+}
+
+// Verify the entire group before acknowledging any row. A line type change can
+// also clear the line ID, and the server includes that in both responses.
+function checkedItems(result,{rows,items},dryRun){
+  const mismatch=()=>{throw Error('The server response did not match the requested changes. Reload the directory.');};
+  if(result?.atomic!==true||result.mode!=='profile'||result.dry_run!==dryRun||result.total!==rows.length||
+    !Array.isArray(result.items)||result.items.length!==rows.length)mismatch();
+  rows.forEach(({id,revision,original_username,...fields},i)=>{
+    const item=result.items[i];
+    if(item?.id!==id||item.username!==(fields.username??original_username)||item.revision!==revision+1||
+      !Array.isArray(item.changes)||!item.changes.length)mismatch();
+    const expected=new Set(Object.keys(fields));
+    const reviewed=items?.[i].changes;
+    if(reviewed&&reviewed.length!==item.changes.length)mismatch();
+    let clearLine=fields.line_type==='none'&&!expected.has('line_id');
+    for(const [index,change] of item.changes.entries()){
+      if(!change||typeof change.before!=='string'||typeof change.after!=='string')mismatch();
+      const {field,before,after}=change;
+      if(clearLine&&field==='line_id'&&after==='')clearLine=false;
+      else if(!expected.delete(field)||fields[field]!==after)mismatch();
+      if(reviewed&&(reviewed[index].field!==field||reviewed[index].before!==before||reviewed[index].after!==after))mismatch();
+    }
+    if(expected.size)mismatch();
+  });
+  return result.items;
+}
 
 // Keep edits by immutable subscriber ID, including those outside the current page.
 // Never send a whole directory row or an arbitrary pasted property to /users/bulk.
@@ -33,7 +75,7 @@ export function profileDraft(records,{admin=false}={}){
     if(clean(raw)===clean(original(row,key)))delete patch[key];
     else patch[key]=raw;
     if(Object.keys(patch).length){
-      if(!edits.has(id)&&edits.size>=limit)throw Error('Review and save these 100 users before editing more.');
+      if(!edits.has(id)&&edits.size>=limit)throw Error('Review and save these 10,000 users before editing more.');
       edits.set(id,patch);
     }else edits.delete(id);
   }
@@ -77,7 +119,7 @@ function control(field,value,label){
   return el('input',{...opts,type:'text',value,maxlength:maxLength(field),spellcheck:'false'});
 }
 
-export async function showBulkProfiles(main,{request,actor,toast,navigate,selectedIds=[],active,reviewPending,onDraft=()=>{},title='Change Bulk'}){
+export async function showBulkProfiles(main,{request,actor,toast,navigate,selectedIds=[],selectedRows=[],active,reviewPending,onDraft=()=>{},onBusy=()=>{},title='Change Bulk'}){
   const admin=actor.role==='admin'&&!actor.read_only;
   if(actor.read_only){
     main.replaceChildren(heading('Change Bulk'),panel('Read-only access','You need edit access to change subscriber information.'));
@@ -87,8 +129,21 @@ export async function showBulkProfiles(main,{request,actor,toast,navigate,select
   const directory=await request('/users/directory?status=all&line_type=all');
   if(!active())return;
   const draft=profileDraft(directory.items,{admin}),{edits,source}=draft;
-  const all=[...source.values()].sort((a,b)=>a.username.localeCompare(b.username,undefined,{numeric:true}));
-  const selected=new Set(selectedIds.filter(id=>source.has(id)).slice(0,limit));
+  const selected=new Set(selectedIds);
+  const stale=selected.size!==selectedIds.length||selectedIds.some(id=>!source.has(id))||
+    (selectedRows.length>0&&(selectedRows.length!==selected.size||new Set(selectedRows.map(r=>r?.id)).size!==selected.size||
+      selectedRows.some(snapshot=>{
+        const row=source.get(snapshot?.id);
+        return !row||!selected.has(snapshot.id)||row.username!==snapshot.username||row.revision!==snapshot.revision||row.status!==snapshot.status;
+      })));
+  if(stale||selected.size>limit){
+    main.replaceChildren(heading(title),panel('Review your selection',el('p',{role:'alert',class:'rf-message error'},
+      stale?'Selected users have changed or are unavailable. Return to the list and select them again.':limitMessage),
+      button('List users',()=>navigate('/users'))));
+    return;
+  }
+  const collator=new Intl.Collator(undefined,{numeric:true});
+  const all=[...source.values()].sort((a,b)=>collator.compare(a.username,b.username));
   let group=0,page=0,scope=selectedIds.length?'selected':'all',pageSize=25,visible=[],phase='edit';
   const root=el('div',{class:'cb-editor'}),grid=el('div',{class:'cb-scroll'}),footer=el('div',{class:'cb-foot'});
   const status=el('span',{class:'cb-count',role:'status'}),warning=el('p',{class:'rf-message error',role:'alert',hidden:true});
@@ -150,7 +205,7 @@ export async function showBulkProfiles(main,{request,actor,toast,navigate,select
   filter.addEventListener('change',changeScope);search.addEventListener('input',changeScope);
   size.addEventListener('change',()=>{pageSize=Number(size.value);page=0;render();});
   box.addEventListener('change',()=>{
-    if(box.checked&&new Set([...selected,...visible.map(r=>r.id)]).size>limit){alert('Choose up to 100 users per batch.');updateCount();return;}
+    if(box.checked&&new Set([...selected,...visible.map(r=>r.id)]).size>limit){alert(limitMessage);updateCount();return;}
     for(const r of visible)if(box.checked)selected.add(r.id);else selected.delete(r.id);
     alert('');render();
   });
@@ -204,7 +259,7 @@ export async function showBulkProfiles(main,{request,actor,toast,navigate,select
     const tr=el('tr',{class:edits.has(id)?'is-edited':''});
     const check=el('input',{type:'checkbox',checked:selected.has(id),'aria-label':'Select '+row.username});
     check.addEventListener('change',()=>{
-      if(check.checked&&selected.size>=limit){check.checked=false;alert('Choose up to 100 users per batch.');return;}
+      if(check.checked&&selected.size>=limit){check.checked=false;alert(limitMessage);return;}
       if(check.checked)selected.add(id);else selected.delete(id);
       alert('');if(scope==='selected')render();else updateCount();
     });
@@ -249,63 +304,121 @@ export async function showBulkProfiles(main,{request,actor,toast,navigate,select
       el('thead',{},headerRow),el('tbody',{},...visible.map(row=>rowView(row,fields))));
     grid.replaceChildren(table);grid.scrollTop=0;grid.scrollLeft=0;
     if(!visible.length)grid.append(el('p',{class:'cb-empty'},all.length?'No matching users. Change your search or filter.':'No users are available.'));
-    footer.replaceChildren(el('span',{},label(found.length,'user')),size,
+    footer.replaceChildren(el('span',{},label(found.length,'user')),button('Select all matching',()=>{
+      if(new Set([...selected,...found.map(r=>r.id)]).size>limit){alert(limitMessage);return;}
+      for(const row of found)selected.add(row.id);
+      alert('');render();
+    },{disabled:!found.length}),size,
       button('Previous',()=>{page--;render();},{disabled:page===0}),el('span',{},(page+1)+' / '+pages),
       button('Next',()=>{page++;render();},{disabled:page+1>=pages}));
     updateCount();
   }
   function busy(value){
+    onBusy(value);
     root.inert=value;root.setAttribute('aria-busy',String(value));
     if(value)root.setAttribute('data-wait','');else root.removeAttribute('data-wait');
   }
-  function showError(e,rows){
-    const index=e.row_index??(Number(/^Row (\d+)/.exec(e.message)?.[1])-1);
+  let reviewed=null;
+  function showError(e,rows,summary=''){
+    const index=e?.row_index??(Number(/^Row (\d+)/.exec(e?.message)?.[1])-1);
     const login=rows[index]?.original_username;
-    alert((login?login+' · ':'')+e.message);
-    if(e.pendingIntent)reviewPending?.(e.pendingIntent);
+    alert(summary+(login?login+' · ':'')+(e?.message||'The request could not be confirmed.'));
+    if(e?.pendingIntent)reviewPending?.(e.pendingIntent);
+  }
+  function edit(){
+    reviewed=null;phase='edit';previewView.replaceChildren();actions.replaceChildren(buttons);
+    editView.hidden=false;alert('');render();
+  }
+  function reviewBatches(batches,total){
+    let index=0;
+    const changes=batches.reduce((sum,b)=>sum+b.items.reduce((n,item)=>n+item.changes.length,0),0);
+    const renames=batches.some(b=>b.rows.some(r=>r.username));
+    const back=button('Back to editing',()=>{
+      if(active()&&phase==='preview'&&reviewed===batches){edit();review.focus();}
+    });
+    const apply=button('Save all changes',()=>save(batches,total),{variant:'primary',icon:'check'});
+    const summary=el('p',{class:'cb-summary',role:'status'},label(changes,'change')+' across '+label(total,'user')+'. Nothing has been saved yet.');
+    const body=el('tbody'),pager=el('div',{class:'cb-foot',hidden:batches.length===1});
+    const scroll=el('div',{class:'cb-scroll'},el('table',{class:'cb-table cb-preview','aria-label':'Review subscriber changes'},
+      el('thead',{},el('tr',{},...['User','Field','Before','After'].map(t=>el('th',{scope:'col'},t)))),body));
+    function pageReview(){
+      const details=batches[index].items.flatMap(item=>item.changes.map(({field,before,after})=>el('tr',{},
+        el('th',{scope:'row'},source.get(item.id).username),el('td',{},columns[field]),el('td',{dir:'auto'},before||'—'),el('td',{dir:'auto'},after||'—'))));
+      body.replaceChildren(...details);scroll.scrollTop=0;
+      pager.replaceChildren(button('Previous group',()=>{index--;pageReview();},{disabled:index===0}),
+        el('span',{},'Group '+(index+1)+' / '+batches.length),
+        button('Next group',()=>{index++;pageReview();},{disabled:index===batches.length-1}));
+    }
+    pageReview();
+    previewView.replaceChildren(summary,
+      el('div',{class:'cb-hint',hidden:batches.length===1},icon('info'),'Save all processes every group in order. If one fails, earlier groups stay saved.'),
+      el('div',{class:'cb-hint',hidden:!renames},icon('info'),'Update the login on each affected router before its next connection.'),
+      pager,scroll);
+    editView.hidden=true;phase='preview';reviewed=batches;actions.replaceChildren(back,apply);
+    return back;
   }
   async function preview(){
-    if(phase!=='edit'||!edits.size)return;
-    let rows=[];
+    if(!active()||actor.read_only||phase!=='edit'||!edits.size)return;
+    let rows=[],back;
     try{
-      rows=draft.rows();
+      const batches=profileBatches(draft.rows());
       phase='previewing';alert('');busy(true);review.disabled=true;
-      const result=await request('/users/bulk',{method:'POST',body:{mode:'profile',dry_run:true,rows}});
-      if(!active())return;
-      if(!result.atomic||result.total!==rows.length||result.items?.some((item,i)=>item.id!==rows[i].id))throw Error('The preview no longer matches your selection. Reload the directory.');
-      const details=result.items.flatMap(item=>item.changes.map(({field,before,after})=>el('tr',{},
-        el('th',{scope:'row'},source.get(item.id).username),el('td',{},columns[field]),el('td',{dir:'auto'},before||'—'),el('td',{dir:'auto'},after||'—'))));
-      const back=button('Back to editing',()=>{phase='edit';previewView.replaceChildren();actions.replaceChildren(buttons);editView.hidden=false;alert('');updateCount();review.focus();});
-      const apply=button('Save all changes',()=>save(rows),{variant:'primary',icon:'check'});
-      const renames=rows.filter(r=>r.username).length;
-      previewView.replaceChildren(el('p',{class:'cb-summary'},label(details.length,'change')+' across '+label(rows.length,'user')+'. Nothing has been saved yet.'),
-        el('div',{class:'cb-hint',hidden:!renames},icon('info'),'Update the login on each affected router before its next connection.'),
-        el('div',{class:'cb-scroll'},el('table',{class:'cb-table cb-preview','aria-label':'Review subscriber changes'},
-          el('thead',{},el('tr',{},...['User','Field','Before','After'].map(t=>el('th',{scope:'col'},t)))),
-          el('tbody',{},details))));
-      editView.hidden=true;phase='preview';actions.replaceChildren(back,apply);
-      busy(false);back.focus();
-    }catch(e){phase='edit';showError(e,rows);}
-    finally{busy(false);updateCount();}
-  }
-  async function save(rows){
-    if(phase!=='preview')return;
-    phase='saving';busy(true);alert('');
-    try{
-      const response=await request('/users/bulk',{method:'POST',body:{mode:'profile',dry_run:false,rows,request_id:crypto.randomUUID()}});
-      if(!active())return;
-      if(!response.atomic||response.total!==rows.length)throw Error('Could not confirm all changes. Reload the directory before continuing.');
-      for(const item of response.items){
-        const record=source.get(item.id);
-        for(const change of item.changes)record[change.field]=change.after;
-        record.revision=item.revision;
+      for(const [i,batch] of batches.entries()){
+        if(!active())return;
+        if(actor.read_only)throw Error('You need edit access to change subscriber information.');
+        rows=batch.rows;status.textContent='Checking group '+(i+1)+' of '+batches.length+'…';
+        const result=await request('/users/bulk',{method:'POST',body:{mode:'profile',dry_run:true,rows}});
+        if(!active())return;
+        batch.items=checkedItems(result,batch,true);
       }
-      phase='edit';edits.clear();selected.clear();actions.replaceChildren(buttons);
-      editView.hidden=false;previewView.replaceChildren();search.value='';filter.value=scope='all';page=0;
-      render();toast('Saved changes for '+label(response.total,'user')+'.');
-    }catch(e){phase='preview';showError(e,rows);}
-    finally{busy(false);}
+      back=reviewBatches(batches,edits.size);
+    }catch(e){
+      if(!active())return;
+      phase='edit';showError(e,rows,'No changes saved. ');
+    }finally{
+      busy(false);
+      if(active()){updateCount();back?.focus();}
+    }
+  }
+  async function save(batches,total){
+    if(!active()||actor.read_only||phase!=='preview'||reviewed!==batches)return;
+    phase='saving';reviewed=null;busy(true);alert('');
+    const progress=el('p',{role:'status',class:'cb-summary'});
+    previewView.replaceChildren(progress);actions.replaceChildren();
+    let confirmed=0,rows=[],sent=false;
+    try{
+      for(const [i,batch] of batches.entries()){
+        if(!active())return;
+        if(actor.read_only)throw Error('You need edit access to change subscriber information.');
+        rows=batch.rows;
+        progress.textContent=confirmed+' of '+total+' saved. Saving group '+(i+1)+' of '+batches.length+'…';
+        const body={mode:'profile',dry_run:false,rows,request_id:crypto.randomUUID()};
+        sent=true;
+        const result=await request('/users/bulk',{method:'POST',body});
+        if(!active())return;
+        const items=checkedItems(result,batch,false);
+        for(const item of items){
+          const record=source.get(item.id);
+          for(const change of item.changes)record[change.field]=change.after;
+          record.revision=item.revision;
+          edits.delete(item.id);selected.delete(item.id);
+        }
+        confirmed+=rows.length;sent=false;
+      }
+      selected.clear();search.value='';filter.value=scope='all';page=0;
+      edit();toast('Saved changes for '+label(confirmed,'user')+'.');
+    }catch(e){
+      if(!active())return;
+      const unknown=sent&&(e?.pendingIntent||!(e?.status>=400&&e.status<500&&e.status!==408));
+      const summary=confirmed+' confirmed saved · '+(unknown?rows.length+' unconfirmed · ':'')+(total-confirmed-(unknown?rows.length:0))+' unprocessed. ';
+      if(unknown){
+        // Never offer a second save of a group whose result is unknown.
+        phase='unknown';onDraft(false);
+        previewView.replaceChildren(el('p',{class:'cb-summary'},'Verify the affected users in the list before making further changes.'),
+          button('Return to user list',()=>navigate('/users')));
+      }else edit();
+      showError(e,rows,summary);
+    }finally{busy(false);}
   }
   render();
-  if(selectedIds.length>selected.size)alert('Some selected users are no longer available. Review the selection before editing.');
 }
