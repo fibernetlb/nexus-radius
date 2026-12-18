@@ -21,7 +21,7 @@ import {createRadiusLogs} from './radius-logs.js';
 import {showPppoeClients} from './pppoe-clients.js';
 import {createOnlineUsersPoller,createTrafficWatch,trafficRateView,formatTrafficRate,onlineTrafficStateLabel,createTrafficCellBindings,retainTrafficRows,sameTrafficDirectory,localOnlineRow,ONLINE_TRAFFIC_HELP} from './online-traffic.js';
 import {createLiveTrafficSettings} from './live-traffic-settings.js';
-import {canRunUserDiagnostics,pingSourceHelp,TORCH_HELP,createTorchController} from './user-diagnostics.js';
+import {canRunUserDiagnostics,canShowOnlineTorch,pingSourceHelp,TORCH_HELP,createTorchController} from './user-diagnostics.js';
 
 const items = value => Array.isArray(value) ? value : value?.items || [];
 const replace=(node,...children)=>Element.prototype.replaceChildren.call(node,...children.flat().filter(value=>value!==null&&value!==undefined&&value!==false));
@@ -366,8 +366,12 @@ export function createReferencePages(ctx) {
       const ratesAt=visible.findIndex(c=>c.key==='download_bps'||c.key==='upload_bps');
       // The Live control follows the rate columns. It never enters the bulk selection set.
       if(ratesAt>=0)visible.splice(ratesAt,0,{key:'live',label:'Live',width:'1%',align:'center',sortable:false,filter:false,liveKey:u=>JSON.stringify([u.username,u.online,u.traffic?.status==='restricted']),render:u=>watch.checkbox(u)});
-      visible.push({key:'actions',label:'Actions',sortable:false,filter:false,render:u=>el('div',{class:'rf-row-actions'},
-        button('Actions',()=>selection&&selected.length>1&&selected.includes(u.id)?selection.show():userActions(u),{variant:'quiet','aria-label':'Actions for '+u.username}))});
+      visible.push({key:'actions',label:'Actions',sortable:false,filter:false,
+        liveKey:u=>JSON.stringify([u.id,u.username,canShowOnlineTorch(actor,u)]),
+        render:u=>el('div',{class:'rf-row-actions'},
+          button('Actions',()=>selection&&selected.length>1&&selected.includes(u.id)?selection.show():userActions(u),{variant:'quiet','aria-label':'Actions for '+u.username}),
+          !archived&&canShowOnlineTorch(actor,u)?button('Torch',()=>torchPanel(u),
+            {variant:'quiet','aria-label':'Torch for '+u.username,title:'Open Torch for '+u.username}):null)});
       const showQuota=!archived&&chosen.has('used_bytes');
       currentTable=recordTable(tableRows(),visible,{search:'Search users',liveRows:showQuota||ratesAt>=0||!!stopClock||status==='online',selectable:!actor.read_only,selectOnRowClick:!!selection,selectMatching:!!selection,onSelectionChange:selectionChanged,caption:'Subscribers'});
       if(watch)watch.controls.hidden=ratesAt<0;
@@ -546,6 +550,8 @@ export function createReferencePages(ctx) {
       const data=await request('/users/'+encodeURIComponent(row.id)),user=data.user,base='/users/'+encodeURIComponent(user.id),entries=[];let d;
       const add=(label,fn,{disabled=false,reason=''}={})=>entries.push(button(label,()=>{d.close();Promise.resolve().then(fn).catch(error=>toast(error.message,true));},{variant:'quiet',disabled,title:reason||undefined}));
       const tab=name=>navigate('/users/edit/'+encodeURIComponent(user.id)+'?tab='+name);
+      const quickTorch=canShowOnlineTorch(actor,row);
+      if(quickTorch)add('Torch',()=>torchPanel(user));
       const execute=async(action,body={})=>{const result=await request(base+'/'+action,{method:'POST',body:{...body,request_id:crypto.randomUUID()}});toast(result.queued_sessions!=null?'Disconnect queued; check session delivery status':'Action recorded');refresh();return result;};
       const grant=(action,label,days=false)=>modalEditor(label,[...(days?[number('days','Days',{required:true,min:1,max:366})]:[]),text('reason','Reason',{required:true,type:'textarea'}),check('confirm_complimentary','Confirm this is a complimentary grant without a charge')],{save:values=>request(base+'/actions/'+action,{method:'POST',body:{...values,request_id:crypto.randomUUID()}})});
       add('Edit',()=>tab('info'));add('View User Sessions',()=>tab('live_graph'));add('Wallet',()=>tab('wallet'));add('Copy Details',async()=>{await navigator.clipboard.writeText(`${user.username}\n${user.name}\n${user.plan_name}\n${user.framed_ip||''}`);toast('User details copied');});
@@ -577,7 +583,7 @@ export function createReferencePages(ctx) {
         add('Add On',()=>navigate('/addons/users?subscriber_id='+encodeURIComponent(user.id)));add('Rent Static',()=>navigate('/services/static-ip'));
         add('Stop Connection',async()=>{await request(base,{method:'PATCH',body:{revision:data.revision,status:'suspended'}});refresh();});
         add(user.archived_at?'Restore':'Delete',()=>user.archived_at?request(base+'/restore',{method:'POST',body:{revision:data.revision}}).then(refresh):modalEditor('Archive user',[text('reason','Reason',{required:true,help:'Billing history is kept. Restore the user from Archived Users.'})],{save:values=>request(base+'/archive',{method:'POST',body:{...values,revision:data.revision}}),afterSave:()=>navigate('/users/archived')}));
-        if(canRunUserDiagnostics(actor)){add('Ping',()=>pingPanel(base,user));add('Torch',()=>torchPanel(user));}
+        if(canRunUserDiagnostics(actor)){add('Ping',()=>pingPanel(base,user));if(!quickTorch)add('Torch',()=>torchPanel(user));}
         add('Punish',async()=>{const plans=await api('/plans');modalEditor('Restrict user speed',[select('profile_plan_id','Rate template',plans.map(p=>option(p.id,p.name)),{required:true,help:'Uses the selected service’s compatible rate profile. Billing, address assignment and measured usage are preserved.'}),text('reason','Reason',{required:true,type:'textarea',props:{minlength:3}})],{key:base+'/punish',save:values=>request(base+'/actions/punish',{method:'POST',body:{...values,request_id:crypto.randomUUID()}})});},{disabled:actor.role!=='admin',reason:'An administrator must select a compatible rate template.'});
         add('Unpunish',()=>modalEditor('Restore normal speed',[text('reason','Reason',{required:true,type:'textarea',props:{minlength:3}})],{key:base+'/unpunish',save:values=>request(base+'/actions/unpunish',{method:'POST',body:{...values,request_id:crypto.randomUUID()}})}),{disabled:actor.role!=='admin'||!data.punishment?.active,reason:data.punishment?.active?'Administrator access required.':'This user has no active speed restriction.'});
         add('Refund',()=>refundPanel(user,data),{disabled:actor.role!=='admin',reason:'Only an administrator can record a refund.'});
