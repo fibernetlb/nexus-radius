@@ -37,21 +37,33 @@ function quotaEntries(parts){
   if(parts.legacy)entries.push(['Earlier free + bypass',parts.legacy,'legacy']);
   return entries;
 }
+// Only the directory gauge uses a selected threshold. The profile and history
+// always describe the actual allowance recorded for each day.
+export function quotaGaugeDetails({used,limit:base,free,time,bypass,display_fup_level:level,display_quota_bytes:threshold}){
+  const selected=Number.isInteger(level)&&level>=1&&level<=1000;
+  const matched=selected&&valid(threshold)&&threshold>0;
+  const limit=matched?threshold:base;
+  const {pct,label,entries}=quotaDetails({used,limit,free,time,bypass});
+  const target=selected?'FUP '+level+(matched?'':' → Base'):'';
+  const heading=!selected?'Daily quota':matched?target+' target':'FUP '+level+' unavailable · Base quota';
+  const cap=limit===0?'Unlimited':quotaSize(limit);
+  const summary=matched?heading+' · '+(label?label+' of ':'')+cap:
+    (selected?heading+' · ':'')+(limit===0?'Unlimited':label?label+' of '+cap+' base quota':'Base quota unavailable');
+  return {limit,pct,label,entries,target,heading,summary};
+}
 let dismissGauge;
 export function quotaGauge(data){
-  const {id,used,limit,free,display=quotaSize(used)}=data;
-  const {pct,label,entries}=quotaDetails(data);
+  const {id,used,free,display=quotaSize(used)}=data;
+  const {limit,pct,label,entries,target,heading,summary}=quotaGaugeDetails(data);
   const base=valid(used)?used.toLocaleString()+' chargeable bytes today'+(valid(free)?' · '+free.toLocaleString()+' free bytes':''):'No usage available';
-  const cap=limit===0?'Unlimited':quotaSize(limit);
-  const summary=limit===0?'Unlimited':label?label+' of '+cap+' base quota':'Base quota unavailable';
   const detail=entries.map(([name,n])=>name+' '+exact(n)).join(' · ');
   const meter=pct!==null?el('span',{class:'qc-meter'+(pct>=100?' is-full':pct>=75?' is-near':''),'aria-hidden':'true'},
     el('i',{style:{width:Math.min(100,pct)+'%'}})):null;
   const link=el('a',{class:'qc-link',href:'#ref/users/edit/'+encodeURIComponent(id)+'?tab=quota',
     'aria-label':'View quota history · '+summary+' · '+detail},
     el('span',{class:'qc-value',title:label?null:base},display),
-    meter,label?el('span',{class:'qc-percent'},label):null);
-  return attachBreakdown(link,'Daily quota',entries,used,limit,label);
+    meter,label?el('span',{class:'qc-percent'},label):null,target?el('small',{class:'qc-target'},target):null);
+  return attachBreakdown(link,heading,entries,used,limit,label);
 }
 
 // Keep one popup open at a time, whether the operator uses the directory,

@@ -33,6 +33,11 @@ export function validateQuotaSnapshot(value){
   if(!row||typeof row.id!=='string'||!/^[-A-Za-z0-9_]{1,128}$/.test(row.id)||seen.has(row.id)||
      !count(row.used_bytes)||!count(row.bypass_bytes)||row.quota_bytes!=null&&!count(row.quota_bytes)||
      row.free_time_bytes!=null&&!count(row.free_time_bytes)||row.network_bypass_bytes!=null&&!count(row.network_bypass_bytes))throw Error('Invalid quota item');
+  if(Object.hasOwn(row,'display_fup_level')||Object.hasOwn(row,'display_quota_bytes')){
+   const {display_fup_level:level,display_quota_bytes:threshold}=row;
+   if(!Number.isInteger(level)||level<1||level>1000||
+      threshold!==null&&(!count(threshold)||threshold===0))throw Error('Invalid quota item');
+  }
   seen.add(row.id);
  }
  if(value.collector!=null){
@@ -54,8 +59,16 @@ export function applyQuotaUsage(rows,byId){
   if(!current)continue;
   if(current.used_bytes!==row.used_bytes||current.bypass_bytes!==row.bypass_bytes||
       current.quota_bytes!=null&&current.quota_bytes!==row.quota_bytes||
+      current.display_fup_level!==row.display_fup_level||current.display_quota_bytes!==row.display_quota_bytes||
       current.free_time_bytes!==row.free_time_bytes||current.network_bypass_bytes!==row.network_bypass_bytes){
    if(current.quota_bytes!=null)row.quota_bytes=current.quota_bytes;
+   if(current.display_fup_level!=null){
+    row.display_fup_level=current.display_fup_level;
+    row.display_quota_bytes=current.display_quota_bytes;
+   }else if(row.display_fup_level!=null||Object.hasOwn(row,'display_quota_bytes')){
+    delete row.display_fup_level;
+    delete row.display_quota_bytes;
+   }
    row.free_time_bytes=current.free_time_bytes;
    row.network_bypass_bytes=current.network_bypass_bytes;
    row.used_bytes=current.used_bytes;
