@@ -1,4 +1,4 @@
-export const TORCH_HELP='Torch samples this PPP session again five seconds after each result. Rates are estimates. Hiding this tab or closing Torch stops live updates.';
+export const TORCH_HELP='Rates are estimates. A slow NAS can delay the next sample. Hiding this tab or closing Torch stops live updates.';
 export const canRunUserDiagnostics=actor=>['admin','reseller'].includes(actor?.role)&&actor.read_only!==true;
 export const canShowOnlineTorch=(actor,row)=>canRunUserDiagnostics(actor)&&row?.online===true&&
  !row.archived&&!row.archived_at&&row.presence_source!=='pppoe_only'&&row.accounting_fresh!==false&&
@@ -15,7 +15,9 @@ export function validateTorchResult(value,subscriberId){
  });
  return{target:value.target,at:value.at,flows,packets:value.packets,sample_seconds:value.sample_seconds,packet_limit:512,limited:value.limited};
 }
-const REFRESH_MS=5000;
+export const TORCH_MAX_SECONDS=60;
+const validInterval=n=>Number.isInteger(n)&&n>=1&&n<=TORCH_MAX_SECONDS;
+const BUSY_RETRY_MS=5000;
 function diagnosticError(status){
  switch(status){
   case 409:return 'No verified live NAS session is available. Check the user’s connection and NAS API, then run a new sample.';
@@ -24,13 +26,18 @@ function diagnosticError(status){
   default:return 'The traffic sample could not be confirmed. Check the NAS API and start Torch again.';
  }
 }
-export function createTorchController({request,subscriberId,onChange=()=>{},isActive=()=>true,allowed=true,
+export function createTorchController({request,subscriberId,operatorId,onChange=()=>{},isActive=()=>true,allowed=true,
  page=globalThis.document,view=globalThis.window}={}){
  if(typeof request!=='function'||typeof subscriberId!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(subscriberId))throw new TypeError('Choose a subscriber diagnostic');
  let live=false,busy=false,result=null,error='',status='',disposed=false,turn=0;
- let timer=null,session=null,retrying=false;
+ let timer=null,session=null,retrying=false,startedAt=0,intervalSeconds=1;
+ const preference=operatorId?'nexus.torch.interval.'+operatorId:null;
+ try{
+  const saved=preference&&Number(view?.localStorage?.getItem(preference));
+  if(validInterval(saved))intervalSeconds=saved;
+ }catch{} // Storage may be unavailable in a private browser.
  const active=()=>!disposed&&isActive();
- const state=()=>({live,busy,result,error,status});
+ const state=()=>({live,busy,result,error,status,intervalSeconds});
  const emit=()=>{if(active())onChange(state());};
  const onHide=()=>{if(page?.hidden)stop();};
  function cancel(){
@@ -43,10 +50,25 @@ export function createTorchController({request,subscriberId,onChange=()=>{},isAc
   if(disposed||!live)return;
   ++turn;cancel();result=null;error='';status='Stopped';emit();
  }
+ function schedule(ticket){
+  clearTimeout(timer);
+  // Pace request starts. A slow NAS cannot create overlapping or queued samples.
+  const period=intervalSeconds*1000;
+  const delay=retrying?Math.max(BUSY_RETRY_MS,period):Math.max(0,period-Math.max(0,Date.now()-startedAt));
+  status=retrying?'NAS busy · Retrying in '+delay/1000+' s':'Live · '+intervalSeconds+' s refresh';
+  timer=setTimeout(()=>void sample(ticket),delay);
+ }
+ function setIntervalSeconds(seconds){
+  if(disposed||!validInterval(seconds))return false;
+  intervalSeconds=seconds;
+  try{if(preference)view?.localStorage?.setItem(preference,String(seconds));}catch{}
+  if(live&&!busy&&!retrying){schedule(turn);emit();}
+  return true;
+ }
  async function sample(ticket){
   if(disposed||ticket!==turn||busy)return;
   if(!active()||page?.hidden){stop();return;}
-  busy=true;status=live?'Live · Sampling…':'Sampling…';emit();
+  busy=true;startedAt=Date.now();status=live?'Live · Sampling…':'Sampling…';emit();
   try{
    const body=session?{expected_session_id:session}:{};
    const raw=await request('/users/'+encodeURIComponent(subscriberId)+'/actions/torch',{method:'POST',body,timeoutMs:12000});
@@ -59,11 +81,11 @@ export function createTorchController({request,subscriberId,onChange=()=>{},isAc
     if(result&&Date.parse(value.at)<=Date.parse(result.at))throw Error('Outdated sample');
     session=raw.session_id;
    }
-   result=value;retrying=false;status=live?'Live · Next sample in 5 s':'Sample complete';
+   result=value;retrying=false;status='Sample complete';
   }catch(failure){
    if(disposed||ticket!==turn)return;
    if(live&&failure?.status===429&&!retrying){
-    retrying=true;status='NAS busy · Retrying in 5 s';
+    retrying=true;
    }else{
     cancel();result=null;status='Stopped';error=diagnosticError(failure?.status);
    }
@@ -71,7 +93,7 @@ export function createTorchController({request,subscriberId,onChange=()=>{},isAc
    busy=false;
    if(!disposed){
     if(!active()||page?.hidden){cancel();result=null;status='Stopped';}
-    if(live&&ticket===turn)timer=setTimeout(()=>void sample(ticket),REFRESH_MS);
+    if(live&&ticket===turn)schedule(ticket);
     emit();
    }
   }
@@ -87,7 +109,7 @@ export function createTorchController({request,subscriberId,onChange=()=>{},isAc
   return sample(++turn);
  }
  return{
-  run:()=>begin(false),start:()=>begin(true),stop,toggle:()=>live?stop():begin(true),
+  run:()=>begin(false),start:()=>begin(true),stop,toggle:()=>live?stop():begin(true),setIntervalSeconds,
   destroy(){disposed=true;++turn;cancel();result=null;},
   get state(){return state();}
  };

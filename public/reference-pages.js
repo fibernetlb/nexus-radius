@@ -21,7 +21,7 @@ import {createRadiusLogs} from './radius-logs.js';
 import {showPppoeClients} from './pppoe-clients.js';
 import {createOnlineUsersPoller,createTrafficWatch,trafficRateView,formatTrafficRate,onlineTrafficStateLabel,createTrafficCellBindings,retainTrafficRows,sameTrafficDirectory,localOnlineRow,ONLINE_TRAFFIC_HELP} from './online-traffic.js';
 import {createLiveTrafficSettings} from './live-traffic-settings.js';
-import {canRunUserDiagnostics,canShowOnlineTorch,pingSourceHelp,TORCH_HELP,createTorchController} from './user-diagnostics.js';
+import {canRunUserDiagnostics,canShowOnlineTorch,pingSourceHelp,TORCH_HELP,TORCH_MAX_SECONDS,createTorchController} from './user-diagnostics.js';
 
 const items = value => Array.isArray(value) ? value : value?.items || [];
 const replace=(node,...children)=>Element.prototype.replaceChildren.call(node,...children.flat().filter(value=>value!==null&&value!==undefined&&value!==false));
@@ -620,7 +620,7 @@ export function createReferencePages(ctx) {
     const host=el('div'),result=el('div'),status=el('p',{class:'rf-chart-status',role:'status'});let d,controller,shown;
     const run=button('Run Torch',()=>void controller.toggle(),{variant:'primary'});
     const {id,username}=user;
-    controller=createTorchController({request,subscriberId:id,allowed:canRunUserDiagnostics(actor),
+    controller=createTorchController({request,subscriberId:id,operatorId:actor.id,allowed:canRunUserDiagnostics(actor),
      isActive:()=>d?.open&&host.isConnected&&user.id===id&&user.username===username&&canRunUserDiagnostics(actor),onChange:model=>{
       run.disabled=model.busy&&!model.live;run.textContent=model.live?'Stop Torch':'Run Torch';
       status.textContent=model.status;
@@ -635,7 +635,17 @@ export function createReferencePages(ctx) {
         {key:'packets',label:'Packets',filter:false,align:'right'}
       ],{search:false,pagination:false,caption:'Sampled traffic flows',emptyText:'No packet headers were observed during this sample.'}):null);
     }});
-    host.append(message(TORCH_HELP),status,result);status.textContent='Choose Run Torch to start live samples.';
+    const interval=el('input',{class:'rf-input',type:'number',min:1,max:TORCH_MAX_SECONDS,step:1,required:true,
+      'aria-label':'Torch refresh interval in seconds',value:String(controller.state.intervalSeconds),
+      onkeydown:event=>{if(event.key==='Enter'){event.preventDefault();interval.blur();}},
+      onchange:()=>{
+        if(!controller.setIntervalSeconds(Number(interval.value))){
+          status.textContent='Enter a whole number from 1 to '+TORCH_MAX_SECONDS+' seconds. The previous interval is still active.';
+        }else if(!controller.state.live)status.textContent='Choose Run Torch to start live samples.';
+        interval.value=String(controller.state.intervalSeconds);
+      }});
+    const controls=el('div',{class:'pl-torch-controls'},el('label',{},'Refresh every',interval,'s'),status);
+    host.append(controls,message(TORCH_HELP),result);status.textContent='Choose Run Torch to start live samples.';
     d=dialog('Torch '+user.username,host,{actions:[button('Close',()=>d.close()),run],onClose:()=>{controller.destroy();d.remove();}});d.style.width='min(1100px, calc(100vw - 32px))';document.body.append(d);d.showModal();
   }
   function refundPanel(user,data) {
