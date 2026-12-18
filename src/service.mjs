@@ -1031,6 +1031,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   referenceContext.verifyPppAdmin=referenceAuth.verifyPppAdmin;
   referenceAccess=createReferenceAccess(referenceContext);
   referenceUserControls=createReferenceUserControls(referenceContext);
+  referenceContext.selectionControls=referenceUserControls;
   referencePunishment=createReferencePunishment(referenceContext);
   const autoRecharge=createAutoRecharge({...referenceContext,quoteRenewal:referencePurchases.quoteRenewal,renewUser:referenceSubscribers.renewUser});
   service.runAutoRecharge=()=>autoRecharge.tick?.();

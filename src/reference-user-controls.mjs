@@ -181,7 +181,7 @@ export function createReferenceUserControls(ctx) {
   }
   function queueReconnect(subscriberId) {
     const count=run(`UPDATE sessions SET force_disconnect=1 WHERE subscriber_id=? AND ended_at IS NULL AND ${ctx.activeNasSession?.('sessions')??'1=1'} AND ${managedSession} AND last_seen>=?`,subscriberId,iso(now()-180000)).changes;
-    service.reconcile();
+    service.reconcile([subscriberId]);
     return Number(count);
   }
   function operation(actor,sub,action,body,work) {
@@ -248,13 +248,13 @@ export function createReferenceUserControls(ctx) {
       if(name==='reset-monthly-quota'){
         const measured=amount(get('SELECT chargeable_bytes n FROM policy_monthly_usage WHERE subscriber_id=? AND month=?',current.id,p.month)?.n??0),prior=monthlyBaseline(current.id,p.month,current.plan_id);
         run('INSERT INTO reference_manual_monthly_baselines VALUES(?,?,?,?,?,?,?,?,?,?)',randomId(),current.id,current.plan_id,p.month,measured,prior,reason,actor.id,requestId,iso());
-        service.reconcile();audit(actor,'Complimentary monthly quota reset',`${current.username}; baseline ${measured} bytes; ${reason}`,current.reseller_id);
+        service.reconcile([current.id]);audit(actor,'Complimentary monthly quota reset',`${current.username}; baseline ${measured} bytes; ${reason}`,current.reseller_id);
         return {subscriber_id:current.id,plan_id:current.plan_id,month:p.month,measured_bytes:measured,baseline_bytes:Math.max(prior,measured),effective_bytes:0,daily_quota_unchanged:true,complimentary:true,policy_delivery_confirmed:false};
       }
       const prior=Date.parse(current.valid_until),base=Math.max(now(),Number.isFinite(prior)?prior:0),expiry=base+days*86400000;
       if(!Number.isFinite(expiry)||expiry>8640000000000000)error(400,'The requested expiry exceeds its supported range');
       const validUntil=iso(expiry);run('UPDATE subscribers SET valid_until=? WHERE id=?',validUntil,current.id);
-      service.reconcile();audit(actor,'Complimentary service days granted',`${current.username}; ${days} days; ${reason}; expiry ${validUntil}`,current.reseller_id);
+      service.reconcile([current.id]);audit(actor,'Complimentary service days granted',`${current.username}; ${days} days; ${reason}; expiry ${validUntil}`,current.reseller_id);
       return {subscriber_id:current.id,previous_valid_until:current.valid_until,valid_until:validUntil,days,complimentary:true,invoices_and_payments_unchanged:true};
     });
   }

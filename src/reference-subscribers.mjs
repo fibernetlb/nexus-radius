@@ -2,6 +2,7 @@ import { creditLimit } from './reseller-credit.mjs';
 import { uptimeSnapshot } from './reference-telemetry.mjs';
 import { createSubscriberDirectory, resellerUsernames } from './subscriber-directory.mjs';
 import { createBulkProfiles } from './bulk-profiles.mjs';
+import { createSelectionGroups } from './selection-groups.mjs';
 import { createPppSetup } from './ppp-setup.mjs';
 import { createRenameGuard, writeSingleRename } from './subscriber-rename.mjs';
 import { subscriberCorrections } from './subscriber-corrections.mjs';
@@ -242,7 +243,7 @@ export function createReferenceSubscribers(ctx) {
       expected.expected_plan_id!==sub.plan_id)fail(409,'The service, reseller or expiry changed. Reload this subscriber.');
     return id(data.plan_id,'Service plan')!==sub.plan_id;
   }
-  api.updateUser=(actor,subscriberId,data)=>{
+  api.updateUser=(actor,subscriberId,data,{summaryOnly=false}={})=>{
     if(actor?.read_only)fail(403,'This account is read-only');
     actor=service.authorizeApi?.(actor,'PATCH','/api/reference/users/'+encodeURIComponent(id(subscriberId)))??actor;
     const guarded=Object.hasOwn(object(data),'expected_username');
@@ -293,6 +294,7 @@ export function createReferenceSubscribers(ctx) {
       const changed_fields=Object.keys(data).filter(key=>!['password','revision','username','original_username','profile_plan'].includes(key));
       if(changed_fields.length||data.password)event(actor,target,'updated','User details updated',{changed_fields});
       if(correction&&!correction.changingPlan)service.reconcile([sub.id]);
+      if(summaryOnly)return {id:sub.id};
       return api.getUser(actor,sub.id);
     });
   };
@@ -560,9 +562,15 @@ export function createReferenceSubscribers(ctx) {
     rows=rows.filter(row=>inScopeFilter(actor,row.reseller_id,q)&&(!q.service_id||(row.plan_id??(row.subscriber_id?get('SELECT plan_id FROM subscribers WHERE id=?',row.subscriber_id)?.plan_id:null))===q.service_id)&&(!q.currency||row.currency===q.currency)&&(!search||`${row.username??''} ${row.name??row.owner_name??''}`.toLowerCase().includes(search)));
     if(rows.length>100000)fail(413,'Report exceeds its supported row bound');return{...paginate(rows,q),...meta};
   };
+  const selectionGroup=createSelectionGroups({ctx,operation,actorCheck,update:api.updateUser,disconnect:api.disconnectUser,keys,fail});
   let pppSetup;
   api.handle=({actor,method,path,body={},query={},sessionBinding})=>{
     if(typeof path!=='string'||path.length>512)return undefined;
+    if(path==='/users/selection'){
+      if(method!=='POST')fail(405,'Use POST for shared actions');
+      if(Object.keys(query).length)fail(400,'Shared actions do not accept query parameters');
+      return {data:selectionGroup(actor,body)};
+    }
     if(path==='/users/ppp-setup'){
       actorCheck(actor,true);
       pppSetup??=createPppSetup({ctx,operationKey,update:api.updateUser});
