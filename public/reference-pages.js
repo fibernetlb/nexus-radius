@@ -257,7 +257,8 @@ export function createReferencePages(ctx) {
       select('line_type','Line type',['all','none','fiber','dsl'].map(v=>option(v,human(v))),{value:line})
     ],{className:'rf-user-filters',onSubmit:values=>navigate(path+'?'+new URLSearchParams(values))});
     filters.addEventListener('change',()=>filters.requestSubmit());
-    const toolbar=el('div',{class:'rf-user-tools',role:'group','aria-label':'Subscriber filters and actions'},filters);
+    const toolbarHost=el('div',{class:'rf-user-search'});
+    const toolbar=el('div',{class:'rf-user-tools',role:'group','aria-label':'Subscriber filters and actions'},toolbarHost,filters);
     const tools=el('div',{class:'rf-user-controls'},toolbar);
     replace(main,heading(title),archiveTabs,tools,el('p',{class:'rf-message',role:'status'},'Loading users…'));
     const data=await request(endpoint);if(!active())return;
@@ -419,7 +420,7 @@ export function createReferencePages(ctx) {
       stopClock=!archived&&chosen.has('uptime_seconds')?everySecond(paintClocks,active):null;
       const {visible,ratesAt}=orderedColumns();
       const showQuota=!archived&&chosen.has('used_bytes');
-      currentTable=recordTable(tableRows(),visible,{search:'Search users',liveRows:showQuota||ratesAt>=0||!!stopClock||status==='online',selectable:!actor.read_only,selectOnRowClick:!!selection,selectMatching:!!selection,onSelectionChange:selectionChanged,onColumnMove:picker.move,caption:'Subscribers'});
+      currentTable=recordTable(tableRows(),visible,{search:'Search users',toolbarHost,liveRows:showQuota||ratesAt>=0||!!stopClock||status==='online',selectable:!actor.read_only,selectOnRowClick:!!selection,selectMatching:!!selection,onSelectionChange:selectionChanged,onColumnMove:picker.move,caption:'Subscribers'});
       if(watch)watch.controls.hidden=ratesAt<0;
       if(selected.length)currentTable.setSelected(selected);
       replace(host,currentTable);syncLive(ratesAt>=0);syncQuota(showQuota);

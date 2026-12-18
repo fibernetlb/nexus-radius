@@ -33,8 +33,9 @@ html[data-pulse] .pl-torch-controls .rf-button{min-width:102px;min-height:34px;p
 .pl-torch-dialog .torch-flows{width:100%;table-layout:fixed;border-spacing:0;border-collapse:separate;min-width:820px;line-height:18px;font-size:12px}
 .torch-flows :is(td,th){padding:7px 12px;white-space:nowrap;text-align:left;border-bottom:1px solid var(--rf-line);text-overflow:ellipsis;overflow:hidden}
 .torch-flows th{position:sticky;top:0;background:var(--rf-canvas);color:var(--rf-muted);padding-block:0;z-index:1}
-.torch-flows th:nth-child(-n+2){width:23%}
-.torch-flows th:nth-child(3),.torch-flows th:last-child{width:11%}
+.torch-flows th:nth-child(-n+2){width:20%}
+.torch-flows th:nth-child(3),.torch-flows th:nth-child(6){width:10%}
+.torch-flows th:last-child{width:13%}
 .torch-flows :is(td,th):nth-child(n+4){text-align:right;font-weight:600}
 .torch-flows td:nth-child(4){color:var(--rf-purple-ink)}
 .torch-flows th button{border:0;background:transparent;cursor:pointer;color:inherit;width:100%;text-align:inherit;font:inherit;font-weight:650;padding:9px 0}
@@ -43,6 +44,13 @@ html[data-pulse] .pl-torch-controls .rf-button{min-width:102px;min-height:34px;p
 .torch-flows th[aria-sort=ascending] button::after{content:' ↑'}
 .torch-flows th[aria-sort=descending] button::after{content:' ↓'}
 .torch-flows tbody tr:hover{background:var(--rf-hover)}
+.torch-flows .pl-flow-age{
+ display:inline-block;padding:1px 7px;border-radius:5px;font-size:11px;line-height:17px;
+ color:var(--rf-green);background:color-mix(in srgb,currentColor 9%,transparent)
+}
+.torch-flows tr.is-stale td{color:var(--rf-muted)}
+.torch-flows tr.is-stale .pl-flow-age{color:#884507;background:#fff0d9}
+html[data-reference-theme=dark] .torch-flows tr.is-stale .pl-flow-age{color:#ffcd87;background:#48301c}
 .pl-torch-empty{padding:30px 18px;text-align:center;color:var(--rf-muted)}
 .pl-torch-note{margin:0;padding:9px 18px}
 @media(max-width:800px){
@@ -56,12 +64,15 @@ html[data-pulse] .pl-torch-controls .rf-button{min-width:102px;min-height:34px;p
  .pl-torch-dialog .torch-flows{display:block;min-width:0}
  .torch-flows thead,.torch-flows tbody{display:block}
  .torch-flows thead{position:sticky;top:0;z-index:1;background:var(--rf-canvas)}
- .torch-flows tr{display:grid;grid-template-columns:minmax(0,1fr) 33% 23%;border-bottom:1px solid var(--rf-line);padding:4px 6px}
+ .torch-flows tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) max(90px,23%);border-bottom:1px solid var(--rf-line);padding:4px 6px}
  .torch-flows tr :is(th,td):nth-child(n){width:auto;text-align:left;border:0;padding:1px 6px;font-size:12px;position:static}
- .torch-flows tr :is(th,td):nth-child(2){grid-column:1;grid-row:2}
- .torch-flows tr :is(th,td):nth-child(4){grid-column:2;grid-row:1;text-align:right}
- .torch-flows tr :is(th,td):nth-child(5){grid-column:2;grid-row:2;text-align:right}
- .torch-flows tr :is(th,td):is(:nth-child(3),:last-child){grid-column:3;text-align:right}
+ .torch-flows tr :is(th,td):nth-child(-n+2){grid-column:1/3}
+ .torch-flows tr :is(th,td):nth-child(3){grid-area:1/3;text-align:right}
+ .torch-flows tr :is(th,td):nth-child(4){grid-area:3/1}
+ .torch-flows tr :is(th,td):nth-child(5){grid-area:3/2;text-align:right}
+ .torch-flows tr :is(th,td):nth-child(6){grid-area:3/3;text-align:right}
+ .torch-flows tr :is(th,td):last-child{grid-area:2/3;text-align:right}
+ .torch-flows .pl-flow-age{padding-inline:5px}
  .torch-flows th button{padding:4px 0}
 }
 @media(max-width:600px){
@@ -482,11 +493,56 @@ html[data-pulse] .pl-dashboard :is(.pl-issue,.pl-feed,.pl-balance):hover{backgro
   box-shadow:0 1px var(--rf-line);
  }
 }
+/* Keep Users navigation below the real header, including a wrapped reseller banner. */
+@media screen{
+ html[data-pulse] .pl-shell .pl-users-tabs{
+  position:sticky;top:var(--pl-top-height,var(--rf-header-height));z-index:20;
+  container-type:inline-size
+ }
+ html[data-pulse] .pl-shell .rf-workspace:has(>.pl-users-tabs){
+  --pl-heading-top:calc(var(--pl-top-height,var(--rf-header-height)) + var(--pl-tabs-height,43px))
+ }
+ html[data-pulse] .pl-shell .pl-users-tabs .pl-tab-track{padding:5px 14px;gap:3px}
+ html[data-pulse] .pl-shell .pl-users-tabs a.pl-section-tab{
+  min-height:32px;border-radius:6px;gap:6px;font-weight:600;color:var(--rf-text)
+ }
+ html[data-pulse] .pl-shell .pl-users-tabs a.pl-section-tab:hover{color:var(--rf-purple-ink);background:var(--rf-purple-soft)}
+ html[data-pulse] .pl-shell .pl-users-tabs a.pl-section-tab[aria-current]{
+  background:var(--pl-brand);color:var(--pl-on-brand);font-weight:700
+ }
+ html[data-pulse] .pl-users-tabs .pl-section-tab[aria-current]::after{display:none}
+ html[data-pulse] .pl-users-tabs .pl-section-tab .rf-icon{width:15px;height:15px;flex:none}
+ html[data-pulse] .pl-users-tabs .pl-section-tab:not([aria-current],:hover) .rf-icon{color:var(--rf-muted)}
+ html[data-pulse] .pl-shell .pl-users-tabs a.pl-section-tab[aria-current]:focus-visible{outline-color:var(--pl-on-brand)}
+ @container (max-width:1370px){
+  html[data-pulse] .pl-shell .pl-users-tabs .pl-tab-track{padding-inline:5px;gap:1px}
+  html[data-pulse] .pl-shell .pl-users-tabs a.pl-section-tab{padding-inline:8px}
+  html[data-pulse] .pl-users-tabs .pl-section-tab .rf-icon{display:none}
+ }
+ @media(max-width:760px){
+  html[data-pulse] .pl-shell .pl-users-tabs a.pl-section-tab{min-height:40px}
+ }
+}
+/* Search and matching selection share the existing single-line subscriber toolbar. */
+html[data-pulse] .pl-shell .rf-user-search{
+ display:flex;align-items:center;gap:5px;padding-inline-end:9px;border-inline-end:1px solid var(--rf-line)
+}
+html[data-pulse] .pl-shell .rf-user-search .rf-table-status:empty{display:none}
+html[data-pulse] .pl-shell .rf-user-search .rf-search-field{width:clamp(152px,18cqi,300px)}
+html[data-pulse] .pl-shell .rf-user-search .rf-search-field>.rf-input{
+ height:30px;min-height:30px;padding:4px 7px 4px 30px;font-size:12px;line-height:18px
+}
+html[data-pulse] .pl-shell .rf-user-search .rf-search-field>.rf-icon{left:9px;top:8px;width:14px;height:14px;pointer-events:none}
+html[data-pulse] .pl-shell .rf-user-search .rf-button{padding-inline:5px}
+@container (max-width:1360px){
+ .rf-user-tools .us-selection:has(button[hidden]) .rf-click-hint{display:inline}
+ .rf-user-tools .us-selection:has(button[hidden]) [aria-live]{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+}
 /* Leave room for wrapped actions on compact screens and the reseller banner. */
 @media screen and (min-width:901px) and (min-height:580px) {
  html[data-pulse] .pl-shell .rf-workspace:not(:has(>.rv-header)) .rf-main:not(.service-plans-page)
   :is(.rf-page-heading,.page-heading,.svc-page-head,.rl-heading):has(h1):not(dialog *){
-  position:sticky;top:var(--rf-header-height);z-index:12;
+  position:sticky;top:var(--pl-heading-top,var(--rf-header-height));z-index:12;
   background:var(--rf-canvas);box-shadow:0 6px var(--rf-canvas);
  }
 }
