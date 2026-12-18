@@ -117,7 +117,7 @@ test('reference HTTP integration enforces auth/scope/readonly/TOTP and real boun
   assert.equal(inspection.prepare('SELECT COUNT(*) n FROM reference_wallet_entries').get().n,entries);assert.equal(inspection.prepare('SELECT COUNT(*) n FROM reference_user_documents').get().n,documents);
  });
 
- await t.test('activated readonly login stays scoped, rejects business writes and permits own appearance',async()=>{
+ await t.test('activated readonly login stays scoped, rejects business writes and always receives Pulse',async()=>{
   assert.equal(readonly.payload.data.read_only,true);assert.equal(readonly.payload.data.role,'reseller');
   const list=await api('/api/reference/users',{cookie:readonly.cookie});assert.equal(list.status,200);assert.deepEqual(list.payload.data.items.map(row=>row.id),[users[0].id]);
   assert.equal((await api(`/api/reference/users/${users[1].id}`,{cookie:readonly.cookie})).status,404);
@@ -129,8 +129,12 @@ test('reference HTTP integration enforces auth/scope/readonly/TOTP and real boun
    [`/api/subscribers/${users[0].id}`,'PATCH',{status:'suspended'}]
   ];for(const [path,method,body]of mutations)assert.equal((await api(path,{method,body,cookie:readonly.cookie})).status,403);
   assert.deepEqual(inspection.prepare('SELECT name,status FROM subscribers WHERE id=?').get(users[0].id),before);
-  const changed=await api('/api/ui-preferences',{method:'PATCH',cookie:readonly.cookie,body:{dashboard_style:'reference',reference_theme:'dark'}});assert.equal(changed.status,200);assert.equal(changed.payload.data.reference_theme,'dark');
-  assert.equal((await api('/api/ui-preferences',{cookie:admin.cookie})).payload.data.reference_theme,'light');
+  const pulse={dashboard_style:'pulse',reference_theme:'light',updated_at:null};
+  const preferences=body=>api('/api/ui-preferences',{method:'PATCH',cookie:readonly.cookie,body});
+  assert.equal((await preferences({dashboard_style:'reference'})).status,400);
+  const saved=await preferences({dashboard_style:'pulse',reference_theme:'dark'});
+  assert.equal(saved.status,200);assert.deepEqual(saved.payload.data,pulse);
+  for(const who of [readonly,admin])assert.deepEqual((await api('/api/ui-preferences',{cookie:who.cookie})).payload.data,pulse);
   assert.equal((await api('/api/reference/settings/preferences',{cookie:readonly.cookie})).status,403);
  });
 

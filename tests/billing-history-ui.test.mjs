@@ -589,15 +589,24 @@ test('the compact subscriber toolbar keeps filters, row selection, downloads and
   assert.deepEqual(routes,['/users?status=offline&line_type=fiber']);
 });
 
-test('Online Users opens Torch for one row beside Actions and waits for an explicit sample even with multiple users selected',async t=>{
+function torchSample(subscriber_id,session_id,target,sequence=1){
+  return {subscriber_id,session_id,target,source:'nas_api',at:new Date(Date.UTC(2030,0,10,18,0,6*sequence)).toISOString(),
+    flows:[{src:target,dst:'198.51.100.'+sequence,protocol:'TCP',src_port:1234,dst_port:443,upload_bps:4000,download_bps:0,packets:1}],
+    packets:1,sample_seconds:1,packet_limit:512,limited:false};
+}
+
+test('Online Users starts live Torch on demand for only the chosen row, even with multiple users selected',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const advance=async()=>{t.mock.timers.tick(6000);await setImmediate();};
   const {ordinary,frame}=directoryPresence(),requests=[];
   const second={...ordinary,id:'session4',username:'second-user'};
+  const first=Promise.withResolvers();
   const {main,body,render,routes}=fixture(t,{
     userData:()=>frame(ordinary,second),
-    torch:request=>{
+    torch:async request=>{
       requests.push(request);
-      return {subscriber_id:second.id,session_id:'current',target:'192.0.2.17',source:'nas_api',
-        at:'2030-01-10T18:00:00.000Z',flows:[],packets:0,sample_seconds:1,packet_limit:512,limited:false};
+      if(requests.length===1)await first.promise;
+      return torchSample(second.id,'current','192.0.2.17',requests.length);
     }
   });
   await render('/users?status=online');
@@ -612,13 +621,67 @@ test('Online Users opens Torch for one row beside Actions and waits for an expli
   const panel=body.querySelector('dialog');
   assert.ok(panel?.open);
   assert.match(panel.textContent,/Torch second-user/);
+  await advance();
   assert.deepEqual(requests,[]);
   panel.button('Run Torch').click();await setImmediate();
-  assert.deepEqual(requests,[{path:'/reference/users/session4/actions/torch',query:{},method:'POST',body:{}}]);
+  const initial={path:'/reference/users/session4/actions/torch',query:{},method:'POST',body:{}};
+  assert.ok(!panel.button('Stop Torch').disabled);
+  await advance();
+  assert.deepEqual(requests,[initial],'a pending sample must not overlap another request');
+  first.resolve();await setImmediate();
   assert.match(panel.textContent,/192\.0\.2\.17/);
-  panel.close();
+  assert.match(panel.textContent,/198\.51\.100\.1/);
+  await advance();
+  const repeat={...initial,body:{expected_session_id:'current'}};
+  assert.deepEqual(requests,[initial,repeat]);
+  assert.match(panel.textContent,/198\.51\.100\.2/);
+  assert.doesNotMatch(panel.textContent,/198\.51\.100\.1/);
+  panel.button('Stop Torch').click();await advance();
+  assert.deepEqual(requests,[initial,repeat]);
+  panel.button('Run Torch').click();await setImmediate();
+  assert.deepEqual(requests,[initial,repeat,initial]);
+  panel.close();await advance();
+  assert.deepEqual(requests,[initial,repeat,initial]);
   assert.deepEqual(routes,[]);
   assert.match(main.querySelector('.us-selection').textContent,/2 users selected/);
+});
+
+test('Online Users discards an unfinished Torch sample after Stop and starts cleanly for another subscriber',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {ordinary,frame}=directoryPresence(),requests=[],pending=Promise.withResolvers();
+  const second={...ordinary,id:'session4',username:'second-user'};
+  const {main,body,render}=fixture(t,{
+    userData:()=>frame(ordinary,second),
+    torch:async request=>{
+      requests.push(request);
+      const first=requests.length===1;
+      if(first)await pending.promise;
+      return first?torchSample(ordinary.id,'previous','192.0.2.11'):torchSample(second.id,'current','192.0.2.17');
+    }
+  });
+  await render('/users?status=online');
+  const start=async user=>{
+    main.all('button').find(b=>b['aria-label']==='Torch for '+user.username).click();
+    const panel=body.querySelector('dialog');
+    panel.button('Run Torch').click();await setImmediate();
+    return panel;
+  };
+  const old=await start(ordinary);
+  assert.ok(!old.button('Stop Torch').disabled);
+  old.button('Stop Torch').click();
+  assert.ok(old.button('Run Torch'));
+  pending.resolve();await setImmediate();
+  t.mock.timers.tick(6000);await setImmediate();
+  assert.doesNotMatch(old.textContent,/192\.0\.2\.11/);
+  assert.equal(requests.length,1);
+  old.close();
+  const current=await start(second);
+  assert.match(current.textContent,/192\.0\.2\.17/);
+  assert.deepEqual(requests.map(r=>[r.path,r.body]),[
+    ['/reference/users/session1/actions/torch',{}],
+    ['/reference/users/session4/actions/torch',{}]
+  ]);
+  current.close();
 });
 
 test('offline and NAS-only rows offer no direct Torch shortcut',async t=>{

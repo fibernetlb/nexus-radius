@@ -32,11 +32,9 @@
   .security-body{padding:12px}
   .security-key,.security-codes{padding:8px}
   .security-trigger.btn{min-width:34px}
-  html[data-dashboard-style="reference"] .rf-header:has(.security-trigger) .rf-style-select{max-width:110px}
 }
 @media(max-width:460px){
   .topbar:has(.security-trigger) .breadcrumb,.rf-header:has(.security-trigger) .rf-breadcrumb{display:none}
-  .topbar:has(.security-trigger) .dashboard-style-switch{max-width:112px}
   html[data-dashboard-style="reference"] .rf-header:has(.security-trigger){padding-inline:8px;gap:4px}
   html[data-dashboard-style="reference"] .rf-header:has(.security-trigger) .rf-header-tools{gap:4px}
 }

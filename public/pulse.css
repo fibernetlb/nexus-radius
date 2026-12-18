@@ -1,4 +1,19 @@
-/* Pulse shares the Reference route set. The additional attribute is opt-in. */
+/* Pulse branding for sign-in and the authenticated dashboard. */
+.login,.boot{
+ --pl-brand:#ff791c;--pl-on-brand:#15110e;--accent:var(--pl-brand);--on-accent:var(--pl-on-brand);
+ --accent-dark:#ff9146;--focus:#b44300;--ink:#171719;--secondary:#606065;--control-line:#929296;
+ --accent-soft:#ffeedf;--accent-hover:#fff6ee;--soft:#f6f6f5
+}
+.login .login-intro{background:#111113;--ink:#fff;--secondary:#dfdfe1;--focus:var(--pl-brand);color:white}
+.login .brand{display:flex;align-items:center;gap:10px;color:var(--ink)}
+.login .pl-mark{display:flex}
+.login .rf-brand-name{font-size:1.25rem;font-weight:700;letter-spacing:-.04em}
+.login .rf-brand-name>span{margin-left:6px;font-weight:600;font-size:.7rem;letter-spacing:.1em}
+.login .login-intro .rf-brand-name>span{color:var(--pl-brand)}
+.login .login-intro h1{color:white}
+.login .login-intro .help-trigger{color:#dfdfe1}
+.login .login-form .btn.primary{color:var(--pl-on-brand);background:var(--pl-brand);border-color:var(--pl-brand)}
+.login .login-form .btn.primary:hover{background:#ff9146;border-color:#ff9146}
 html[data-dashboard-style="reference"][data-pulse]{
  --pl-brand:#ff791c;--pl-on-brand:#15110e;--pl-brand-hover:#ff9146;
  --rf-sidebar-width:224px;--rf-header-height:58px;--rf-canvas:#f6f6f5;--rf-surface:#fff;--rf-text:#171719;
@@ -122,7 +137,6 @@ html[data-pulse] .pl-shell .rf-jump kbd{font:inherit;font-size:10px;color:var(--
 html[data-pulse] .pl-shell .rf-header .rf-jump:hover{border-color:var(--rf-control-line)}
 html[data-pulse] .pl-shell .rf-header .rf-assistant{display:none}
 html[data-pulse] .pl-shell .rf-header .rf-clock{font-size:12px;color:var(--rf-muted)}
-html[data-pulse] .pl-shell .rf-header .rf-style-select{height:32px;font-size:12px;font-weight:650;max-width:116px;color:var(--rf-text);border-radius:7px;cursor:pointer}
 html[data-pulse] .pl-shell .rf-account-button{gap:8px;font-size:12px;color:var(--rf-text);font-weight:650}
 html[data-pulse] .pl-identity{max-width:16ch;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 html[data-pulse] .pl-shell .rf-avatar{width:32px;height:32px;font-weight:700;color:var(--rf-purple-ink);background:var(--rf-purple-soft)}
@@ -279,7 +293,6 @@ html[data-pulse] .pl-dashboard :is(.pl-issue,.pl-feed,.pl-balance):hover{backgro
  html[data-pulse] .pl-shell .rf-content{padding:14px 12px}
  html[data-pulse] .pl-shell .rf-header{gap:6px;padding:8px 12px}
  html[data-pulse] .pl-shell .rf-header-tools{gap:6px}
- html[data-pulse] .pl-shell .rf-header .rf-style-select{max-width:84px;padding-right:15px}
  html[data-pulse] .pl-shell .rf-header .rf-breadcrumb{display:none}
  .pl-dashboard .pl-panel-title{padding-inline:16px}
  .pl-dashboard .pl-kpi{padding:12px 14px}

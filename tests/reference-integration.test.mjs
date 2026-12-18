@@ -35,7 +35,8 @@ test('activated readonly login enforces live single-reseller scope through the a
  assert.throws(()=>s.updateSubscriber({...reader,read_only:false},a.id,{name:'Stale bypass'}),{status:403});
  await assert.rejects(async()=>request(reader,'PATCH',`/users/${a.id}`,{revision:0,name:'Denied edit'}),{status:403});
  await assert.rejects(async()=>request(reader,'GET',`/users/${b.id}`),{status:404});
- const prefs=s.updateUiPreferences(reader,{dashboard_style:'reference'});assert.equal(prefs.dashboard_style,'reference');
+ assert.throws(()=>s.updateUiPreferences(reader,{dashboard_style:'reference'}),{status:400});
+ const prefs=s.updateUiPreferences(reader,{dashboard_style:'pulse'});assert.equal(prefs.dashboard_style,'pulse');
  const changed=(await request(admin,'PATCH',`/readonly-users/${profile.id}`,{revision:activation.revision,disabled:true})).data;
  assert.equal(changed.disabled,true);assert.equal(s.authenticate(login.token),null);assert.throws(()=>s.login('scoped-observer',password),{status:401});
  assert.equal(s.listSubscribers(admin).find(u=>u.id===a.id).name,'User A');

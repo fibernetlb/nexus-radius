@@ -11,11 +11,10 @@ import { mountServicesWorkspace, resetServicesWorkspace } from './services-works
 import { pendingGroups as matrixPendingGroups, addPendingGroup as addMatrixPendingGroup, removePendingGroup as removeMatrixPendingGroup, setPendingGroup as setMatrixPendingGroup } from './service-matrix.js';
 import { fitMatrixColumns } from './matrix-layout.js';
 import { fetchJsonWithTimeout } from './api-request.js';
-import { createReferenceShell, resellerViewBanner } from './reference-layout.js';
+import { createReferenceShell, pulseBrand } from './reference-layout.js';
 import {quotaGauge} from './quota-candles.js';
 import { createReferencePages } from './reference-pages.js';
-import { createRadiusLogs } from './radius-logs.js';
-import { createOnlineUsersPoller, createTrafficWatch, onlineTrafficStateLabel, onlineUsersStyleRoute, createTrafficCellBindings, retainTrafficRows, sameTrafficDirectory, localOnlineRow, ONLINE_TRAFFIC_HELP } from './online-traffic.js';
+import { createOnlineUsersPoller, createTrafficWatch, onlineTrafficStateLabel, pulseSubscriberRoute, createTrafficCellBindings, retainTrafficRows, sameTrafficDirectory, localOnlineRow, ONLINE_TRAFFIC_HELP } from './online-traffic.js';
 import { createQuotaPoller, formatTrafficRate, applyQuotaUsage, quotaFeedWarning } from './online-traffic.js';
 import { createLiveTrafficSettings } from './live-traffic-settings.js';
 import { showSecurityDialog, factorInput, verificationRejected } from './security-dialog.js';
@@ -27,46 +26,21 @@ const defaultSettings = { timezone: 'UTC', demo: false, version: '1.0.0', billin
 const state = { actor: null, settings: { ...defaultSettings }, page: 'overview', data: {}, query: '', filter: 'all', busy: false, planTab: 'basic', planEditors: new Set(), planTableEditing: false, planTableDrafts: new Map(), planPageTabs: null, matrixDrafts: new Map() };
 let runtimeActor=null,startingActor=null,navigationTurn=0,editorTurn=0;
 const editorChoices=new Map();
-let updatesView = null, updateIntent = null, navigationView = null, nasView = null, nasIntent = null;
+let updatesView = null, updateIntent = null, nasView = null, nasIntent = null;
 let referenceShell=null, referencePages=null;
-let radiusLogsView=null;
 let onlineUsersView=null;
 let quotaView=null;
 let liveTrafficSettingsView=null;
 let securityView=null;
 let securitySummary=null;
 const onlineTrafficCells=createTrafficCellBindings(e);
-state.appearance={dashboard_style:'clearline',reference_theme:'light'};
 const referencePaths={overview:'/',subscribers:'/users',services:'/services','service-add':'/services/add','service-resellers':'/services/reseller','static-ips':'/services/static-ip','static-prices':'/services/static-price','service-distribution':'/services/distribution','service-counters':'/services/counters','bandwidth-rules':'/services/adjust-bandwidth/list','traffic-queues':'/services/traffic-queues',plans:'/services/table',resellers:'/resellers/list',invoices:'/billing',nas:'/nases','radius-logs':'/radius-logs',settings:'/settings/preferences',updates:'/updates',sessions:'/reports/ip-audit',bypasses:'/services/counters'};
-function referencePathForLegacy(page,query='') {if(page==='service-edit'){const p=new URLSearchParams(query);return '/services/edit/'+encodeURIComponent(p.get('id')||'');}return(referencePaths[page]||'/')+(query?'?'+query:'');}
-async function changeDashboardStyle(style) {
-  if(!['clearline','reference','pulse'].includes(style))return;
-  if(!leaveAdminPage()){const picker=document.querySelector('.rf-style-select,.dashboard-style-switch');if(picker)picker.value=state.appearance.dashboard_style;return;}
-  const actor=state.actor;
-  try{
-    const appearance=await api('/ui-preferences',{method:'PATCH',body:{dashboard_style:style}});
-    if(!actor||actor!==state.actor)return;
-    state.appearance=appearance;
-    const current=location.hash.slice(1);
-    const onlineRoute=onlineUsersStyleRoute(location.hash,style==='pulse'?'reference':style);
-    if(onlineRoute)location.hash=onlineRoute;
-    else if(style!=='clearline'){
-      // Pulse and Reference share deep links, including the current user's filters.
-      if(!current.startsWith('ref/')){
-        const [page,query='']=current.split('?');location.hash='#ref'+referencePathForLegacy(page||'overview',query);
-      }
-    }
-    else {const path=current.startsWith('ref')?current.slice(3).split('?')[0]:null;const legacyPage=Object.keys(referencePaths).find(key=>referencePaths[key]===path)||'overview';location.hash='#'+legacyPage;}
-    // A changed hash already schedules a navigation.
-    if(location.hash.slice(1)===current)await loadPage();
-  }catch(error){if(actor===state.actor){
-    const select=document.querySelector('.rf-style-select,.dashboard-style-switch');
-    if(select)select.value=select.classList.contains('rf-style-select')?(state.appearance.dashboard_style==='pulse'?'pulse':'reference'):'clearline';
-    toast(error.message,true);
-  }}
+function referencePathForLegacy(page,query='') {
+  if(page==='subscribers')return pulseSubscriberRoute(query);
+  if(page==='service-edit')return '/services/edit/'+encodeURIComponent(new URLSearchParams(query).get('id')||'');
+  return (referencePaths[page]||'/')+(query?'?'+query:'');
 }
 function pulseColorMode(actor,value){
-  // Keep Pulse's local light/dark choice independent of the Reference preference.
   try{
     const key='nexus.pulse.theme.'+actor.id;
     if(value)localStorage.setItem(key,value);
@@ -79,22 +53,22 @@ async function renderReferenceWorkspace({focusMain,current,runtimeReady}) {
     try{await refreshRuntime(current);}catch(error){if(!current())return;toast(error.message,true);}
   }
   if(!current())return;
-  navigationView?.dispose();navigationView=null;referenceShell?.destroy();
-  const pulse=state.appearance.dashboard_style==='pulse';
-  const theme=pulse?pulseColorMode(state.actor):state.appearance.reference_theme;
-  document.documentElement.dataset.dashboardStyle='reference';document.documentElement.dataset.referenceTheme=theme;
-  if(pulse)document.documentElement.dataset.pulse='true';else delete document.documentElement.dataset.pulse;
-  referenceShell=createReferenceShell({onReturnToAdmin:returnToAdmin,actor:state.actor,version:state.settings.version,route,theme,pulse,onNavigate:(path)=>{const hash='#ref'+(path==='/'?'/overview':path);if(location.hash===hash)loadPage();else location.hash=hash;},onStyleChange:changeDashboardStyle,onThemeChange:async theme=>{
-    if(pulse){pulseColorMode(state.actor,theme);return;}
-    try{state.appearance=await api('/ui-preferences',{method:'PATCH',body:{reference_theme:theme}});referenceShell?.setTheme(state.appearance.reference_theme);}catch(error){referenceShell?.setTheme(state.appearance.reference_theme);toast(error.message,true);}},onAccountAction:action=>{
+  referenceShell?.destroy();
+  const theme=pulseColorMode(state.actor);
+  // Shared form and table styles use this namespace in every Pulse workspace.
+  document.documentElement.dataset.dashboardStyle='reference';
+  document.documentElement.dataset.referenceTheme=theme;
+  document.documentElement.dataset.pulse='true';
+  referenceShell=createReferenceShell({onReturnToAdmin:returnToAdmin,actor:state.actor,version:state.settings.version,route,theme,
+    onNavigate:path=>{const hash='#ref'+(path==='/'?'/overview':path);if(location.hash===hash)loadPage();else location.hash=hash;},
+    onThemeChange:value=>pulseColorMode(state.actor,value),onAccountAction:action=>{
     if(action==='fullscreen'){if(document.fullscreenElement)document.exitFullscreen();else document.documentElement.requestFullscreen().catch(e=>toast(e.message,true));}
-    else if(action==='assistant'){toast('The assistant requires a configured provider in Preferences.');}
     else location.hash='#ref'+(action==='password'?'/account/password':'/account');
   },onSignOut:signOut});
   const main=referenceShell.main;main.id='main';const refSkip=referenceShell.element.querySelector('a[href="#reference-main"]');if(refSkip&&document.querySelector('.skip-link'))refSkip.remove();app.replaceChildren(referenceShell.element);
   if(isAdmin())referenceShell.element.querySelector('.rf-header-tools')?.prepend(securityButton());
   if(state.settings.demo)referenceShell.element.querySelector('.rf-header-location')?.append(e('span',{class:'environment demo','aria-label':'Demonstration data'},e('span',{class:'rf-demo-wide'},'Demonstration data'),e('span',{class:'rf-demo-short','aria-hidden':'true'},'Demo')));
-  if(!referencePages)referencePages=createReferencePages({api,loginAs:loginAsReseller,actor:state.actor,onlineBack:()=>state.appearance.dashboard_style==='clearline'?'#subscribers?filter=online':'#ref/users?status=online',settings:new Proxy({},{get:(_,key)=>state.settings[key]}),toast,navigate:(route,{reload=false}={})=>{const target='#ref'+(route==='/'?'/overview':route);if(reload||location.hash===target)loadPage();else location.hash=target;},legacy:renderReferenceLegacy});
+  if(!referencePages)referencePages=createReferencePages({api,loginAs:loginAsReseller,actor:state.actor,settings:new Proxy({},{get:(_,key)=>state.settings[key]}),toast,navigate:(route,{reload=false}={})=>{const target='#ref'+(route==='/'?'/overview':route);if(reload||location.hash===target)loadPage();else location.hash=target;},legacy:renderReferenceLegacy});
   await referencePages.render(route,main);if(!current()||!referencePages||!main.isConnected)return;focusMainAfterNavigation(main,focusMain);app.setAttribute('aria-busy','false');
   const pending=referencePages.pendingActions();if(pending.length)referenceShell?.element.querySelector('.rf-header-tools')?.prepend(button(`${pending.length} pending`,()=>referencePages.reviewPending(pending[0]),'','clock'));
 }
@@ -239,12 +213,18 @@ const dateFormats=new Map();
 function count(v) { return countFormat.format(num(v)); }
 function bytes(v) { const n = Math.max(0, num(v)); if (n < 1024) return `${count(n)} B`; const i = Math.min(4, Math.floor(Math.log(n) / Math.log(1024))); return `${byteFormats[i>2?1:0].format(n / 1024 ** i)} ${['B', 'KiB', 'MiB', 'GiB', 'TiB'][i]}`; }
 function money(v, currency = 'USD') { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(num(v) / 100); } catch { return `${(num(v) / 100).toFixed(2)} ${currency}`; } }
+function currencyAmounts(values, total, currency) {
+  let amounts = Array.isArray(values) ? values.filter(item => /^[A-Z]{3}$/.test(String(item.currency)) && Number.isFinite(Number(item.amount_cents))) : [];
+  if (!amounts.length && Number.isFinite(Number(total)) && /^[A-Z]{3}$/.test(String(currency))) amounts = [{ currency, amount_cents: total }];
+  if (!amounts.length) return e('span', {}, '—');
+  return e('div', { class: 'overview-financial' }, amounts.map(item => e('span', { class: 'overview-currency-value' }, money(item.amount_cents, item.currency), amounts.length > 1 ? ' ' : null, amounts.length > 1 ? e('span', { class: 'overview-currency-code caption-5' }, item.currency) : null)));
+}
 function date(v, withTime = false) {
   if (!v) return '—';
   const d = new Date(v);
   if (Number.isNaN(d.getTime())) return String(v);
-  const timeZone=state.settings.timezone, key=timeZone+(withTime?'/time':'/date');
-  if(!dateFormats.has(key))dateFormats.set(key,new Intl.DateTimeFormat(undefined,{timeZone,year:'numeric',month:'short',day:'numeric',...(withTime?{hour:'2-digit',minute:'2-digit'}:{})}));
+  const timeZone=state.settings.timezone, key=timeZone+(withTime==='seconds'?'/seconds':withTime?'/time':'/date');
+  if(!dateFormats.has(key))dateFormats.set(key,new Intl.DateTimeFormat(undefined,{timeZone,year:'numeric',month:'short',day:'numeric',...(withTime?{hour:'2-digit',minute:'2-digit',...(withTime==='seconds'?{second:'2-digit',hour12:false}:{})}:{})}));
   return dateFormats.get(key).format(d);
 }
 function dailyResetTimezone() { return state.settings.daily_reset_timezone || state.settings.timezone; }
@@ -371,49 +351,7 @@ function pageHelp() {
   };
   return [pages[state.page]?.description, information[state.page]].filter(Boolean).join(' ');
 }
-function brand() { return e('div', { class: 'brand' }, e('span', { class: 'brand-mark', 'aria-hidden': 'true' }, 'N'), e('div', {}, e('div', { class: 'heading-6' }, 'Nexus'), e('p', {}, 'RADIUS'))); }
-function mountNavigation(shellNode, sidebar, workspace, trigger, close, overlay) {
-  const mobile = window.matchMedia('(max-width: 900px)');
-  let open = false;
-  const focusable = () => [...sidebar.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')].filter(node => !node.closest('[hidden]') && node.getClientRects().length);
-  const setOpen = (value, restoreFocus = false) => {
-    const wasOpen = open;
-    open = Boolean(value && mobile.matches);
-    closeHelp();
-    shellNode.classList.toggle('menu-open', open);
-    trigger.setAttribute('aria-expanded', String(open));
-    trigger.setAttribute('aria-label', open ? 'Close navigation' : 'Open navigation');
-    sidebar.inert = mobile.matches && !open;
-    workspace.inert = open;
-    overlay.hidden = !open;
-    if (mobile.matches) sidebar.setAttribute('aria-hidden', String(!open)); else sidebar.removeAttribute('aria-hidden');
-    if (open) { sidebar.setAttribute('role', 'dialog'); sidebar.setAttribute('aria-modal', 'true'); }
-    else { sidebar.removeAttribute('role'); sidebar.removeAttribute('aria-modal'); }
-    if (open && !wasOpen) { const controls = focusable(), current = sidebar.querySelector('[aria-current="page"]'); (controls.includes(current) ? current : controls[0] || close).focus({ preventScroll: true }); }
-    else if (!open && restoreFocus && mobile.matches && trigger.isConnected) trigger.focus({ preventScroll: true });
-  };
-  const keydown = event => {
-    if (!open || event.defaultPrevented) return;
-    if (event.key === 'Escape') { event.preventDefault(); setOpen(false, true); return; }
-    if (event.key !== 'Tab') return;
-    const controls = focusable(), first = controls[0], last = controls.at(-1);
-    if (!first) { event.preventDefault(); close.focus(); return; }
-    if (!sidebar.contains(document.activeElement)) { event.preventDefault(); (event.shiftKey ? last : first).focus(); }
-    else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-  };
-  const resize = () => {
-    const focusWasInSidebar = sidebar.contains(document.activeElement);
-    setOpen(false, mobile.matches && focusWasInSidebar);
-  };
-  trigger.addEventListener('click', () => setOpen(!open, open));
-  close.addEventListener('click', () => setOpen(false, true));
-  overlay.addEventListener('click', () => setOpen(false, true));
-  document.addEventListener('keydown', keydown);
-  mobile.addEventListener('change', resize);
-  setOpen(false);
-  return { close: () => setOpen(false, true), dispose() { document.removeEventListener('keydown', keydown); mobile.removeEventListener('change', resize); workspace.inert = false; sidebar.inert = false; shellNode.classList.remove('menu-open'); } };
-}
+function brand() { return e('div', { class: 'brand' }, ...pulseBrand()); }
 function renderLogin(errorMessage = '') {
   delete document.documentElement.dataset.pulse;
   securityView?.sessionEnded();
@@ -422,9 +360,8 @@ function renderLogin(errorMessage = '') {
   stopQuotaView();
   stopOnlineUsersView();
   liveTrafficSettingsView?.destroy();liveTrafficSettingsView=null;
-  radiusLogsView?.destroy();radiusLogsView=null;
-  referenceShell?.destroy();referenceShell=null;referencePages?.dispose();referencePages=null;document.documentElement.dataset.dashboardStyle='clearline';delete document.documentElement.dataset.referenceTheme;
-  navigationView?.dispose(); navigationView = null;
+  referenceShell?.destroy();referenceShell=null;referencePages?.dispose();referencePages=null;
+  delete document.documentElement.dataset.dashboardStyle;delete document.documentElement.dataset.referenceTheme;
   stopUpdatesView(); updateIntent = null;
   stopNasView(); nasIntent = null; state.nasSyncError = ''; state.nasSaveNotice = '';
   clearMatrixColumnFit();
@@ -458,40 +395,6 @@ function renderLogin(errorMessage = '') {
   });
   app.append(e('div', { class: 'login' }, e('section', { class: 'login-intro' }, brand(), e('div', { class: 'login-message' }, helpHeading('h1', '', 'Network operations', 'Manage subscriber access, fair usage and prepaid billing across your accel-ppp network.'))), e('main', { class: 'login-form-wrap', id: 'main' }, form)));
 }
-function shell() {
-  delete document.documentElement.dataset.pulse;
-  referenceShell?.destroy();referenceShell=null;document.documentElement.dataset.dashboardStyle='clearline';delete document.documentElement.dataset.referenceTheme;
-  navigationView?.dispose(); navigationView = null;
-  const p = pages[state.page] || pages.overview;
-  const nav = e('nav', { class: 'nav', 'aria-label': 'Main navigation' });
-  const navLink = (id, sub = false) => { const page = pages[id], current = id === state.page || id === 'services' && state.page === 'service-edit'; return e('a', { href: `#${id}`, class: sub ? 'nav-sub-link' : '', ...(current ? { 'aria-current': 'page' } : {}), onclick: () => navigationView?.close() }, sub ? null : icon(page.icon), id === 'plans' ? 'Edit all services' : page.nav); };
-  for (const id of ['overview', 'subscribers', 'services', 'resellers', 'invoices', 'bypasses', 'sessions', 'nas', 'radius-logs', 'settings', 'updates']) {
-    if (pages[id].admin && !isAdmin()) continue;
-    if(id==='radius-logs'&&state.actor.read_only)continue;
-    if (id !== 'services') { nav.append(navLink(id)); continue; }
-    const expanded = state.servicesOpen ?? (Boolean(pages[state.page]?.service) || state.page === 'plans');
-    const links = e('div', { class: 'nav-service-links', id: 'services-navigation', hidden: !expanded });
-    for (const child of ['services', 'service-resellers', 'static-ips', 'static-prices', 'service-distribution', 'service-counters', 'bandwidth-rules', 'traffic-queues']) if (!pages[child].admin || isAdmin()) links.append(navLink(child, true));
-    const toggle = e('button', { type: 'button', class: `nav-group-toggle${pages[state.page]?.service || state.page === 'plans' ? ' is-current' : ''}`, 'aria-expanded': expanded ? 'true' : 'false', 'aria-controls': 'services-navigation', onclick: () => { state.servicesOpen = toggle.getAttribute('aria-expanded') !== 'true'; toggle.setAttribute('aria-expanded', String(state.servicesOpen)); links.hidden = !state.servicesOpen; } }, icon('sliders'), e('span', {}, 'Services'), icon('chevron'));
-    nav.append(e('div', { class: 'nav-services' }, toggle, links));
-  }
-  const initials = (state.actor.name || state.actor.email || 'OP').split(/[\s@.]+/).slice(0, 2).map(s => s[0]).join('').toUpperCase();
-  const closeNavigation = e('button', { type: 'button', class: 'icon-button menu-button navigation-close', 'aria-label': 'Close navigation' }, icon('close'));
-  const accountName = state.actor.name || state.actor.email;
-  const sidebar = e('aside', { class: 'sidebar', id: 'primary-navigation', 'aria-label': 'Navigation panel' }, brand(), closeNavigation, nav, e('div', { class: 'sidebar-bottom' }, e('div', { class: 'sidebar-context' }, e('span', { class: 'caption-5' }, dailyResetTimezone()), help('Daily allowances reset at midnight in the timezone selected in Settings.', 'Daily policy window')), e('div', { class: 'account' }, e('span', { class: 'avatar', 'aria-hidden': 'true' }, initials), e('div', { class: 'account-copy' }, e('p', { class: 'account-name title-4', title: accountName }, accountName), e('p', { class: 'caption-5' }, isAdmin() ? 'Admin' : 'Reseller')), e('button', { type: 'button', class: 'icon-button', 'aria-label': 'Sign out', title: 'Sign out', onclick: signOut }, icon('logout')))));
-  const main = e('main', { class: 'content', id: 'main', tabindex: '-1' });
-  const menu = e('button', { type: 'button', class: 'icon-button menu-button', 'aria-label': 'Open navigation', 'aria-expanded': 'false', 'aria-controls': sidebar.id, 'aria-haspopup': 'dialog' }, icon('menu'));
-  const topbar = e('header', { class: 'topbar' }, e('div', { class: 'topbar-left' }, menu, e('div', { class: 'breadcrumb' }, e('span', {}, p.nav))), e('div', { class: 'topbar-right' }, e('span', { class: 'topbar-date caption-2 muted' }, date(new Date())), state.settings.demo ? e('span', { class: 'environment demo' }, 'Demonstration data') : null, help(`Daily allowances follow the service timezone. NetFlow separates chargeable and bypass traffic; accounting identifies sessions. Reached allowances apply FUP through CoA, expired or suspended accounts disconnect, and a recorded prepaid payment extends service once. Bypass rules affect future flow ingestion; connection speeds still apply. Nexus RADIUS ${state.settings.version}.`, 'How daily policy works')));
-  const styleSelect=e('select',{class:'control dashboard-style-switch','aria-label':'Dashboard style',onchange:async event=>{event.target.disabled=true;await changeDashboardStyle(event.target.value);if(event.target.isConnected)event.target.disabled=false;}},e('option',{value:'clearline'},'Clearline'),e('option',{value:'reference'},'Reference style'),e('option',{value:'pulse'},'Pulse'));styleSelect.value='clearline';if(!state.actor.admin_view)$('.topbar-right',topbar).prepend(styleSelect);
-  if(isAdmin())$('.topbar-right',topbar).prepend(securityButton());
-  const overlay = e('button', { type: 'button', class: 'mobile-overlay', 'aria-label': 'Close navigation', tabindex: -1, hidden: true });
-  const workspace = e('div', { class: 'workspace' }, resellerViewBanner(state.actor,returnToAdmin), topbar, main), shellNode = e('div', { class: 'shell' }, sidebar, overlay, workspace);
-  app.replaceChildren(shellNode);
-  navigationView = mountNavigation(shellNode, sidebar, workspace, menu, closeNavigation, overlay);
-  const currentLink = $('[aria-current=page]', nav);
-  if (currentLink) { const box = currentLink.getBoundingClientRect(), bounds = nav.getBoundingClientRect(); if (box.bottom > bounds.bottom) nav.scrollTop += box.bottom - bounds.bottom + 8; else if (box.top < bounds.top) nav.scrollTop -= bounds.top - box.top + 8; }
-  app.setAttribute('aria-busy', 'false'); return main;
-}
 async function signOut(event) { const control = event?.currentTarget; if (control?.ariaBusy === 'true') return; if (control) { control.disabled = true; control.ariaBusy = 'true'; } try { await api('/auth/logout', { method: 'POST' }); state.actor = null; state.data = {}; state.matrixDrafts.clear(); state.planTableDrafts.clear(); renderLogin(); } catch (err) { toast(err.message, true); } finally { if (control) { control.disabled = false; control.ariaBusy = null; } } }
 function heading(actions = []) { const p = pages[state.page]; return e('div', { class: 'page-heading' }, helpHeading('h1', 'heading-4', p.title, pageHelp()), e('div', { class: 'page-actions' }, button('Refresh', () => loadPage(), '', 'refresh'), actions)); }
 function loading() { return e('div', { class: 'loading-page', role: 'status', 'aria-live': 'polite' }, e('span', { class: 'sr-only' }, 'Loading workspace…'), e('div', { class: 'skeleton', 'aria-hidden': 'true' }), e('div', { class: 'skeleton', 'aria-hidden': 'true' }), e('div', { class: 'skeleton', 'aria-hidden': 'true' })); }
@@ -505,17 +408,12 @@ async function startWorkspace() {
   const actor=state.actor;
   startingActor=actor;runtimeActor=null;
   state.settings={...defaultSettings};
-  // Settings require authentication. Fetch once alongside this login's UI preferences.
-  const [runtime,appearance]=await Promise.all([
-    api('/settings').catch(()=>null),
-    api('/ui-preferences').catch(()=>({dashboard_style:'clearline',reference_theme:'light'}))
-  ]);
+  const runtime=await api('/settings').catch(()=>null);
   if(!actor||actor!==state.actor)return;
   startingActor=null;
   if(runtime){Object.assign(state.settings,runtime);runtimeActor=actor;}
-  state.appearance=appearance;
   if(actor.read_only&&!actor.permissions.includes('view_dashboard_active')&&['','#overview','#ref/overview','#ref/'].includes(location.hash))
-    history.replaceState(null,'',appearance.dashboard_style!=='clearline'?'#ref/users':'#subscribers');
+    history.replaceState(null,'','#ref/users');
   await loadPage({runtimeReady:runtimeActor===actor});
 }
 function focusMainAfterNavigation(main, requested) { if (requested && main.isConnected && !main.contains(document.activeElement)) main.focus({ preventScroll: true }); }
@@ -527,59 +425,12 @@ async function loadPage({ focusMain = false, runtimeReady = false } = {}) {
   stopQuotaView();
   stopOnlineUsersView();
   liveTrafficSettingsView?.destroy();liveTrafficSettingsView=null;
-  radiusLogsView?.destroy();radiusLogsView=null;referencePages?.stopLiveView();
+  referencePages?.stopLiveView();
   stopUpdatesView();
   stopNasView();
   clearMatrixColumnFit();
   closeHelp();
-  if(['reference','pulse'].includes(state.appearance.dashboard_style)||location.hash.startsWith('#ref/'))return renderReferenceWorkspace({focusMain,current,runtimeReady});
-  const [pageName, search = ''] = location.hash.slice(1).split('?');
-  state.page = pageName || 'overview'; state.query = '';
-  const requestedFilter = new URLSearchParams(search).get('filter');
-  state.invoiceFocus = state.page === 'invoices' ? new URLSearchParams(search).get('id') : null;
-  state.filter = recordFilters[state.page]?.some(([value]) => value === requestedFilter) ? requestedFilter : 'all';
-  if (!pages[state.page]) { const main = shell(); main.append(e('div', { class: 'empty' }, e('h1', { class: 'heading-4' }, 'This view could not be found'), e('p', {}, 'Choose a workspace view to continue.'), e('a', { class: 'btn primary', href: '#overview' }, 'Open overview'))); focusMainAfterNavigation(main, focusMain); return; }
-  if (pages[state.page].admin && !isAdmin()) { location.hash = 'overview'; return; }
-  if(state.page==='radius-logs'&&state.actor.read_only){location.hash='overview';return;}
-  const page = state.page; const main = shell(); main.append(loading());
-  if(page==='radius-logs'){
-    const view=createRadiusLogs({api,actor:state.actor,toast,style:'clearline'});radiusLogsView=view;
-    await view.render(main,new URLSearchParams(search));if(radiusLogsView===view&&state.actor&&main.isConnected)focusMainAfterNavigation(main,focusMain);return;
-  }
-  if (page === 'updates') {
-    state.updatesLoadError = '';
-    try {
-      const value = await api('/updates');
-      if (page !== state.page || !state.actor || !main.isConnected || $('#main') !== main) return;
-      state.data.updates = value;
-    } catch (failure) {
-      if (page !== state.page || !state.actor || !main.isConnected || $('#main') !== main) return;
-      state.updatesLoadError = failure.message;
-    }
-    if (page === state.page && state.actor && main.isConnected && $('#main') === main) { renderPage(main); focusMainAfterNavigation(main, focusMain); }
-    return;
-  }
-  try {
-    if(!runtimeReady && !(runtimeActor===actor && page==='subscribers'))await refreshRuntime(current);
-    if(!current()||!main.isConnected)return;
-    syncDailyResetContext();
-    if (pages[page].service) {
-      main.classList.add('services-content');
-      await mountServicesWorkspace(main, { route: page, query: new URLSearchParams(search), actor: state.actor, settings: state.settings, api, navigate: navigateServices, help, toast, loading, openBulk: () => navigateServices('plans') });
-      focusMainAfterNavigation(main, focusMain);
-      return;
-    }
-    const value=page==='resellers'&&isAdmin()&&!actor.read_only
-      ?await adminResellerRows():await api(page==='settings'?'/billing-settings':'/'+page);
-    if(!current()||!main.isConnected)return;
-    state.data[page==='settings'?'billingSettings':page]=value??[];
-    renderPage(main);
-    focusMainAfterNavigation(main, focusMain);
-  } catch (err) {
-    if (!current()||!main.isConnected) return;
-    main.replaceChildren(heading(), e('div', { class: 'panel' }, e('div', { class: 'empty' }, icon('info'), e('h2', { class: 'heading-6' }, 'This view could not be loaded'), e('p', {}, err.message), button('Try again', () => loadPage(), 'primary', 'refresh'))));
-    focusMainAfterNavigation(main, focusMain);
-  }
+  return renderReferenceWorkspace({focusMain,current,runtimeReady});
 }
 function navigateServices(route, params = {}) {
   const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== null));
@@ -597,7 +448,6 @@ function renderPage(main = $('#main')) {
   const pageActions = a && editable ? [button(a[0], a[1], 'primary', 'plus')] : [];
   if(state.page==='invoices'&&!state.actor.read_only)pageActions.unshift(button('Customer invoices',()=>{location.hash='#ref/retail-invoices';},'quiet','receipt'));
   main.append(heading(pageActions));
-  if (state.page === 'overview') return renderOverview(main);
   if (state.page === 'settings') return renderSettings(main);
   if (state.page === 'nas') mountNasStatus(main);
   const editorHost = e('div', { id: 'editor-host' }), records = listPanel();
@@ -981,73 +831,6 @@ function renderBillingSettings(main) {
   });
   main.append(e('section', { class: 'panel editor', 'aria-label': 'Billing and quota settings' }, e('div', { class: 'panel-head' }, helpHeading('h2', 'heading-6', 'Billing and quota', 'These settings apply across the service catalogue. Open service drafts keep their edits and may need reloading if their saved revision changes.')), form));
 }
-function overviewMetric(label, value, detail, href, meta) {
-  const valueText = value instanceof Node ? value.textContent : String(value ?? '');
-  return e('div', { class: 'overview-stat' }, e('a', { class: 'overview-stat-link', href, 'aria-label': `View ${label.toLowerCase()}: ${valueText}${meta ? `, ${meta}` : ''}` }, e('span', { class: 'overview-stat-label' }, label), e('div', { class: 'overview-stat-value' }, value), meta ? e('span', { class: 'overview-stat-meta caption-5 muted' }, meta) : null), detail ? help(detail, label) : null);
-}
-function overviewFinancial(values, total, currency) {
-  let amounts = Array.isArray(values) ? values.filter(item => /^[A-Z]{3}$/.test(String(item.currency)) && Number.isFinite(Number(item.amount_cents))) : [];
-  if (!amounts.length && Number.isFinite(Number(total)) && /^[A-Z]{3}$/.test(String(currency))) amounts = [{ currency, amount_cents: total }];
-  if (!amounts.length) return e('span', {}, '—');
-  return e('div', { class: 'overview-financial' }, amounts.map(item => e('span', { class: 'overview-currency-value' }, money(item.amount_cents, item.currency), amounts.length > 1 ? ' ' : null, amounts.length > 1 ? e('span', { class: 'overview-currency-code caption-5' }, item.currency) : null)));
-}
-function overviewActivity(event) {
-  const action = String(event.action || 'Activity').replaceAll('_', ' '), detail = String(event.detail || '');
-  if (action === 'Service catalogue imported') return { title: detail.match(/\d+ created, \d+ updated, \d+ unchanged$/)?.[0] || 'Service plans configured', action: 'Services configured' };
-  if (action === 'Service settings updated') {
-    const divider = detail.lastIndexOf(': '), name = divider < 0 ? '' : detail.slice(0, divider);
-    const labels = { name: 'Service name', price_cents: 'Prepaid price', currency: 'Billing currency', billing: 'Billing and validity', quota: 'Daily quota', 'base.upload_kbps': 'Basic upload', 'base.download_kbps': 'Basic download', 'base.custom': 'Group profiles and shaping', 'base.framed_pool': 'Address pool', 'base.dns_primary': 'Primary DNS', 'base.dns_secondary': 'Secondary DNS', 'base.address_list': 'Network policy', 'base.editor_profile_settings': 'Grouped profile settings', daily_fup: 'Daily FUP' };
-    const fields = divider < 0 ? [] : [...new Set(detail.slice(divider + 2).split(', ').map(key => labels[key] || 'Service settings'))];
-    return { title: name || 'Service settings', action: 'Service updated', help: fields.length ? `Changed: ${fields.join(', ')}.` : '' };
-  }
-  if (action === 'Billing settings updated') return { title: 'Billing and quota settings', action: 'Settings updated', help: detail };
-  const payment = action === 'Payment recorded' && /^(.+): (\d+) ([A-Z]{3}) cents$/.exec(detail);
-  if (payment) return { title: `${payment[1]} · ${money(payment[2], payment[3])}`, action };
-  const friendly = { 'Plan updated': 'Service updated', 'Plan created': 'Service created', 'Service quota settings updated': 'Quota settings updated', 'NAS registered': 'Access server registered' };
-  return { title: detail || friendly[action] || action, action: friendly[action] || action };
-}
-function renderOverview(main) {
-  const o = state.data.overview || {}, m = o.metrics || {}, c = o.collector || {}, definitions = o.definitions || {};
-  const definition = (key, fallback) => typeof definitions[key] === 'string' ? definitions[key] : fallback;
-  const period = definitions.period_label || 'This month', days = num(definitions.expiring_days) || 7;
-  const group = (...metrics) => e('div', { class: 'overview-stat-group' }, metrics);
-  main.append(e('section', { class: 'overview-stats', 'aria-label': 'Network summary' },
-    group(overviewMetric('Online', count(m.online), definition('online', 'Subscribers with a session on this RADIUS server updated within the last 180 seconds.'), '#subscribers?filter=online'), overviewMetric('Offline', count(m.offline ?? Math.max(0, num(m.subscribers) - num(m.online))), definition('offline', 'Subscribers without a current session on this RADIUS server.'), '#subscribers?filter=offline')),
-    group(overviewMetric('Active', count(m.active), definition('active', 'Enabled subscriber accounts with a future prepaid expiry and an enabled reseller, when assigned.'), '#subscribers?filter=active'), overviewMetric('Inactive', count(m.inactive), definition('inactive', 'Subscribers without active access, including unpaid, expired, suspended or reseller-disabled accounts.'), '#subscribers?filter=inactive')),
-    group(overviewMetric('Stopped', count(m.stopped), definition('stopped', 'Subscriber accounts explicitly suspended.'), '#subscribers?filter=stopped'), overviewMetric('Expiring soon', count(m.expiring_soon), definition('expiring_soon', `Active subscribers whose prepaid service expires within the next ${days} days.`), '#subscribers?filter=expiring_soon')),
-    group(overviewMetric('Unpaid invoices', count(m.unpaid_invoices), definition('unpaid_invoices', 'Issued invoices still awaiting payment.'), '#invoices?filter=pending'), overviewMetric('Income', overviewFinancial(m.income_by_currency, m.income_cents, m.income_currency), definition('income', 'Gross payments received during the current calendar month, shown separately by currency.'), '#invoices?filter=paid_this_month', period)),
-    group(overviewMetric('New this month', count(m.new_this_month), definition('new_this_month', 'Subscriber accounts created during the current calendar month in the policy timezone.'), '#subscribers?filter=new_this_month'), overviewMetric('Total', count(m.subscribers), 'All subscriber accounts in your workspace.', '#subscribers?filter=all')),
-    group(isAdmin() ? overviewMetric('Resellers', count(m.resellers), 'Registered reseller accounts.', '#resellers') : null, overviewMetric('Outstanding balance', overviewFinancial(m.outstanding_by_currency, m.outstanding_cents, m.currency), definition('outstanding', 'The sum of unpaid invoices, shown separately by currency.'), '#invoices?filter=pending'))
-  ));
-  const traffic = o.traffic || [];
-  const chartPanel = e('section', { class: 'panel' }, e('div', { class: 'panel-head' }, helpHeading('h2', 'heading-6', 'Traffic this week', 'Chargeable and bypass usage by policy day. Each flow is attributed to the day it ends.'), e('div', { class: 'legend' }, e('span', { class: 'legend-item' }, e('i', { class: 'swatch' }), 'Chargeable'), e('span', { class: 'legend-item' }, e('i', { class: 'swatch bypass' }), 'Bypass'))));
-  const chartBody = e('div', { class: 'panel-body' }, e('div', { class: 'chart-total' }, e('div', {}, e('strong', {}, bytes(m.chargeable_bytes)), e('span', {}, 'Chargeable today')), e('div', {}, e('strong', {}, bytes(m.bypass_bytes)), e('span', {}, 'Bypass today'))));
-  if (traffic.some(t => num(t.chargeable_bytes) + num(t.bypass_bytes) > 0)) chartBody.append(trafficChart(traffic));
-  else chartBody.append(e('div', { class: 'empty' }, helpHeading('h3', 'title-3', 'Waiting for usage data', 'Traffic appears when a trusted exporter sends flows for an identified subscriber session.')));
-  chartPanel.append(chartBody, e('div', { class: 'panel-footer' }, e('span', {}, dailyResetTimezone())));
-  const recent = Boolean(c.last_seen) && Date.now() - new Date(c.last_seen).getTime() < 5 * 60 * 1000;
-  const exporterSetup = hintedCell(isAdmin() ? e('a', { href: '#nas' }, 'Configure exporter') : 'Flow exporter setup', isAdmin() ? 'Register an access server and its trusted flow exporter in NAS settings.' : 'An administrator can register the access server and trusted flow exporter in NAS settings.', 'Flow exporter setup');
-  const policy = e('section', { class: 'panel' }, e('div', { class: 'panel-head' }, helpHeading('h2', 'heading-6', 'Daily policy', 'Current allowance window. Bypass subnet traffic is measured separately and never reduces the allowance.')), e('div', { class: 'policy-summary' }, policyRow('Policy day', dailyDate(new Date())), policyRow('Reset time', '00:00'), policyRow('Timezone', dailyResetTimezone()), policyRow('Quota source', 'Unsampled NetFlow')), e('div', { class: 'collector-health' }, e('span', { class: `health-icon${recent ? '' : ' warning'}` }, icon(recent ? 'check' : 'clock')), e('div', {}, e('p', { class: 'title-4' }, recent ? 'Flow ingestion active' : c.last_seen ? 'No recent flows' : 'No flows received yet'), e('p', { class: 'caption-5 muted' }, c.last_seen ? `Last received ${date(c.last_seen, true)}` : exporterSetup))));
-  $('.policy-summary', policy).append(policyRow('Using FUP speed', e('a', { href: '#subscribers?filter=fup', 'aria-label': 'View subscribers using FUP speed' }, count(m.fup))));
-  main.append(e('div', { class: 'dashboard-grid' }, chartPanel, policy));
-  const events = o.events || [];
-  const activity = e('section', { class: 'panel' }, e('div', { class: 'panel-head' }, helpHeading('h2', 'heading-6', 'Recent activity', 'Changes and billing actions. Refresh this view for the latest events.'), e('span', { class: 'caption-5 muted' }, `${count(c.accepted_batches)} flow batches accepted`)));
-  if (events.length) activity.append(e('ul', { class: 'activity-list' }, events.slice(0, 7).map(event => { const item = overviewActivity(event); return e('li', {}, e('div', { class: 'activity-copy' }, e('p', {}, item.help ? hintedCell(item.title, item.help, item.action) : item.title), e('p', { class: 'caption-5 muted' }, item.action)), e('time', { datetime: event.created_at }, date(event.created_at, true))); })));
-  else activity.append(emptyState('No activity yet', 'Add a service plan and your first subscriber to begin managing access and prepaid billing.', 'grid'));
-  activity.append(e('div', { class: 'panel-footer' }, e('span', {}, `${count(c.rejected_batches)} flow batches rejected`)));
-  main.append(activity);
-}
-function policyRow(label, value) { return e('div', { class: 'policy-row' }, e('span', { class: 'muted' }, label), e('strong', {}, value)); }
-function trafficChart(traffic) {
-  const rows = traffic.slice(-7), max = Math.max(1, ...rows.map(t => Math.max(num(t.chargeable_bytes), num(t.bypass_bytes)))), w = 560, h = 220, step = w / Math.max(rows.length, 1);
-  const chart = svg('svg', { viewBox: `0 0 ${w} ${h}`, class: 'traffic-svg', role: 'img', 'aria-label': 'Daily chargeable and bypass traffic in the last seven days' });
-  [0, 1, 2, 3].forEach(i => chart.append(svg('line', { x1: 0, x2: w, y1: 16 + i * 56, y2: 16 + i * 56, class: 'chart-grid' })));
-  rows.forEach((t, i) => {
-    const x = step * i + step / 2; const bw = Math.min(24, step / 3);
-    [['chargeable_bytes', 'chargeable', -bw - 2], ['bypass_bytes', 'bypass', 2]].forEach(([key, cls, offset]) => { const bh = Math.max(num(t[key]) ? 2 : 0, num(t[key]) / max * 160); chart.append(svg('rect', { x: x + offset, y: 184 - bh, width: bw, height: bh, rx: 3, class: `chart-bar ${cls}` }, svg('title', {}, `${t.day}: ${bytes(t[key])} ${cls}`))); });
-    const d = new Date(`${t.day}T12:00:00Z`); const label = Number.isNaN(d.getTime()) ? String(t.day).slice(-5) : d.toLocaleDateString(undefined, { weekday: 'short', timeZone: 'UTC' }); chart.append(svg('text', { x, y: 212, 'text-anchor': 'middle', class: 'chart-axis' }, label));
-  }); return chart;
-}
 function emptyState(title, message, iconName, action) { return e('div', { class: 'empty' }, helpHeading('h3', 'heading-6', title, message), action); }
 async function adminResellerRows(){
   const rows=[];
@@ -1076,24 +859,25 @@ function openOnlineTorch(row){
   const {id,username}=row;
   const current=()=>canShowOnlineTorch(actor,row)&&row.id===id&&row.username===username;
   const {dialog,body,actions}=detailsDialog('Torch '+username,TORCH_HELP);
-  const status=e('p',{role:'status'},'Choose Run Torch to collect one short sample.');
+  const status=e('p',{role:'status'},'Choose Run Torch to start live samples.');
   const result=e('div');
-  const run=button('Run Torch',()=>void controller.run(),'primary');
+  let shown;
+  const run=button('Run Torch',()=>void controller.toggle(),'primary');
   const controller=createTorchController({
     subscriberId:id,request:(path,options)=>{
       if(!current())throw Object.assign(Error('Session changed'),{status:409});
       return api('/reference'+path,options);
     },
     isActive:()=>dialog.open&&state.actor===actor,
-    onChange:({busy,error,result:value})=>{
-      run.disabled=busy;
-      run.textContent=busy?'Sampling…':'Run Torch';
-      body.setAttribute('aria-busy',String(busy));
-      status.textContent=busy?'Collecting one short NAS sample…':error||'';
-      result.replaceChildren();
-      if(!current()){run.disabled=true;status.textContent='The user changed or went offline. Reopen Torch from Online Users.';return;}
+    onChange:({live,busy,error,result:value,status:label})=>{
+      run.disabled=busy&&!live;
+      run.textContent=live?'Stop Torch':'Run Torch';
+      if(!current()){result.replaceChildren();run.disabled=true;status.textContent='The user changed or went offline. Reopen Torch from Online Users.';return;}
+      status.textContent=error||label;
+      if(value)status.textContent+=' · '+value.target+' · '+date(value.at,'seconds')+' · '+value.packets+' packets in '+value.sample_seconds.toLocaleString(undefined,{maximumFractionDigits:3})+' s'+(value.limited?' · sample limit reached':'');
+      if(value&&value===shown)return;
+      shown=value;result.replaceChildren();
       if(!value)return;
-      status.textContent=value.target+' · '+date(value.at,true)+' · '+value.packets+' packets in '+value.sample_seconds.toLocaleString(undefined,{maximumFractionDigits:3})+' s'+(value.limited?' · sample limit reached':'');
       if(!value.flows.length){result.append(e('p',{},'No traffic observed during this sample.'));return;}
       const headers=['Source','Destination','Protocol','Ports (src / dst)','Upload','Download','Packets'];
       result.append(e('div',{class:'table-wrap',role:'region',tabindex:0,'aria-label':'Sampled traffic flows'},
@@ -1258,7 +1042,7 @@ function renderTable(host) {
   const definitions = {
     subscribers: [['Subscriber', subscriberIdentity], ['Service plan', r => cell(r.plan_name, r.reseller_name || 'Direct account')], ...(state.filter==='online'?[['Live',r=>onlineUsersView.watch.checkbox(r)],['Download',r=>onlineRateCell(r,'download')],['Upload',r=>onlineRateCell(r,'upload')]]:[]), ['Daily quota', quotaCell], ['Access', subscriberStatus], ['Service until', r => cell(date(r.valid_until), expired(r) ? 'Payment required' : null)]],
     plans: planColumns(),
-    resellers: [['Reseller', r => cell(r.name, r.email)], ['Subscribers', r => count(r.subscriber_count)], ['Outstanding', r => overviewFinancial(r.outstanding_by_currency,r.outstanding_cents,r.currency)], ['Account', r => badge(r.status || 'Active', r.status === 'suspended' ? 'danger' : 'success')], ['Created', r => date(r.created_at)]],
+    resellers: [['Reseller', r => cell(r.name, r.email)], ['Subscribers', r => count(r.subscriber_count)], ['Outstanding', r => currencyAmounts(r.outstanding_by_currency,r.outstanding_cents,r.currency)], ['Account', r => badge(r.status || 'Active', r.status === 'suspended' ? 'danger' : 'success')], ['Created', r => date(r.created_at)]],
     invoices: [['Invoice', r => cell(r.number || r.id, date(r.created_at))], ['Subscriber', r => cell(r.subscriber_name || r.username, r.username)], ['Item', r => cell(r.plan_name, r.kind === 'refill' ? 'Daily quota refill' : servicePeriod(r))], ['Amount', r => money(r.amount_cents, r.currency)], ['Status', r => badge(r.status === 'paid' ? 'Paid' : r.status === 'cancelled' ? 'Cancelled' : 'Awaiting payment', r.status === 'paid' ? 'success' : r.status === 'cancelled' ? '' : 'warning')], ['', r => rowActions(r.status === 'pending' ? button('Record payment', () => editPayment(r), 'small', 'receipt') : e('span', { class: 'caption-5 muted' }, r.status === 'paid' ? r.payment_reference || 'Payment recorded' : 'Cancelled'))]],
     bypasses: [['Subnet name', r => cell(r.name)], ['Remote subnet', r => e('span', { class: 'mono' }, r.cidr)], ['Scope', () => badge('All subscribers', 'success')], ['Added', r => date(r.created_at)], ...(isAdmin() ? [['', r => rowActions(button('Remove', () => deleteBypass(r), 'small danger', 'trash'))]] : [])],
     sessions: [['Subscriber', r => cell(r.subscriber_name || r.name || r.username, r.username)], ['Address', r => e('span', { class: 'mono' }, r.framed_ip || '—')], ['Access server', r => cell(r.nas_name || r.nas_ip, r.session_id || r.acct_session_id)], ['Accounting traffic', r => hintedCell(`${bytes(r.input_bytes)} up / ${bytes(r.output_bytes)} down`, 'Accounting totals include bypass traffic.', 'Accounting traffic')], ['Status', r => r.ended_at || r.stopped_at || r.status === 'stopped' ? badge('Ended') : r.online === false ? badge('Stale accounting', 'warning') : badge('Online', 'success')], ['Policy delivery', r => r.ended_at || r.online === false ? '—' : r.coa_error ? cell(badge('Retrying CoA', 'warning'), `${count(r.coa_attempts)} attempts · ${r.coa_error}`) : r.applied_policy ? badge('Acknowledged', 'success') : badge('Pending')], ['Last update', r => date(r.updated_at || r.last_seen, true)]],

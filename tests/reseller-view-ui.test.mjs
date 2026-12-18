@@ -87,7 +87,7 @@ test('a failed return keeps the reseller view visible and offers a retry',async 
   assert.equal(resellerViewBanner(actor).querySelector('button').disabled,true);
 });
 
-for(const pulse of [false,true])test((pulse?'Pulse':'Reference')+' shows both identities and excludes security and appearance controls from the reseller view',async t=>{
+for(const pulse of [false,true])test('Pulse shows both identities and hides security and appearance controls in the reseller view (legacy flag '+pulse+')',async t=>{
   dom(t);
   const original=structuredClone(REFERENCE_NAVIGATION);
   let returns=0;
@@ -115,7 +115,8 @@ for(const pulse of [false,true])test((pulse?'Pulse':'Reference')+' shows both id
   const ordinary=createReferenceShell({pulse,actor:{role:'reseller'}});
   t.after(()=>ordinary.destroy());
   assert.equal(ordinary.element.querySelector('.rv-banner'),undefined);
-  assert.ok(ordinary.element.querySelector('.rf-style-select'));
+  assert.equal(ordinary.element.querySelector('.rf-style-select'),undefined);
+  assert.ok(ordinary.element.classList.contains('pl-shell'));
   assert.match(ordinary.element.querySelector('.rf-account-menu').textContent,/Change password/);
   ordinary.element.querySelector('.rf-jump').click();
   assert.ok(ordinary.element.querySelectorAll('a').some(a=>a.href==='#ref/settings/two-factor-auth'));

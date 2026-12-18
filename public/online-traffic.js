@@ -368,9 +368,12 @@ export function onlineTrafficStateLabel(state,{source='radius_accounting_interva
  return{live:label,refreshing:'Refreshing rates…',list_pending:'Rates · refreshing user list',paused:'Rate updates paused while this tab is hidden',unavailable:'Rates unavailable · retrying automatically'}[state]||'Traffic rates';
 }
 
-export function onlineUsersStyleRoute(hash,style){
- if(typeof hash!=='string')return null;const[page,search='']=hash.replace(/^#/,'').split('?'),query=new URLSearchParams(search);
- if(style==='reference'&&page==='subscribers'&&query.get('filter')==='online')return '#ref/users?status=online';
- if(style==='clearline'&&page==='ref/users'&&['1','online'].includes(query.get('status')))return '#subscribers?filter=online';
- return null;
+// Translate saved subscriber links from older dashboard versions.
+export function pulseSubscriberRoute(search){
+ const query=new URLSearchParams(search);
+ const filter=query.get('filter');
+ query.delete('filter');
+ if(!query.has('status')&&['online','offline','active','inactive','stopped','expired','expiring_soon'].includes(filter))
+  query.set('status',filter);
+ return '/users'+(query.size?'?'+query:'');
 }

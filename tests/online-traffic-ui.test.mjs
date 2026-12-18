@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {applyQuotaUsage,createQuotaPoller,currentUptime,quotaFeedWarning,validateQuotaSnapshot} from '../public/online-traffic.js';
-import {formatTrafficRate,trafficRateView,trafficPollDelay,unavailableOnlineTraffic,expireNasPresence,validateOnlineTrafficSnapshot,mergeOnlineTraffic,createOnlineUsersPoller,onlineUsersStyleRoute,onlineTrafficStateLabel,createTrafficCellBindings,retainTrafficRows,localOnlineRow} from '../public/online-traffic.js';
+import {formatTrafficRate,trafficRateView,trafficPollDelay,unavailableOnlineTraffic,expireNasPresence,validateOnlineTrafficSnapshot,mergeOnlineTraffic,createOnlineUsersPoller,pulseSubscriberRoute,onlineTrafficStateLabel,createTrafficCellBindings,retainTrafficRows,localOnlineRow} from '../public/online-traffic.js';
 
 const now=Date.parse('2026-12-16T12:00:00.000Z');
 const row=(id='one',extra={})=>({id,username:'user-'+id,online:true,line_type:'fiber',archived:false,download_bps:12e6,upload_bps:2e6,traffic:{source:'radius_accounting_interval',status:'measured',complete:true,observed_at:new Date(now-10000).toISOString(),active_sessions:1,measured_sessions:1,interval_seconds_min:60,interval_seconds_max:60,freshness_seconds:180},...extra});
@@ -134,10 +134,13 @@ test('disposal cancels queued refreshes and ignores late replies or directory re
  let finish;const reload=new Promise(done=>{finish=done;});const q=poll({loadTraffic:async()=>snapshot([row('new')]),reloadRows:()=>reload});const second=q.controller.refresh();await settle();q.controller.stop();finish([row('new')]);await second;assert.equal(q.updates.length,0);
 });
 
-test('Online Users keeps its filter when switching dashboard styles without changing unrelated routes',()=>{
- assert.equal(onlineUsersStyleRoute('#subscribers?filter=online','reference'),'#ref/users?status=online');
- for(const status of['1','online'])assert.equal(onlineUsersStyleRoute('#ref/users?status='+status+'&usersFilter=all','clearline'),'#subscribers?filter=online');
- for(const hash of['#subscribers?filter=offline','#ref/users?status=3','#ref/users/archived?status=online','#ref/services'])assert.equal(onlineUsersStyleRoute(hash,'clearline'),null);
+test('Pulse opens legacy user bookmarks and preserves existing status and line filters',()=>{
+ for(const value of ['online','offline','active','inactive','stopped','expired','expiring_soon'])
+  assert.equal(pulseSubscriberRoute('filter='+value),'/users?status='+value);
+ assert.equal(pulseSubscriberRoute('filter=online&line_type=fiber'),'/users?line_type=fiber&status=online');
+ assert.equal(pulseSubscriberRoute('status=offline&filter=online'),'/users?status=offline');
+ assert.equal(pulseSubscriberRoute('filter=all'),'/users');
+ assert.equal(pulseSubscriberRoute('filter=invalid'),'/users');
 });
 
 const counterRow=(id='one',extra={})=>row(id,{traffic:{...row().traffic,source:'nas_interface_counters',observed_at:new Date(now-1000).toISOString(),interval_seconds_min:1,interval_seconds_max:1,freshness_seconds:4},...extra});

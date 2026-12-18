@@ -1,4 +1,4 @@
-import { formatUptime, referenceElement as el, referenceButton as button, referenceHeading as heading, referencePanel as panel, referenceTable as table, referenceTabs as tabs, referenceForm as form, referenceDialog as dialog, renderReferenceDashboard } from './reference-layout.js';
+import { formatUptime, referenceElement as el, referenceButton as button, referenceHeading as heading, referencePanel as panel, referenceTable as table, referenceTabs as tabs, referenceForm as form, referenceDialog as dialog } from './reference-layout.js';
 import {subscriberEditor} from './subscriber-editor.js';
 import {quotaGauge,quotaCandles,quotaAmounts,quotaHint} from './quota-candles.js';
 import {currentUptime,createQuotaPoller,quotaFeedWarning} from './online-traffic.js';
@@ -617,12 +617,16 @@ export function createReferencePages(ctx) {
     request(base+'/actions/ping',{method:'POST',body:{}}).then(value=>{if(!host.isConnected)return;replace(host,message(value.reachable===true?'Replies received':value.reachable===false?'No replies received':'Reachability could not be determined'),message(pingSourceHelp(value)),details({target:value.target,observed_at:value.observed_at,packets:value.packets,rtt_ms:value.rtt_ms}),value.source!=='nas_api'&&value.raw?el('pre',{class:'rf-probe-output'},value.raw):null);}).catch(error=>{if(host.isConnected)replace(host,message(error.message,'error'));});
   }
   function torchPanel(user) {
-    const host=el('div'),result=el('div'),status=el('p',{class:'rf-chart-status',role:'status'});let d,controller;
-    const run=button('Run Torch',()=>void controller.run(),{variant:'primary'});
-    controller=createTorchController({request,subscriberId:user.id,allowed:canRunUserDiagnostics(actor),isActive:()=>host.isConnected,onChange:model=>{
-      run.disabled=model.busy;run.textContent=model.busy?'Sampling…':'Run Torch';host.setAttribute('aria-busy',String(model.busy));
-      status.textContent=model.busy?'Collecting one bounded sample from the NAS…':model.result?'Sample complete. Run Torch again only when you need another sample.':'Run Torch to collect one short sample. Nothing runs automatically.';
+    const host=el('div'),result=el('div'),status=el('p',{class:'rf-chart-status',role:'status'});let d,controller,shown;
+    const run=button('Run Torch',()=>void controller.toggle(),{variant:'primary'});
+    const {id,username}=user;
+    controller=createTorchController({request,subscriberId:id,allowed:canRunUserDiagnostics(actor),
+     isActive:()=>d?.open&&host.isConnected&&user.id===id&&user.username===username&&canRunUserDiagnostics(actor),onChange:model=>{
+      run.disabled=model.busy&&!model.live;run.textContent=model.live?'Stop Torch':'Run Torch';
+      status.textContent=model.status;
       const value=model.result;
+      if(value&&value===shown)return;
+      shown=value;
       replace(result,model.error?message(model.error,'error'):null,value?el('p',{class:'rf-chart-status'},`NAS API · ${value.target} · ${date(value.at)}`):null,value?el('p',{class:'rf-chart-status'},`${value.packets.toLocaleString()} packets · ${value.sample_seconds.toLocaleString(undefined,{maximumFractionDigits:3})} seconds · ${value.packet_limit}-packet limit${value.limited?' reached':''}.`):null,value?recordTable(value.flows,[
         {key:'src',label:'Source',filter:false},{key:'dst',label:'Destination',filter:false},{key:'protocol',label:'Protocol',filter:false},
         {key:'ports',label:'Ports (src / dst)',filter:false,sortable:false,render:row=>`${row.src_port??'—'} / ${row.dst_port??'—'}`},
@@ -631,7 +635,7 @@ export function createReferencePages(ctx) {
         {key:'packets',label:'Packets',filter:false,align:'right'}
       ],{search:false,pagination:false,caption:'Sampled traffic flows',emptyText:'No packet headers were observed during this sample.'}):null);
     }});
-    host.append(message(TORCH_HELP),status,result);status.textContent='Run Torch to collect one short sample. Nothing runs automatically.';
+    host.append(message(TORCH_HELP),status,result);status.textContent='Choose Run Torch to start live samples.';
     d=dialog('Torch '+user.username,host,{actions:[button('Close',()=>d.close()),run],onClose:()=>{controller.destroy();d.remove();}});d.style.width='min(1100px, calc(100vw - 32px))';document.body.append(d);d.showModal();
   }
   function refundPanel(user,data) {
@@ -786,11 +790,10 @@ export function createReferencePages(ctx) {
     replace(main,message('Loading…'));main.setAttribute('aria-busy','true');
     try {
       if(path==='/'||path==='/overview'){
-        const pulse=main.closest?.('.pl-shell');
-        const [data,view]=await Promise.all([request('/overview'),pulse?import('./pulse-dashboard.js'):null]);
+        const [data,{renderPulseDashboard}]=await Promise.all([request('/overview'),import('./pulse-dashboard.js')]);
         if(token===generation){
-          (view?.renderPulseDashboard??renderReferenceDashboard)(main,data,{actor,navigate,refresh});
-          const uptime=main.querySelector('.rf-server-uptime strong, .pl-uptime .server-clock');
+          renderPulseDashboard(main,data,{actor,navigate,refresh});
+          const uptime=main.querySelector('.pl-uptime .server-clock');
           const initial=data.server?.uptime_seconds,start=performance.now();
           if(uptime&&Number.isFinite(initial)&&initial>=0)
             stopView=everySecond(()=>{uptime.textContent=formatUptime(initial+(performance.now()-start)/1000);},

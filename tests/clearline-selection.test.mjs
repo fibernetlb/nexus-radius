@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {setImmediate} from 'node:timers/promises';
 import {runInNewContext} from 'node:vm';
 import {canShowOnlineTorch,createTorchController,TORCH_HELP} from '../public/user-diagnostics.js';
 
@@ -119,39 +120,70 @@ test('Clearline prevents a selection larger than the shared action limit',()=>{
   assert.ok(!f.chosen.includes(rows[0].id));
 });
 
-test('Clearline offers one manual Torch sample for an eligible online subscriber only',async()=>{
+function clearlineTorch(t){
+  t.mock.timers.enable({apis:['setTimeout']});
   const state={actor:{role:'admin'}},calls=[];
   const element=(tag,props={},...children)=>({tag,...props,children:children.flat(Infinity),
     append(...nodes){this.children.push(...nodes);},replaceChildren(...nodes){this.children=nodes;},
     setAttribute(k,v){this[k]=v;},addEventListener(k,fn){this['on'+k]=fn;}});
-  const dialog=element('dialog',{open:true}),body=element('div'),actions=element('div');
+  const dialog=element('dialog',{open:true,close(){this.open=false;this.onclose();}}),body=element('div'),actions=element('div');
   const code=section('openOnlineTorch','subscriberIdentity');
   const view=runInNewContext(code+'\n onlineTorchAction',{
-    e:element,canShowOnlineTorch,createTorchController,TORCH_HELP,state,
+    e:element,canShowOnlineTorch,createTorchController,TORCH_HELP,state,setTimeout,clearTimeout,
     detailsDialog:()=>({dialog,body,actions}),date:()=>'',formatTrafficRate:String,
-    button:(label,onclick)=>element('button',{label,onclick}),planAction:(label,name,onclick)=>({label,name,onclick}),
+    button:(textContent,onclick)=>element('button',{textContent,onclick}),planAction:(label,name,onclick)=>({label,name,onclick}),
     rowActions:action=>action,api:async(path,options)=>{
       calls.push({path,options});
-      return {subscriber_id:'demo',source:'nas_api',target:'198.51.100.10',at:'2030-01-01T00:00:00Z',
+      return {subscriber_id:'demo',session_id:'current',source:'nas_api',target:'198.51.100.10',at:new Date(Date.UTC(2030,0,1,0,0,6*calls.length)).toISOString(),
         packets:1,sample_seconds:1,limited:false,packet_limit:512,
-        flows:[{src:'198.51.100.10',dst:'192.0.2.120',protocol:'TCP',src_port:1234,dst_port:443,upload_bps:4000,download_bps:0,packets:1}]};
+        flows:[{src:'198.51.100.10',dst:'192.0.2.'+(119+calls.length),protocol:'TCP',src_port:1234,dst_port:443,upload_bps:4000,download_bps:0,packets:1}]};
     }
   });
   const row={id:'demo',username:'demo-user',online:true};
+  const advance=async()=>{t.mock.timers.tick(6000);await setImmediate();};
+  return {state,row,view,actions,body,calls,advance};
+}
+
+test('Clearline offers live Torch for an eligible online subscriber only and refreshes until Stop or Close',async t=>{
+  const {state,row,view,actions,body,calls,advance}=clearlineTorch(t);
   for(const change of [{online:false},{presence_source:'pppoe_only'},{accounting_fresh:false},{archived:true},{traffic:{status:'restricted'}}]){
     assert.equal(view({...row,...change}),'—');
   }
   state.actor.read_only=true;assert.equal(view(row),'—');state.actor.read_only=false;
   const action=view(row);
   assert.equal(action.name,'Torch for demo-user');
-  action.onclick();assert.equal(calls.length,0);
+  action.onclick();await advance();assert.equal(calls.length,0);
   const run=actions.children[1];
-  assert.equal(run.label,'Run Torch');
-  run.onclick();run.onclick();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(run.textContent,'Run Torch');
+  run.onclick();await setImmediate();
   assert.equal(calls.length,1);assert.equal(calls[0].path,'/reference/users/demo/actions/torch');
   assert.equal(calls[0].options.method,'POST');assert.deepEqual(Object.keys(calls[0].options.body),[]);
+  assert.equal(run.textContent,'Stop Torch');assert.ok(!run.disabled);
   assert.match(JSON.stringify(body.children),/192\.0\.2\.120/);
-  row.online=false;run.onclick();await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(calls.length,1);assert.equal(run.disabled,true);assert.doesNotMatch(JSON.stringify(body.children),/192\.0\.2\.120/);
-  dialog.onclose();
+  await advance();
+  assert.equal(calls.length,2);assert.equal(calls[1].path,calls[0].path);
+  assert.deepEqual(calls[1].options.body,{expected_session_id:'current'});
+  assert.match(JSON.stringify(body.children),/192\.0\.2\.121/);
+  assert.doesNotMatch(JSON.stringify(body.children),/192\.0\.2\.120/);
+  run.onclick();await advance();
+  assert.equal(run.textContent,'Run Torch');assert.equal(calls.length,2);
+  run.onclick();await setImmediate();
+  assert.equal(calls.length,3);assert.deepEqual(calls[2].options.body,{});
+  actions.children[0].onclick();await advance();
+  assert.equal(calls.length,3);
 });
+
+for(const change of [{online:false},{id:'other',username:'other-user'}]){
+  test('Clearline stops live Torch when the subscriber '+(change.id?'changes':'goes offline'),async t=>{
+    const {row,view,actions,body,calls,advance}=clearlineTorch(t);
+    view(row).onclick();
+    const run=actions.children[1];
+    run.onclick();await setImmediate();
+    assert.match(JSON.stringify(body.children),/192\.0\.2\.120/);
+    Object.assign(row,change);
+    await advance();await advance();
+    assert.equal(calls.length,1);assert.equal(run.disabled,true);
+    assert.doesNotMatch(JSON.stringify(body.children),/192\.0\.2\.120/);
+    actions.children[0].onclick();
+  });
+}
