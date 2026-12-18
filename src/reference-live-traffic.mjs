@@ -9,7 +9,7 @@ export function createReferenceLiveTraffic(ctx){
  const all=ctx.all||((sql,...args)=>db.prepare(sql).all(...args));
  const now=ctx.now||Date.now;
  const pppoeDirectory=createPppoeDirectory(ctx);
- let active=0;const cooldowns=new Map();
+ const running=new Set(),cooldowns=new Map();
  function admin(actor){if(actor?.role!=='admin'||actor.read_only)fail(403,'Administrator access is required');}
  async function status(){if(!client)return disabled();try{return await client.status();}catch(error){if(!client.snapshot().configured)return disabled();throw error;}}
  async function control(actor,body){admin(actor);if(!client)fail(503,'The NAS traffic connector is not installed');if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==1||!Object.keys(body).every(k=>['radius_enabled','nas_enabled'].includes(k))||!Object.values(body).every(v=>typeof v==='boolean'))fail(400,'Choose one monitoring switch and an enabled or disabled value');audit?.(actor,'Live traffic monitoring change requested',Object.hasOwn(body,'nas_enabled')?'NAS reader':'RADIUS collector');const result=await client.control(body);audit?.(actor,'Live traffic monitoring settings updated',`RADIUS ${result.radius_enabled?'enabled':'disabled'}; NAS ${result.nas_enabled===null?'unavailable':result.nas_enabled?'enabled':'disabled'}`);return{data:result};}
@@ -36,17 +36,36 @@ export function createReferenceLiveTraffic(ctx){
  async function diagnostic(actor,subscriberId,action,expectedId){
   if(!client)fail(503,'The NAS traffic connector is not installed');
   const at=now();let chosen=scopedSession(actor,subscriberId,at,true);
-  for(const[id,until]of cooldowns)if(until<=at)cooldowns.delete(id);
-  if(active>=2||cooldowns.has(actor.id))fail(429,'Wait for the current diagnostic to finish and leave five seconds between requests');
-  active++;cooldowns.set(actor.id,at+5000);
+  if(running.has(actor.id)||running.size>=2)fail(429,'Wait for the current diagnostic to finish');
+  for(const[id,entry]of cooldowns)if(at-entry.startedAt>=5000)cooldowns.delete(id);
+  const previous=cooldowns.get(actor.id);
+  let waitMs=0;
+  if(previous){
+   const repeat=action==='torch'&&expectedId!==undefined&&previous.sessionId===expectedId&&previous.subscriberId===subscriberId;
+   if(!repeat)fail(429,'Leave five seconds before starting a new diagnostic');
+   waitMs=Math.max(0,previous.startedAt+1000-at);
+   if(waitMs>100||(waitMs&&!chosen))fail(429,'Leave one second between Torch samples');
+   if(waitMs)verifyTorch(chosen,expectedId);
+  }
+  // Only a completed, revalidated sample qualifies the next request for fast refresh.
+  const entry={startedAt:at,subscriberId};
+  const authorize=()=>service.authorizeApi(actor,'POST',`/api/reference/users/${subscriberId}/actions/${action}`);
+  running.add(actor.id);
+  cooldowns.set(actor.id,entry);
   try{
+   if(waitMs){
+    // Absorb small arrival jitter without admitting overlapping or faster samples.
+    await new Promise(resolve=>setTimeout(resolve,waitMs));
+    entry.startedAt=now();
+    chosen=scopedSession(authorize(),subscriberId,entry.startedAt);
+   }
    if(!chosen||action==='torch')client.demand?.();
    if(!chosen){await client.refresh?.();chosen=scopedSession(actor,subscriberId,now(),true);if(!chosen){await new Promise(resolve=>setTimeout(resolve,1100));await client.refresh?.();chosen=scopedSession(actor,subscriberId,now());}}
    if(action==='torch')verifyTorch(chosen,expectedId);
    audit?.(actor,`Subscriber API ${action} requested`,`Subscriber ${subscriberId}; verified current NAS session`,chosen.sub.reseller_id);
    const result=await client.diagnostic(action,chosen.identity);
    if(action==='torch')await client.currentSnapshot?.();
-   const current=service.authorizeApi(actor,'POST',`/api/reference/users/${subscriberId}/actions/${action}`),owner=get('SELECT reseller_id,username FROM subscribers WHERE id=?',subscriberId);
+   const current=authorize(),owner=get('SELECT reseller_id,username FROM subscribers WHERE id=?',subscriberId);
    if(!owner||owner.username!==chosen.identity.username||current.role!=='admin'&&owner.reseller_id!==current.reseller_id)fail(404,'User not found');
    if(action==='torch'){
     const latest=scopedSession(current,subscriberId,now());
@@ -62,8 +81,9 @@ export function createReferenceLiveTraffic(ctx){
    if(action==='ping'){
     const n=result.rtt_ms;return{data:{subscriber_id:subscriberId,session_id:chosen.session.id,target:chosen.session.framed_ip,address_family:'IPv4',source:'nas_api',reachable:result.reachable,packets:{transmitted:1,received:result.reachable?1:0,loss_percent:result.reachable?0:100},rtt_ms:n===null?null:{min:n,avg:n,max:n,mdev:0},bytes:result.bytes,ttl:result.ttl,completed:true,timed_out:false,output_truncated:false,exit_code:result.reachable?0:1,raw:'',observed_at:result.at,basis:'One bounded ICMP echo probe from the NAS through the verified current PPP interface.'}};
    }
+   entry.sessionId=chosen.session.id;
    return{data:{subscriber_id:subscriberId,session_id:chosen.session.id,target:chosen.session.framed_ip,source:'nas_api',...result}};
-  }finally{active--;}
+  }finally{running.delete(actor.id);}
  }
  return{handle({actor,method,path,query={},body={}}){
   if(path==='/pppoe-clients'){
