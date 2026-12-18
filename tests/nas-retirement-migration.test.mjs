@@ -36,7 +36,7 @@ async function legacy(t){
   s.db.exec(`DROP TABLE ${table}`);
  }
  // Existing sessions predate the collector revision signal on older installs.
- s.db.exec('DROP TRIGGER flow_address_insert; DROP TRIGGER flow_address_move; DROP TABLE flow_address_revisions');
+ s.db.exec('DROP TRIGGER flow_address_insert; DROP TRIGGER flow_address_move; DROP TRIGGER flow_address_time; DROP TABLE flow_address_revisions');
  restoreNasSchema20(s.db);s.db.exec('PRAGMA user_version=20');
  const before=records(s.db),schema=definitions(s.db);
  assert.equal(tables(s.db).length,73);assert.ok(before.sessions.length>=2);assert.ok(before.reference_auth_reply_events.length>=2);assert.ok(before.reference_accounting_samples.length>=4);

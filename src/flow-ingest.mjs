@@ -1,18 +1,37 @@
 import { isIPv4 } from 'node:net';
 import { normalizeIp, matchesCidr, compileNetworks, networkRuleReader } from './ip.mjs';
 import { addDirectionValues } from './flow-directions.mjs';
+import { WireFlow } from './netflow.mjs';
 
 const address=value=>typeof value==='string'&&isIPv4(value)?value:normalizeIp(value);
 const iso=time=>new Date(time).toISOString();
 const packetLimit=16, recordLimit=512;
+const ipv4Text=n=>(n>>>24)+'.'+((n>>>16)&255)+'.'+((n>>>8)&255)+'.'+(n&255);
 
-// This index can only disprove ownership. Include all session history, even
-// stopped and recovered sessions. Deletions can leave harmless extra entries.
+function candidateSet(rows){
+  if(rows.length>8192)return null;
+  const ips=new Set();
+  for(const {ip} of rows){
+    ips.add(ip);
+    if(isIPv4(ip)){
+      const [a,b,c,d]=ip.split('.');
+      ips.add(a*16777216+b*65536+c*256+Number(d));
+    }
+  }
+  return ips;
+}
+
+// This index can only disprove ownership. Keep stopped and recovered sessions
+// within the window and send older records to the full interval resolver.
 // Never cache an owner, plan, time interval, usage decision or bypass result.
 function addressCandidates(db){
   const revision=db.prepare('SELECT revision FROM flow_address_revisions WHERE nas_id=?');
-  // Seek past each address in sessions_ip_time, regardless of how many
-  // historical sessions share it. One extra address detects overflow.
+  const hasTimeSignal=!!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='flow_address_time'").get();
+  const recent=db.prepare(`SELECT DISTINCT framed_ip AS ip FROM sessions
+    WHERE nas_id=? AND framed_ip IS NOT NULL AND coalesce(ended_at,last_seen)>=? LIMIT 8193`);
+  // Bound the scan under the writer lock. For large histories, seek past
+  // repeated addresses via sessions_ip_time as in the all-history resolver.
+  const large=db.prepare('SELECT 1 FROM sessions WHERE nas_id=? AND framed_ip IS NOT NULL LIMIT 1 OFFSET 32768');
   const addresses=db.prepare(`WITH RECURSIVE known(ip) AS (
     SELECT min(framed_ip) FROM sessions WHERE nas_id=?
     UNION ALL
@@ -20,19 +39,25 @@ function addressCandidates(db){
     FROM known WHERE ip IS NOT NULL LIMIT 8193
   ) SELECT ip FROM known WHERE ip IS NOT NULL`);
   const snapshots=new Map();
-  function get(nas){
+  function get(nas,received){
     const prior=snapshots.get(nas);
     if(!prior?.enabled)return null;
     const generation=revision.get(nas)?.revision??0;
-    if(prior.generation===generation)return prior.ips;
+    // For end >= floor + 180s a matching open session must have last_seen
+    // >= floor. A matching closed session must have ended_at >= end. Use
+    // whole UTC hours so flow_address_time sees every crossing of this floor.
+    const floor=Math.floor((received-300000-180000)/3600000)*3600000;
+    if(prior.generation===generation&&prior.floor===floor)return prior;
     // During reconnect bursts fall back to the full resolver rather than
     // rebuilding repeatedly or using even one stale negative answer.
     const now=performance.now();
     if(now<prior.retryAt)return null;
-    const rows=addresses.all(nas,nas);
-    const ips=rows.length>8192?null:new Set(rows.map(row=>row.ip));
-    snapshots.set(nas,{enabled:true,generation,ips,retryAt:now+250});
-    return ips;
+    const useWindow=hasTimeSignal&&!large.get(nas);
+    const rows=useWindow?recent.all(nas,iso(floor).slice(0,13)):addresses.all(nas,nas);
+    const current={enabled:true,generation,floor,ips:candidateSet(rows),
+      appliesFrom:useWindow?floor+180000:-Infinity,retryAt:now+250};
+    snapshots.set(nas,current);
+    return current;
   }
   // Start with the full resolver. Build a set only when at least one in
   // eight valid records went unmapped. This is a cost hint, never evidence
@@ -182,7 +207,7 @@ export function createFlowIngest({db,tx,run,fail,text,ip,integer,nasReuseCutoff,
       const nas=exporter.get(source);
       if(nas?.id!==registration.id)fail(403,'Flow exporter is not registered');
       const received=Date.now(),stamp=iso(received),cutoff=nasReuseCutoff(nas);
-      const ips=outer===false?candidates.get(nas.id):null;
+      const scope=outer===false?candidates.get(nas.id,received):null;
       const daily=collectSplits(writeDay),hourly=collectSplits(writeHour),monthly=collectSplits(writeMonth);
       const totals=new Map(),days=new Map();
       let rules,bypassMatch,counters,zone,policyWrites,hourWrites,accepted=0,rejected=0,unmapped=0,ambiguous=0;
@@ -234,13 +259,18 @@ export function createFlowIngest({db,tx,run,fail,text,ip,integer,nasReuseCutoff,
         accepted++;
         for(const record of records){
           try{
-            const src=address(record.src),dst=address(record.dst);
+            const compact=record instanceof WireFlow;
+            let src=compact?record.src:address(record.src),dst=compact?record.dst:address(record.dst);
             const bytes=integer(record.bytes,'Flow bytes',0,1000000000000000);
-            const start=Date.parse(record.started_at),end=Date.parse(record.ended_at);
+            const start=compact?record.start:Date.parse(record.started_at);
+            const end=compact?record.end:Date.parse(record.ended_at);
             if(!Number.isFinite(start)||!Number.isFinite(end)||start>end||end>received+300000||
                 start<received-48*3600000||cutoff!==null&&start<cutoff){stats.rejected++;continue;}
+            const ips=scope&&end>=scope.appliesFrom?scope.ips:null;
             const fromCandidate=!ips||ips.has(src),toCandidate=!ips||ips.has(dst);
             if(!fromCandidate&&!toCandidate){stats.unmapped++;unmapped++;continue;}
+            // Keep the original remote endpoint for bypass, counters and queues.
+            if(compact){src=ipv4Text(src);dst=ipv4Text(dst);}
             valid.push({src,dst,bytes,start,end,stats,fromCandidate,toCandidate});
           }catch{stats.rejected++;}
         }

@@ -221,9 +221,9 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
   // and the midnight policy queue grow. Both indexes are additive.
   db.exec(`CREATE INDEX IF NOT EXISTS flow_batches_received ON flow_batches(received_at);
            CREATE INDEX IF NOT EXISTS coa_actions_due ON coa_actions(next_attempt,created_at,id);`);
-  // Only a new NAS/address pair can invalidate a negative lookup. Keep this
-  // signal transactional across the accounting and collector connections.
-  // Stops, deletes and regular Interim-Updates need no extra writes.
+  // An address can become eligible through a new assignment or a later
+  // accounting timestamp. Track moves across the UTC hour boundaries used
+  // by flow-ingest. Same-hour refreshes need no extra revision write.
   db.exec(`CREATE TABLE IF NOT EXISTS flow_address_revisions(
     nas_id TEXT PRIMARY KEY, revision INTEGER NOT NULL
   );
@@ -234,6 +234,13 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
   END;
   CREATE TRIGGER IF NOT EXISTS flow_address_move AFTER UPDATE OF nas_id,framed_ip ON sessions
   WHEN NEW.framed_ip IS NOT NULL AND (NEW.nas_id IS NOT OLD.nas_id OR NEW.framed_ip IS NOT OLD.framed_ip) BEGIN
+    INSERT INTO flow_address_revisions(nas_id,revision) VALUES(NEW.nas_id,1)
+    ON CONFLICT(nas_id) DO UPDATE SET revision=revision+1;
+  END;
+  CREATE TRIGGER IF NOT EXISTS flow_address_time AFTER UPDATE OF last_seen,ended_at ON sessions
+  WHEN NEW.framed_ip IS NOT NULL AND NEW.nas_id IS OLD.nas_id AND NEW.framed_ip IS OLD.framed_ip
+    AND substr(coalesce(NEW.ended_at,NEW.last_seen),1,13)>substr(coalesce(OLD.ended_at,OLD.last_seen),1,13)
+  BEGIN
     INSERT INTO flow_address_revisions(nas_id,revision) VALUES(NEW.nas_id,1)
     ON CONFLICT(nas_id) DO UPDATE SET revision=revision+1;
   END;`);
