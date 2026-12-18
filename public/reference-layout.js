@@ -1,4 +1,4 @@
-/* Optional reference interface. All navigation uses public, source-shaped paths. */
+/* Pulse workspace and shared controls. Keep existing #ref links usable. */
 import { passwordField } from './password-visibility.js';
 export function formatUptime(seconds,missing='—'){
   if(!Number.isFinite(seconds)||seconds<0)return missing;
@@ -47,7 +47,7 @@ const ICONS = {
   shield: 'M12 2 3 6v6c0 5 9 10 9 10s9-5 9-10V6zM8 12l3 3 5-6', settings: 'M9 3h6l1 4 4 1v8l-4 1-1 4H9l-1-4-4-1V8l4-1zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
   search: 'M20 20l-5-5M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0', chevron: 'm9 5 7 7-7 7', down: 'm6 9 6 6 6-6', menu: 'M3 5h18M3 12h18M3 19h18', collapse: 'M4 3h16v18H4zM9 3v18M16 9l-3 3 3 3', close: 'M6 6l12 12M18 6 6 18',
   clock: 'M12 6v6l4 2M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0', sun: 'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0', moon: 'M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13',
-  sparkles: 'm12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5zM20 2v4m-2-2h4', logout: 'M9 3H3v18h6M14 8l5 4-5 4M7 12h12', user: 'M20 21v-2a8 8 0 0 0-16 0v2M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0', lock: 'M5 10h14v11H5zM8 10V6a4 4 0 0 1 8 0v4M12 14v3',
+  logout: 'M9 3H3v18h6M14 8l5 4-5 4M7 12h12', user: 'M20 21v-2a8 8 0 0 0-16 0v2M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0', lock: 'M5 10h14v11H5zM8 10V6a4 4 0 0 1 8 0v4M12 14v3',
   expand: 'M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6', refresh: 'M20 7v5h-5M4 17v-5h5M6 6a8 8 0 0 1 13 2M18 18a8 8 0 0 1-13-2', info: 'M12 11v6M12 7h.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0', check: 'M4 12l5 5L20 6', arrow: 'M5 12h14m-5-5 5 5-5 5', cpu: 'M6 6h12v12H6zM9 9h6v6H9zM9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4', disk: 'M4 3h16v18H4zM4 15h16M8 18h.01M12 18h.01', memory: 'M3 7h18v10H3zM7 10v4m5-4v4m5-4v4M6 17v4m4-4v4m4-4v4m4-4v4', receipt: 'M6 3h12v19l-3-2-3 2-3-2-3 2zM9 7h6M9 11h6M9 15h3'
 };
 let sequence = 0;
@@ -80,7 +80,7 @@ export function referencePanel(title, ...children) {
 }
 const routePath = value => { const path = String(value || '/').replace(/^#ref\/?/, '/'); return path === '/overview' || path === '' ? '/' : path.startsWith('/') ? path : `/${path}`; };
 const routeHref = path => path === '/' ? '#ref/overview' : `#ref${path}`;
-const flatNavigation = (sections=REFERENCE_NAVIGATION) => sections.flatMap(section => section.items.flatMap(item => item.children ? item.children.map(child => ({ ...child, parent: item.label, section: section.label })) : [{ ...item, section: section.label }]));
+const flatNavigation = sections => sections.flatMap(section => section.items.flatMap(item => item.children ? item.children.map(child => ({ ...child, parent: item.label, section: section.label })) : [{ ...item, section: section.label }]));
 // Reuse the route objects so menu permissions and service shortcuts stay in sync.
 export function pulseNavigation(){
   const items=new Map(REFERENCE_NAVIGATION.flatMap(s=>s.items.map(item=>[item.label,item])));
@@ -169,7 +169,7 @@ function pulseSectionTabs(sections,administrator,listen,go){
     return group.start.path;
   }};
 }
-function pulseBrand(){
+export function pulseBrand(){
   const mark=svg('svg',{viewBox:'0 0 36 36',width:34,height:34,'aria-hidden':'true',fill:'none'},
     svg('rect',{x:0,y:0,width:36,height:36,rx:10,fill:'var(--pl-brand)'}),
     svg('path',{d:'M5 20h6l4-11 6 18 4-11h6',stroke:'var(--pl-on-brand)','stroke-linejoin':'round','stroke-linecap':'round','stroke-width':2.9}),
@@ -205,45 +205,37 @@ function resellerViewSections(sections){
   }));
 }
 
-export function createReferenceShell({ actor = {}, version = '', route = '/', theme, wallet, pulse=false, onNavigate, onStyleChange, onThemeChange, onAccountAction, onSignOut, onReturnToAdmin } = {}) {
+export function createReferenceShell({ actor = {}, version = '', route = '/', theme, wallet, onNavigate, onThemeChange, onAccountAction, onSignOut, onReturnToAdmin } = {}) {
   const banner=resellerViewBanner(actor,onReturnToAdmin);
   const administrator=!banner&&actor.role==='admin'&&!actor.read_only;
-  const navigation=pulse?pulseNavigation():REFERENCE_NAVIGATION;
+  const navigation=pulseNavigation();
   const sections=banner?resellerViewSections(navigation):navigation;
-  const handlers = [], links = new Map(), groups = [], allRoutes = flatNavigation(sections).filter(item=>!item.adminOnly||administrator);
+  const handlers = [], links = new Map(), allRoutes = flatNavigation(sections).filter(item=>!item.adminOnly||administrator);
   const listen = (target, event, fn) => { target.addEventListener(event, fn); handlers.push(() => target.removeEventListener(event, fn)); };
   let currentRoute = routePath(route), drawerOpen = false, previousFocus, collapsed = false, destroyed = false;
   let currentTheme = theme || document.documentElement.dataset.referenceTheme || 'light';
   const main = el('main', { id: 'reference-main', class: 'rf-main', tabindex: '-1' });
   const content = el('div', { class: 'rf-content' }, main);
-  const brand = el('a', { class: 'rf-brand', href: '#ref/overview', 'aria-label': 'Nexus RADIUS dashboard' }, el('span', { class: 'rf-brand-mark', 'aria-hidden': 'true' }, referenceIcon('network')), el('span', { class: 'rf-brand-name' }, 'NEXUS', el('small', {}, 'RADIUS')));
-  const jump = referenceButton('Jump to...', () => openJump(), { icon: 'search', className: 'rf-jump' }); jump.append(el('kbd', {}, 'Ctrl K'));
-  if(pulse){brand.replaceChildren(...pulseBrand());jump.querySelector('span').textContent='Find a page';jump.setAttribute('aria-label','Find a page');}
+  const brand = el('a', { class: 'rf-brand', href: '#ref/overview', 'aria-label': 'Nexus RADIUS dashboard' }, ...pulseBrand());
+  const jump = referenceButton('Find a page', openJump, { icon: 'search', className: 'rf-jump', 'aria-label': 'Find a page' });
+  jump.append(el('kbd', {}, 'Ctrl K'));
   const nav = el('nav', { class: 'rf-navigation', 'aria-label': 'Main navigation' });
   const drawerClose = referenceButton('Close navigation', () => closeDrawer(), { icon: 'close', className: 'rf-icon-button rf-drawer-close', 'aria-label': 'Close navigation' });
-  const sidebar = el('aside', { class: 'rf-sidebar', id: 'reference-navigation' }, el('div', { class: 'rf-sidebar-top' }, brand, drawerClose), jump, nav);
+  const sidebar = el('aside', { class: 'rf-sidebar', id: 'reference-navigation' }, el('div', { class: 'rf-sidebar-top' }, brand, drawerClose), nav);
   const go = (path, event) => { if (event && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button > 0)) return; event?.preventDefault(); closeDrawer(); if (onNavigate) onNavigate(path); else window.location.hash = routeHref(path); };
   listen(brand, 'click', e => go('/', e));
-  const sectionTabs=pulse?pulseSectionTabs(sections,administrator,listen,go):null;
+  const sectionTabs=pulseSectionTabs(sections,administrator,listen,go);
   for (const section of sections) {
     const block = el('div', { class: 'rf-nav-section' });
     if (section.label) block.append(el('div', { class: 'rf-nav-section-label' }, section.label));
     for (const original of section.items) {
       if(original.adminOnly&&!administrator)continue;
-      const item=pulse?pulseSidebarItem(original,administrator):original;
+      const item=pulseSidebarItem(original,administrator);
       if(!item)continue;
-      if(item.adminOnly&&!administrator)continue;
-      if (item.children) {
-        const id = `rf-nav-${++sequence}`;
-        const trigger = el('button', { type: 'button', class: 'rf-nav-link rf-nav-group', 'aria-expanded': 'false', 'aria-controls': id, title: item.label }, referenceIcon(item.icon), el('span', { class: 'rf-nav-text' }, item.label), referenceIcon('chevron', 'rf-nav-chevron'));
-        const list = el('div', { id, class: 'rf-nav-children', hidden: true });
-        const group = { trigger, list, children: item.children, manuallyOpen: false }; groups.push(group);
-        listen(trigger, 'click', () => { if (collapsed) setCollapsed(false); group.manuallyOpen = list.hidden; list.hidden = !list.hidden; trigger.setAttribute('aria-expanded', String(!list.hidden)); });
-        for (const child of item.children) { const link = el('a', { class: 'rf-nav-child', href: routeHref(child.path), title: child.label }, child.label); listen(link, 'click', e => go(child.path, e)); links.set(child.path, link); list.append(link); }
-        block.append(trigger, list);
-      } else {
-        const link = el('a', { class: 'rf-nav-link', href: routeHref(item.path), title: item.label }, referenceIcon(item.icon), el('span', { class: 'rf-nav-text' }, item.label)); listen(link, 'click', e => go(item.path, e)); links.set(item.path, link); block.append(link);
-      }
+      const link = el('a', { class: 'rf-nav-link', href: routeHref(item.path), title: item.label }, referenceIcon(item.icon), el('span', { class: 'rf-nav-text' }, item.label));
+      listen(link, 'click', e => go(item.path, e));
+      links.set(item.path, link);
+      block.append(link);
     }
     nav.append(block);
   }
@@ -255,19 +247,11 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   const clock = el('time', { class: 'rf-clock' });
   const walletValue = el('span', { class: 'rf-wallet-value' }, wallet == null ? '—' : String(wallet));
   const walletBlock = el('div', { class: 'rf-header-wallet', title: 'Account balance' }, referenceIcon('wallet'), walletValue);
-  const styleSelect = el('select', { class: 'rf-style-select', 'aria-label': 'Dashboard style' }, el('option', { value: 'reference' }, 'Reference style'), el('option', { value: 'clearline' }, 'Clearline style'));
-  styleSelect.append(el('option',{value:'pulse'},'Pulse'));
-  styleSelect.value = pulse?'pulse':'reference';
-  listen(styleSelect, 'change', async () => {
-    styleSelect.disabled=true;
-    try{await onStyleChange?.(styleSelect.value);}finally{if(!destroyed)styleSelect.disabled=false;}
-  });
-  if (!onStyleChange) styleSelect.disabled = true;
+  walletBlock.hidden = wallet == null;
   const themeButton = referenceButton('Dark mode', () => { currentTheme = currentTheme === 'dark' ? 'light' : 'dark'; setTheme(currentTheme); onThemeChange?.(currentTheme); }, { icon: 'moon', className: 'rf-icon-button', 'aria-label': 'Dark mode' });
-  const assistant = referenceButton('Quick Assistant', () => onAccountAction?.('assistant'), { icon: 'sparkles', className: 'rf-assistant', disabled: !onAccountAction });
   const identity = actor.display_name || actor.name || actor.username || 'Account';
   const avatar = el('span', { class: 'rf-avatar', 'aria-hidden': 'true' }, String(identity).slice(0, 1).toUpperCase());
-  const accountButton = el('button', { type: 'button', class: 'rf-account-button', 'aria-label': `Account menu for ${identity}`, 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-controls': 'rf-account-menu' }, avatar, referenceIcon('down'));
+  const accountButton = el('button', { type: 'button', class: 'rf-account-button', 'aria-label': `Account menu for ${identity}`, 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-controls': 'rf-account-menu' }, avatar, el('span', { class: 'pl-identity' }, identity), referenceIcon('down'));
   const accountMenu = el('div', { class: 'rf-account-menu', id: 'rf-account-menu', role: 'menu', hidden: true }, el('div', { class: 'rf-account-identity' }, el('strong', {}, identity), el('span', {}, actor.role || 'Account')));
   const closeAccount = () => { accountMenu.hidden = true; accountButton.setAttribute('aria-expanded', 'false'); };
   const menuItems = [['Edit profile', 'user', 'profile'], ['Change password', 'lock', 'password'], ['Full screen', 'expand', 'fullscreen'], ['Log out', 'logout', 'signout']];
@@ -278,18 +262,14 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   }
   listen(accountButton, 'click', () => { accountMenu.hidden = !accountMenu.hidden; accountButton.setAttribute('aria-expanded', String(!accountMenu.hidden)); if (!accountMenu.hidden) focusable(accountMenu)[0]?.focus(); });
   const account = el('div', { class: 'rf-account' }, accountButton, accountMenu);
-  const header = el('header', { class: 'rf-header' }, el('div', { class: 'rf-header-location' }, mobileButton, breadcrumb), el('div', { class: 'rf-header-tools' }, clock, walletBlock, banner?null:[styleSelect,assistant,themeButton], account));
-  const workspace = el('div', { class: 'rf-workspace' }, banner?el('div',{class:'rv-header'},banner,header):header, sectionTabs?.bar, content);
-  if(pulse){
-    if(wallet==null)walletBlock.hidden=true;
-    accountButton.insertBefore(el('span',{class:'pl-identity'},identity),accountButton.lastElementChild);
-    header.querySelector('.rf-header-location').append(jump);
-  }
+  const header = el('header', { class: 'rf-header' },
+    el('div', { class: 'rf-header-location' }, mobileButton, breadcrumb, jump),
+    el('div', { class: 'rf-header-tools' }, clock, walletBlock, banner ? null : themeButton, account));
+  const workspace = el('div', { class: 'rf-workspace' }, banner?el('div',{class:'rv-header'},banner,header):header, sectionTabs.bar, content);
   const scrim = el('button', { type: 'button', class: 'rf-drawer-scrim', hidden: true, tabindex: '-1', 'aria-label': 'Close navigation', onclick: () => closeDrawer() });
-  const element = el('div', { class: 'rf-shell' }, el('a', { class: 'rf-skip-link', href: '#reference-main', onclick: e => { e.preventDefault(); main.focus(); } }, 'Skip to content'), sidebar, scrim, workspace);
+  const element = el('div', { class: 'rf-shell pl-shell' }, el('a', { class: 'rf-skip-link', href: '#reference-main', onclick: e => { e.preventDefault(); main.focus(); } }, 'Skip to content'), sidebar, scrim, workspace);
   const mobile = window.matchMedia('(max-width: 900px)');
-  if(pulse)element.classList.add('pl-shell');
-  if(sectionTabs&&typeof ResizeObserver==='function'){
+  if(typeof ResizeObserver==='function'){
     const observer=new ResizeObserver(sectionTabs.fit);
     observer.observe(sectionTabs.bar);
     handlers.push(()=>observer.disconnect());
@@ -300,24 +280,21 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   function setTheme(value) { currentTheme = value === 'dark' ? 'dark' : 'light'; document.documentElement.dataset.referenceTheme = currentTheme; themeButton.replaceChildren(referenceIcon(currentTheme === 'dark' ? 'sun' : 'moon')); themeButton.setAttribute('aria-label', currentTheme === 'dark' ? 'Light mode' : 'Dark mode'); themeButton.title = currentTheme === 'dark' ? 'Light mode' : 'Dark mode'; }
   function setRoute(value) {
     currentRoute = routePath(value); const activePath = currentRoute.split('?')[0]; let active = allRoutes.find(item => item.path === activePath) || allRoutes.filter(item => activePath.startsWith(`${item.path}/`) && item.path !== '/').sort((a, b) => b.path.length - a.path.length)[0];
-    const online=pulse&&activePath==='/users'&&['1','online'].includes(new URLSearchParams(currentRoute.split('?')[1]).get('status'));
+    const online=activePath==='/users'&&['1','online'].includes(new URLSearchParams(currentRoute.split('?')[1]).get('status'));
     if(online)active=allRoutes.find(item=>item.path==='/users?status=online');
-    if(pulse){
-      if(activePath==='/services/table'&&administrator)active={label:'Table editor',parent:'Services',path:activePath};
-      if(activePath.startsWith('/resellers/edit/'))active=allRoutes.find(item=>item.path==='/resellers/list');
-      if(activePath.startsWith('/money/transfers/'))active=allRoutes.find(item=>item.path==='/money/pending');
-    }
-    const sidebarPath=sectionTabs?sectionTabs.setActive(active?.path):active?.path;
+    if(activePath==='/services/table'&&administrator)active={label:'Table editor',parent:'Services',path:activePath};
+    if(activePath.startsWith('/resellers/edit/'))active=allRoutes.find(item=>item.path==='/resellers/list');
+    if(activePath.startsWith('/money/transfers/'))active=allRoutes.find(item=>item.path==='/money/pending');
+    const sidebarPath=sectionTabs.setActive(active?.path);
     for (const [path, link] of links) {
       const selected=path===sidebarPath;
       link.classList.toggle('is-active',selected);
       if(selected)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');
-      if(selected&&pulse)window.requestAnimationFrame?.(()=>{
+      if(selected)window.requestAnimationFrame?.(()=>{
         if(link.isConnected&&!mobile.matches&&link.offsetTop+link.offsetHeight>nav.clientHeight)
           nav.scrollTop=link.offsetTop-nav.clientHeight/2;
       });
     }
-    for (const group of groups) { const selected = group.children.some(child => child.path === active?.path); group.trigger.classList.toggle('is-active-group', selected); group.list.hidden = !(selected || group.manuallyOpen); group.trigger.setAttribute('aria-expanded', String(!group.list.hidden)); }
     breadcrumb.replaceChildren(el('a', { href: '#ref/overview', onclick: e => go('/', e) }, 'Dashboard'));
     if (active && active.path !== '/') breadcrumb.append(referenceIcon('chevron'), ...(active.parent ? [el('span', { class: 'rf-breadcrumb-parent' }, active.parent), referenceIcon('chevron')] : []), el('span', { 'aria-current': 'page' }, active.label));
     closeAccount();
@@ -345,7 +322,7 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   listen(mobile, 'change', changeViewport);
   const tick = () => { const now = new Date(); clock.dateTime = now.toISOString(); clock.textContent = now.toLocaleString(undefined, { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }); }; tick(); const timer = setInterval(tick, 30000);
   setRoute(currentRoute); setTheme(currentTheme); changeViewport();
-  return { element, main, setRoute, setTheme, setWallet(value) { walletValue.textContent = value == null ? '—' : String(value); }, destroy() { destroyed = true; clearInterval(timer); handlers.forEach(fn => fn()); closeDrawer(); jumpDialog?.close(); jumpDialog?.remove(); element.remove(); } };
+  return { element, main, setRoute, setTheme, setWallet(value) { walletBlock.hidden = value == null; walletValue.textContent = value == null ? '—' : String(value); }, destroy() { destroyed = true; clearInterval(timer); handlers.forEach(fn => fn()); closeDrawer(); jumpDialog?.close(); jumpDialog?.remove(); element.remove(); } };
 }
 
 export function referenceTabs(items, onChange, options = {}) {
@@ -611,55 +588,4 @@ export function referenceTable({ columns = [], rows = [], search = false, pagina
   };
   wrapper.clearSelection = () => { selected.clear(); selectionChanged(); };
   render(); return wrapper;
-}
-
-const number = value => value == null || !Number.isFinite(Number(value)) ? '—' : Number(value).toLocaleString();
-const money = (cents, currency = 'USD') => { if (cents == null || !Number.isFinite(Number(cents))) return '—'; try { return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(Number(cents) / 100); } catch { return `${currency} ${(Number(cents) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`; } };
-const financial = (values, total, currency) => { const amounts = Array.isArray(values) ? values.filter(item => /^[A-Z]{3}$/.test(String(item.currency)) && Number.isFinite(Number(item.amount_cents))) : []; return amounts.length ? amounts.map(item => money(item.amount_cents, item.currency)).join(' · ') : /^[A-Z]{3}$/.test(String(currency)) ? money(total, currency) : '—'; };
-function dashboardLink(label, path, navigate, className = '') { return el('a', { class: className, href: routeHref(path), onclick: e => { if (!e.ctrlKey && !e.metaKey && !e.shiftKey && navigate) { e.preventDefault(); navigate(path); } } }, label); }
-function growthChart(rows) {
-  if (!rows?.length) return el('div', { class: 'rf-chart-empty' }, referenceIcon('chart'), el('p', {}, 'No growth data yet.'));
-  const draw=width=>{
-  const height = 212, left = 38, right = 14, top = 12, bottom = 32;
-  const maximum = Math.max(1, ...rows.flatMap(row => [Number(row.new) || 0, Number(row.expired) || 0]));
-  const upper = Math.max(4, Math.ceil(maximum / 4) * 4), plotWidth = width - left - right, plotHeight = height - top - bottom;
-  const chart = svg('svg', { class: 'rf-growth-chart '+(width===320?'rf-chart-narrow':'rf-chart-wide'), viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': `New and expired users over ${rows.length} months` });
-  for (let i = 0; i <= 4; i++) { const y = top + plotHeight * i / 4; chart.append(svg('line', { x1: left, x2: width - right, y1: y, y2: y, class: 'rf-chart-grid' }), svg('text', { x: left - 10, y: y + 4, 'text-anchor': 'end', class: 'rf-chart-axis' }, String(upper * (4 - i) / 4))); }
-  const x = index => left + (rows.length === 1 ? plotWidth / 2 : index * plotWidth / (rows.length - 1));
-  ['new', 'expired'].forEach(key => { const d = rows.map((row, index) => `${index ? 'L' : 'M'}${x(index)},${top + plotHeight - (Number(row[key]) || 0) / upper * plotHeight}`).join(' '); chart.append(svg('path', { d, fill: 'none', class: `rf-chart-line rf-chart-line--${key}` })); rows.forEach((row, index) => chart.append(svg('circle', { cx: x(index), cy: top + plotHeight - (Number(row[key]) || 0) / upper * plotHeight, r: 3, class: `rf-chart-point rf-chart-point--${key}` }, svg('title', {}, `${row.month}: ${number(row[key])} ${key}`)))); });
-  rows.forEach((row, index) => {const label=width===320&&/^\d{4}-\d{2}$/.test(row.month)?new Date(row.month+'-15T12:00:00Z').toLocaleString(undefined,{month:'short',timeZone:'UTC'}):row.month;chart.append(svg('text', { x: x(index), y: height - 8, 'text-anchor':index===0?'start':index===rows.length-1?'end':'middle', class: 'rf-chart-axis' }, label,svg('title',{},row.month)));});
-  return chart;
-  };
-  return el('div',{class:'rf-responsive-chart'},draw(700),draw(320));
-}
-export function renderReferenceDashboard(main, data = {}, { navigate, refresh } = {}) {
-  const metrics = data.metrics || {}, currency = data.currency || metrics.currency || 'USD';
-  const paid = financial(metrics.income_by_currency, metrics.income_cents, metrics.income_currency || currency);
-  const outstanding = financial(metrics.outstanding_by_currency, metrics.outstanding_cents, metrics.currency || currency);
-  const updatedAt = data.updated_at || data.generated_at;
-  const updated = el('span', { class: 'rf-updated', role: 'status' }, updatedAt && !Number.isNaN(Date.parse(updatedAt)) ? `Updated ${new Date(updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'Current overview');
-  const refreshButton = referenceButton('Refresh', async () => { refreshButton.disabled = true; refreshButton.setAttribute('aria-busy', 'true'); try { await refresh?.(); } finally { refreshButton.disabled = !refresh; refreshButton.removeAttribute('aria-busy'); } }, { icon: 'refresh', variant: 'primary', disabled: !refresh });
-  const heading = referenceHeading('DASHBOARD', [updated, refreshButton]);
-  const cards = [
-    ['Online', number(metrics.online), 'Offline', number(metrics.offline), '/users?status=1&usersFilter=all', 'activity', 'green'],
-    ['Active', number(metrics.active), 'Inactive', number(metrics.inactive), '/users?status=3&usersFilter=all', 'users', 'purple'],
-    ['Stopped', number(metrics.stopped), 'Expiring soon', number(metrics.expiring_soon), '/users?status=5&usersFilter=all', 'lock', 'orange'],
-    ['Unpaid invoices', number(metrics.unpaid_invoices), 'Income', paid, '/billing?filter=pending', 'receipt', 'pink'],
-    ['New this month', number(metrics.new_this_month), 'Total', number(metrics.subscribers), '/users', 'user', 'blue'],
-    ['Resellers', number(metrics.resellers), 'Balance', outstanding, '/resellers/list', 'briefcase', 'purple']
-  ];
-  const metricGrid = el('div', { class: 'rf-metric-grid' }, ...cards.map(([label, value, secondary, detail, path, icon, tone]) => {
-    const link = dashboardLink('', path, navigate, `rf-metric rf-tone-${tone}`); if(label==='Unpaid invoices'&&metrics.billing_by_currency?.length)link.title=metrics.billing_by_currency.map(x=>'Gross '+money(x.gross_cents,x.currency)+' · Manual '+money(x.manual_cents,x.currency)+' · Wallet '+money(x.wallet_cents,x.currency)+' · Refunded '+money(x.refund_cents,x.currency)+' · Net '+money(x.net_cents,x.currency)).join('\n');link.append(el('div', { class: 'rf-metric-top' }, el('span', { class: 'rf-metric-icon' }, referenceIcon(icon)), el('span', { class: 'rf-metric-label' }, label), el('strong', {}, value)), el('div', { class: 'rf-metric-bottom' }, el('span', {}, secondary), el('span', {}, detail))); return link;
-  }));
-  const range=data.growth?.length?`${data.growth[0].month}–${data.growth.at(-1).month}`:'';
-  const growth = referencePanel({ title: 'Growth', className: 'rf-growth-panel' }, el('div', { class: 'rf-chart-legend' }, el('span', { class: 'rf-legend-new' }, 'New users'), el('span', { class: 'rf-legend-expired' }, 'Expired users')), growthChart(data.growth),el('p',{class:'rf-chart-caption',title:data.growth_basis},`Current creation and expiry dates${range?' · '+range:''}`));
-  const attentionItems = [['Expiring soon', metrics.expiring_soon, '/users?status=6'], ['Unpaid invoices', metrics.unpaid_invoices, '/billing?filter=pending'], ['Stopped users', metrics.stopped, '/users?status=5']];
-  const attention = referencePanel({ title: 'Needs attention', className: 'rf-attention-panel' }, el('div', { class: 'rf-attention-list' }, ...attentionItems.map(([label, count, path]) => { const link = dashboardLink('', path, navigate, 'rf-attention-item'); link.append(el('span', {}, label), el('strong', {}, number(count)), referenceIcon('chevron')); return link; })));
-  const services = referencePanel('Top 5 services', data.top_services?.length ? el('div', { class: 'rf-service-ranking' }, ...data.top_services.slice(0, 5).map((service, index) => { const link = dashboardLink('', service.id != null ? `/services/edit/${encodeURIComponent(service.id)}` : '/services', navigate, 'rf-ranked-service'); link.append(el('span', { class: 'rf-rank' }, index + 1), el('span', {}, service.name), el('strong', {}, number(service.users))); return link; })) : el('p', { class: 'rf-empty' }, 'No services with assigned users yet.'));
-  const fup = data.fup || {};
-  const fupPanel = referencePanel('FUP', el('div', { class: 'rf-fup-summary' }, el('div', {}, el('strong', {}, number(fup.users ?? metrics.fup)), el('span', {}, 'Users in FUP')), el('div', {}, el('strong', {}, number(fup.active)), el('span', {}, 'Active users'))), fup.by_service?.length ? el('div', { class: 'rf-fup-services' }, ...fup.by_service.slice(0, 5).map(service => el('div', {}, el('span', {}, service.name), el('strong', {}, number(service.users))))) : el('p', { class: 'rf-empty rf-empty--compact' }, 'No FUP service breakdown yet.'));
-  const server = data.server || {};
-  const uptime = formatUptime(server.uptime_seconds,'Unavailable');
-  const serverPanel = referencePanel('Server', el('div', { class: 'rf-server-uptime' }, referenceIcon('clock'), el('span', {}, 'Uptime'), el('strong', {}, uptime)), el('div', { class: 'rf-resource-list' }, ...[['CPU', 'cpu', server.cpu_percent], ['Memory', 'memory', server.memory_percent], ['Disk', 'disk', server.disk_percent]].map(([label, icon, value]) => { const available = value != null && Number.isFinite(Number(value)), percent = available ? Math.max(0, Math.min(100, Number(value))) : 0; return el('div', { class: 'rf-resource' }, el('div', { class: 'rf-resource-label' }, referenceIcon(icon), el('span', {}, label), el('strong', {}, available ? `${Number(percent.toFixed(1))}%` : 'Unavailable')), el('div', { class: 'rf-resource-track', ...(available ? { role: 'progressbar', 'aria-label': label, 'aria-valuenow': percent, 'aria-valuemin': 0, 'aria-valuemax': 100 } : { 'aria-hidden': 'true' }) }, el('span', { style: { width: `${percent}%` } }))); })));
-  main.replaceChildren(heading, metricGrid, el('div', { class: 'rf-dashboard-middle' }, growth, attention), el('div', { class: 'rf-dashboard-bottom' }, services, fupPanel, serverPanel));
 }
