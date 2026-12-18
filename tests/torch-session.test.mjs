@@ -50,7 +50,9 @@ function fixture(t,{owned=false,timers=false}={}){
     account('Start',reading);
     return target(user.id);
   }
-  return {s,admin,sub,owner,reseller,password,calls,client,row,request:target(sub.id),anotherSubscriber,advance,account};
+  const rates=async(session_id,actor=admin,{id=sub.id,method='GET',query={session_id},body={}}={})=>
+    (await s.referenceRequest({actor,method,path:'/users/'+id+'/torch-rates',query,body})).data;
+  return {s,admin,sub,owner,reseller,password,calls,client,row,frame,request:target(sub.id),rates,anotherSubscriber,advance,account};
 }
 
 test('Torch repeats at one second using the returned session and only the server-selected NAS identity',async t=>{
@@ -245,8 +247,8 @@ test('Torch stops before sampling an ended session, even after the same subscrib
   assert.equal(calls[1].identity.sid,'SID02');
 });
 
-test('Read-only operators cannot start or repeat Torch even with a valid session ID in their scope',async t=>{
-  const {request,s,admin,owner,calls}=fixture(t,{owned:true});
+test('Read-only operators cannot start, repeat or read Torch even with a valid session ID in their scope',async t=>{
+  const {request,rates,s,admin,owner,calls}=fixture(t,{owned:true});
   const write=(path,body)=>s.referenceRequest({actor:admin,method:'POST',path,body,query:{}}).data;
   const group=write('/permissions/groups',{name:'Subscriber viewers',permissions:['view_users']});
   const profile=write('/readonly-users',{name:'Viewer',username:'torch-viewer',disabled:false,
@@ -258,6 +260,7 @@ test('Read-only operators cannot start or repeat Torch even with a valid session
   await assert.rejects(request({},reader),{status:403});
   const first=await request();
   await assert.rejects(request({expected_session_id:first.session_id},reader),{status:403});
+  await assert.rejects(rates(first.session_id,reader),{status:403});
   assert.equal(calls.length,1);
 });
 
@@ -291,3 +294,139 @@ for(const [cause,change] of [
     assert.equal(f.calls.length,2);
   });
 }
+
+test('Torch meters use the final verified interface counters and preserve measured zero independently of sampled flows',async t=>{
+  const {request,rates,calls,client,sub,row,advance,frame}=fixture(t);
+  client.onSample=()=>{row.download_bps=15005;row.upload_bps=0;};
+  const sample=await request();
+  assert.deepEqual(sample.flows,[]);
+  const expected={download_bps:15005,upload_bps:0,observed_at:row.observed_at,valid_for_ms:4000};
+  assert.deepEqual(sample.interface_rates,expected);
+  const {session_id}=sample;
+  let demands=0,reads=0;
+  client.demand=()=>{demands++;};
+  client.currentSnapshot=async()=>{reads++;};
+  t.mock.timers.tick(381);
+  assert.deepEqual(await rates(session_id),{subscriber_id:sub.id,session_id,target:row.ip,
+    interface_rates:{...expected,valid_for_ms:3619}});
+  assert.equal(demands,1);assert.equal(reads,1);assert.equal(calls.length,1);
+  advance(619);
+  row.download_bps=0;
+  assert.equal((await rates(session_id)).interface_rates.download_bps,0);
+  assert.equal(calls.length,1);
+  row.download_bps=null;row.upload_bps=null;row.interval_seconds=null;
+  assert.equal((await request({expected_session_id:session_id})).interface_rates,null);
+  assert.equal(frame.items.length,1);
+});
+
+test('Torch rate reads reject alternate selectors, missing IDs and non-GET calls without requesting counters',async t=>{
+  const {rates,client,calls}=fixture(t);
+  let demands=0;client.demand=()=>{demands++;};
+  for(const id of [undefined,null,0,[],{},true,'','a b','../id','x'.repeat(129)])
+    await assert.rejects(rates(id),{status:400});
+  for(const query of [null,[],{}, {target:'some-id'},{session_id:'id',username:'any'}, {session_id:'id',instance:1}])
+    await assert.rejects(rates('id',undefined,{query}),{status:400});
+  await assert.rejects(rates('id',undefined,{body:{session_id:'id'}}),{status:400});
+  await assert.rejects(rates('id',undefined,{method:'POST'}),{status:405});
+  await assert.rejects(rates('unknown-session'),{status:409});
+  assert.equal(demands,0);assert.equal(calls.length,0);
+});
+
+test('Torch never fabricates zero for missing, reset, malformed, stale or disabled interface data',async t=>{
+  const {rates,request,row,frame,calls}=fixture(t);
+  const {session_id}=await request(),original={...row},snapshot={...frame};
+  const read=async()=> (await rates(session_id)).interface_rates;
+  for(const change of [{download_bps:null},{upload_bps:null},{download_bps:-1},{upload_bps:Infinity},
+    {upload_bps:'0'},{download_bps:NaN},{interval_seconds:0},{interval_seconds:5},{interval_seconds:null},
+    {observed_at:'invalid'},{observed_at:new Date(Date.now()+1).toISOString()},{ip:null}]){
+    Object.assign(row,change);assert.equal(await read(),null);Object.assign(row,original);
+  }
+  for(const change of [{items:[]},{nas_enabled:false},{nas_reachable:false},{radius_enabled:false},
+    {configured:false},{status:'stale'},{observed_at:null},{observed_at:new Date(Date.now()-4000).toISOString()}]){
+    Object.assign(frame,change);assert.equal(await read(),null);Object.assign(frame,snapshot);
+  }
+  t.mock.timers.tick(3999);
+  assert.equal((await read()).valid_for_ms,1);
+  t.mock.timers.tick(1);
+  assert.equal(await read(),null);
+  assert.equal(calls.length,1);
+});
+
+test('Torch reads only the requested local session, with no cross-reseller, observed-only or stale fallback',async t=>{
+  const {s,admin,owner,reseller,password,sub,request,row,frame,rates,advance,account,calls}=fixture(t,{owned:true});
+  const other=reseller('other'),partner=s.login(owner.email,password).actor;
+  const {session_id}=await request({},partner);
+  await assert.rejects(rates(session_id,s.login(other.email,password).actor),{status:404});
+  await assert.rejects(rates(session_id,admin,{id:'no-user'}),{status:404});
+  advance(2000);
+  const second={...row,sid:'SID02',ip:'198.51.100.21',instance:2,ifname:'ppp2',ifindex:2,download_bps:70000};
+  frame.items.push(second);account('Start',second);
+  const next=s.db.prepare('SELECT id FROM sessions WHERE subscriber_id=? AND acct_session_id=?').get(sub.id,second.sid);
+  assert.equal((await rates(session_id,partner)).interface_rates.download_bps,3000);
+  assert.equal((await rates(next.id,partner)).interface_rates.download_bps,70000);
+  s.db.prepare('DELETE FROM accounting_admissions WHERE session_id=?').run(next.id);
+  await assert.rejects(rates(next.id,partner),{status:409});
+  advance(177999);
+  assert.equal((await rates(session_id,partner)).interface_rates.valid_for_ms,1);
+  advance(1);
+  await assert.rejects(rates(session_id,partner),{status:409});
+  account('Stop');await assert.rejects(rates(session_id,partner),{status:409});
+  await assert.rejects(request({},partner),{status:409});
+  assert.equal(calls.length,1);
+});
+
+test('Torch rejects ambiguous identities and conflicting stale evidence, and rechecks access after shared reads',async t=>{
+  const {s,sub,owner,password,request,frame,row,rates,client,account,calls}=fixture(t,{owned:true});
+  const actor=s.login(owner.email,password).actor;
+  const {session_id}=await request({},actor);
+  const read=()=>rates(session_id,actor);
+  for(const change of [{},{instance:2},{username:'different'}]){
+    frame.items.push({...row,...change});await assert.rejects(read(),{status:409});frame.items.pop();
+  }
+  const original={...row};
+  for(const change of [{username:'different'},{instance:2},{instance:39},{ifindex:64},{ifname:'ppp64'},{ip:'198.51.100.99',observed_at:new Date(Date.now()-9000).toISOString()}]){
+    Object.assign(row,change);await assert.rejects(read(),{status:409});Object.assign(row,original);
+  }
+  client.currentSnapshot=async()=>{s.db.prepare('UPDATE subscribers SET reseller_id=NULL WHERE id=?').run(sub.id);};
+  await assert.rejects(read(),{status:404});
+  client.currentSnapshot=async()=>account('Stop');
+  await assert.rejects(rates(session_id),{status:409});
+  assert.equal(calls.length,1);
+});
+
+test('Torch never probes a changed address on an otherwise matching repeat',async t=>{
+  const {s,sub,row,advance,request,calls}=fixture(t);
+  const {session_id}=await request();
+  advance(1000);
+  row.ip='198.51.100.40';
+  s.db.prepare('UPDATE sessions SET framed_ip=? WHERE subscriber_id=?').run(row.ip,sub.id);
+  await assert.rejects(request({expected_session_id:session_id}),{status:409});
+  assert.equal(calls.length,1);
+});
+
+test('The initial capture must end on the very same PPP interface generation',async t=>{
+  const {request,client,row}=fixture(t);
+  client.onSample=()=>{row.ifindex++;};
+  await assert.rejects(request(),{status:409});
+});
+
+test('Torch allows an idle shared reader to warm up, with one diagnostic and bounded waiting',async t=>{
+  const {client,frame,row,advance,request,calls}=fixture(t,{timers:true});
+  const settle=()=>new Promise(resolve=>setImmediate(resolve));
+  frame.items=[];
+  let reads=0;
+  client.currentSnapshot=async()=>{
+    if(++reads===3)frame.items=[{...row,observed_at:new Date().toISOString()}];
+  };
+  const pending=request();await settle();
+  advance(1100);await settle();
+  assert.equal(calls.length,0);
+  advance(1100);const first=await pending;
+  assert.equal(first.interface_rates.download_bps,3000);
+  assert.equal(calls.length,1);
+  advance(5000);frame.items=[];
+  const missing=assert.rejects(request(),{status:409});await settle();
+  for(let i=0;i<3;i++){advance(1100);await settle();}
+  await missing;
+  assert.equal(calls.length,1);
+});

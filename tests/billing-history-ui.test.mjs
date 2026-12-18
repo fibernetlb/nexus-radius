@@ -55,11 +55,11 @@ function quotaFrame(items=[],collector){
     complete:true,truncated:false,items,...(collector?{collector}:{})};
 }
 
-function fixture(t,{actor={role:'admin'},available=true,beforeRead,provisioning=false,userData,quotaData=quotaFrame,profileData,torch,ping,preferences,localStore=new Map()}={}) {
+function fixture(t,{actor={role:'admin'},available=true,beforeRead,provisioning=false,userData,quotaData=quotaFrame,profileData,torch,torchRates,ping,preferences,localStore=new Map()}={}) {
   const main=new Element('main'),body=new Element('body'),calls=[],routes=[],storage=new Map();
   const downloads=[],alerts=[];
-  const globals={Element,Node:Element,document:{body,downloads,addEventListener(){},removeEventListener(){},createElement:tag=>new Element(tag),
-    createElementNS:(_,tag)=>new Element(tag),createTextNode:s=>s},
+  const globals={Element,Node:Element,document:Object.assign(new EventTarget(),{body,downloads,createElement:tag=>new Element(tag),
+    createElementNS:(_,tag)=>new Element(tag),createTextNode:s=>s}),
     sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}};
   if(torch||ping)globals.window={localStorage:{getItem:k=>localStore.get(k)??null,setItem:(k,v)=>localStore.set(k,String(v)),removeItem:k=>localStore.delete(k)}};
   for(const [key,value] of Object.entries(globals)){
@@ -100,6 +100,7 @@ function fixture(t,{actor={role:'admin'},available=true,beforeRead,provisioning=
     const method=options.method||'GET';
     // The opt-in diagnostic stub is independent of the read-only history API.
     if(torch&&url.pathname.endsWith('/actions/torch'))return torch({path:url.pathname,query,method,body:options.body});
+    if(torchRates&&url.pathname.endsWith('/torch-rates'))return torchRates({path:url.pathname,query,method,body:options.body});
     if(ping&&url.pathname.endsWith('/actions/ping'))return ping({path:url.pathname,query,method,body:options.body});
     if(preferences&&url.pathname.startsWith('/reference/settings/preferences'))return preferences(url.pathname,method,options.body);
     calls.push({path:url.pathname,query,method,body:options.body});
@@ -1036,9 +1037,9 @@ function torchSample(subscriber_id,session_id,target,sequence=1){
     packets:1,sample_seconds:1,packet_limit:512,limited:false};
 }
 
-async function openTorchInterval(t,{id='operator-a',localStore,torch}){
+async function openTorchInterval(t,{id='operator-a',localStore,torch,torchRates}){
   const {ordinary,frame}=directoryPresence();
-  const {main,body,render}=fixture(t,{actor:{id,role:'admin'},localStore,userData:()=>frame(ordinary),torch});
+  const {main,body,render}=fixture(t,{actor:{id,role:'admin'},localStore,userData:()=>frame(ordinary),torch,torchRates});
   await render('/users?status=online');
   const panel=await diagnosticThroughActions(main,body,ordinary,'Torch');
   const interval=panel.all('input').find(i=>i['aria-label']==='Torch refresh interval in seconds');
@@ -1092,7 +1093,7 @@ test('Pulse Torch remembers the interval in the browser separately for each oper
   }
 });
 
-test('Pulse Torch updates the visible flow totals and preserves the selected sort and scroll position',async t=>{
+test('Pulse Torch keeps sampled flow totals out of interface rates and preserves sort and scroll on legacy responses',async t=>{
   t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2030-01-10T18:00:00Z')});
   const frames=[[[12,2],[3,10],[4,3]],[[4,20],[9,5],[3,9]]];
   let samples=0;
@@ -1105,10 +1106,11 @@ test('Pulse Torch updates the visible flow totals and preserves the selected sor
   await setImmediate();
   const scroll=panel.querySelector('.pl-torch-scroll'),table=scroll.querySelector('table'),body=table.querySelector('tbody');
   assert.ok(table.classList.contains('torch-flows'));
-  const totals=()=>panel.all('strong').map(node=>node.textContent).filter(s=>s.endsWith('Mbit/s'));
+  const totals=()=>panel.all('strong').map(node=>node.textContent);
   const destinations=()=>body.all('tr').map(row=>row.all('td')[1].textContent);
   const addresses=(...ids)=>ids.map(id=>'198.51.100.'+id+':443');
-  assert.deepEqual(totals(),['19 Mbit/s','15 Mbit/s']);
+  assert.deepEqual(totals(),['—','—']);
+  assert.match(panel.textContent,/12 Mbit\/s/);
   assert.deepEqual(destinations(),addresses(10,12,11));
   table.button('Upload').click();
   assert.deepEqual(destinations(),addresses(11,12,10));
@@ -1118,8 +1120,93 @@ test('Pulse Torch updates the visible flow totals and preserves the selected sor
   assert.ok(panel.querySelector('.pl-torch-scroll')===scroll);
   assert.ok(scroll.querySelector('table')===table&&table.querySelector('tbody')===body);
   assert.deepEqual([scroll.scrollTop,scroll.scrollLeft],[27,18]);
-  assert.deepEqual(totals(),['16 Mbit/s','34 Mbit/s']);
+  assert.deepEqual(totals(),['—','—']);
+  assert.match(panel.textContent,/20 Mbit\/s/);
   assert.deepEqual(destinations(),addresses(20,22,21));
+  panel.close();
+});
+
+test('Pulse Torch refreshes interface rates while a slower flow sample is pending and counts each reading once',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2030-01-10T18:00:00Z')});
+  const advance=async ms=>{t.mock.timers.tick(ms);await setImmediate();};
+  const posts=[],reads=[],slow=Promise.withResolvers();
+  const identity={subscriber_id:'session1',session_id:'current',target:'192.0.2.17'};
+  const rates=(down,up)=>({download_bps:down,upload_bps:up,observed_at:new Date().toISOString(),valid_for_ms:3000});
+  const initial=rates(17e6,0);
+  const {panel}=await openTorchInterval(t,{
+    torch:request=>{
+      posts.push(request);
+      if(posts.length>1)return slow.promise;
+      return {...torchSample('session1','current',identity.target),interface_rates:initial};
+    },
+    torchRates:request=>{
+      reads.push(request);
+      return {...identity,interface_rates:reads.length===1?{...initial,valid_for_ms:2000}:rates(0,5e6)};
+    }
+  });
+  const totals=()=>panel.all('strong').map(node=>node.textContent);
+  const points=()=>panel.all('span').filter(node=>node.classList.contains('pl-torch-trend')).map(node=>node.all('i').length);
+  const table=panel.querySelector('.pl-torch-scroll').querySelector('table');
+  const originalRow=table.querySelector('tbody').querySelector('tr');
+  assert.match(panel.textContent,/Interface download/);
+  assert.match(panel.textContent,/Interface upload/);
+  assert.match(panel.textContent,/Flow sample · \d\d:\d\d:\d\d/);
+  assert.match(panel.textContent,/1 flow · 1 packet/);
+  assert.deepEqual(totals(),['17 Mbit/s','0 bit/s']);
+  assert.deepEqual(points(),[1,1]);
+  await advance(999);
+  assert.equal(reads.length,0);
+  await advance(1);
+  assert.equal(posts.length,2);
+  assert.deepEqual(reads,[{path:'/reference/users/session1/torch-rates',method:'GET',query:{session_id:'current'},body:undefined}]);
+  assert.deepEqual(points(),[1,1],'a repeated counter timestamp does not add a trend point');
+  await advance(1000);
+  assert.equal(posts.length,2,'only one flow request can be in progress');
+  assert.equal(reads.length,2);
+  assert.deepEqual(totals(),['0 bit/s','5 Mbit/s']);
+  assert.deepEqual(points(),[2,2]);
+  assert.equal(table.querySelector('tbody').querySelector('tr'),originalRow);
+  assert.match(originalRow.textContent,/198\.51\.100\.1/);
+  slow.resolve({...torchSample('session1','current',identity.target,2),interface_rates:rates(0,5e6),flows:[],packets:0});
+  await setImmediate();
+  assert.deepEqual(points(),[2,2]);
+  assert.deepEqual(totals(),['0 bit/s','5 Mbit/s']);
+  assert.match(panel.textContent,/No flows in this sample/);
+  assert.doesNotMatch(panel.textContent,/No traffic in this sample/);
+  assert.equal(table.querySelector('tbody').all('tr').length,0);
+  panel.button('Stop Torch').click();
+  await advance(3000);
+  assert.deepEqual(totals(),['—','—']);
+  assert.deepEqual(points(),[0,0]);
+  assert.equal(reads.length,2);
+  panel.close();
+});
+
+test('Pulse Torch pauses cleanly and can show fresh interface rates before the first new flow sample',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2030-01-10T18:00:00Z')});
+  const requests=[],sample=torchSample('session1','current','192.0.2.17');
+  const {panel}=await openTorchInterval(t,{
+    torch:request=>{requests.push(request);return {...sample,interface_rates:null};},
+    torchRates:request=>{
+      requests.push(request);
+      return {subscriber_id:sample.subscriber_id,session_id:sample.session_id,target:sample.target,
+        interface_rates:{download_bps:7e6,upload_bps:0,observed_at:new Date().toISOString(),valid_for_ms:3000}};
+    }
+  });
+  const totals=()=>panel.all('strong').map(node=>node.textContent);
+  assert.deepEqual(totals(),['—','—']);
+  assert.match(panel.textContent,/198\.51\.100\.1/);
+  document.hidden=true;document.dispatchEvent(new Event('visibilitychange'));
+  t.mock.timers.tick(5000);await setImmediate();
+  assert.equal(requests.length,1);
+  assert.match(panel.textContent,/Paused/);
+  assert.doesNotMatch(panel.textContent,/198\.51\.100\.1|Torch stopped|Run Torch/);
+  document.hidden=false;document.dispatchEvent(new Event('visibilitychange'));await setImmediate();
+  assert.equal(requests.length,2);
+  assert.equal(requests[1].method,'GET');
+  assert.deepEqual(totals(),['7 Mbit/s','0 bit/s']);
+  assert.match(panel.textContent,/Waiting for a new flow sample/);
+  assert.doesNotMatch(panel.textContent,/198\.51\.100\.1|Torch stopped|Run Torch/);
   panel.close();
 });
 
