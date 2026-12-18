@@ -186,11 +186,34 @@ function paintVersion(node,name){
   node.replaceChildren(el('bdi',{title:name},product));
   if(version)node.append(el('span',{},' '+version));
 }
-export function applyDashboardName(value){
+const dashboardLogo=value=>typeof value==='string'&&/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/.test(value)?value:'';
+function paintMark(node,logo){
+  node.classList.toggle('has-logo',!!logo);
+  if(!logo){
+    node.replaceChildren(svg('svg',{viewBox:'0 0 36 36',width:34,height:34,'aria-hidden':'true',fill:'none'},
+      svg('rect',{x:0,y:0,width:36,height:36,rx:10,fill:'var(--pl-brand)'}),
+      svg('path',{d:'M5 20h6l4-11 6 18 4-11h6',stroke:'var(--pl-on-brand)','stroke-linejoin':'round','stroke-linecap':'round','stroke-width':2.9}),
+      svg('circle',{cx:30,cy:16,r:3,fill:'white'})));
+    return;
+  }
+  const image=el('img',{alt:'',width:30,height:30});
+  image.addEventListener('error',()=>{
+    // A delayed error for a previous upload must not replace a newer mark.
+    if(node.lastElementChild===image)paintMark(node,'');
+  });
+  node.replaceChildren(image);
+  image.setAttribute('src',logo);
+}
+export function applyDashboardName(value,logo){
   const doc=globalThis.document;
   if(!doc)return;
   const name=dashboardName(value);
   if(doc.documentElement?.dataset)doc.documentElement.dataset.dashboardName=name;
+  if(logo!==undefined){
+    const source=dashboardLogo(logo);
+    if(doc.documentElement?.dataset)doc.documentElement.dataset.dashboardLogo=source;
+    for(const node of doc.querySelectorAll?.('.pl-mark')??[])paintMark(node,source);
+  }
   doc.title=dashboardTitle(name);
   for(const node of doc.querySelectorAll?.('.rf-brand-name')??[])paintBrand(node,name);
   for(const link of doc.querySelectorAll?.('.rf-brand')??[])link.setAttribute('aria-label',name+' dashboard');
@@ -200,13 +223,11 @@ export function pulseBrand(){
   if(!globalThis.document)return [];
   const name=dashboardName();
   document.title=dashboardTitle(name);
-  const mark=svg('svg',{viewBox:'0 0 36 36',width:34,height:34,'aria-hidden':'true',fill:'none'},
-    svg('rect',{x:0,y:0,width:36,height:36,rx:10,fill:'var(--pl-brand)'}),
-    svg('path',{d:'M5 20h6l4-11 6 18 4-11h6',stroke:'var(--pl-on-brand)','stroke-linejoin':'round','stroke-linecap':'round','stroke-width':2.9}),
-    svg('circle',{cx:30,cy:16,r:3,fill:'white'}));
+  const mark=el('span',{class:'pl-mark','aria-hidden':'true'});
+  paintMark(mark,dashboardLogo(document.documentElement?.dataset?.dashboardLogo));
   const label=el('span',{class:'rf-brand-name',dir:'auto'});
   paintBrand(label,name);
-  return [el('span',{class:'pl-mark'},mark),label];
+  return [mark,label];
 }
 function focusable(root) { return [...root.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex="0"]')].filter(node => !node.hidden && node.getClientRects().length); }
 
