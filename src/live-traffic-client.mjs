@@ -62,6 +62,15 @@ export function normalizeTrafficSources(value){
   return {target:instance.target,localKnown:instance.local_known,local,...(v2?{radius:markers(instance.radius,true)}:{})};
  });
 }
+function torchProtocol(value){
+ if(typeof value!=='string')throw new LiveTrafficError();
+ // Preserve existing dashboard labels. The collector also sends short tokens
+ // such as sctp or ip-47. Never expose an arbitrary token as a UI label.
+ if(/^(TCP|UDP|ICMP|OTHER|IP [0-9]{1,3})$/i.test(value))return value.toUpperCase();
+ if(!/^[a-z0-9-]{1,16}$/.test(value))throw new LiveTrafficError();
+ const number=/^(?:ip-)?([0-9]{1,3})$/.exec(value);
+ return number&&Number(number[1])<=255?'IP '+Number(number[1]):'OTHER';
+}
 export function normalizeNasDiagnostic(action,value){
  if(!plain(value)||!stamp(value.at))throw new LiveTrafficError();
  if(action==='ping'){
@@ -70,8 +79,8 @@ export function normalizeNasDiagnostic(action,value){
  }
  if(action!=='torch'||!Array.isArray(value.flows)||value.flows.length>100||!Number.isSafeInteger(value.packets)||value.packets<0||value.packets>512||typeof value.sample_seconds!=='number'||!Number.isFinite(value.sample_seconds)||value.sample_seconds<=0||value.sample_seconds>5||value.packet_limit!==512||typeof value.limited!=='boolean')throw new LiveTrafficError();
  const flows=value.flows.map(row=>{
-  if(!plain(row)||typeof row.src!=='string'||!isIP(row.src)||typeof row.dst!=='string'||!isIP(row.dst)||typeof row.protocol!=='string'||!/^(TCP|UDP|ICMP|OTHER|IP (?:[0-9]{1,3}))$/i.test(row.protocol)||!['src_port','dst_port'].every(k=>row[k]===null||Number.isSafeInteger(row[k])&&row[k]>=0&&row[k]<=65535)||!['upload_bps','download_bps'].every(k=>typeof row[k]==='number'&&Number.isFinite(row[k])&&row[k]>=0&&row[k]<=Number.MAX_SAFE_INTEGER)||!Number.isSafeInteger(row.packets)||row.packets<1||row.packets>512)throw new LiveTrafficError();
-  return{src:row.src,dst:row.dst,protocol:row.protocol.toUpperCase(),src_port:row.src_port,dst_port:row.dst_port,upload_bps:row.upload_bps,download_bps:row.download_bps,packets:row.packets};
+  if(!plain(row)||typeof row.src!=='string'||!isIP(row.src)||typeof row.dst!=='string'||!isIP(row.dst)||!['src_port','dst_port'].every(k=>row[k]===null||Number.isSafeInteger(row[k])&&row[k]>=0&&row[k]<=65535)||!['upload_bps','download_bps'].every(k=>typeof row[k]==='number'&&Number.isFinite(row[k])&&row[k]>=0&&row[k]<=Number.MAX_SAFE_INTEGER)||!Number.isSafeInteger(row.packets)||row.packets<1||row.packets>512)throw new LiveTrafficError();
+  return{src:row.src,dst:row.dst,protocol:torchProtocol(row.protocol),src_port:row.src_port,dst_port:row.dst_port,upload_bps:row.upload_bps,download_bps:row.download_bps,packets:row.packets};
  });return{at:value.at,flows,packets:value.packets,sample_seconds:value.sample_seconds,packet_limit:512,limited:value.limited};
 }
 export function requestLiveTraffic(path,{method='GET',body,socketPath=LIVE_TRAFFIC_SOCKET,timeoutMs=2000,maximumBytes=4194304}={}){
