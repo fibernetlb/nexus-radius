@@ -1,4 +1,6 @@
 import { isIP } from 'node:net';
+import { availableFupLevels } from './quota-display.mjs';
+import { DEFAULT_DASHBOARD_NAME, validDashboardName } from './dashboard-name.mjs';
 
 // These tables contain local operational records, never credentials for a new
 // login role or an assertion that an external provider executed an operation.
@@ -30,6 +32,8 @@ const currency = choice(...billingCurrencyChoices);
 const section = (title,fields,defaults={}) => ({title,fields,defaults});
 
 export const REFERENCE_SETTINGS_SCHEMA = Object.freeze({
+ 'dashboard-name':section('Dashboard name',{name:str(64)},{name:DEFAULT_DASHBOARD_NAME}),
+ 'daily-quota-fup':section('Daily quota FUP calculation',{level:num(0,1000)},{level:0}),
  'billing-cycle':section('Billing cycle',{
    enabled:bool,day:num(1,28),expiry_time:time,prorate:bool,
    separate_customer_price:bool,retail_invoices:bool,allow_reseller_credit:bool,charge_daily_reset:bool
@@ -131,6 +135,11 @@ export function createReferenceOperations(ctx) {
  function settingsRow(name,actor){
   const def=REFERENCE_SETTINGS_SCHEMA[name];if(!def)fail(404,'Settings section not found');
   const row=get('SELECT * FROM reference_settings WHERE section=?',name),values={...def.defaults,...(row?JSON.parse(row.payload_json):{})},secrets=row?JSON.parse(row.secrets_json):{};
+  if(name==='daily-quota-fup'||name==='dashboard-name')return {
+   section:name,title:def.title,revision:row?.revision??0,values,secrets_configured:{},updated_at:row?.updated_at??null,
+   application:name==='daily-quota-fup'?'quota_display_only':'dashboard_branding',external_execution:false,
+   active_fields:Object.keys(def.fields),draft_fields:[],...(name==='daily-quota-fup'?{available_levels:availableFupLevels(db)}:{})
+  };
   const billing=name==='currency'?billingSettings(actor):null;
   const activeFields=name==='user-policies'
     ? ['pay_parent_commissions','fund_transfers_on_approval','audit_transfers','allow_downgrade','allow_downgrade_no_refund','autorecharge_on_renew']
@@ -145,6 +154,8 @@ export function createReferenceOperations(ctx) {
   if(Object.hasOwn(body,'billing_revision')&&(!Number.isSafeInteger(body.billing_revision)||body.billing_revision<0))fail(400,'Billing revision must be a nonnegative integer');
   return tx(()=>{
    const before=settingsRow(name,actor);expected(body,before);
+   if(name==='daily-quota-fup'&&patch.level!==0&&!before.available_levels.includes(patch.level))fail(400,'Select a FUP level configured on a service or use the base quota.');
+   if(name==='dashboard-name'&&!validDashboardName(patch.name))fail(400,'Enter a dashboard name with up to 64 visible characters.');
    const row=get('SELECT secrets_json FROM reference_settings WHERE section=?',name),secrets=row?JSON.parse(row.secrets_json):{},values={...before.values};
    for(const [key,value]of Object.entries(patch)){if(def.fields[key].type==='secret'){if(value)secrets[key]=box.encrypt(value);else delete secrets[key];}else values[key]=value;}
    if(name==='expiry'&&values.partial_cycle_min_days>values.partial_cycle_max_days)fail(400,'Minimum partial-cycle days exceeds maximum');

@@ -1,6 +1,7 @@
 import {localAdmission} from './accounting-recovery.mjs';
 import { addDirections, directionColumns, addDirectionValues, withDirections } from './flow-directions.mjs';
 import {indexLiveTraffic,summarizeNasTraffic} from './live-traffic.mjs';
+import {quotaDisplay} from './quota-display.mjs';
 const HOUR=3600000,DAY=86400000,MAX=Number.MAX_SAFE_INTEGER;
 const failDefault=(status,message)=>{throw Object.assign(new Error(message),{status});};
 const TRAFFIC_FRESH_SECONDS=180;
@@ -237,14 +238,19 @@ export function createReferenceTelemetry(ctx){
  // Do not derive chargeable bytes from sessions or live interface counters.
  function quotaUsage(current){
   const at=clock(),today=localParts(at).day,admin=current.role==='admin'&&!current.read_only;
+  const display=quotaDisplay(db);
   // A missing breakdown is unknown for pre-upgrade records. Keep that distinct from a measured zero.
-  const items=all(`SELECT s.id,p.daily_quota_bytes quota_bytes,COALESCE(d.chargeable_bytes,0) used_bytes,
+  const items=all(`SELECT s.id,${display?'s.plan_id,':''}p.daily_quota_bytes quota_bytes,COALESCE(d.chargeable_bytes,0) used_bytes,
     COALESCE(d.bypass_bytes,0) bypass_bytes,split.free_time_bytes,split.network_bypass_bytes
    FROM subscribers s JOIN plans p ON p.id=s.plan_id
    LEFT JOIN daily_usage d ON d.subscriber_id=s.id AND d.day=?
    LEFT JOIN daily_usage_split split ON split.subscriber_id=s.id AND split.day=d.day
    ${admin?'':'WHERE s.reseller_id=?'} LIMIT 100001`,today,...(admin?[]:[current.reseller_id]));
   if(items.length>100000)fail(413,'The subscriber scope exceeds the supported quota read bound');
+  if(display)for(const row of items){
+   Object.assign(row,display(row.plan_id));
+   delete row.plan_id;
+  }
   const snapshot={day:today,observed_at:new Date(at).toISOString(),items,total:items.length,complete:true,truncated:false};
   if(admin)snapshot.collector=get(`SELECT last_seen,accepted_batches,rejected_batches,unmapped_records,
    ambiguous_records,rejected_records FROM collector_stats WHERE id=1`);

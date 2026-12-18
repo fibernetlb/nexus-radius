@@ -1,5 +1,6 @@
 import {summarizeAccountingIntervals} from './reference-telemetry.mjs';
 import {retailEnabled} from './retail-invoices.mjs';
+import {quotaDisplay} from './quota-display.mjs';
 
 // The directory is a display projection. Keep invoice histories, customer
 // logins, wallets and policy internals out of the response to ordinary lists.
@@ -30,7 +31,10 @@ export function createSubscriberDirectory(ctx,{actorCheck,keys,defaults,full}){
   const {status='all',line_type='all'}=query;
   if(!['all','none','fiber','dsl'].includes(line_type))fail(400,'Invalid line type');
   // Complex billing and policy filters continue to use their canonical logic.
-  if(special.has(status))return page(full(actor,query,{exportAll:true}).items.map(compact));
+  if(special.has(status)){
+   const rows=full(actor,query,{exportAll:true}).items,display=quotaDisplay(db);
+   return page(rows.map(display?row=>Object.assign(compact(row),display(row.plan_id)):compact));
+  }
   if(!supported.has(status))fail(400,'Invalid user status');
   const at=Date.now(),stamp=new Date(at).toISOString(),archive=status==='archived';
   const {today,traffic}=ctx.directoryTraffic(actor,at,archive);
@@ -39,12 +43,11 @@ export function createSubscriberDirectory(ctx,{actorCheck,keys,defaults,full}){
   if(status==='online'&&!online.size)return page([]);
   const cycles=service.invoiceCycleSettings();
   const months=new Map(),zones=new Map();
-  for(const p of db.prepare('SELECT id,service_settings_json FROM plans').iterate()){
-   const settings=p.service_settings_json?JSON.parse(p.service_settings_json):null;
+  const display=quotaDisplay(db,(planId,settings)=>{
    const zone=settings?.billing?.timezone||settings?.quota?.timezone||ctx.timezone||'UTC';
    if(!zones.has(zone))zones.set(zone,new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit'}).format(at));
-   months.set(p.id,zones.get(zone));
-  }
+   months.set(planId,zones.get(zone));
+  });
   const commonMonth=zones.size===1?[...zones.values()][0]:null;
   const monthly=commonMonth?null:db.prepare('SELECT chargeable_bytes FROM policy_monthly_usage WHERE subscriber_id=? AND month=?');
   const args=[today,stamp];
@@ -91,6 +94,7 @@ export function createSubscriberDirectory(ctx,{actorCheck,keys,defaults,full}){
    out.push({id:s.id,username:s.username,name:s.name,status:s.status,plan_name:s.plan_name,reseller_name:s.reseller_name,
     reseller_username:usernames.get(s.reseller_id)??null,
     valid_until:s.valid_until,created_at:s.created_at,used_bytes:s.used_bytes,quota_bytes:s.quota_bytes,revision:s.revision??0,
+    ...display?.(s.plan_id),
     archived_at:s.archived_at,archived:!!s.archived_at,price_cents:price,monthly_recorded_bytes:commonMonth?s.month_usage??0:monthly.get(s.id,months.get(s.plan_id))?.chargeable_bytes??0,
     framed_ip:s.leased_ip??s.static_ip??live?.framed_ip??null,last_activity:s.last_seen??null,uptime_seconds:live?.uptime_seconds??0,
     mobile:profile.mobile??'',address:profile.address??'',building:profile.building??'',switch_name:profile.switch_name??defaults.switch_name,
