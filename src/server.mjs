@@ -3,10 +3,11 @@ import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import https from 'node:https';
 import dgram from 'node:dgram';
-import { readFileSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { resolve, dirname, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { createService } from './service.mjs';
 import { NetflowDecoder } from './netflow.mjs';
 import { createFlowQueue } from './flow-ingest.mjs';
@@ -68,13 +69,58 @@ function headers(res){
 }
 function json(res,status,data){headers(res);res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(data));}
 const gzipAsync=promisify(gzip);
+function acceptsGzip(req){
+  return (req.headers['accept-encoding']||'').split(',').some(item=>
+    /^gzip(?:\s*;\s*q=(?:1(?:\.0{0,3})?|0\.(?!0{1,3}$)\d{1,3}))?$/i.test(item.trim()));
+}
+// Only static, unpersonalized public files enter this cache. Use the resolved
+// filename, never a URL or query string. Recheck disk identity on every request.
+const assetCache=new Map();
+function representation(body){
+  return {body,etag:'"'+createHash('sha256').update(body).digest('base64url')+'"'};
+}
+async function sendAsset(req,res,file,stat,type){
+  const stamp=[stat.ino,stat.size,stat.ctimeMs,stat.mtimeMs].join(':');
+  let entry=assetCache.get(file);
+  if(entry?.stamp!==stamp){
+    // Share cold reads and compression across simultaneous page loads.
+    entry={stamp,plain:readFile(file).then(representation)};
+    assetCache.delete(file);
+    if(stat.size<=512*1024){
+      if(assetCache.size>=96)assetCache.delete(assetCache.keys().next().value);
+      assetCache.set(file,entry);
+    }
+  }
+  let plain,selected;
+  try{
+    plain=selected=await entry.plain;
+    if(type!=='font/woff2'&&plain.body.length>=512&&acceptsGzip(req)){
+      entry.gzip??=gzipAsync(plain.body,{level:4}).then(body=>body.length<plain.body.length?representation(body):plain);
+      selected=await entry.gzip;
+    }
+  }catch(error){
+    if(assetCache.get(file)===entry)assetCache.delete(file);
+    throw error;
+  }
+  if(res.destroyed)return;
+  headers(res);
+  res.setHeader('Cache-Control','private, no-cache, must-revalidate');
+  res.setHeader('Vary','Accept-Encoding');
+  res.setHeader('ETag',selected.etag);
+  const condition=req.headers['if-none-match'];
+  if(condition==='*'||condition?.split(',').some(tag=>tag.trim().replace(/^W\//,'')===selected.etag)){
+    res.writeHead(304);
+    return res.end();
+  }
+  if(selected!==plain)res.setHeader('Content-Encoding','gzip');
+  res.writeHead(200,{'Content-Type':type,'Content-Length':selected.body.length});
+  res.end(req.method==='HEAD'?undefined:selected.body);
+}
 // Only authenticated, read-only directory projections. Do not compress
 // sign-in, password, diagnostic, or mutation responses.
 async function directoryJson(req,res,data){
   const payload=JSON.stringify({data});
-  const accepts=(req.headers['accept-encoding']||'').split(',').some(item=>
-    /^gzip(?:\s*;\s*q=(?:1(?:\.0{0,3})?|0\.(?!0{1,3}$)\d{1,3}))?$/i.test(item.trim()));
-  const compress=accepts&&payload.length>=4096;
+  const compress=acceptsGzip(req)&&payload.length>=4096;
   const body=compress?await gzipAsync(payload,{level:1}):payload;
   if(res.destroyed)return;
   headers(res);
@@ -231,7 +277,10 @@ const webHandler=async(req,res)=>{
           return json(res,action==='status'?200:202,{data:{...status,current_revision,pending:status.applied_revision!==current_revision}});
         }catch(error){if(error instanceof NasClientError)return json(res,error.status,{error:error.message,code:error.code});throw error;}
       }
-      if(path==='/api/settings' && req.method==='GET')return json(res,200,{data:{timezone:env.TIMEZONE||'Asia/Beirut',demo,version,billing_currency:service.getBillingSettings(actor).currency,quota_bytes_per_mb:service.getBillingSettings(actor).quota_bytes_per_mb,daily_reset_timezone:service.getBillingSettings(actor).daily_reset_timezone,collector:{...collector},radius_client_sync:'automatic'}});
+      if(path==='/api/settings' && req.method==='GET'){
+        const billing=service.getBillingSettings(actor);
+        return json(res,200,{data:{timezone:env.TIMEZONE||'Asia/Beirut',demo,version,billing_currency:billing.currency,quota_bytes_per_mb:billing.quota_bytes_per_mb,daily_reset_timezone:billing.daily_reset_timezone,collector:{...collector},radius_client_sync:'automatic'}});
+      }
       if(path==='/api/billing-settings' && req.method==='GET')return json(res,200,{data:service.getBillingSettings(actor)});
       if(path==='/api/billing-settings' && req.method==='PATCH')return json(res,200,{data:service.updateBillingSettings(actor,await body(req))});
       if(path==='/api/import-settings' && req.method==='GET'){admin();return json(res,200,{data:service.getImportedSettings(actor)});}
@@ -290,13 +339,16 @@ const webHandler=async(req,res)=>{
     if(relative.includes('\0')||relative.includes('\\'))throw fail(400,'Invalid path.');
     if(relative==='/')relative='/index.html';
     const file=resolve(root,'.'+relative);
-    if(!file.startsWith(root+sep)||!existsSync(file)||!statSync(file).isFile()){
+    const stat=file.startsWith(root+sep)&&statSync(file,{throwIfNoEntry:false});
+    if(!stat||!stat.isFile()){
       headers(res);res.writeHead(404,{'Content-Type':'text/html; charset=utf-8'});
       return res.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Page not found · Nexus RADIUS</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/styles.css"></head><body><main class="boot" id="main"><span class="brand-mark" aria-hidden="true">N</span><h1 class="heading-4">Page not found</h1><p class="muted">Return to your network workspace.</p><a class="btn primary" href="/">Open Nexus RADIUS</a></main></body></html>');
     }
     const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.woff2':'font/woff2','.ico':'image/x-icon'}[extname(file)];
     if(!mime)throw fail(404,'Page not found.');
-    headers(res);res.writeHead(200,{'Content-Type':mime+(mime.startsWith('text/')?'; charset=utf-8':'')});
+    const type=mime+(mime.startsWith('text/')?'; charset=utf-8':'');
+    if(['text/javascript','text/css','image/svg+xml','font/woff2'].includes(mime))return await sendAsset(req,res,file,stat,type);
+    headers(res);res.writeHead(200,{'Content-Type':type});
     res.end(req.method==='HEAD'?undefined:readFileSync(file));
   }catch(error){
     const status=error instanceof URIError?400:Number.isInteger(error.status)&&error.status>=400&&error.status<=599?error.status:500;

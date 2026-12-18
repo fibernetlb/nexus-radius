@@ -7,6 +7,59 @@ import { normalizeIp, matchesCidr } from './ip.mjs';
 const BINARY = '/usr/bin/ping', MAX_OUTPUT = 8192, TIMEOUT_MS = 6000, COOLDOWN_MS = 5000, FRESH_MS = 180000;
 const WORKLOADS = new WeakMap();
 const fail = (status, message, extra = {}) => { throw Object.assign(new Error(message), { status, ...extra }); };
+
+// A live request can only assert the previously returned source and session.
+// Neither source nor address is selectable by the caller.
+export function parsePingRequest(body, source) {
+  if (!body || typeof body !== 'object' || Object.getPrototypeOf(body) !== Object.prototype) fail(400, 'Invalid ping request');
+  const count = Object.keys(body).length;
+  if (count === 0) return { live: false };
+  if (Object.hasOwn(body, 'live') && body.live === true) {
+    if (count === 1) return { live: true };
+    if (count === 3 && Object.hasOwn(body, 'expected_session_id') && Object.hasOwn(body, 'expected_source') &&
+        typeof body.expected_session_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(body.expected_session_id) &&
+        ['radius','nas_api'].includes(body.expected_source)) {
+      if (body.expected_source !== source) fail(409, 'The ping source changed. Start a new ping.');
+      return { live: true, expectedId: body.expected_session_id };
+    }
+  }
+  fail(400, 'Ping accepts only a live flag and the original session and source');
+}
+
+export function pingRoute(get, subscriberId) {
+  const row = get(`SELECT t.id,t.framed_ip,r.payload_json FROM sessions t JOIN nas n ON n.id=t.nas_id
+    LEFT JOIN reference_settings r ON r.section='nas:'||n.id
+    WHERE t.subscriber_id=? AND t.ended_at IS NULL AND n.deleted_at IS NULL
+    ORDER BY t.last_seen DESC,t.id DESC LIMIT 1`, subscriberId);
+  let source = 'radius';
+  try { if (JSON.parse(row?.payload_json || '{}').ping_via_api === true) source = 'nas_api'; } catch {}
+  return { source, sessionId: row?.id, ip: row?.framed_ip };
+}
+
+// Use the same budget for local and NAS diagnostics. Successful live readings
+// alone grant the same operator a faster repeat for that one verified session.
+export function reserveDiagnostic(db, {operatorId, subscriberId, kind, expectedId, at, ready = true}) {
+  if (!WORKLOADS.has(db)) WORKLOADS.set(db, { running: new Set(), cooldowns: new Map() });
+  const { running, cooldowns } = WORKLOADS.get(db);
+  if (running.has(operatorId) || running.size >= 2) fail(429, 'Wait for the current diagnostic to finish', {retry_after: 1});
+  for (const [id, entry] of cooldowns) if (at - entry.startedAt >= FRESH_MS) cooldowns.delete(id);
+  const previous = cooldowns.get(operatorId);
+  const repeat = expectedId !== undefined && previous?.kind === kind &&
+    previous.subscriberId === subscriberId && previous.sessionId === expectedId;
+  let waitMs = 0;
+  if (previous && at - previous.startedAt < COOLDOWN_MS) {
+    if (!repeat) fail(429, 'Wait five seconds between diagnostics for this account', {retry_after: Math.ceil((previous.startedAt + COOLDOWN_MS - at) / 1000)});
+    waitMs = Math.max(0, previous.startedAt + 1000 - at);
+    if (waitMs > 100 || (waitMs && !ready)) fail(429, 'Leave one second between live samples', {retry_after: 1});
+  }
+  const entry = {startedAt: at, subscriberId, kind};
+  running.add(operatorId);
+  cooldowns.set(operatorId, entry);
+  return {
+    waitMs, entry, previousTarget: repeat ? previous.target : undefined,
+    release() { running.delete(operatorId); }
+  };
+}
 const capped = (value, limit = MAX_OUTPUT) => { let text = String(value ?? ''); if (Buffer.byteLength(text) > limit) text = Buffer.from(text).subarray(0, limit).toString('utf8'); while (Buffer.byteLength(text) > limit) text = text.slice(0, -1); return text; };
 
 export function normalizePingTarget(value) {
@@ -34,12 +87,12 @@ export function parsePingResult(output) {
 async function executable() { try { await access(BINARY, constants.X_OK); return (await stat(BINARY)).isFile(); } catch { return false; } }
 
 // Optional dependencies are trusted in-process test seams, never request input.
-export async function runFixedPing(value, { signal, spawnImpl = spawn, platform = process.platform, executableCheck = executable, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+export async function runFixedPing(value, { signal, live = false, spawnImpl = spawn, platform = process.platform, executableCheck = executable, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
   const target = normalizePingTarget(value);
   if (platform !== 'linux') fail(503, 'ICMP diagnostics are available only on an installed Linux server');
   if (!await executableCheck()) fail(503, 'ICMP diagnostics are unavailable because the installed ping executable is missing or cannot run');
   if (signal?.aborted) return { code: null, signal: 'SIGKILL', stdout: '', stderr: '', timed_out: false, aborted: true, output_truncated: false };
-  const args = ['-n', '-c', '3', '-W', '1', '-w', '5', ...(target.family === 6 ? ['-6'] : []), target.address];
+  const args = ['-n', '-c', live ? '1' : '3', '-W', '1', '-w', '5', ...(target.family === 6 ? ['-6'] : []), target.address];
   return new Promise((resolve, reject) => {
     let child, settled = false, bytes = 0, timedOut = false, aborted = false, truncated = false, timer;
     const stdout = [], stderr = [];
@@ -65,9 +118,7 @@ export function createReferenceDiagnostics(ctx) {
   const now = ctx.now || (() => Date.now());
   const error = (status, message, extra = {}) => { if (ctx.fail) { try { ctx.fail(status, message); } catch (caught) { throw Object.assign(caught, extra); } } return fail(status, message, extra); };
   const runner = ctx.runner || runFixedPing;
-  if (!WORKLOADS.has(db)) WORKLOADS.set(db, { active: new Set(), cooldowns: new Map() });
-  const workload = WORKLOADS.get(db), owned = new Set(); let closed = false;
-  function object(body) { if (!body || typeof body !== 'object' || Array.isArray(body) || Object.getPrototypeOf(body) !== Object.prototype || Object.keys(body).length) error(400, 'Ping accepts an empty request body; the target comes only from the active accounting session'); }
+  const owned = new Set(); let closed = false;
   function actorNow(actor, path) {
     check?.(actor);
     const stored = actor?.id && get('SELECT id,role,reseller_id,status FROM operators WHERE id=?', actor.id);
@@ -85,38 +136,65 @@ export function createReferenceDiagnostics(ctx) {
     if (!session) error(409, 'This user has no fresh active accounting session with an IP address to probe');
     return { sub, session, target: normalizePingTarget(session.framed_ip) };
   }
-  async function ping(actor, subscriberId, path, body) {
-    object(body); if (closed) error(503, 'The diagnostic service is closing');
+  async function ping(actor, subscriberId, path, body, query) {
+    if (!query || typeof query !== 'object' || Object.getPrototypeOf(query) !== Object.prototype || Object.keys(query).length) error(400, 'Ping does not accept query parameters');
+    if (closed) error(503, 'The diagnostic service is closing');
     const current = actorNow(actor, path), at = now();
     if (!Number.isSafeInteger(at) || at < 0 || at > 8640000000000000) error(500, 'The diagnostic clock is invalid');
+    const {live, expectedId} = parsePingRequest(body, 'radius');
     const { sub, session, target } = targetFor(current, subscriberId, at);
-    for (const [operatorId, until] of workload.cooldowns) if (until <= at) workload.cooldowns.delete(operatorId);
-    const until = workload.cooldowns.get(current.id);
-    if (until > at) error(429, 'Wait five seconds between diagnostics for this account', { retry_after: Math.ceil((until - at) / 1000) });
-    if (workload.active.size >= 2) error(429, 'Two diagnostics are already running; retry after one finishes', { retry_after: 1 });
+    function verify(selection) {
+      if (selection.session.id !== session.id || selection.target.address !== target.address ||
+          (expectedId !== undefined && expectedId !== session.id) || Date.parse(selection.session.last_seen) > now())
+        error(409, 'The active ping session changed. Start a new ping.');
+      if (ctx.activeNasSession) {
+        const route = pingRoute(get, subscriberId);
+        if (route.sessionId !== session.id || route.source !== 'radius') error(409, 'The ping source or session changed');
+      }
+    }
+    if (live) verify({session, target});
+    const slot = reserveDiagnostic(db, {operatorId:current.id,subscriberId,kind:live?'live-radius':'radius',expectedId,at});
     const controller = new AbortController(), job = { controller, promise: null };
-    workload.cooldowns.set(current.id, at + COOLDOWN_MS); workload.active.add(job); owned.add(job);
+    owned.add(job);
     const task = (async () => {
+      if (slot.previousTarget !== undefined && slot.previousTarget !== target.address) error(409, 'The ping address changed');
+      if (slot.waitMs) {
+        await new Promise(resolve => setTimeout(resolve, slot.waitMs));
+        if (closed) error(503, 'The diagnostic service is closing');
+        slot.entry.startedAt = now();
+        verify(targetFor(actorNow(actor, path), subscriberId, slot.entry.startedAt));
+      }
       audit?.(current, 'Subscriber ping requested', `Subscriber ${sub.id}; session ${session.id}; ${target.family === 6 ? 'IPv6' : 'IPv4'} target from fresh accounting`, sub.reseller_id);
-      const result = await runner(target.address, { signal: controller.signal });
+      const result = await runner(target.address, { signal: controller.signal, live });
+      if (live) verify(targetFor(actorNow(actor, path), subscriberId, now()));
       const combined = [result?.stdout, result?.stderr].filter(Boolean).join('\n'), raw = capped(combined);
       if (/(?:operation not permitted|permission denied|cap_net_raw|must be root)/i.test(raw)) error(503, 'ICMP ping is not permitted for the server account; the installed ping capability or kernel policy must allow it');
       if (result?.aborted) error(503, 'The diagnostic was cancelled because the service is closing');
       if (!result || ![0,1,null].includes(result.code) && !result.timed_out && !result.output_truncated) { if (/network is unreachable|no route to host/i.test(raw)) error(503, 'The server has no usable route to the subscriber accounting address'); error(503, 'Ping failed before a reliable measurement; the server diagnostic process or network route is unavailable'); }
       const measured = parsePingResult(raw), timedOut = result.timed_out === true, truncated = result.output_truncated === true || Buffer.byteLength(combined) > MAX_OUTPUT;
       const outcome = { subscriber_id: sub.id, session_id: session.id, target: target.address, address_family: target.family === 6 ? 'IPv6' : 'IPv4', ...measured, completed: Boolean(measured.packets) && !timedOut && !truncated, timed_out: timedOut, output_truncated: truncated, exit_code: Number.isInteger(result.code) ? result.code : null, raw, observed_at: new Date(now()).toISOString(), basis: 'Up to three ICMP echo probes from the RADIUS server to the newest active accounting address observed within 180 seconds. Missing summaries remain unknown; no reachability is inferred from process exit alone.' };
+      if (live) {
+        if (measured.packets && measured.packets.transmitted !== 1) error(503, 'Invalid live ping measurement');
+        outcome.source = 'radius';
+        outcome.raw = '';
+        outcome.basis = 'One bounded ICMP echo probe from the RADIUS server to the verified current accounting address.';
+      }
       audit?.(current, 'Subscriber ping completed', `Subscriber ${sub.id}; ${outcome.completed ? 'measured' : 'incomplete'}; received ${measured.packets?.received ?? 'unknown'}`, sub.reseller_id);
+      if (live && outcome.completed) {
+        slot.entry.sessionId = session.id;
+        slot.entry.target = target.address;
+      }
       return { data: outcome };
     })();
     job.promise = task;
-    try { return await task; } finally { workload.active.delete(job); owned.delete(job); }
+    try { return await task; } finally { slot.release(); owned.delete(job); }
   }
-  function handle({ actor, method, path, body = {} }) {
+  function handle({ actor, method, path, body = {}, query = {} }) {
     if (typeof path !== 'string') return undefined;
     const match = path.match(/^\/users\/([A-Za-z0-9][A-Za-z0-9_-]{0,127})\/actions\/ping$/);
     if (!match) return undefined;
     if (method !== 'POST') error(405, 'Use POST for a scoped user ping');
-    return ping(actor, match[1], path, body);
+    return ping(actor, match[1], path, body, query);
   }
   return { handle, async close() { closed = true; const jobs = [...owned]; jobs.forEach(job => job.controller.abort()); await Promise.allSettled(jobs.map(job => job.promise)); } };
 }
