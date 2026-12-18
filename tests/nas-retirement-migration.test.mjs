@@ -35,6 +35,8 @@ async function legacy(t){
   assert.equal(s.db.prepare(`SELECT COUNT(*) n FROM ${table}`).get().n,0);
   s.db.exec(`DROP TABLE ${table}`);
  }
+ // Existing sessions predate the collector revision signal on older installs.
+ s.db.exec('DROP TRIGGER flow_address_insert; DROP TRIGGER flow_address_move; DROP TABLE flow_address_revisions');
  restoreNasSchema20(s.db);s.db.exec('PRAGMA user_version=20');
  const before=records(s.db),schema=definitions(s.db);
  assert.equal(tables(s.db).length,73);assert.ok(before.sessions.length>=2);assert.ok(before.reference_auth_reply_events.length>=2);assert.ok(before.reference_accounting_samples.length>=4);
@@ -43,9 +45,10 @@ async function legacy(t){
 
 test('NAS rebuild through schema 25 preserves linked history and restores all non-NAS definitions',async t=>{
  const f=await legacy(t),d=f.track(openDatabase(f.file));
- assert.equal(d.prepare('PRAGMA user_version').get().user_version,25);assert.equal(d.prepare('PRAGMA foreign_keys').get().foreign_keys,1);assert.deepEqual(d.prepare('PRAGMA foreign_key_check').all(),[]);assert.equal(tables(d).length,78);
+ assert.equal(d.prepare('PRAGMA user_version').get().user_version,25);assert.equal(d.prepare('PRAGMA foreign_keys').get().foreign_keys,1);assert.deepEqual(d.prepare('PRAGMA foreign_key_check').all(),[]);assert.equal(tables(d).length,79);
  assert.deepEqual(definitions(d,true),f.nonNasSchema);assert.deepEqual(foreignKeys(d),f.links);
  const after=records(d);
+ assert.deepEqual(after.flow_address_revisions,[]);
  assert.deepEqual(after.accounting_admissions,[]);assert.deepEqual(after.accounting_recovery,[]);
  assert.deepEqual(after.daily_usage_split,[]);assert.deepEqual(after.monthly_usage_split,[]);assert.deepEqual(after.hourly_usage_split,[]);
  for(const name of Object.keys(f.before)){
