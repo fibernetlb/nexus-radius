@@ -21,25 +21,43 @@ export function createReferenceLiveTraffic(ctx){
   if(rows.length>10000)fail(413,'The retained session scope exceeds the diagnostic identity bound');
   const snapshot=client?.snapshot(),index=indexLiveTraffic(snapshot,at);
   const counts=new Map();for(const row of rows){const key=JSON.stringify([row.nas_ip,row.acct_session_id]);counts.set(key,(counts.get(key)||0)+1);}
-  for(const row of rows){const measurement=index.get(JSON.stringify([row.acct_session_id,sub.username]));if(row.nas_ip===snapshot?.host&&counts.get(JSON.stringify([row.nas_ip,row.acct_session_id]))===1&&measurement)return{sub,session:row,identity:{instance:measurement.instance,sid:row.acct_session_id,username:sub.username}};}
+  for(const row of rows){const measurement=index.get(JSON.stringify([row.acct_session_id,sub.username]));if(row.nas_ip===snapshot?.host&&counts.get(JSON.stringify([row.nas_ip,row.acct_session_id]))===1&&measurement)return{sub,session:row,observedIp:measurement.ip,identity:{instance:measurement.instance,sid:row.acct_session_id,username:sub.username}};}
   if(allowPending&&snapshot?.configured&&rows.some(row=>row.nas_ip===snapshot.host))return null;
   fail(409,'This user has no verified live NAS session. Check the API connection and traffic reader.');
  }
  function pingViaApi(subscriberId){const row=get("SELECT r.payload_json FROM sessions t JOIN nas n ON n.id=t.nas_id LEFT JOIN reference_settings r ON r.section='nas:'||n.id WHERE t.subscriber_id=? AND t.ended_at IS NULL AND n.deleted_at IS NULL ORDER BY t.last_seen DESC,t.id DESC LIMIT 1",subscriberId);try{return JSON.parse(row?.payload_json||'{}').ping_via_api===true;}catch{return false;}}
- async function diagnostic(actor,subscriberId,action){
+ // A repeat may assert the original session, never select a NAS or interface.
+ function verifyTorch(chosen,expectedId){
+  const {session,observedIp}=chosen,age=now()-Date.parse(session.last_seen);
+  if((expectedId!==undefined&&session.id!==expectedId)||!Number.isFinite(age)||age<0||age>=180000||
+     !session.framed_ip||(observedIp!=null&&observedIp!==session.framed_ip))
+   fail(409,'Torch requires the same active session with fresh accounting and a matching address');
+ }
+ async function diagnostic(actor,subscriberId,action,expectedId){
   if(!client)fail(503,'The NAS traffic connector is not installed');
   const at=now();let chosen=scopedSession(actor,subscriberId,at,true);
   for(const[id,until]of cooldowns)if(until<=at)cooldowns.delete(id);
   if(active>=2||cooldowns.has(actor.id))fail(429,'Wait for the current diagnostic to finish and leave five seconds between requests');
   active++;cooldowns.set(actor.id,at+5000);
   try{
-   if(!chosen){client.demand?.();await client.refresh?.();chosen=scopedSession(actor,subscriberId,now(),true);if(!chosen){await new Promise(resolve=>setTimeout(resolve,1100));await client.refresh?.();chosen=scopedSession(actor,subscriberId,now());}}
+   if(!chosen||action==='torch')client.demand?.();
+   if(!chosen){await client.refresh?.();chosen=scopedSession(actor,subscriberId,now(),true);if(!chosen){await new Promise(resolve=>setTimeout(resolve,1100));await client.refresh?.();chosen=scopedSession(actor,subscriberId,now());}}
+   if(action==='torch')verifyTorch(chosen,expectedId);
    audit?.(actor,`Subscriber API ${action} requested`,`Subscriber ${subscriberId}; verified current NAS session`,chosen.sub.reseller_id);
    const result=await client.diagnostic(action,chosen.identity);
+   if(action==='torch')await client.currentSnapshot?.();
    const current=service.authorizeApi(actor,'POST',`/api/reference/users/${subscriberId}/actions/${action}`),owner=get('SELECT reseller_id,username FROM subscribers WHERE id=?',subscriberId);
    if(!owner||owner.username!==chosen.identity.username||current.role!=='admin'&&owner.reseller_id!==current.reseller_id)fail(404,'User not found');
-   const fresh=get('SELECT ended_at,last_seen,acct_session_id FROM sessions WHERE id=?',chosen.session.id);
-   if(!fresh||fresh.ended_at||fresh.acct_session_id!==chosen.identity.sid)fail(409,'The subscriber session changed during the diagnostic');
+   if(action==='torch'){
+    const latest=scopedSession(current,subscriberId,now());
+    verifyTorch(latest,chosen.session.id);
+    if(latest.session.framed_ip!==chosen.session.framed_ip||latest.session.nas_id!==chosen.session.nas_id||
+       latest.identity.sid!==chosen.identity.sid||latest.identity.instance!==chosen.identity.instance)
+     fail(409,'The subscriber session changed during Torch');
+   }else{
+    const fresh=get('SELECT ended_at,last_seen,acct_session_id FROM sessions WHERE id=?',chosen.session.id);
+    if(!fresh||fresh.ended_at||fresh.acct_session_id!==chosen.identity.sid)fail(409,'The subscriber session changed during the diagnostic');
+   }
    audit?.(actor,`Subscriber API ${action} completed`,`Subscriber ${subscriberId}; verified NAS diagnostic`,chosen.sub.reseller_id);
    if(action==='ping'){
     const n=result.rtt_ms;return{data:{subscriber_id:subscriberId,session_id:chosen.session.id,target:chosen.session.framed_ip,address_family:'IPv4',source:'nas_api',reachable:result.reachable,packets:{transmitted:1,received:result.reachable?1:0,loss_percent:result.reachable?0:100},rtt_ms:n===null?null:{min:n,avg:n,max:n,mdev:0},bytes:result.bytes,ttl:result.ttl,completed:true,timed_out:false,output_truncated:false,exit_code:result.reachable?0:1,raw:'',observed_at:result.at,basis:'One bounded ICMP echo probe from the NAS through the verified current PPP interface.'}};
@@ -64,7 +82,10 @@ export function createReferenceLiveTraffic(ctx){
   if(!match)return undefined;
   if(match[2]==='ping'&&!pingViaApi(match[1]))return undefined;
   if(method!=='POST')fail(405,'Use POST for a scoped NAS diagnostic');
-  if(!empty(query)||!empty(body))fail(400,'NAS diagnostics accept an empty request; the target comes from the current subscriber session');
-  return diagnostic(actor,match[1],match[2]);
+  const repeat=match[2]==='torch'&&body&&typeof body==='object'&&Object.getPrototypeOf(body)===Object.prototype&&
+   Object.keys(body).length===1&&Object.hasOwn(body,'expected_session_id')&&typeof body.expected_session_id==='string'&&
+   /^[A-Za-z0-9_-]{1,128}$/.test(body.expected_session_id);
+  if(!empty(query)||(!empty(body)&&!repeat))fail(400,'Use an empty request or the original session ID for a Torch refresh');
+  return diagnostic(actor,match[1],match[2],repeat?body.expected_session_id:undefined);
  }};
 }
