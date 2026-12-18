@@ -48,13 +48,14 @@ class Element {
   querySelector(s){return this.querySelectorAll(s)[0];}
 }
 
-function shell(t,options={},dashboardName) {
+function shell(t,options={},dashboardName,dashboardLogo) {
   const doc=Object.assign(new Element('document'),{
     documentElement:new Element('html'),createElement:tag=>new Element(tag),
     createElementNS:(_,tag)=>new Element(tag),createTextNode:String
   });
   const win=Object.assign(new Element('window'),{matchMedia:()=>Object.assign(new Element('media'),{matches:false})});
   if(dashboardName!==undefined)doc.documentElement.dataset.dashboardName=dashboardName;
+  if(dashboardLogo!==undefined)doc.documentElement.dataset.dashboardLogo=dashboardLogo;
   const previous=new Map();
   const visited=[];
   let view;
@@ -119,6 +120,57 @@ test('saving and resetting the dashboard name updates existing and future labels
     assert.equal(label.children[1].textContent,'RADIUS');
     assert.ok(!label.classList.contains('is-custom'));
   }
+});
+
+const redLogo='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
+const greenLogo='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg+M/wHwAEAQH/cetH5QAAAABJRU5ErkJggg==';
+
+test('company logos follow the dashboard name across login, collapsed navigation, replacement and removal',t=>{
+  const {sidebar,view}=shell(t,{},'Fiber',redLogo);
+  const login=new Element('div');
+  login.append(...pulseBrand());document.append(login);
+  const marks=document.querySelectorAll('.pl-mark');
+  assert.equal(marks.length,2);
+  for(const mark of marks){
+    assert.equal(mark['aria-hidden'],'true');
+    assert.equal(mark.querySelector('img').alt,'');
+    assert.equal(mark.querySelector('img').src,redLogo);
+    assert.equal(mark.querySelector('svg'),undefined);
+  }
+  const first=marks[0].querySelector('img');
+  sidebar.querySelector('.rf-collapse').emit('click');
+  assert.ok(view.element.classList.contains('rf-sidebar-collapsed'));
+  applyDashboardName('Fiber West');
+  assert.equal(document.documentElement.dataset.dashboardLogo,redLogo);
+  assert.equal(marks[0].querySelector('img'),first);
+  assert.equal(sidebar.querySelector('.rf-brand')['aria-label'],'Fiber West dashboard');
+  applyDashboardName('Fiber West',greenLogo);
+  first.emit('error');
+  for(const mark of marks)assert.equal(mark.querySelector('img').src,greenLogo);
+  assert.equal(pulseBrand()[0].querySelector('img').src,greenLogo);
+  applyDashboardName('Fiber West','');
+  assert.equal(document.documentElement.dataset.dashboardLogo,'');
+  for(const mark of [...marks,pulseBrand()[0]]){
+    assert.equal(mark.querySelector('img'),undefined);
+    assert.ok(mark.querySelector('svg'));
+    assert.ok(!mark.classList.contains('has-logo'));
+  }
+  assert.equal(login.textContent,'Fiber West');
+});
+
+test('Pulse falls back to its mark for external URLs, invalid images and decoding errors',t=>{
+  const {sidebar}=shell(t,{},'Fiber','https://example.invalid/logo.png');
+  const mark=sidebar.querySelector('.pl-mark');
+  assert.ok(mark.querySelector('svg'));
+  assert.equal(mark.querySelector('img'),undefined);
+  applyDashboardName('Fiber','data:image/svg+xml;base64,PHN2Zy8+');
+  assert.equal(document.documentElement.dataset.dashboardLogo,'');
+  assert.ok(mark.querySelector('svg'));
+  applyDashboardName('Fiber',redLogo);
+  mark.querySelector('img').emit('error');
+  assert.ok(mark.querySelector('svg'));
+  assert.equal(mark.querySelector('img'),undefined);
+  assert.equal(sidebar.querySelector('.rf-brand-name').textContent,'Fiber');
 });
 
 test('Pulse brand controls, menu text and chart colors have contrast in both modes',()=>{

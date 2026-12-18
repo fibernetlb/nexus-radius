@@ -19,29 +19,27 @@ test('horizontal daily gauge counts only billed traffic, preserves excess and ha
   assert.equal(quotaSize(6e9),'6 GB');
 });
 
-test('fixed FUP targets only change the directory gauge denominator and label',()=>{
+test('a selected FUP threshold changes the gauge denominator without adding level labels',()=>{
   const data={used:580,limit:1000,free:350,time:300,bypass:50};
   const base=quotaGaugeDetails(data);
-  assert.equal(base.target,'');
   assert.equal(base.heading,'Daily quota');
-  assert.equal(base.summary,'58% of 1 KB base quota');
+  assert.equal(base.summary,'Daily quota · 58% · 580 B of 1 KB counted');
   const row={...data,display_fup_level:2,display_quota_bytes:2000};
   const gauge=quotaGaugeDetails(row);
   assert.equal(gauge.limit,2000);
   assert.equal(gauge.label,'29%');
-  assert.equal(gauge.target,'FUP 2');
-  assert.equal(gauge.heading,'FUP 2 target');
-  assert.match(gauge.summary,/FUP 2 target · 29% of 2 KB/);
+  assert.equal(gauge.heading,base.heading);
+  assert.equal(gauge.summary,'Daily quota · 29% · 580 B of 2 KB counted');
   assert.deepEqual(gauge.entries,base.entries);
   assert.equal(row.limit,1000);
   assert.equal(quotaDetails(row).label,'58%');
   assert.equal(quotaGaugeDetails({...row,used:2400}).label,'120%');
   const fallback=quotaGaugeDetails({...row,display_quota_bytes:null});
-  assert.equal(fallback.target,'FUP 2 → Base');
-  assert.match(fallback.heading,/FUP 2 unavailable.*Base quota/);
-  assert.match(fallback.summary,/FUP 2 unavailable.*58%/);
-  assert.equal(fallback.limit,1000);
-  assert.equal(quotaGaugeDetails({...row,display_quota_bytes:null,limit:0}).label,'∞');
+  assert.deepEqual(fallback,base);
+  const unlimited=quotaGaugeDetails({...row,display_quota_bytes:null,limit:0});
+  assert.equal(unlimited.label,'∞');
+  assert.equal(unlimited.summary,'Daily quota · Unlimited allowance');
+  assert.equal(quotaGaugeDetails({...data,limit:null}).summary,'Daily quota · Unavailable');
 });
 
 test('live snapshots refresh level-only changes, missing thresholds and a return to base',()=>{

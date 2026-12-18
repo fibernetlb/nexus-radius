@@ -37,6 +37,9 @@ function quotaEntries(parts){
   if(parts.legacy)entries.push(['Earlier free + bypass',parts.legacy,'legacy']);
   return entries;
 }
+function countedAllowance(used,limit,label){
+  return limit===0?'Unlimited allowance':label?quotaSize(used)+' of '+quotaSize(limit)+' counted':null;
+}
 // Only the directory gauge uses a selected threshold. The profile and history
 // always describe the actual allowance recorded for each day.
 export function quotaGaugeDetails({used,limit:base,free,time,bypass,display_fup_level:level,display_quota_bytes:threshold}){
@@ -44,17 +47,14 @@ export function quotaGaugeDetails({used,limit:base,free,time,bypass,display_fup_
   const matched=selected&&valid(threshold)&&threshold>0;
   const limit=matched?threshold:base;
   const {pct,label,entries}=quotaDetails({used,limit,free,time,bypass});
-  const target=selected?'FUP '+level+(matched?'':' → Base'):'';
-  const heading=!selected?'Daily quota':matched?target+' target':'FUP '+level+' unavailable · Base quota';
-  const cap=limit===0?'Unlimited':quotaSize(limit);
-  const summary=matched?heading+' · '+(label?label+' of ':'')+cap:
-    (selected?heading+' · ':'')+(limit===0?'Unlimited':label?label+' of '+cap+' base quota':'Base quota unavailable');
-  return {limit,pct,label,entries,target,heading,summary};
+  const heading='Daily quota',subtitle=countedAllowance(used,limit,label);
+  const summary=[heading,pct===null?null:label,subtitle??'Unavailable'].filter(Boolean).join(' · ');
+  return {limit,pct,label,entries,heading,subtitle,summary};
 }
 let dismissGauge;
 export function quotaGauge(data){
   const {id,used,free,display=quotaSize(used)}=data;
-  const {limit,pct,label,entries,target,heading,summary}=quotaGaugeDetails(data);
+  const {pct,label,entries,heading,subtitle,summary}=quotaGaugeDetails(data);
   const base=valid(used)?used.toLocaleString()+' chargeable bytes today'+(valid(free)?' · '+free.toLocaleString()+' free bytes':''):'No usage available';
   const detail=entries.map(([name,n])=>name+' '+exact(n)).join(' · ');
   const meter=pct!==null?el('span',{class:'qc-meter'+(pct>=100?' is-full':pct>=75?' is-near':''),'aria-hidden':'true'},
@@ -62,8 +62,8 @@ export function quotaGauge(data){
   const link=el('a',{class:'qc-link',href:'#ref/users/edit/'+encodeURIComponent(id)+'?tab=quota',
     'aria-label':'View quota history · '+summary+' · '+detail},
     el('span',{class:'qc-value',title:label?null:base},display),
-    meter,label?el('span',{class:'qc-percent'},label):null,target?el('small',{class:'qc-target'},target):null);
-  return attachBreakdown(link,heading,entries,used,limit,label);
+    label?el('span',{class:'qc-percent'},label):null,meter);
+  return attachBreakdown(link,heading,entries,subtitle,label);
 }
 
 // Keep one popup open at a time, whether the operator uses the directory,
@@ -75,10 +75,9 @@ export function quotaHint(target,row,heading='Daily quota'){
   target.tabIndex=0;
   target.setAttribute('aria-label',heading+' · '+entries.map(([k,n])=>k+' '+exact(n)).join(' · '));
   target.classList.toggle('qc-hint',true);
-  return attachBreakdown(target,heading,entries,used,limit,label);
+  return attachBreakdown(target,heading,entries,countedAllowance(used,limit,label),label);
 }
-function attachBreakdown(link,heading,entries,used,limit,label,activate){
-  const subtitle=limit===0?'Unlimited allowance':label?quotaSize(used)+' of '+quotaSize(limit)+' counted':null;
+function attachBreakdown(link,heading,entries,subtitle,label,activate){
   let tip;
   function hide(){
     if(!tip)return;
@@ -232,7 +231,8 @@ export function quotaCandles(rows,key){
       const button=el('button',{class:'qc-bar',type:'button','aria-label':title,'aria-pressed':'false',tabindex:'-1'},
         candles);
       const select=()=>activate(button,p);
-      attachBreakdown(button,date,quotaEntries(p),p.charged,p.limit,quotaDetails({used:p.charged,limit:p.limit}).label,select);
+      const usage=quotaDetails({used:p.charged,limit:p.limit});
+      attachBreakdown(button,date,quotaEntries(p),countedAllowance(p.charged,p.limit,usage.label),usage.label,select);
       button.addEventListener('keydown',event=>{
         const index=controls.indexOf(button);
         const at=({ArrowLeft:index-1,ArrowRight:index+1,Home:0,End:controls.length-1})[event.key];

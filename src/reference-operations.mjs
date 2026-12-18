@@ -1,6 +1,6 @@
 import { isIP } from 'node:net';
 import { availableFupLevels } from './quota-display.mjs';
-import { DEFAULT_DASHBOARD_NAME, validDashboardName } from './dashboard-name.mjs';
+import { DEFAULT_DASHBOARD_NAME, validDashboardName, encodeDashboardLogo } from './dashboard-name.mjs';
 
 // These tables contain local operational records, never credentials for a new
 // login role or an assertion that an external provider executed an operation.
@@ -32,7 +32,7 @@ const currency = choice(...billingCurrencyChoices);
 const section = (title,fields,defaults={}) => ({title,fields,defaults});
 
 export const REFERENCE_SETTINGS_SCHEMA = Object.freeze({
- 'dashboard-name':section('Dashboard name',{name:str(64)},{name:DEFAULT_DASHBOARD_NAME}),
+ 'dashboard-name':section('Dashboard name & logo',{name:str(64),logo:{type:'dashboard_logo',nullable:true}},{name:DEFAULT_DASHBOARD_NAME}),
  'daily-quota-fup':section('Daily quota FUP calculation',{level:num(0,1000)},{level:0}),
  'billing-cycle':section('Billing cycle',{
    enabled:bool,day:num(1,28),expiry_time:time,prorate:bool,
@@ -92,6 +92,7 @@ export function createReferenceOperations(ctx) {
  function safeUrl(value) {let parsed;try{parsed=new URL(value);}catch{fail(400,'Use an absolute HTTPS URL');}const host=parsed.hostname.toLowerCase();if(parsed.protocol!=='https:'||parsed.username||parsed.password||parsed.hash||parsed.port&&parsed.port!=='443'||isIP(host.replace(/^\[|\]$/g,''))||!host.includes('.')||host.endsWith('.localhost')||host==='localhost'||/\.(local|internal|invalid|test)$/.test(host)||!/^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}$/.test(host)||parsed.href.length>2048)fail(400,'Use a public hostname HTTPS URL without credentials, fragments or custom ports');return parsed.href;}
  function validate(value,spec) {
   if(value===null&&spec.nullable)return null;
+  if(spec.type==='dashboard_logo')return encodeDashboardLogo(value)??fail(400,'Choose a valid logo with a maximum size of 192 × 192 pixels.');
   if(spec.type==='secret'){text(value,spec.max);return value;}
   if(spec.type==='string'||spec.type==='text')return text(value,spec.max,spec.type==='text');
   if(spec.type==='id')return id(value);
@@ -158,6 +159,7 @@ export function createReferenceOperations(ctx) {
    if(name==='dashboard-name'&&!validDashboardName(patch.name))fail(400,'Enter a dashboard name with up to 64 visible characters.');
    const row=get('SELECT secrets_json FROM reference_settings WHERE section=?',name),secrets=row?JSON.parse(row.secrets_json):{},values={...before.values};
    for(const [key,value]of Object.entries(patch)){if(def.fields[key].type==='secret'){if(value)secrets[key]=box.encrypt(value);else delete secrets[key];}else values[key]=value;}
+   if(name==='dashboard-name'&&values.logo===null)delete values.logo;
    if(name==='expiry'&&values.partial_cycle_min_days>values.partial_cycle_max_days)fail(400,'Minimum partial-cycle days exceeds maximum');
    if(name==='billing-cycle'){
     if(values.retail_invoices&&!values.separate_customer_price)fail(400,'Separate customer pricing is required to create customer invoices');

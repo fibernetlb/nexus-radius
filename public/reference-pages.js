@@ -1,3 +1,4 @@
+import {logoPicker} from './dashboard-logo.js';
 import { applyDashboardName, formatUptime, referenceElement as el, referenceButton as button, referenceHeading as heading, referencePanel as panel, referenceTable as table, referenceTabs as tabs, referenceForm as form, referenceDialog as dialog } from './reference-layout.js';
 import {subscriberEditor} from './subscriber-editor.js';
 import {quotaGauge,quotaCandles,quotaAmounts,quotaHint} from './quota-candles.js';
@@ -913,14 +914,21 @@ export function createReferencePages(ctx) {
         }else{
           field=text('name','Display name',{required:true,props:{maxlength:64,autocomplete:'off'},help:'Shown to everyone in the sidebar, on the sign-in page and in the browser tab. Enter Nexus RADIUS to restore the original name.'});
         }
-        replace(content,editor(row.title,[field],{values:row.values,key:'preference/'+slug,cancel:false,submitLabel:'Save',success:isQuota?'Daily quota display saved':'Dashboard name saved',
-          save:values=>request('/settings/preferences/'+slug,{method:'PATCH',body:{revision:row.revision,values:isQuota?{level:Number(values.level)}:{name:values.name}}}),
+        const picker=isQuota?null:logoPicker(row.values.logo,actor.read_only);
+        const send=values=>request('/settings/preferences/'+slug,{method:'PATCH',body:{revision:row.revision,values}});
+        const view=editor(row.title,[field],{values:row.values,key:'preference/'+slug,cancel:false,submitLabel:'Save',success:isQuota?'Daily quota display saved':'Dashboard name and logo saved',
+          save:values=>isQuota?send({level:Number(values.level)}):picker.save(values.name,send),
           afterSave:async saved=>{
             Object.assign(row,saved);
-            if(!isQuota)applyDashboardName(saved.values.name);
+            if(!isQuota)applyDashboardName(saved.values.name,saved.values.logo??'');
             if(!disposed&&turn===preferenceTurn&&ticket===generation)await show(slug);
           }
-        }));return;
+        });
+        if(picker){
+          const form=view.querySelector('form');
+          form.insertBefore(picker.element,form.querySelector('.rf-form-actions'));
+        }
+        replace(content,view);return;
       }
       if(slug==='billing-cycle'){
         const names={enabled:'Monthly cycle for imported plans',day:'Renewal day of month',expiry_time:'Local expiry time',prorate:'Prorate first period',separate_customer_price:'Separate customer price and discount',retail_invoices:'Issue customer invoices',allow_reseller_credit:'Allow configured reseller credit limits',charge_daily_reset:'Charge reseller for confirmed daily FUP resets'};
