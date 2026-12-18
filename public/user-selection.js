@@ -1,4 +1,5 @@
 import {referenceElement as el,referenceButton as button,referenceDialog as dialog} from './reference-layout.js';
+import {userActionButton} from './user-action-icons.js';
 
 const actions=new Map([
   ['activate',['Activate','Active status still requires valid service and normal login checks.']],
@@ -195,8 +196,8 @@ export function createUserSelection({actor,request,toast,refresh,clear,openBulk,
     panel.addEventListener('click',e=>{if(busy&&e.target===panel)e.stopImmediatePropagation();},true);
     function menu(){
       box.replaceChildren(el('div',{class:'us-menu'},
-        [...actions].filter(([id])=>permitted(actor,id)).map(([id,[label]])=>button(label,()=>review(id))),
-        openBulk?button('Change Bulk',()=>{panel.close();openBulk(snapshot.map(u=>u.id),snapshot);}):null));
+        [...actions].filter(([id])=>permitted(actor,id)).map(([id,[label]])=>userActionButton(label,()=>review(id))),
+        openBulk?userActionButton('Change Bulk',()=>{panel.close();openBulk(snapshot.map(u=>u.id),snapshot);}):null));
     }
     function review(action){
       const [label,description]=actions.get(action);

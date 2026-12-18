@@ -485,7 +485,7 @@ export function referenceDialog(title, content, options = {}) {
 }
 
 const compareNatural=new Intl.Collator(undefined,{numeric:true}).compare;
-export function referenceTable({ columns = [], rows = [], search = false, pagination = true, pageSize = 15, pageSizes = [5, 10, 15, 30, 50, 100, 500], emptyText = 'No records found.', rowKey = row => row.id, liveRows = false, selectable = false, selectOnRowClick = false, selectMatching = false, onSelectionChange, onRowClick, className = '', caption } = {}) {
+export function referenceTable({ columns = [], rows = [], search = false, pagination = true, pageSize = 15, pageSizes = [5, 10, 15, 30, 50, 100, 500], emptyText = 'No records found.', rowKey = row => row.id, liveRows = false, selectable = false, selectOnRowClick = false, selectMatching = false, onSelectionChange, onRowClick, onColumnMove, className = '', caption } = {}) {
   let source = [...rows], query = '', filters = {}, sortKey = null, ascending = true, page = 1; const selected = new Set();
   const rowSelection = selectable && selectOnRowClick;
   const wrapper = el('div', { class: `rf-table-component ${className}` }), table = el('table', { class: 'rf-table' }), tbody = el('tbody'), thead = el('thead');
@@ -502,10 +502,71 @@ export function referenceTable({ columns = [], rows = [], search = false, pagina
     } });
     headerRow.append(el('th', { scope: 'col', class: 'rf-check-column' }, selectAll)); filterRow.append(el('th', {}));
   }
+  const movable=column=>typeof onColumnMove==='function'&&column.movable===true&&column.key!=='live';
+  let drag,dropTarget;
+  function clearTarget(){
+    if(!dropTarget)return;
+    dropTarget.classList.toggle('is-column-before',false);
+    dropTarget.classList.toggle('is-column-after',false);
+    dropTarget=null;
+  }
+  function endDrag(){
+    clearTarget();
+    drag?.th.classList.toggle('is-column-dragging',false);
+    drag=null;
+  }
+  function enableColumnMove(th,column){
+    const button=column.sortable===false?null:th.firstElementChild;
+    th.classList.toggle('rf-movable-column',true);
+    th.setAttribute('draggable','true');
+    th.title='Drag to move this column, or press Alt + Left or Right arrow.';
+    if(!button)th.tabIndex=0;
+    (button??th).setAttribute('aria-keyshortcuts','Alt+ArrowLeft Alt+ArrowRight');
+    th.addEventListener('keydown',event=>{
+      if(!event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||
+         !['ArrowLeft','ArrowRight'].includes(event.key))return;
+      event.preventDefault();
+      const available=columns.filter(movable);
+      const target=available[available.indexOf(column)+(event.key==='ArrowLeft'?-1:1)];
+      if(target)onColumnMove(column.key,target.key);
+    });
+    th.addEventListener('dragstart',event=>{
+      endDrag();
+      drag={th,column};
+      th.classList.toggle('is-column-dragging',true);
+      if(event.dataTransfer){
+        event.dataTransfer.effectAllowed='move';
+        event.dataTransfer.setData?.('application/x-rf-column',column.key);
+      }
+    });
+    const preview=event=>{
+      if(!drag||drag.th===th)return;
+      event.preventDefault();
+      if(event.dataTransfer)event.dataTransfer.dropEffect='move';
+      if(dropTarget===th)return;
+      clearTarget();
+      dropTarget=th;
+      th.classList.toggle(columns.indexOf(drag.column)<columns.indexOf(column)?'is-column-after':'is-column-before',true);
+    };
+    th.addEventListener('dragenter',preview);
+    th.addEventListener('dragover',preview);
+    th.addEventListener('dragleave',event=>{
+      if(dropTarget===th&&!th.contains?.(event.relatedTarget))clearTarget();
+    });
+    th.addEventListener('dragend',endDrag);
+    th.addEventListener('drop',event=>{
+      if(!drag)return;
+      event.preventDefault();
+      const from=drag.column;
+      endDrag();
+      if(from!==column)onColumnMove(from.key,column.key);
+    });
+  }
   const sortHeaders = new Map();
   columns.forEach(column => {
     const th = el('th', { scope: 'col', ...(column.width ? { style: { width: column.width } } : {}), ...(column.sortable === false ? {} : { 'aria-sort': 'none' }) });
     if (column.sortable === false) th.append(column.label || ''); else { const button = el('button', { type: 'button', class: 'rf-sort-button', onclick: () => { ascending = sortKey === column.key ? !ascending : true; sortKey = column.key; page = 1; renderFromTop(); } }, column.label, referenceIcon('down')); th.append(button); sortHeaders.set(column.key, th); }
+    if(movable(column))enableColumnMove(th,column);
     headerRow.append(th);
     filterRow.append(el('th', {}, column.filter === false ? null : el('input', { class: 'rf-input rf-column-search', type: 'search', 'aria-label': `Filter ${column.label}`, placeholder: column.filterPlaceholder || '...', oninput: e => { filters[column.key] = e.target.value.toLocaleLowerCase(); page = 1; renderFromTop(); } })));
   });
@@ -657,6 +718,40 @@ export function referenceTable({ columns = [], rows = [], search = false, pagina
     }
     pager.replaceChildren(); if (pagination) { const size = el('select', { 'aria-label': 'Rows per page', class: 'rf-page-size', onchange: e => { pageSize = Number(e.target.value); page = 1; renderFromTop(); } }, ...[...new Set([...pageSizes, pageSize])].sort((a,b)=>a-b).map(n => el('option', { value: n }, n))); size.value = String(pageSize); pager.append(el('label', {}, 'Rows per page:', size), referenceButton('Previous', () => { page--; renderFromTop(); }, { icon: 'chevron', className: 'rf-page-previous', 'aria-label': 'Previous page', disabled: page === 1 }), el('span', { class: 'rf-page-number' }, `${page} / ${pages}`), referenceButton('Next', () => { page++; renderFromTop(); }, { icon: 'chevron', 'aria-label': 'Next page', disabled: page === pages })); }
   }
+  // Move the mounted cells and their change-detection values together. A render
+  // would discard filter focus, current live controls and their event handlers.
+  wrapper.reorderColumns=orderedKeys=>{
+    if(!Array.isArray(orderedKeys)||orderedKeys.length!==columns.length)return false;
+    const position=new Map(columns.map((column,i)=>[column.key,i]));
+    const order=Array.from(orderedKeys,key=>position.get(key));
+    if(order.includes(undefined)||new Set(order).size!==columns.length)return false;
+    const first=order.findIndex((index,i)=>index!==i);
+    if(first===-1)return true;
+    // For a rightward drag, start at the right edge so the source moves once
+    // instead of moving every intervening cell in every visible row.
+    const fromRight=order[first]===first+1;
+    const offset=Number(selectable),focused=document.activeElement;
+    function moveCells(tr){
+      const cells=[...tr.children],next=order.map(index=>cells[index+offset]);
+      const move=tr.moveBefore??tr.insertBefore;
+      if(!move||cells[0]?.parentNode!==tr){
+        tr.replaceChildren(...cells.slice(0,offset),...next);
+        return;
+      }
+      for(let step=0;step<next.length;step++){
+        const i=fromRight?next.length-1-step:step;
+        if(next[i]!==tr.children[i+offset])move.call(tr,next[i],tr.children[i+offset+Number(fromRight)]??null);
+      }
+    }
+    endDrag();
+    moveCells(headerRow);
+    moveCells(filterRow);
+    for(const tr of tbody.children)if(tr!==emptyRow)moveCells(tr);
+    for(const current of mounted.values())if(current.values)current.values=order.map(index=>current.values[index]);
+    columns=order.map(index=>columns[index]);
+    if(focused&&document.activeElement!==focused&&wrapper.contains?.(focused))focused.focus?.({preventScroll:true});
+    return true;
+  };
   wrapper.setRows = next => {
     source = [...next];
     const count = selected.size;
