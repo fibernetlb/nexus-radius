@@ -37,18 +37,45 @@ export function normalizeIp(ip) {
   return formatIp(parsed.value, parsed.version);
 }
 
-// Compile the configured networks once per atomic batch. Parse each remote
-// endpoint once, even if several networks and queue rules share that endpoint.
+// Read the actual ordered configuration in each transaction. Reuse only a
+// compiled subnet index with exactly the same inputs, including plan scopes.
+export function networkRuleReader(read,compile) {
+  let prior,match;
+  return ()=>{
+    const rows=read();
+    if(prior && rows.length===prior.length && rows.every((row,i)=>{
+      const keys=Object.keys(row);
+      return keys.length===Object.keys(prior[i]).length && keys.every(key=>row[key]===prior[i][key]);
+    }))return match;
+    const next=compile(rows);
+    prior=rows;
+    match=next;
+    return match;
+  };
+}
+
+// Lookup cost depends on the number of prefix lengths, not on the number
+// of subnets. Overlapping rules keep their original order and multiplicity.
 export function compileNetworks(groups) {
-  const entries = groups.map(group => ({group, networks:group.subnets.map(parseCidr)}));
+  if (!groups.length) return ()=>[];
+  const byFamily={4:new Map(),6:new Map()};
+  for(const [index,group] of groups.entries()){
+    for(const subnet of group.subnets){
+      const net=parseCidr(subnet),shift=BigInt(net.bits-net.prefix),prefix=net.network>>shift;
+      const family=byFamily[net.version];
+      if(!family.has(shift))family.set(shift,new Map());
+      const networks=family.get(shift);
+      if(!networks.has(prefix))networks.set(prefix,[]);
+      networks.get(prefix).push(index);
+    }
+  }
   return address => {
-    if (!entries.length) return [];
-    const ip = parseIp(address);
-    return entries.filter(({networks}) => networks.some(net => {
-      if (ip.version !== net.version) return false;
-      const shift = BigInt(ip.bits - net.prefix);
-      return ((ip.value >> shift) << shift) === net.network;
-    })).map(entry => entry.group);
+    const ip=parseIp(address),hits=new Set();
+    for(const [shift,networks] of byFamily[ip.version]){
+      const indices=networks.get(ip.value>>shift);
+      if(indices)for(const index of indices)hits.add(index);
+    }
+    return [...hits].sort((a,b)=>a-b).map(index=>groups[index]);
   };
 }
 

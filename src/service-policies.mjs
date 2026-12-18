@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { addDirections, directionColumns, directionValues } from './flow-directions.mjs';
-import { canonicalCidr, compileNetworks, normalizeIp } from './ip.mjs';
+import { addDirections, directionColumns, addDirectionValues } from './flow-directions.mjs';
+import { canonicalCidr, compileNetworks, networkRuleReader, normalizeIp } from './ip.mjs';
 import { buildRatePolicy, policyFields as basePolicyFields, rateAttributes } from './rate-profile.mjs';
 import { editImportedService, selectImportedStage, validateImportedRadiusAttributes } from './imported-service.mjs';
 
@@ -231,12 +231,11 @@ export function createServicePolicies(context) {
     const config = readWindow.get();
     return config ? JSON.parse(config.payload_json) : {};
   }
-  function peakUsage(time, p, charged, {peak_from,peak_till}) {
+  function peakActive(time, p, {peak_from,peak_till}, resetZone) {
     if (!peak_from || !peak_till) return null;
-    const current = localParts(time, dailyZone(p)).minute;
+    const current = localParts(time, resetZone ?? dailyZone(p)).minute;
     const start = minute(peak_from), end = minute(peak_till);
-    const inWindow = start <= end ? current >= start && current <= end : current >= start || current <= end;
-    return inWindow ? charged : 0;
+    return start <= end ? current >= start && current <= end : current >= start || current <= end;
   }
   const parseCounter = row => row ? { ...row, enabled: Boolean(row.enabled), subnets: JSON.parse(row.subnets_json), plan_ids: JSON.parse(row.plan_ids_json), subnets_json: undefined, plan_ids_json: undefined } : null;
   const parseQueue = row => row ? { ...row, subnets: JSON.parse(row.subnets_json), subnets_json: undefined } : null;
@@ -255,10 +254,12 @@ export function createServicePolicies(context) {
     }
   }
   function networkExtras(settings) { return JSON.stringify({ monthly: settings.monthly_fup.enabled ? settings.monthly_fup.profile && Object.fromEntries(['framed_pool', 'dns_primary', 'dns_secondary', 'address_list'].map(k => [k, settings.monthly_fup.profile[k]])) : null, counters: settings.daily_counters.filter(c => c.override_address_list).map(c => [c.counter_id, c.threshold_mb, c.address_list]) }); }
-  // Reuse statements across flows. Running totals are read again for each
-  // record so all increments and overflow checks include previous writes.
+  // Read each running total once per transaction and check each increment
+  // in record order, including previous, still-unflushed increments.
   const readFlowCounters = db.prepare('SELECT * FROM service_counters WHERE enabled=1 AND deleted_at IS NULL ORDER BY created_at,id');
   const readFlowQueues = db.prepare('SELECT * FROM traffic_queues WHERE deleted_at IS NULL ORDER BY created_at,id');
+  const counterIndex=networkRuleReader(()=>readFlowCounters.all(),rows=>compileNetworks(rows.map(parseCounter)));
+  const queueIndex=networkRuleReader(()=>readFlowQueues.all(),rows=>compileNetworks(rows.map(parseQueue)));
   const readCounterUsage = db.prepare('SELECT download_bytes,upload_bytes,chargeable_bytes,bypass_bytes FROM service_counter_usage WHERE counter_id=? AND subscriber_id=? AND day=?');
   const writeCounterUsage = db.prepare(`INSERT INTO service_counter_usage(counter_id,subscriber_id,day,download_bytes,upload_bytes,chargeable_bytes,bypass_bytes,peak_quota_bytes)
     VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(counter_id,subscriber_id,day) DO UPDATE SET
@@ -270,7 +271,81 @@ export function createServicePolicies(context) {
   const readMonthlyUsage = db.prepare('SELECT chargeable_bytes FROM policy_monthly_usage WHERE subscriber_id=? AND month=?');
   const writeMonthlyUsage = db.prepare(`INSERT INTO policy_monthly_usage(subscriber_id,month,chargeable_bytes,${directionColumns}) VALUES(?,?,?,?,?,?,?)
     ON CONFLICT(subscriber_id,month) DO UPDATE SET chargeable_bytes=excluded.chargeable_bytes,${addDirections}`);
+  function createFlowWrites(resetZone) {
+    const counters = new Map(), queues = new Map(), months = new Map(), windows = new Map();
+    function flushGroups() {
+      for (const row of counters.values()) {
+        writeCounterUsage.run(row.id, row.sub, row.day, row.down, row.up, row.charged, row.free, row.peak);
+      }
+      for (const row of queues.values()) writeQueueUsage.run(row.id, row.sub, row.day, row.down, row.up);
+      counters.clear();
+      queues.clear();
+    }
+    return {
+      // Each policy schedule has minute precision. A UTC minute, unlike a
+      // local clock label, also distinguishes the two sides of a DST fold.
+      window(p, time, settings, rules, needsPeak) {
+        const key = p.id + '|' + Math.floor(time / 60000);
+        let window = windows.get(key);
+        if (!window) {
+          window = { free: settings.free_time.enabled && scheduleActive(settings.free_time, time),
+            month: policyDay(time, planZone(p)).slice(0, 7) };
+          windows.set(key, window);
+        }
+        if (needsPeak && window.peak === undefined) window.peak = peakActive(time, p, rules.window, resetZone);
+        return window;
+      },
+      counter(id, sub, day, down, up, charged, free, peak) {
+        const key = id + '|' + sub + '|' + day;
+        let row = counters.get(key);
+        if (!row) {
+          const old = readCounterUsage.get(id, sub, day);
+          row = { id, sub, day, down: old?.download_bytes ?? 0, up: old?.upload_bytes ?? 0,
+            charged: old?.chargeable_bytes ?? 0, free: old?.bypass_bytes ?? 0, peak: 0 };
+          counters.set(key, row);
+        }
+        row.down = safeSum(row.down, down);
+        row.up = safeSum(row.up, up);
+        row.charged = safeSum(row.charged, charged);
+        row.free = safeSum(row.free, free);
+        // The upsert adds this delta to the stored peak. A disabled peak
+        // window leaves the entire measurement unknown, including later data.
+        row.peak = peak === null || row.peak === null ? null : safeSum(row.peak, peak);
+        // Bound memory for exceptionally broad, overlapping groups.
+        if (counters.size + queues.size >= 4096) flushGroups();
+      },
+      queue(id, sub, day, down, up) {
+        const key = id + '|' + sub + '|' + day;
+        let row = queues.get(key);
+        if (!row) {
+          const old = readQueueUsage.get(id, sub, day);
+          row = { id, sub, day, down: old?.download_bytes ?? 0, up: old?.upload_bytes ?? 0 };
+          queues.set(key, row);
+        }
+        row.down = safeSum(row.down, down);
+        row.up = safeSum(row.up, up);
+        if (counters.size + queues.size >= 4096) flushGroups();
+      },
+      month(sub, month, direction, charged, free) {
+        const key = sub + '|' + month;
+        let row = months.get(key);
+        if (!row) {
+          row = { sub, month, charged: readMonthlyUsage.get(sub, month)?.chargeable_bytes ?? 0 };
+          months.set(key, row);
+        }
+        row.charged = safeSum(row.charged, charged, 'Monthly usage');
+        row.directions = addDirectionValues(row.directions, direction, charged, free);
+      },
+      flush() {
+        flushGroups();
+        for (const row of months.values()) writeMonthlyUsage.run(row.sub, row.month, row.charged, ...row.directions);
+        months.clear();
+        windows.clear();
+      }
+    };
+  }
   const api = {
+    createFlowWrites,
     listCounters(actor) { check(actor); return all('SELECT * FROM service_counters WHERE deleted_at IS NULL ORDER BY created_at,id').map(parseCounter); },
     createCounter(actor, data) {
       check(actor, true); const name = text(data.name, 'Counter name'), nets = subnets(data.subnets), action = data.action ?? 'statistics'; if (!['statistics', 'bypass'].includes(action)) fail('Counter action must be statistics or bypass');
@@ -314,8 +389,8 @@ export function createServicePolicies(context) {
       // Keep parsed plan settings no longer than that same snapshot.
       const extras = new Map();
       return {
-        counters:compileNetworks(readFlowCounters.all().map(parseCounter)),
-        queues:compileNetworks(readFlowQueues.all().map(parseQueue)),
+        counters:counterIndex(),
+        queues:queueIndex(),
         settings(p) {
           if (!extras.has(p.id)) extras.set(p.id, getExtras(p.id, p).settings);
           return extras.get(p.id);
@@ -323,7 +398,7 @@ export function createServicePolicies(context) {
         window:peakWindow()
       };
     },
-    onFlow(input, rules = api.flowRules()) {
+    onFlow(input, rules = api.flowRules(), pending) {
       const sub = input.sub ?? get('SELECT * FROM subscribers WHERE id=?', input.subscriber_id); if (!sub) fail('Flow subscriber not found', 404);
       const p = input.plan ?? plan(sub.plan_id), time = typeof input.time === 'number' ? input.time : Date.parse(input.ended_at), day = input.day ?? policyDay(time, dailyZone(p));
       if (!Number.isFinite(time)) fail('Flow end time is invalid');
@@ -336,20 +411,21 @@ export function createServicePolicies(context) {
       let chargePercent = input.counters_enabled===false||input.base_bypass ? 0 : 100;
       for (const counter of counters) if (counter.action === 'bypass') chargePercent = Math.min(chargePercent, 100 - counter.free_percent);
       const networkPercent = chargePercent;
-      if (settings.free_time.enabled && scheduleActive(settings.free_time, time)) chargePercent = Math.min(chargePercent, settings.free_time[`${direction}_percent`]);
+      const writes = pending ?? createFlowWrites();
+      const window = writes.window(p, time, settings, rules, counters.length > 0);
+      if (window.free) chargePercent = Math.min(chargePercent, settings.free_time[`${direction}_percent`]);
       const charged = chargeAtPercent(bytes, chargePercent), excluded = bytes - charged;
-      const peak = counters.length ? peakUsage(time, p, charged, rules.window) : null;
+      const peak = window.peak == null ? null : window.peak ? charged : 0;
+      const down = direction === 'download' ? bytes : 0, up = direction === 'upload' ? bytes : 0;
       for (const counter of counters) {
-        const old = readCounterUsage.get(counter.id, sub.id, day) ?? { download_bytes: 0, upload_bytes: 0, chargeable_bytes: 0, bypass_bytes: 0 };
-        const down = direction === 'download' ? bytes : 0, up = direction === 'upload' ? bytes : 0;
-        writeCounterUsage.run(counter.id, sub.id, day, safeSum(old.download_bytes, down), safeSum(old.upload_bytes, up), safeSum(old.chargeable_bytes, charged), safeSum(old.bypass_bytes, excluded), peak);
+        writes.counter(counter.id, sub.id, day, down, up, charged, excluded, peak);
       }
       for (const queue of rules.queues(remote)) {
-        const old = readQueueUsage.get(queue.id, sub.id, day) ?? { download_bytes: 0, upload_bytes: 0 };
-        writeQueueUsage.run(queue.id, sub.id, day, safeSum(old.download_bytes, direction === 'download' ? bytes : 0), safeSum(old.upload_bytes, direction === 'upload' ? bytes : 0));
+        writes.queue(queue.id, sub.id, day, down, up);
       }
-      const month = policyDay(time, planZone(p)).slice(0, 7), oldMonth = readMonthlyUsage.get(sub.id, month)?.chargeable_bytes ?? 0;
-      writeMonthlyUsage.run(sub.id, month, safeSum(oldMonth, charged, 'Monthly usage'), ...directionValues(direction, charged, excluded));
+      const month = window.month;
+      writes.month(sub.id, month, direction, charged, excluded);
+      if (!pending) writes.flush();
       if (input.split_usage === true) {
         // Give subnet/counter bypass priority. Only the further reduction
         // after per-record rounding belongs to the free-time window.

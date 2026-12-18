@@ -1,10 +1,21 @@
 import { isIPv4 } from 'node:net';
-import { normalizeIp, matchesCidr } from './ip.mjs';
-import { directionValues } from './flow-directions.mjs';
+import { normalizeIp, matchesCidr, compileNetworks, networkRuleReader } from './ip.mjs';
+import { addDirectionValues } from './flow-directions.mjs';
 
 const address=value=>typeof value==='string'&&isIPv4(value)?value:normalizeIp(value);
 const iso=time=>new Date(time).toISOString();
 const packetLimit=16, recordLimit=512;
+
+function compileBypasses(rows){
+  if(!rows.length)return ()=>false;
+  try{
+    const matches=compileNetworks([{subnets:rows.map(row=>row.cidr)}]);
+    return remote=>matches(remote).length>0;
+  }catch{
+    // A malformed legacy entry never matched, but other rules still apply.
+    return remote=>rows.some(row=>matchesCidr(remote,row.cidr));
+  }
+}
 
 // Only exempt records need additional writes. Round each flow in policy,
 // then merge reasons once per subscriber and bucket in this transaction.
@@ -27,11 +38,13 @@ function collectSplits(write){
 // Share a short transaction across a burst. Each packet retains its own replay
 // key, per-record classification and stats. An error rolls back the whole group.
 // Failures are retried individually by the UDP queue below.
-export function createFlowIngest({db,tx,all,run,fail,text,ip,integer,nasReuseCutoff,batchPlanLookup,
+export function createFlowIngest({db,tx,run,fail,text,ip,integer,nasReuseCutoff,batchPlanLookup,
     planDay,dailyResetTimezone,writeDailyUsage,policies,referenceNases,referenceTelemetry,service}){
   const exporter=db.prepare('SELECT id,ip,exporter_ip,created_at FROM nas WHERE exporter_ip=? AND deleted_at IS NULL');
   const mark=db.prepare('INSERT INTO flow_batches(exporter_ip,batch_id,received_at) VALUES(?,?,?) ON CONFLICT(exporter_ip,batch_id) DO NOTHING');
   const subscriber=db.prepare('SELECT id,plan_id FROM subscribers WHERE id=?');
+  const bypasses=db.prepare('SELECT cidr FROM bypasses ORDER BY cidr');
+  const bypassIndex=networkRuleReader(()=>bypasses.all(),compileBypasses);
   const usage=db.prepare('SELECT chargeable_bytes,bypass_bytes FROM daily_usage WHERE subscriber_id=? AND day=?');
   const writeDay=db.prepare(`INSERT INTO daily_usage_split(subscriber_id,day,free_time_bytes,network_bypass_bytes)
     VALUES(?,?,?,?) ON CONFLICT(subscriber_id,day) DO UPDATE SET
@@ -53,23 +66,57 @@ export function createFlowIngest({db,tx,all,run,fail,text,ip,integer,nasReuseCut
     rejected_records=rejected_records+?,unmapped_records=unmapped_records+?,ambiguous_records=ambiguous_records+? WHERE id=1`);
   // Preserve the original interval predicate, including historical Stop,
   // IP reuse and the 180 second freshness grace for still-open sessions.
-  // CROSS JOIN keeps the small endpoint array on the outside of the indexed
-  // lookup. DISTINCT collapses repeated sessions owned by the same subscriber.
-  const resolve=db.prepare(`SELECT DISTINCT j.key AS endpoint,s.subscriber_id
+  // Resolve only the distinct addresses in a packet, without converting
+  // four timestamps to JSON per endpoint. The query bounds are deliberately
+  // inclusive. Individual records must still fit a single session interval.
+  const resolve=db.prepare(`SELECT s.framed_ip,s.subscriber_id,s.started_at,s.ended_at,s.last_seen
     FROM json_each(?) j CROSS JOIN sessions s
-    WHERE s.nas_id=? AND s.framed_ip=(j.value ->> 0) AND s.started_at<=(j.value ->> 1)
-      AND (s.ended_at>=(j.value ->> 2) OR (s.ended_at IS NULL AND s.last_seen>=(j.value ->> 3)))`);
+    WHERE s.nas_id=? AND s.framed_ip=j.value AND s.started_at<=?
+      AND (s.ended_at>=? OR (s.ended_at IS NULL AND s.last_seen>=?))`);
+  function matchEndpoints(records,nasId){
+    const endpoints=new Map();
+    let latestStart=-Infinity,earliestEnd=Infinity;
+    function track(ip,index){
+      let indices=endpoints.get(ip);
+      if(!indices)endpoints.set(ip,indices=[]);
+      indices.push(index);
+    }
+    for(let i=0;i<records.length;i++){
+      const record=records[i];
+      latestStart=Math.max(latestStart,record.start);
+      earliestEnd=Math.min(earliestEnd,record.end);
+      track(record.src,2*i);track(record.dst,2*i+1);
+    }
+    const ids=new Array(records.length*2);
+    if(!records.length)return ids;
+    const keys=JSON.stringify([...endpoints.keys()]);
+    for(const session of resolve.iterate(keys,nasId,iso(latestStart),iso(earliestEnd),iso(earliestEnd-180000))){
+      for(const i of endpoints.get(session.framed_ip)){
+        const record=records[i>>1];
+        record.startISO??=iso(record.start);
+        record.endISO??=iso(record.end);
+        if(session.started_at>record.startISO)continue;
+        if(session.ended_at===null){
+          record.fresh??=iso(record.end-180000);
+          if(session.last_seen<record.fresh)continue;
+        }else if(session.ended_at<record.endISO)continue;
+        if(ids[i]===undefined)ids[i]=session.subscriber_id;
+        else if(ids[i]!==session.subscriber_id)ids[i]=null;
+      }
+    }
+    return ids;
+  }
 
   function ingest(batches){
     if(!Array.isArray(batches)||!batches.length||batches.length>packetLimit)fail(400,'Invalid flow packet group');
-    const source=ip(batches[0].exporter_ip,'Exporter IP'),nas=exporter.get(source);
-    if(!nas){
+    const source=ip(batches[0].exporter_ip,'Exporter IP'),registration=exporter.get(source);
+    if(!registration){
       run('UPDATE collector_stats SET rejected_batches=rejected_batches+1 WHERE id=1');
       fail(403,'Flow exporter is not registered');
     }
     let total=0;
     for(const batch of batches){
-      if(batch.exporter_ip!==batches[0].exporter_ip||batch.nas_id!==undefined&&batch.nas_id!==nas.id)
+      if(batch.exporter_ip!==batches[0].exporter_ip||batch.nas_id!==undefined&&batch.nas_id!==registration.id)
         fail(403,'Flow exporter registration changed');
       text(batch.batch_id,'Flow batch ID',8,256);
       if(!Array.isArray(batch.records)||batch.records.length>10000)fail(400,'Flow batch must contain at most 10000 records');
@@ -78,33 +125,48 @@ export function createFlowIngest({db,tx,all,run,fail,text,ip,integer,nasReuseCut
     if(batches.length>1&&total>recordLimit)fail(400,'Flow packet group is too large');
     const affected=new Set(),lookup=batchPlanLookup(),owners=new Map();
     const results=tx(()=>{
-      if(exporter.get(source)?.id!==nas.id)fail(403,'Flow exporter is not registered');
+      // A NAS edit can commit while this writer waits for the transaction.
+      const nas=exporter.get(source);
+      if(nas?.id!==registration.id)fail(403,'Flow exporter is not registered');
       const received=Date.now(),stamp=iso(received),cutoff=nasReuseCutoff(nas);
       const daily=collectSplits(writeDay),hourly=collectSplits(writeHour),monthly=collectSplits(writeMonth);
-      let rules,bypasses,counters,zone,accepted=0,rejected=0,unmapped=0,ambiguous=0;
+      const totals=new Map(),days=new Map();
+      let rules,bypassMatch,counters,zone,policyWrites,hourWrites,accepted=0,rejected=0,unmapped=0,ambiguous=0;
       function charge(id,remote,direction,record){
         // Avoid reading plans, subnets and counter settings for traffic
         // belonging entirely to another RADIUS server.
         if(!rules){
           counters=referenceNases.countersEnabled(nas.id);
           zone=dailyResetTimezone();
-          bypasses=all('SELECT cidr FROM bypasses');
+          bypassMatch=bypassIndex();
           rules=policies.flowRules();
+          policyWrites=policies.createFlowWrites(zone);
+          hourWrites=referenceTelemetry.createFlowWrites();
         }
         if(!owners.has(id))owners.set(id,subscriber.get(id));
-        const owner=owners.get(id),plan=lookup(owner.plan_id),day=planDay(plan,record.end,zone);
-        const bypass=!counters||bypasses.some(rule=>matchesCidr(remote,rule.cidr));
-        const old=usage.get(id,day);
+        const owner=owners.get(id),plan=lookup(owner.plan_id),minute=Math.floor(record.end/60000);
+        // The reset timezone is common to this transaction. Use the actual
+        // UTC minute, so repeated local times at DST transitions stay distinct.
+        if(!days.has(minute))days.set(minute,planDay(plan,record.end,zone));
+        const day=days.get(minute),key=id+'|'+day,bypass=!counters||bypassMatch(remote);
+        let bucket=totals.get(key);
+        if(!bucket){
+          const old=usage.get(id,day);
+          bucket={id,day,priorCharged:old?.chargeable_bytes??0,priorFree:old?.bypass_bytes??0,charged:0,free:0};
+          totals.set(key,bucket);
+        }
         const {chargeable_bytes:charged,bypass_bytes:free,free_time_bytes:freeTime,network_bypass_bytes:network,month}=policies.onFlow({
           sub:owner,plan,subscriber_id:id,remote_ip:remote,direction,bytes:record.bytes,
           base_bypass:bypass,counters_enabled:counters,started_at:record.startISO,
           ended_at:record.endISO,time:record.end,day,split_usage:true
-        },rules);
-        if(!Number.isSafeInteger((old?.chargeable_bytes??0)+charged)||!Number.isSafeInteger((old?.bypass_bytes??0)+free))
+        },rules,policyWrites);
+        bucket.charged+=charged;
+        bucket.free+=free;
+        if(!Number.isSafeInteger(bucket.priorCharged+bucket.charged)||!Number.isSafeInteger(bucket.priorFree+bucket.free))
           fail(400,'Daily usage exceeds safe integer capacity');
-        writeDailyUsage.run(id,day,charged,free,...directionValues(direction,charged,free));
+        bucket.directions=addDirectionValues(bucket.directions,direction,charged,free);
         const hour=referenceTelemetry.recordFlow({subscriber_id:id,plan_id:plan.id,policy_day:day,timestamp:record.end,
-          chargeable_bytes:charged,bypass_bytes:free,direction});
+          chargeable_bytes:charged,bypass_bytes:free,direction},hourWrites);
         if(free){
           daily.add(id,day,freeTime,network);
           monthly.add(id,month,freeTime,network);
@@ -117,7 +179,7 @@ export function createFlowIngest({db,tx,all,run,fail,text,ip,integer,nasReuseCut
         const stats={duplicate,accepted:0,rejected:0,unmapped:0,ambiguous:0};
         if(duplicate)return stats;
         accepted++;
-        const valid=[],endpoints=[];
+        const valid=[];
         for(const record of records){
           try{
             const src=address(record.src),dst=address(record.dst);
@@ -125,15 +187,10 @@ export function createFlowIngest({db,tx,all,run,fail,text,ip,integer,nasReuseCut
             const start=Date.parse(record.started_at),end=Date.parse(record.ended_at);
             if(!Number.isFinite(start)||!Number.isFinite(end)||start>end||end>received+300000||
                 start<received-48*3600000||cutoff!==null&&start<cutoff){stats.rejected++;continue;}
-            const startISO=iso(start),endISO=iso(end),fresh=iso(end-180000);
-            endpoints.push([src,startISO,endISO,fresh],[dst,startISO,endISO,fresh]);
-            valid.push({src,dst,bytes,end,startISO,endISO});
+            valid.push({src,dst,bytes,start,end});
           }catch{stats.rejected++;}
         }
-        const ids=new Array(endpoints.length);
-        if(endpoints.length)for(const {endpoint,subscriber_id} of resolve.iterate(JSON.stringify(endpoints),nas.id)){
-          ids[endpoint]=ids[endpoint]===undefined?subscriber_id:null;
-        }
+        const ids=matchEndpoints(valid,nas.id);
         for(let i=0;i<valid.length;i++){
           const from=ids[i*2],to=ids[i*2+1],record=valid[i];
           if(from===null||to===null){stats.ambiguous++;continue;}
@@ -145,6 +202,11 @@ export function createFlowIngest({db,tx,all,run,fail,text,ip,integer,nasReuseCut
         rejected+=stats.rejected;unmapped+=stats.unmapped;ambiguous+=stats.ambiguous;
         return stats;
       });
+      // Split rows reference their parent totals. Flush those first, in
+      // this same transaction, before reconciliation can observe any changes.
+      policyWrites?.flush();
+      for(const row of totals.values())writeDailyUsage.run(row.id,row.day,row.charged,row.free,...row.directions);
+      hourWrites?.flush();
       daily.flush();monthly.flush();hourly.flush();
       if(accepted)counts.run(stamp,accepted,rejected,unmapped,ambiguous);
       return result;
@@ -162,12 +224,25 @@ export function createFlowIngest({db,tx,all,run,fail,text,ip,integer,nasReuseCut
 // graceful shutdown drains pending packets before the database is closed.
 export function createFlowQueue({ingest,onError,schedule=setTimeout,cancel=clearTimeout}){
   let pending=[],size=0,timer;
+  const locked=error=>[5,6].includes(error.errcode&255); // SQLITE_BUSY / SQLITE_LOCKED
   function flush(){
     if(!pending.length)return;
     const packets=pending;
     pending=[];size=0;cancel(timer);timer=undefined;
     try{ingest(packets);}
     catch(error){
+      // Contention affects the whole transaction. Retry the uncommitted
+      // group once without multiplying SQLite's wait by the packet count.
+      if(locked(error)&&!error.flowCommitted){
+        try{ingest(packets);return;}
+        catch(retry){
+          if(locked(retry)&&!retry.flowCommitted){
+            for(const packet of packets)onError(retry,packet);
+            return;
+          }
+          error=retry;
+        }
+      }
       if(packets.length===1||error.flowCommitted){onError(error,packets[0]);return;}
       // A bad datagram must not suppress unrelated accounting.
       for(const packet of packets){

@@ -2,16 +2,13 @@ import http from 'node:http';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import https from 'node:https';
-import dgram from 'node:dgram';
 import { readFileSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve, dirname, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createService } from './service.mjs';
-import { NetflowDecoder } from './netflow.mjs';
-import { createFlowQueue } from './flow-ingest.mjs';
-import { normalizeIp } from './ip.mjs';
+import { startFlowWorker } from './flow-worker.mjs';
 import { createPolicyDispatcher, DISPATCH_INTERVAL_MS } from './policy-dispatch.mjs';
 import { requestUpdates, validateUpdateRequest, disabledUpdateStatus, UpdateClientError } from './update-client.mjs';
 import { requestNasControl, validateNasSyncRequest, disabledNasStatus, NasClientError } from './nas-client.mjs';
@@ -53,8 +50,6 @@ const alerts=createSecurityAlerts(service.db);
 const sqlControls=protectConnection(service.db);
 const importBackup=createProradiusImport({dbPath:env.DATABASE_PATH||resolve('data/nexus.sqlite')});
 const collector = {packets:0,decode_errors:0,ingest_errors:0,last_packet:null,last_error:null};
-const decoder = new NetflowDecoder();
-let lastFlowLog=0;
 let closing=false;
 function constantEqual(a,b){const x=Buffer.from(a),y=Buffer.from(b);return x.length===y.length && timingSafeEqual(x,y);}
 function fail(status,message){return Object.assign(new Error(message),{status});}
@@ -375,37 +370,33 @@ const internal=http.createServer(async(req,res)=>{
 });
 const web=tls?https.createServer({cert:readFileSync(env.TLS_CERT_PATH),key:readFileSync(env.TLS_KEY_PATH),minVersion:'TLSv1.2'},webHandler):http.createServer(webHandler);
 for(const server of [web,internal]){server.requestTimeout=server===web?120000:15000;server.headersTimeout=10000;server.maxHeadersCount=64;server.on('error',err=>{service.logRadiusOperationalEvent('LISTENER_FAILED',{source:'node_service'});console.error('Listener failed:',err.message);process.exitCode=1;shutdown();});}
-const udp=dgram.createSocket('udp4');
-const flowQueue=createFlowQueue({
-  ingest:batches=>service.ingestFlowBatches(batches),
-  onError(error,packet){
-    collector.ingest_errors++;
-    collector.last_error=error.message.slice(0,300);
-    if(Date.now()-lastFlowLog>5000){
-      service.logRadiusOperationalEvent('FLOW_INGEST_FAILED',{source:'netflow_collector'},packet.exporter_ip);
-      console.warn('Flow datagram rejected:',collector.last_error);lastFlowLog=Date.now();
-    }
-  }
-});
-udp.on('message',(packet,rinfo)=>{
+// Do not expose a ready server until the single NetFlow receiver has bound.
+const flowOptions={
+  dbPath:env.DATABASE_PATH||resolve('data/nexus.sqlite'),timezone:env.TIMEZONE||'Asia/Beirut',
+  host:env.NETFLOW_BIND_ADDRESS||'0.0.0.0',port:flowPort,collector,
+  onReconcile:ids=>service.reconcile(ids),
+  onEvent:(code,address)=>service.logRadiusOperationalEvent(code,{source:'netflow_collector'},address),
+  onFailure:recoverCollector
+};
+let retryTimer,starting;
+async function openCollector(){
+  starting=startFlowWorker(flowOptions);
+  const receiver=await starting;
+  collector.last_error=null;
+  console.log(`NetFlow/IPFIX collector on UDP ${receiver.address.port}`);
+}
+function recoverCollector(error){
   if(closing)return;
-  collector.packets++;collector.last_packet=new Date().toISOString();
-  let batch;
-  try{
-    const ip=normalizeIp(rinfo.address);
-    // Check the configured exporter allowlist before allocating template state.
-    const allowed=service.flowExporterId(ip);
-    if(!allowed){if(Date.now()-lastFlowLog>5000){service.logRadiusOperationalEvent('FLOW_EXPORTER_UNREGISTERED',{source:'netflow_collector'},ip);lastFlowLog=Date.now();}return;}
-    batch=decoder.decode(packet,ip,rinfo.port);
-    if(batch.warnings?.length){collector.last_error=batch.warnings.join('; ').slice(0,300);if(Date.now()-lastFlowLog>5000){service.logRadiusOperationalEvent('FLOW_PROTOCOL_WARNING',{source:'netflow_collector'},ip);lastFlowLog=Date.now();}}
-    if(batch.records.length)flowQueue.push({exporter_ip:ip,nas_id:allowed,batch_id:batch.batch_id,records:batch.records});
-  }catch(error){
-    if(batch)collector.ingest_errors++;else collector.decode_errors++;
-    collector.last_error=String(error.message).slice(0,300);
-    if(Date.now()-lastFlowLog>5000){service.logRadiusOperationalEvent(batch?'FLOW_INGEST_FAILED':'FLOW_DECODE_FAILED',{source:'netflow_collector'},rinfo.address);console.warn('Flow datagram rejected:',collector.last_error);lastFlowLog=Date.now();}
-  }
-});
-udp.on('error',error=>{service.logRadiusOperationalEvent('FLOW_SOCKET_FAILED',{source:'netflow_collector'});collector.last_error=error.message;console.error('Flow socket failed:',error.message);process.exitCode=1;shutdown();});
+  collector.last_error='NetFlow worker stopped. Retrying.';
+  service.logRadiusOperationalEvent('FLOW_SOCKET_FAILED',{source:'netflow_collector'});
+  console.error('NetFlow worker stopped:',error.code||error.name);
+  retryTimer=setTimeout(()=>{if(!closing)openCollector().catch(recoverCollector);},3000);
+}
+try{await openCollector();}
+catch(error){
+  service.logRadiusOperationalEvent('FLOW_SOCKET_FAILED',{source:'netflow_collector'});
+  throw error;
+}
 const dispatcher=createPolicyDispatcher(service,{stopped:()=>closing||demo});
 const tick=()=>dispatcher.tick().catch(error=>{
   if(!closing)service.logRadiusOperationalEvent('POLICY_RECONCILE_FAILED',{source:'node_service'});
@@ -416,17 +407,19 @@ function shutdown(){
   if(closing)return;closing=true;service.logRadiusOperationalEvent('SERVICE_STOPPING',{source:'node_service'});clearInterval(timer);service.stopReferenceMaintenance();
   secureBackups.stop();
   liveTrafficClient?.close();
-  try{udp.close();}catch{}
-  flowQueue.flush();
+  clearTimeout(retryTimer);
   web.close();internal.close();
-  const finish=async()=>{if(!dispatcher.busy){await service.close();process.exit(process.exitCode||0);}else setTimeout(finish,100).unref();};
-  setTimeout(finish,100).unref();setTimeout(()=>process.exit(process.exitCode||0),8000).unref();
+  // Keep the database open until ingestion and the last policy notification finish.
+  const watchdog=setTimeout(()=>process.exit(1),15000);
+  (async()=>{
+    try{await (await starting).close();}
+    catch{console.error('NetFlow collector did not drain cleanly');process.exitCode=1;}
+    while(dispatcher.busy)await new Promise(resolve=>setTimeout(resolve,50));
+    await service.close();
+    clearTimeout(watchdog);
+    process.exit(process.exitCode||0);
+  })();
 }
 process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);
 internal.listen(internalPort,internalBind,()=>console.log(`RADIUS policy backend on ${internalBind}:${internalPort}`));
-udp.bind(flowPort,env.NETFLOW_BIND_ADDRESS || '0.0.0.0',()=>{
-  // Request headroom for bursts within the kernel's current socket limit.
-  try{if(udp.getRecvBufferSize()<1048576)udp.setRecvBufferSize(1048576);}catch{ /* keep the platform default */ }
-  console.log(`NetFlow/IPFIX collector on UDP ${flowPort}`);
-});
 web.listen(port,bind,()=>{service.logRadiusOperationalEvent('SERVICE_STARTED',{source:'node_service'});console.log(`Nexus RADIUS listening on ${tls?'https':'http'}://${bind}:${port}${demo?' (demonstration data)':''}`);service.startReferenceMaintenance();tick();});
