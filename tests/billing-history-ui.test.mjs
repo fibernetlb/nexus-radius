@@ -792,6 +792,7 @@ async function subscriberActions(main,body,user){
 
 function actionArtwork(grid){
   const icons=new Map();
+  const tones=new Set();
   for(const control of grid.all('button')){
     const label=control.textContent,icon=control.firstElementChild;
     assert.equal(control.all('svg').length,1,label);
@@ -799,12 +800,18 @@ function actionArtwork(grid){
     assert.equal(icon['aria-hidden'],'true');
     assert.equal(icon.focusable,'false');
     assert.equal(icon.stroke,'currentColor');
+    const tone=icon['data-tone'];
+    assert.match(tone,/^(blue|teal|green|violet|orange|pink|red)$/);
+    if(['Disconnect','Suspend','Delete','Stop Connection'].includes(label))assert.equal(tone,'red');
+    if(['Renew','Activate','Restore'].includes(label))assert.equal(tone,'green');
+    tones.add(tone);
     assert.equal(control.all('span')[0].textContent,label);
     const path=icon.querySelector('path').d;
     assert.match(path,/^M[0-9]/);
     icons.set(label,path);
   }
   assert.equal(new Set(icons.values()).size,grid.all('button').length);
+  assert.ok(tones.size>=4);
   return icons;
 }
 
