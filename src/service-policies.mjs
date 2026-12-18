@@ -31,7 +31,10 @@ const groups = ['Unlimited', 'Real', 'WhatsApp', 'FBCache', 'GGCache', 'Akamai',
 const groupIds = new Map(groups.map((name, index) => [name, [1120, 1220, 1320, 1420, 1520, 1620, 1720, 1820, 1920][index]]));
 const groupIdentity = name => groupIds.get(name) ?? Number(name);
 const validatedZones = new Set();
-const chargeAtPercent = (bytes, percent) => Number((BigInt(bytes) * BigInt(percent) + 99n) / 100n);
+// The two common rates never need multiplication. Fractional charges must
+// still round up per record, even when bytes * percent exceeds 2^53.
+const chargeAtPercent = (bytes, percent) => percent === 0 ? 0 : percent === 100 ? bytes :
+  Number((BigInt(bytes) * BigInt(percent) + 99n) / 100n);
 function object(value, label) { if (!value || typeof value !== 'object' || Array.isArray(value)) fail(`${label} must be an object`); return value; }
 function keys(value, allowed, label) { for (const key of Object.keys(value)) if (!allowed.includes(key)) fail(`Unsupported ${label}: ${key}`); }
 function text(value, label, max = 160, empty = false) { if (typeof value !== 'string' || (!empty && !value.trim()) || Buffer.byteLength(value) > max || /[\u0000-\u001f\u007f]|[%$]\{/.test(value)) fail(`${label} must be printable text, at most ${max} bytes`); return value.trim(); }
@@ -60,7 +63,10 @@ export function normalizeSchedule(input = {}, timezone = 'UTC') {
 // A crossing-midnight window belongs to its start weekday. Equal times mean
 // a full local calendar day. DST uses the actual local wall clock both times.
 export function scheduleActive(schedule, time = Date.now()) {
-  const p = localParts(time, schedule.timezone), start = minute(schedule.start_time), end = minute(schedule.end_time);
+  return scheduledAt(schedule, localParts(time, schedule.timezone));
+}
+function scheduledAt(schedule, p) {
+  const start = minute(schedule.start_time), end = minute(schedule.end_time);
   if (start === end) return schedule.days.includes(p.weekday);
   if (start < end) return schedule.days.includes(p.weekday) && p.minute >= start && p.minute < end;
   return p.minute >= start ? schedule.days.includes(p.weekday) : p.minute < end && schedule.days.includes((p.weekday + 6) % 7);
@@ -231,9 +237,9 @@ export function createServicePolicies(context) {
     const config = readWindow.get();
     return config ? JSON.parse(config.payload_json) : {};
   }
-  function peakActive(time, p, {peak_from,peak_till}, resetZone) {
+  function peakActive(time, p, {peak_from,peak_till}, resetZone, local) {
     if (!peak_from || !peak_till) return null;
-    const current = localParts(time, resetZone ?? dailyZone(p)).minute;
+    const current = local(time, resetZone ?? dailyZone(p)).minute;
     const start = minute(peak_from), end = minute(peak_till);
     return start <= end ? current >= start && current <= end : current >= start || current <= end;
   }
@@ -254,30 +260,52 @@ export function createServicePolicies(context) {
     }
   }
   function networkExtras(settings) { return JSON.stringify({ monthly: settings.monthly_fup.enabled ? settings.monthly_fup.profile && Object.fromEntries(['framed_pool', 'dns_primary', 'dns_secondary', 'address_list'].map(k => [k, settings.monthly_fup.profile[k]])) : null, counters: settings.daily_counters.filter(c => c.override_address_list).map(c => [c.counter_id, c.threshold_mb, c.address_list]) }); }
-  // Read each running total once per transaction and check each increment
-  // in record order, including previous, still-unflushed increments.
+  // Both group types match the same remote address. Preserve counter-first
+  // order and let the index deduplicate overlapping prefixes within a group.
   const readFlowCounters = db.prepare('SELECT * FROM service_counters WHERE enabled=1 AND deleted_at IS NULL ORDER BY created_at,id');
   const readFlowQueues = db.prepare('SELECT * FROM traffic_queues WHERE deleted_at IS NULL ORDER BY created_at,id');
-  const counterIndex=networkRuleReader(()=>readFlowCounters.all(),rows=>compileNetworks(rows.map(parseCounter)));
-  const queueIndex=networkRuleReader(()=>readFlowQueues.all(),rows=>compileNetworks(rows.map(parseQueue)));
-  const readCounterUsage = db.prepare('SELECT download_bytes,upload_bytes,chargeable_bytes,bypass_bytes FROM service_counter_usage WHERE counter_id=? AND subscriber_id=? AND day=?');
+  const groupIndex = networkRuleReader(
+    () => readFlowCounters.all().concat(readFlowQueues.all()),
+    rows => compileNetworks(rows.map(row => row.plan_ids_json === undefined ? parseQueue(row) : parseCounter(row)))
+  );
+  // All deltas are non-negative. Validate the pending sums in JS, then
+  // atomically check stored + pending in SQLite without a preceding SELECT.
+  // A guarded update that changes no row aborts the entire ingest transaction.
   const writeCounterUsage = db.prepare(`INSERT INTO service_counter_usage(counter_id,subscriber_id,day,download_bytes,upload_bytes,chargeable_bytes,bypass_bytes,peak_quota_bytes)
     VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(counter_id,subscriber_id,day) DO UPDATE SET
-    download_bytes=excluded.download_bytes, upload_bytes=excluded.upload_bytes,
-    chargeable_bytes=excluded.chargeable_bytes, bypass_bytes=excluded.bypass_bytes,
-    peak_quota_bytes=service_counter_usage.peak_quota_bytes+excluded.peak_quota_bytes`);
-  const readQueueUsage = db.prepare('SELECT download_bytes,upload_bytes FROM traffic_queue_usage WHERE queue_id=? AND subscriber_id=? AND day=?');
-  const writeQueueUsage = db.prepare('INSERT INTO traffic_queue_usage VALUES(?,?,?,?,?) ON CONFLICT(queue_id,subscriber_id,day) DO UPDATE SET download_bytes=excluded.download_bytes,upload_bytes=excluded.upload_bytes');
-  const readMonthlyUsage = db.prepare('SELECT chargeable_bytes FROM policy_monthly_usage WHERE subscriber_id=? AND month=?');
+    download_bytes=download_bytes+excluded.download_bytes, upload_bytes=upload_bytes+excluded.upload_bytes,
+    chargeable_bytes=chargeable_bytes+excluded.chargeable_bytes, bypass_bytes=bypass_bytes+excluded.bypass_bytes,
+    peak_quota_bytes=service_counter_usage.peak_quota_bytes+excluded.peak_quota_bytes
+    WHERE typeof(download_bytes)='integer' AND download_bytes BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}-excluded.download_bytes
+      AND typeof(upload_bytes)='integer' AND upload_bytes BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}-excluded.upload_bytes
+      AND typeof(chargeable_bytes)='integer' AND chargeable_bytes BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}-excluded.chargeable_bytes
+      AND typeof(bypass_bytes)='integer' AND bypass_bytes BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}-excluded.bypass_bytes`);
+  const writeQueueUsage = db.prepare(`INSERT INTO traffic_queue_usage VALUES(?,?,?,?,?) ON CONFLICT(queue_id,subscriber_id,day) DO UPDATE SET
+    download_bytes=download_bytes+excluded.download_bytes,upload_bytes=upload_bytes+excluded.upload_bytes
+    WHERE typeof(download_bytes)='integer' AND download_bytes BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}-excluded.download_bytes
+      AND typeof(upload_bytes)='integer' AND upload_bytes BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}-excluded.upload_bytes`);
   const writeMonthlyUsage = db.prepare(`INSERT INTO policy_monthly_usage(subscriber_id,month,chargeable_bytes,${directionColumns}) VALUES(?,?,?,?,?,?,?)
-    ON CONFLICT(subscriber_id,month) DO UPDATE SET chargeable_bytes=excluded.chargeable_bytes,${addDirections}`);
+    ON CONFLICT(subscriber_id,month) DO UPDATE SET chargeable_bytes=chargeable_bytes+excluded.chargeable_bytes,${addDirections}
+    WHERE typeof(chargeable_bytes)='integer' AND chargeable_bytes BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}-excluded.chargeable_bytes`);
   function createFlowWrites(resetZone) {
     const counters = new Map(), queues = new Map(), months = new Map(), windows = new Map();
+    // Share the same wall clock for free-time, month and peak checks across
+    // plans using the same zone. This cache lasts only until flush().
+    const times = new Map();
+    function local(time, zone) {
+      const key = zone + '|' + Math.floor(time / 60000);
+      if (!times.has(key)) times.set(key, localParts(time, zone));
+      return times.get(key);
+    }
     function flushGroups() {
       for (const row of counters.values()) {
-        writeCounterUsage.run(row.id, row.sub, row.day, row.down, row.up, row.charged, row.free, row.peak);
+        if (writeCounterUsage.run(row.id, row.sub, row.day, row.down, row.up, row.charged, row.free, row.peak).changes !== 1)
+          fail('Usage exceeds safe integer capacity');
       }
-      for (const row of queues.values()) writeQueueUsage.run(row.id, row.sub, row.day, row.down, row.up);
+      for (const row of queues.values()) {
+        if (writeQueueUsage.run(row.id, row.sub, row.day, row.down, row.up).changes !== 1)
+          fail('Usage exceeds safe integer capacity');
+      }
       counters.clear();
       queues.clear();
     }
@@ -288,20 +316,18 @@ export function createServicePolicies(context) {
         const key = p.id + '|' + Math.floor(time / 60000);
         let window = windows.get(key);
         if (!window) {
-          window = { free: settings.free_time.enabled && scheduleActive(settings.free_time, time),
-            month: policyDay(time, planZone(p)).slice(0, 7) };
+          window = { free: settings.free_time.enabled && scheduledAt(settings.free_time, local(time, settings.free_time.timezone)),
+            month: local(time, planZone(p)).day.slice(0, 7) };
           windows.set(key, window);
         }
-        if (needsPeak && window.peak === undefined) window.peak = peakActive(time, p, rules.window, resetZone);
+        if (needsPeak && window.peak === undefined) window.peak = peakActive(time, p, rules.window, resetZone, local);
         return window;
       },
       counter(id, sub, day, down, up, charged, free, peak) {
         const key = id + '|' + sub + '|' + day;
         let row = counters.get(key);
         if (!row) {
-          const old = readCounterUsage.get(id, sub, day);
-          row = { id, sub, day, down: old?.download_bytes ?? 0, up: old?.upload_bytes ?? 0,
-            charged: old?.chargeable_bytes ?? 0, free: old?.bypass_bytes ?? 0, peak: 0 };
+          row = { id, sub, day, down: 0, up: 0, charged: 0, free: 0, peak: 0 };
           counters.set(key, row);
         }
         row.down = safeSum(row.down, down);
@@ -318,8 +344,7 @@ export function createServicePolicies(context) {
         const key = id + '|' + sub + '|' + day;
         let row = queues.get(key);
         if (!row) {
-          const old = readQueueUsage.get(id, sub, day);
-          row = { id, sub, day, down: old?.download_bytes ?? 0, up: old?.upload_bytes ?? 0 };
+          row = { id, sub, day, down: 0, up: 0 };
           queues.set(key, row);
         }
         row.down = safeSum(row.down, down);
@@ -330,7 +355,7 @@ export function createServicePolicies(context) {
         const key = sub + '|' + month;
         let row = months.get(key);
         if (!row) {
-          row = { sub, month, charged: readMonthlyUsage.get(sub, month)?.chargeable_bytes ?? 0 };
+          row = { sub, month, charged: 0 };
           months.set(key, row);
         }
         row.charged = safeSum(row.charged, charged, 'Monthly usage');
@@ -338,9 +363,13 @@ export function createServicePolicies(context) {
       },
       flush() {
         flushGroups();
-        for (const row of months.values()) writeMonthlyUsage.run(row.sub, row.month, row.charged, ...row.directions);
+        for (const row of months.values()) {
+          if (writeMonthlyUsage.run(row.sub, row.month, row.charged, ...row.directions).changes !== 1)
+            fail('Monthly usage exceeds safe integer capacity');
+        }
         months.clear();
         windows.clear();
+        times.clear();
       }
     };
   }
@@ -444,10 +473,11 @@ export function createServicePolicies(context) {
     flowRules() {
       // The caller creates a new rules snapshot in each ingest transaction.
       // Keep parsed plan settings no longer than that same snapshot.
-      const extras = new Map();
+      const extras = new Map(), groups = groupIndex();
       return {
-        counters:counterIndex(),
-        queues:queueIndex(),
+        groups,
+        counters: remote => groups(remote).filter(group => group.plan_ids !== undefined),
+        queues: remote => groups(remote).filter(group => group.plan_ids === undefined),
         settings(p) {
           if (!extras.has(p.id)) extras.set(p.id, getExtras(p.id, p).settings);
           return extras.get(p.id);
@@ -456,6 +486,14 @@ export function createServicePolicies(context) {
       };
     },
     onFlow(input, rules = api.flowRules(), pending) {
+      // The collector passes a writer in an existing transaction. Standalone
+      // calls must also roll back earlier deltas if a later guard fails.
+      if (!pending && !db.isTransaction) return tx(() => {
+        const writes = createFlowWrites();
+        const result = api.onFlow(input, rules, writes);
+        writes.flush();
+        return result;
+      });
       const sub = input.sub ?? get('SELECT * FROM subscribers WHERE id=?', input.subscriber_id); if (!sub) fail('Flow subscriber not found', 404);
       const p = input.plan ?? plan(sub.plan_id), time = typeof input.time === 'number' ? input.time : Date.parse(input.ended_at), day = input.day ?? policyDay(time, dailyZone(p));
       if (!Number.isFinite(time)) fail('Flow end time is invalid');
@@ -464,7 +502,9 @@ export function createServicePolicies(context) {
       // The trusted per-NAS switch disables quota counters, including the raw
       // byte thresholds used by daily address-list policies. Ordinary subnet
       // bypass still records counter measurements when the switch is enabled.
-      const counters = input.counters_enabled===false?[]:rules.counters(remote).filter(c => !c.plan_ids.length || c.plan_ids.includes(p.id));
+      const groups = rules.groups(remote);
+      const counters = input.counters_enabled === false || !groups.length ? [] :
+        groups.filter(c => c.plan_ids !== undefined && (!c.plan_ids.length || c.plan_ids.includes(p.id)));
       let chargePercent = input.counters_enabled===false||input.base_bypass ? 0 : 100;
       for (const counter of counters) if (counter.action === 'bypass') chargePercent = Math.min(chargePercent, 100 - counter.free_percent);
       const networkPercent = chargePercent;
@@ -477,8 +517,8 @@ export function createServicePolicies(context) {
       for (const counter of counters) {
         writes.counter(counter.id, sub.id, day, down, up, charged, excluded, peak);
       }
-      for (const queue of rules.queues(remote)) {
-        writes.queue(queue.id, sub.id, day, down, up);
+      for (const group of groups) {
+        if (group.plan_ids === undefined) writes.queue(group.id, sub.id, day, down, up);
       }
       const month = window.month;
       writes.month(sub.id, month, direction, charged, excluded);

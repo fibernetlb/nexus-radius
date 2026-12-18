@@ -128,7 +128,7 @@ function databaseAccess(db,timezone){
     if(!policyDayFormats.has(zone))policyDayFormats.set(zone,new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}));
     return policyDayFormats.get(zone).format(new Date(time));
   };
-  // Only the synchronous accounting and reconciliation paths opt in. Keep
+  // Only synchronous accounting, flow ingestion and reconciliation opt in. Keep
   // compiled statements per connection, never bound results or policy state.
   // The scope ends before every async yield, including failed transactions.
   const statements = new Map();
@@ -185,10 +185,14 @@ function databaseAccess(db,timezone){
   }
   const writeDailyUsage = db.prepare(`INSERT INTO daily_usage(subscriber_id,day,chargeable_bytes,bypass_bytes,${directionColumns}) VALUES(?,?,?,?,?,?,?,?)
     ON CONFLICT(subscriber_id,day) DO UPDATE SET chargeable_bytes=chargeable_bytes+excluded.chargeable_bytes,
-      bypass_bytes=bypass_bytes+excluded.bypass_bytes,${addDirections}`);
-  const ingestWith=(policies,referenceNases,referenceTelemetry,service)=>
-    createFlowIngest({db,tx,run,fail,text,ip,integer,nasReuseCutoff,batchPlanLookup,
+      bypass_bytes=bypass_bytes+excluded.bypass_bytes,${addDirections}
+    WHERE typeof(chargeable_bytes)='integer' AND chargeable_bytes BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}-excluded.chargeable_bytes
+      AND typeof(bypass_bytes)='integer' AND bypass_bytes BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}-excluded.bypass_bytes`);
+  const ingestWith=(policies,referenceNases,referenceTelemetry,service)=>{
+    const writer=createFlowIngest({db,tx,run,fail,text,ip,integer,nasReuseCutoff,batchPlanLookup,
       planDay,dailyResetTimezone,writeDailyUsage,policies,referenceNases,referenceTelemetry,service});
+    return {exporterId:writer.exporterId,ingest:batches=>withPolicyQueries(()=>writer.ingest(batches))};
+  };
   return {db,timezone,dayOf,planDay,inCurrentMonth,get,all,run,activeNasSession,
     billingSettings,billingCurrency,quotaBytesPerMb,dailyResetTimezone,tx,plan,
     batchPlanLookup,nasReuseCutoff,ingestWith,withPolicyQueries};
