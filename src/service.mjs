@@ -128,9 +128,28 @@ function databaseAccess(db,timezone){
     if(!policyDayFormats.has(zone))policyDayFormats.set(zone,new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}));
     return policyDayFormats.get(zone).format(new Date(time));
   };
-  const get = (sql, ...args) => plain(db.prepare(sql).get(...args));
-  const all = (sql, ...args) => db.prepare(sql).all(...args).map(plain);
-  const run = (sql, ...args) => db.prepare(sql).run(...args);
+  // Only the synchronous accounting and reconciliation paths opt in. Keep
+  // compiled statements per connection, never bound results or policy state.
+  // The scope ends before every async yield, including failed transactions.
+  const statements = new Map();
+  let policyDepth = 0;
+  function withPolicyQueries(work) {
+    policyDepth++;
+    try { return work(); } finally { policyDepth--; }
+  }
+  function statement(sql) {
+    if (!policyDepth) return db.prepare(sql);
+    let compiled = statements.get(sql);
+    if (!compiled) {
+      compiled = db.prepare(sql);
+      if (statements.size >= 96) statements.delete(statements.keys().next().value);
+      statements.set(sql, compiled);
+    }
+    return compiled;
+  }
+  const get = (sql, ...args) => plain(statement(sql).get(...args));
+  const all = (sql, ...args) => statement(sql).all(...args).map(plain);
+  const run = (sql, ...args) => statement(sql).run(...args);
   const activeNasSession=(alias='sessions')=>{
     if(!['sessions','s','online'].includes(alias))throw new TypeError('Invalid internal session alias');
     return `${alias}.nas_id IN (SELECT id FROM nas WHERE deleted_at IS NULL)`;
@@ -172,7 +191,7 @@ function databaseAccess(db,timezone){
       planDay,dailyResetTimezone,writeDailyUsage,policies,referenceNases,referenceTelemetry,service});
   return {db,timezone,dayOf,planDay,inCurrentMonth,get,all,run,activeNasSession,
     billingSettings,billingCurrency,quotaBytesPerMb,dailyResetTimezone,tx,plan,
-    batchPlanLookup,nasReuseCutoff,ingestWith};
+    batchPlanLookup,nasReuseCutoff,ingestWith,withPolicyQueries};
 }
 
 // Collector-only construction. No operator bootstrap, credentials, maintenance
@@ -191,7 +210,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   let commerce, policies, referenceSubscribers, referenceAuth, referenceAccess, referenceUserControls,referencePolicyObserver,referencePunishment,referenceTelemetry,referenceNases;
   const {dayOf,planDay,inCurrentMonth,get,all,run,activeNasSession,billingSettings,
     billingCurrency,quotaBytesPerMb,dailyResetTimezone,tx,plan,batchPlanLookup,
-    nasReuseCutoff,ingestWith}=databaseAccess(db,timezone);
+    nasReuseCutoff,ingestWith,withPolicyQueries}=databaseAccess(db,timezone);
   // Validate tentative policy changes within their existing mutation commit.
   // Callers keep their own post-commit reconciliation and uncertainty handling.
   const profileTx=fn=>tx(()=>{const result=fn();referencePunishment?.validateActive();return result;});
@@ -247,19 +266,21 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   const expiredPoolName = 'expired';
   const expiredSessionSeconds = 3600;
   const addressGraceSeconds = 75; // one 60-second interim plus delivery time
-  function policyFor(sub, rateProfile, now, lookup, allowExpired) {
-    const resellerActive = !sub.reseller_id || get('SELECT status FROM resellers WHERE id=?', sub.reseller_id)?.status === 'active';
+  function policyFor(sub, rateProfile, now, lookup, allowExpired, batch, row) {
+    const resellerActive = !sub.reseller_id || (row ? row.reseller_status :
+      get('SELECT status FROM resellers WHERE id=?', sub.reseller_id)?.status) === 'active';
     const expiry = Date.parse(sub.valid_until);
     if (sub.status !== 'active' || !resellerActive || !Number.isFinite(expiry) ||
-        (expiry <= now && !allowExpired) || (referenceSubscribers && !referenceSubscribers.referenceAccessAllowed(sub))) {
+        (expiry <= now && !allowExpired) || (referenceSubscribers && !referenceSubscribers.referenceAccessAllowed(sub,row))) {
       return 'disconnect';
     }
-    const p = lookup(sub.plan_id), u = usage(sub.id, planDay(p,now));
-    const policy = buildRatePolicy(p, u.chargeable_bytes, rateProfile);
-    const effective=policies.effectivePolicy({ sub, plan: p, used_bytes: u.chargeable_bytes, policy, rate_profile: rateProfile, now });
+    const p = lookup(sub.plan_id), u = usage(sub.id, batch ? batch.day(p) : planDay(p,now));
+    const inputs = {sub,plan:p,used_bytes:u.chargeable_bytes,rate_profile:rateProfile,now};
+    const effective = batch ? batch.effectivePolicy(inputs) :
+      policies.effectivePolicy({...inputs,policy:buildRatePolicy(p,u.chargeable_bytes,rateProfile)});
     return referencePunishment?referencePunishment.apply({sub,policy:effective,rate_profile:rateProfile}):effective;
   }
-  const sessionPolicy = (sub, session, lookup, nas, now) => {
+  const sessionPolicy = (sub, session, lookup, nas, now, batch) => {
     if (!nas || session.force_disconnect) return 'disconnect';
     // A successful Disconnect closes this session; wait for Stop instead of
     // pretending a subsequent rate CoA can reactivate it before accounting ends.
@@ -276,16 +297,17 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       // A missing address must never extend a previously paid session.
       if(!session.framed_ip && !session.applied_policy && expiry<=now && expiry<=started+1000 &&
           age<addressGraceSeconds && get('SELECT 1 FROM accounting_admissions WHERE session_id=?',session.id)){
-        return policyFor(sub,nas.rate_profile,now,lookup,true)==='disconnect'?'disconnect':null;
+        return policyFor(sub,nas.rate_profile,now,lookup,true,batch,session)==='disconnect'?'disconnect':null;
       }
     }
     // A session on the dedicated subnet is intentionally dynamic, even for
     // a subscriber who has a normal static address or a rental.
-    if (!inExpiredPool && (commerce.sessionMustReconnect(sub, session) ||
+    const lease = session.lease_ip==null ? null : {ip:session.lease_ip,valid_until:session.lease_until};
+    if (!inExpiredPool && (commerce.sessionMustReconnect(sub, session, lease) ||
         (sub.static_ip && session.framed_ip && sub.static_ip !== session.framed_ip))) {
       return 'disconnect';
     }
-    const desired = policyFor(sub, nas.rate_profile, now, lookup, inExpiredPool);
+    const desired = policyFor(sub, nas.rate_profile, now, lookup, inExpiredPool, batch, session);
     if (session.applied_policy && desired !== session.applied_policy && desired !== 'disconnect' && networkServicePolicyChanged(session.applied_policy, desired, {overridePool:inExpiredPool})) {
       run('UPDATE sessions SET force_disconnect=1 WHERE id=?', session.id);
       return 'disconnect';
@@ -405,19 +427,38 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     const lookup = batchPlanLookup();
     const nasByID = new Map();
     const now = Date.now();
-    const scope = targets ? ' AND subscriber_id IN (SELECT value FROM json_each(?))' : '';
-    const active = all(`SELECT * FROM sessions WHERE ended_at IS NULL AND ${activeNasSession()} AND ${managedSession} AND last_seen>?${scope}`, iso(now - 180000), ...(targets ? [JSON.stringify(targets)] : []));
+    // A targeted pass must look up just the affected subscribers, even on
+    // databases where almost all sessions share one NAS. Every outer join is
+    // unique, including the partial unique index on unreleased leases.
+    const index = targets ? ' INDEXED BY sessions_subscriber' : '';
+    const scope = targets ? ' AND sessions.subscriber_id IN (SELECT value FROM json_each(?))' : '';
+    const active = all(`SELECT sessions.id,sessions.nas_id,sessions.subscriber_id,sessions.force_disconnect,
+        sessions.applied_policy,sessions.framed_ip,sessions.started_at,sessions.session_time,
+        n.rate_profile,u.plan_id,u.reseller_id,u.status,u.valid_until,u.static_ip,
+        r.status AS reseller_status,p.archived_at,p.settings_json,
+        i.ip AS lease_ip,l.valid_until AS lease_until,a.id AS action_id,a.policy AS action_policy
+      FROM sessions${index}
+      JOIN subscribers u ON u.id=sessions.subscriber_id
+      JOIN nas n ON n.id=sessions.nas_id AND n.deleted_at IS NULL
+      LEFT JOIN resellers r ON r.id=u.reseller_id
+      LEFT JOIN reference_subscriber_profiles p ON p.subscriber_id=u.id
+      LEFT JOIN static_ip_leases l ON l.subscriber_id=u.id AND l.released_at IS NULL
+      LEFT JOIN static_ips i ON i.id=l.static_ip_id
+      LEFT JOIN coa_actions a ON a.session_id=sessions.id
+      WHERE sessions.ended_at IS NULL AND ${managedSession} AND sessions.last_seen>?${scope}`,
+      iso(now - 180000), ...(targets ? [JSON.stringify(targets)] : []));
+    if (!active.length) return;
+    const batch = policies.reconciliationBatch(now);
     for (const session of active) {
       if (!nasByID.has(session.nas_id)) {
-        const nas = get('SELECT rate_profile FROM nas WHERE id=? AND deleted_at IS NULL', session.nas_id);
-        nasByID.set(session.nas_id, nas && {...nas, expiredPool: expiredPoolCIDR(get, session.nas_id)});
+        nasByID.set(session.nas_id, {rate_profile:session.rate_profile,expiredPool:expiredPoolCIDR(get,session.nas_id)});
       }
-      const sub = get('SELECT * FROM subscribers WHERE id=?', session.subscriber_id);
-      const desired = sessionPolicy(sub, session, lookup, nasByID.get(session.nas_id), now);
-      const action = get('SELECT * FROM coa_actions WHERE session_id=?', session.id);
-      if (desired === session.applied_policy) { if (action) run('DELETE FROM coa_actions WHERE id=?', action.id); continue; }
-      if (action?.policy === desired) continue;
-      if (action) run('DELETE FROM coa_actions WHERE id=?', action.id);
+      const {plan_id,reseller_id,status,valid_until,static_ip,action_id,action_policy}=session;
+      const sub={id:session.subscriber_id,plan_id,reseller_id,status,valid_until,static_ip};
+      const desired = sessionPolicy(sub, session, lookup, nasByID.get(session.nas_id), now, batch);
+      if (desired === session.applied_policy) { if (action_id) run('DELETE FROM coa_actions WHERE id=?', action_id); continue; }
+      if (action_policy === desired) continue;
+      if (action_id) run('DELETE FROM coa_actions WHERE id=?', action_id);
       run('INSERT INTO coa_actions VALUES(?,?,?,?,?,?,?)', randomId(), session.id, desired, 0, iso(), null, iso());
     }
   }
@@ -907,7 +948,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       };
     },
     accounting(attributes) {
-      const nasIp = ip(radiusValue(attributes, 'NAS-IP-Address')), nas = get('SELECT * FROM nas WHERE ip=? AND deleted_at IS NULL', nasIp); if (!nas) fail(403, 'NAS is not registered','nas_unregistered');
+      const nasIp = ip(radiusValue(attributes, 'NAS-IP-Address')), nas = get('SELECT id,ip,exporter_ip,created_at FROM nas WHERE ip=? AND deleted_at IS NULL', nasIp); if (!nas) fail(403, 'NAS is not registered','nas_unregistered');
       const rawStatus = radiusValue(attributes, 'Acct-Status-Type'), status = ({ 1: 'Start', 2: 'Stop', 3: 'Interim-Update', 7: 'Accounting-On', 8: 'Accounting-Off' })[rawStatus] ?? rawStatus;
       // Event-Timestamp already describes the event itself. Only correct the
       // receipt time for queueing/retries when the NAS omitted that timestamp.
@@ -927,10 +968,13 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
         });
       }
       if (!['Start', 'Stop', 'Interim-Update'].includes(status)) fail(400, 'Unsupported accounting status');
-      const username = radiusValue(attributes, 'User-Name'), sub = get('SELECT * FROM subscribers WHERE username=?', username ?? '');
+      const username = radiusValue(attributes, 'User-Name'), sub = get('SELECT id,username,secret FROM subscribers WHERE username=?', username ?? '');
       if (!sub) fail(404, 'Subscriber not found');
-      const imported=recovery.imported(sub);
-      if (!imported && sub.secret.startsWith('unprovisioned:')) fail(404, 'Subscriber not found');
+      // Existing provisioned sessions already have their admission or
+      // observation state. Only new sessions need source identity resolution.
+      // Unprovisioned accounts still require import proof on every packet.
+      const unprovisioned=sub.secret.startsWith('unprovisioned:');
+      if (unprovisioned && !recovery.imported(sub)) fail(404, 'Subscriber not found');
       const sessionId = text(radiusValue(attributes, 'Acct-Session-Id'), 'Accounting session ID', 1, 128);
       const reportedTime = radiusValue(attributes, 'Acct-Session-Time');
       const elapsed = reportedTime == null || reportedTime === '' ? null : integer(Number(reportedTime), 'Session time', 0, 315360000);
@@ -939,7 +983,8 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       const input = octets('Acct-Input-Octets', 'Acct-Input-Gigawords'), output = octets('Acct-Output-Octets', 'Acct-Output-Gigawords');
       const accountingResult=tx(() => {
         if(!get('SELECT id FROM nas WHERE id=? AND deleted_at IS NULL',nas.id))fail(403,'NAS is not registered');
-        const previous = get('SELECT * FROM sessions WHERE nas_id=? AND acct_session_id=?', nas.id, sessionId);
+        const previous = get(`SELECT id,subscriber_id,started_at,ended_at,last_event,session_time,
+          input_bytes,output_bytes,framed_ip FROM sessions WHERE nas_id=? AND acct_session_id=?`,nas.id,sessionId);
         const persistedSessionId = previous?.id ?? randomId();
         // A Stop without elapsed time still closes the session and can carry
         // final counters. Preserve measured seconds, never invent billable time.
@@ -971,7 +1016,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
         // same precision so splitting it at midnight cannot lose a second.
         if(!previous){
           const admission={sub,nas,sessionId:persistedSessionId,status,elapsed,event,received};
-          if(imported)recovery.classify(admission);
+          if(unprovisioned || recovery.imported(sub))recovery.classify(admission);
           else if(status==='Start')recovery.claimAdmission(admission);
         }
         policies.onAccounting({ subscriber_id: sub.id, session_id: `${nas.id}:${sessionId}`, status, event_at: Math.floor(event / 1000) * 1000, session_time: uptime });
@@ -989,10 +1034,12 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       // All sessions of an affected subscriber share daily usage and credits.
       // Other subscribers are checked by the periodic sweep, including those
       // who have no traffic at midnight or at expiry.
-      commerce.reconcile(targets);
-      tx(() => {
-        reconcileSessions(targets);
-        if (!targets) sweepQueue(false);
+      withPolicyQueries(() => {
+        commerce.reconcile(targets);
+        tx(() => {
+          reconcileSessions(targets);
+          if (!targets) sweepQueue(false);
+        });
       });
     },
     async reconcilePeriodic(shouldStop = () => false) {
@@ -1006,7 +1053,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       for (let i = 0; i < ids.length; i += size) {
         if (i) await new Promise(resolve => setImmediate(resolve));
         if (shouldStop()) return false;
-        tx(() => reconcileSessions(ids.slice(i,i+size)));
+        withPolicyQueries(() => tx(() => reconcileSessions(ids.slice(i,i+size))));
       }
       return true;
     },
@@ -1161,7 +1208,8 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   const rawAuthorize=service.authorize;
   const radiusMethod=attributes=>{const present=name=>attributes!=null&&Object.hasOwn(attributes,name);return present('CHAP-Password')?'CHAP':present('MS-CHAP2-Response')||present('MS-CHAP-Response')?'MS-CHAP':present('EAP-Message')?'EAP':present('User-Password')?'PAP':'unknown';};
   service.authorize=attributes=>{const start=Date.now();try{const result=rawAuthorize(attributes);try{radiusCapture('AUTH_POLICY_ALLOWED',attributes,{source:'policy_backend',http_status:200,duration_ms:Math.max(0,Math.min(60000,Date.now()-start)),auth_method:radiusMethod(attributes)});}catch{}return result;}catch(error){try{radiusCapture(statusFor(error)>=500?'AUTH_POLICY_ERROR':'AUTH_POLICY_REJECTED',attributes,{source:'policy_backend',http_status:statusFor(error),reason:reasonFor(error),auth_method:radiusMethod(attributes),duration_ms:Math.max(0,Math.min(60000,Date.now()-start))});}catch{}throw error;}};
-  const rawAccounting=service.accounting;
+  const handleAccounting=service.accounting;
+  const rawAccounting=attributes=>withPolicyQueries(()=>handleAccounting(attributes));
   service.accounting=attributes=>{const packet=({1:'Start',2:'Stop',3:'Interim-Update',7:'Accounting-On',8:'Accounting-Off'})[radiusValue(attributes,'Acct-Status-Type')]??radiusValue(attributes,'Acct-Status-Type'),kind=({'Start':'START','Interim-Update':'INTERIM','Stop':'STOP','Accounting-On':'ON','Accounting-Off':'OFF'})[packet];
     try{const result=rawAccounting(attributes),detail={source:'accounting_backend',http_status:204,packet_type:kind?packet:'unknown',...(result?.session_id?{session_id:result.session_id}:{})};if(result?.ignored)detail.reason='out_of_order';radiusCapture(result?.ignored?'ACCT_REPLAY_IGNORED':'ACCT_'+kind+'_ACCEPTED',attributes,detail);return result;}
     catch(error){try{radiusCapture(statusFor(error)>=500?'ACCT_ERROR':'ACCT_REJECTED',attributes,{source:'accounting_backend',http_status:statusFor(error),packet_type:kind?packet:'unknown',reason:reasonFor(error)});}catch{}throw error;}
