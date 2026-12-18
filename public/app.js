@@ -5,6 +5,7 @@ import {resellerGrid} from './admin-resellers.js';
 import {resellerEditor} from './reseller-editor.js';
 import {personalCopy} from './personal-copy.js';
 import {createUserSelection} from './user-selection.js';
+import {canRunUserDiagnostics,canShowOnlineTorch,TORCH_HELP,createTorchController} from './user-diagnostics.js';
 import { createDraft as createMatrixDraft, buildPayload as buildMatrixPayload, parseQos as parseMatrixQos, setQosEntry as setMatrixQosEntry, getCustomText as getMatrixCustomText, setCustomText as setMatrixCustomText, addFup as addMatrixFup, removeFup as removeMatrixFup, removeQosFamilies as removeMatrixQosFamilies, groupKey as matrixGroupKey, SERVICE_GROUPS as matrixGroups } from './service-matrix.js';
 import { mountServicesWorkspace, resetServicesWorkspace } from './services-workspace.js';
 import { pendingGroups as matrixPendingGroups, addPendingGroup as addMatrixPendingGroup, removePendingGroup as removeMatrixPendingGroup, setPendingGroup as setMatrixPendingGroup } from './service-matrix.js';
@@ -15,7 +16,7 @@ import {quotaGauge} from './quota-candles.js';
 import { createReferencePages } from './reference-pages.js';
 import { createRadiusLogs } from './radius-logs.js';
 import { createOnlineUsersPoller, createTrafficWatch, onlineTrafficStateLabel, onlineUsersStyleRoute, createTrafficCellBindings, retainTrafficRows, sameTrafficDirectory, localOnlineRow, ONLINE_TRAFFIC_HELP } from './online-traffic.js';
-import { createQuotaPoller, applyQuotaUsage, quotaFeedWarning } from './online-traffic.js';
+import { createQuotaPoller, formatTrafficRate, applyQuotaUsage, quotaFeedWarning } from './online-traffic.js';
 import { createLiveTrafficSettings } from './live-traffic-settings.js';
 import { showSecurityDialog, factorInput, verificationRejected } from './security-dialog.js';
 
@@ -1041,6 +1042,47 @@ function clearlineGrid(page,rows) {
     },afterSave:()=>requestNasApply({afterSave:true})});
   return null;
 }
+function openOnlineTorch(row){
+  const actor=state.actor;
+  if(!canShowOnlineTorch(actor,row))return;
+  const {id,username}=row;
+  const current=()=>canShowOnlineTorch(actor,row)&&row.id===id&&row.username===username;
+  const {dialog,body,actions}=detailsDialog('Torch '+username,TORCH_HELP);
+  const status=e('p',{role:'status'},'Choose Run Torch to collect one short sample.');
+  const result=e('div');
+  const run=button('Run Torch',()=>void controller.run(),'primary');
+  const controller=createTorchController({
+    subscriberId:id,request:(path,options)=>{
+      if(!current())throw Object.assign(Error('Session changed'),{status:409});
+      return api('/reference'+path,options);
+    },
+    isActive:()=>dialog.open&&state.actor===actor,
+    onChange:({busy,error,result:value})=>{
+      run.disabled=busy;
+      run.textContent=busy?'Sampling…':'Run Torch';
+      body.setAttribute('aria-busy',String(busy));
+      status.textContent=busy?'Collecting one short NAS sample…':error||'';
+      result.replaceChildren();
+      if(!current()){run.disabled=true;status.textContent='The user changed or went offline. Reopen Torch from Online Users.';return;}
+      if(!value)return;
+      status.textContent=value.target+' · '+date(value.at,true)+' · '+value.packets+' packets in '+value.sample_seconds.toLocaleString(undefined,{maximumFractionDigits:3})+' s'+(value.limited?' · sample limit reached':'');
+      if(!value.flows.length){result.append(e('p',{},'No traffic observed during this sample.'));return;}
+      const headers=['Source','Destination','Protocol','Ports (src / dst)','Upload','Download','Packets'];
+      result.append(e('div',{class:'table-wrap',role:'region',tabindex:0,'aria-label':'Sampled traffic flows'},
+        e('table',{class:'data-table'},
+          e('thead',{},e('tr',{},headers.map(label=>e('th',{scope:'col'},label)))),
+          e('tbody',{},value.flows.map(flow=>e('tr',{},[flow.src,flow.dst,flow.protocol,
+            (flow.src_port??'—')+' / '+(flow.dst_port??'—'),formatTrafficRate(flow.upload_bps),
+            formatTrafficRate(flow.download_bps),flow.packets].map(text=>e('td',{},String(text)))))))));
+    }
+  });
+  body.append(status,result);
+  actions.replaceChildren(button('Close',()=>dialog.close()),run);
+  dialog.addEventListener('close',()=>controller.destroy(),{once:true});
+}
+function onlineTorchAction(row){
+  return canShowOnlineTorch(state.actor,row)?rowActions(planAction('Torch','Torch for '+row.username,()=>openOnlineTorch(row))):'—';
+}
 function subscriberIdentity(row) {
   const login=state.actor.read_only?row.username:e('button',{
     type:'button',class:'subscriber-login',onclick:()=>editSubscriber(row),
@@ -1159,7 +1201,8 @@ function onlineDirectoryUpdater(host,body,columns,makeRow){
         const before=entry.before;
         if(host.userSelection&&before.username!==row.username)entry.node.cells[0].firstElementChild.setAttribute('aria-label','Select '+row.username);
         columns.forEach(([label,render],i)=>{
-          const changed=label==='Live'?onlineIdentityChanged(before,row):fields[label]?.some(key=>before[key]!==row[key]);
+          const changed=label==='Actions'?canShowOnlineTorch(state.actor,before)!==canShowOnlineTorch(state.actor,row)||before.username!==row.username:
+            label==='Live'?onlineIdentityChanged(before,row):fields[label]?.some(key=>before[key]!==row[key]);
           if(changed)entry.node.cells[i].replaceChildren(render(row));
         });
       }
@@ -1194,6 +1237,7 @@ function renderTable(host) {
     nas: [['Access server', r => cell(r.name, r.ip)], ['Flow exporter', r => e('span', { class: 'mono' }, r.exporter_ip)], ['Shaper profile', r => badge(r.rate_profile === 'dashboard-split' ? 'Dashboard split' : 'Standard Filter-Id')], ['CoA port', r => String(r.coa_port)], ['Added', r => date(r.created_at)], ['', r => rowActions(planAction('Settings', `Settings for ${r.name}`, () => editNas(r), 'sliders'))]],
   };
   const grid=host.adminGrid;
+  if(page==='subscribers'&&state.filter==='online'&&canRunUserDiagnostics(state.actor))definitions.subscribers.push(['Actions',onlineTorchAction]);
   if(host.userSelection)definitions.subscribers.unshift(host.userSelection.column);
   if(grid&&page==='resellers'){
     definitions.resellers=grid.columns.map(c=>[c.label,r=>{

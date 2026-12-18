@@ -55,7 +55,7 @@ function quotaFrame(items=[],collector){
     complete:true,truncated:false,items,...(collector?{collector}:{})};
 }
 
-function fixture(t,{actor={role:'admin'},available=true,beforeRead,provisioning=false,userData,quotaData=quotaFrame,profileData}={}) {
+function fixture(t,{actor={role:'admin'},available=true,beforeRead,provisioning=false,userData,quotaData=quotaFrame,profileData,torch}={}) {
   const main=new Element('main'),body=new Element('body'),calls=[],routes=[],storage=new Map();
   const downloads=[],alerts=[];
   const globals={Element,Node:Element,document:{body,downloads,addEventListener(){},removeEventListener(){},createElement:tag=>new Element(tag),
@@ -97,6 +97,8 @@ function fixture(t,{actor={role:'admin'},available=true,beforeRead,provisioning=
     const url=new URL(path,'http://local.invalid');
     const query=Object.fromEntries(url.searchParams);
     const method=options.method||'GET';
+    // The opt-in diagnostic stub is independent of the read-only history API.
+    if(torch&&url.pathname.endsWith('/actions/torch'))return torch({path:url.pathname,query,method,body:options.body});
     calls.push({path:url.pathname,query,method,body:options.body});
     if (method!=='GET'||options.body) throw Error('Unexpected write');
     switch(url.pathname) {
@@ -585,6 +587,55 @@ test('the compact subscriber toolbar keeps filters, row selection, downloads and
   assert.equal(choices.hidden,true);
   filters.controls.get('status').value='offline';filters.emit('change');
   assert.deepEqual(routes,['/users?status=offline&line_type=fiber']);
+});
+
+test('Online Users opens Torch for one row beside Actions and waits for an explicit sample even with multiple users selected',async t=>{
+  const {ordinary,frame}=directoryPresence(),requests=[];
+  const second={...ordinary,id:'session4',username:'second-user'};
+  const {main,body,render,routes}=fixture(t,{
+    userData:()=>frame(ordinary,second),
+    torch:request=>{
+      requests.push(request);
+      return {subscriber_id:second.id,session_id:'current',target:'192.0.2.17',source:'nas_api',
+        at:'2030-01-10T18:00:00.000Z',flows:[],packets:0,sample_seconds:1,packet_limit:512,limited:false};
+    }
+  });
+  await render('/users?status=online');
+  for(const user of [ordinary,second]){
+    const input=main.all('input').find(i=>i['aria-label']==='Select '+user.username);
+    input.checked=true;input.emit('change');
+  }
+  const target=main.all('button').find(b=>b['aria-label']==='Torch for second-user');
+  assert.ok(target);
+  assert.ok(target.parent.all('button').some(b=>b['aria-label']==='Actions for second-user'));
+  target.click();await setImmediate();
+  const panel=body.querySelector('dialog');
+  assert.ok(panel?.open);
+  assert.match(panel.textContent,/Torch second-user/);
+  assert.deepEqual(requests,[]);
+  panel.button('Run Torch').click();await setImmediate();
+  assert.deepEqual(requests,[{path:'/reference/users/session4/actions/torch',query:{},method:'POST',body:{}}]);
+  assert.match(panel.textContent,/192\.0\.2\.17/);
+  panel.close();
+  assert.deepEqual(routes,[]);
+  assert.match(main.querySelector('.us-selection').textContent,/2 users selected/);
+});
+
+test('offline and NAS-only rows offer no direct Torch shortcut',async t=>{
+  const {ordinary,pppoe,stale,frame}=directoryPresence();
+  const {main,render}=fixture(t,{userData:()=>frame({...ordinary,online:false},pppoe,stale)});
+  await render('/users?status=offline');
+  assert.match(main.textContent,/synthetic-user/);
+  assert.match(main.textContent,/external-user/);
+  assert.ok(!main.all('button').some(b=>b['aria-label']?.startsWith('Torch for ')));
+});
+
+test('read-only operators have no Torch shortcut on Online Users',async t=>{
+  const {ordinary,frame}=directoryPresence();
+  const {main,render}=fixture(t,{actor:{role:'admin',read_only:true},userData:()=>frame(ordinary)});
+  await render('/users?status=online');
+  assert.match(main.textContent,/synthetic-user/);
+  assert.ok(!main.all('button').some(b=>b['aria-label']?.startsWith('Torch for ')));
 });
 
 test('Online excludes legacy PPPoE matches and stale NAS rows on load, refresh and download, preserving the local watch',async t=>{
