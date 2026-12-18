@@ -135,41 +135,53 @@ export function createReferenceTelemetry(ctx){
  let hourlyStatements;
  function createFlowWrites(){
   const owners=new Map(),buckets=new Map();
-  return {owners,buckets,flush(){
+  // Reuse only exact matches to values already validated in this batch.
+  let lastDay,lastHour,lastLabel;
+  function hour(start){
+   if(start!==lastHour){lastLabel=utcHour(start);lastHour=start;}
+   return lastLabel;
+  }
+  function flowDay(value){
+   if(typeof value!=='string'||value!==lastDay)lastDay=day(value);
+   return lastDay;
+  }
+  return {owners,buckets,hour,flowDay,flush(){
    requireTransaction();
+   let current,stamp;
    for(const row of buckets.values()){
+    if(current!==row.current){current=row.current;stamp=new Date(current).toISOString();}
     hourlyStatements.write.run(row.subscriberId,row.hour,row.total,row.free,JSON.stringify(row.dimensions),
-     new Date(row.current).toISOString(),...row.directions);
+     stamp,...row.directions);
    }
    for(const [subscriberId,owner] of owners){
-    if(owner.pruneBefore!==undefined)hourlyStatements.prune.run(subscriberId,utcHour(owner.pruneBefore));
+    if(owner.pruneBefore!==undefined)hourlyStatements.prune.run(subscriberId,hour(owner.pruneBefore));
    }
    owners.clear();
    buckets.clear();
+   lastDay=lastHour=lastLabel=undefined;
   }};
  }
  function recordFlow(value,pending){
   requireTransaction();object(value,['subscriber_id','plan_id','policy_day','timestamp','chargeable_bytes','bypass_bytes','direction']);
   if(value.direction!==undefined&&!['download','upload'].includes(value.direction))fail(400,'Flow direction must be download or upload');
-  const subscriberId=id(value.subscriber_id),planId=id(value.plan_id),policyDay=day(value.policy_day),at=timestamp(value.timestamp),current=clock(),charged=integer(value.chargeable_bytes,'Chargeable bytes'),bypass=integer(value.bypass_bytes,'Bypass bytes');
+  const writes=pending??createFlowWrites();
+  const subscriberId=id(value.subscriber_id),planId=id(value.plan_id),policyDay=writes.flowDay(value.policy_day),at=timestamp(value.timestamp),current=clock(),charged=integer(value.chargeable_bytes,'Chargeable bytes'),bypass=integer(value.bypass_bytes,'Bypass bytes');
   // Prepare once per connection, keeping each ownership check and bucket
   // read in the same transaction as the corresponding quota increment.
   hourlyStatements ??= {
-   owner:db.prepare('SELECT plan_id FROM subscribers WHERE id=?'),
-   latest:db.prepare('SELECT hour_utc FROM reference_hourly_usage WHERE subscriber_id=? ORDER BY hour_utc DESC LIMIT 1'),
+   owner:db.prepare(`SELECT s.plan_id,(SELECT hour_utc FROM reference_hourly_usage
+     WHERE subscriber_id=s.id ORDER BY hour_utc DESC LIMIT 1) latest FROM subscribers s WHERE s.id=?`),
    bucket:db.prepare('SELECT chargeable_bytes,bypass_bytes,dimensions_json FROM reference_hourly_usage WHERE subscriber_id=? AND hour_utc=?'),
    write:db.prepare(`INSERT INTO reference_hourly_usage(subscriber_id,hour_utc,chargeable_bytes,bypass_bytes,dimensions_json,updated_at,${directionColumns}) VALUES(?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(subscriber_id,hour_utc) DO UPDATE SET chargeable_bytes=excluded.chargeable_bytes,bypass_bytes=excluded.bypass_bytes,
      dimensions_json=excluded.dimensions_json,updated_at=excluded.updated_at,${addDirections}`),
    prune:db.prepare('DELETE FROM reference_hourly_usage WHERE subscriber_id=? AND hour_utc<?')
   };
-  const writes=pending??createFlowWrites();
   let owner=writes.owners.get(subscriberId);
   if(!owner){
    const sub=hourlyStatements.owner.get(subscriberId);
    if(!sub||sub.plan_id!==planId)fail(400,'Accepted flow plan must match the subscriber plan');
-   const latest=hourlyStatements.latest.get(subscriberId);
-   owner={planId,latest:latest?Date.parse(latest.hour_utc):0};
+   owner={planId,latest:sub.latest===null?0:Date.parse(sub.latest)};
    writes.owners.set(subscriberId,owner);
   }
   if(owner.planId!==planId)fail(400,'Accepted flow plan must match the subscriber plan');
@@ -181,7 +193,7 @@ export function createReferenceTelemetry(ctx){
   const key=subscriberId+'|'+start;
   let bucket=writes.buckets.get(key);
   if(!bucket){
-   const hour=utcHour(start),old=hourlyStatements.bucket.get(subscriberId,hour),dimensions=old?JSON.parse(old.dimensions_json):[];
+   const hour=writes.hour(start),old=hourlyStatements.bucket.get(subscriberId,hour),dimensions=old?JSON.parse(old.dimensions_json):[];
    if(!Array.isArray(dimensions)||dimensions.length>32)fail(500,'Hourly telemetry dimensions require review');
    bucket={subscriberId,hour,dimensions,total:old?.chargeable_bytes??0,free:old?.bypass_bytes??0};
    writes.buckets.set(key,bucket);

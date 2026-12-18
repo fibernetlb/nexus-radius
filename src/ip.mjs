@@ -1,4 +1,4 @@
-import { isIP } from 'node:net';
+import { isIP, isIPv4 } from 'node:net';
 
 function parseIp(text) {
   if (typeof text !== 'string' || text.includes('%') || text !== text.trim()) throw new Error('A numeric IP address is required');
@@ -33,6 +33,8 @@ function formatIp(value, version) {
 }
 
 export function normalizeIp(ip) {
+  // Node's strict IPv4 parser accepts only canonical dotted decimal.
+  if (typeof ip === 'string' && isIPv4(ip)) return ip;
   const parsed = parseIp(ip);
   return formatIp(parsed.value, parsed.version);
 }
@@ -54,6 +56,18 @@ export function networkRuleReader(read,compile) {
   };
 }
 
+// Only called after isIPv4. Keep the 32-bit unsigned key in a Number so
+// that the common flow path avoids allocating octet strings and BigInts.
+function ipv4Key(text) {
+  let key = 0, octet = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 46) { key = key * 256 + octet; octet = 0; }
+    else octet = octet * 10 + code - 48;
+  }
+  return key * 256 + octet;
+}
+
 // Lookup cost depends on the number of prefix lengths, not on the number
 // of subnets. Overlapping rules keep their original order and multiplicity.
 export function compileNetworks(groups) {
@@ -61,7 +75,9 @@ export function compileNetworks(groups) {
   const byFamily={4:new Map(),6:new Map()};
   for(const [index,group] of groups.entries()){
     for(const subnet of group.subnets){
-      const net=parseCidr(subnet),shift=BigInt(net.bits-net.prefix),prefix=net.network>>shift;
+      const net=parseCidr(subnet),bits=net.bits-net.prefix;
+      const shift=net.version===4?bits:BigInt(bits);
+      const prefix=net.version===4?Number(net.network>>BigInt(bits)):net.network>>shift;
       const family=byFamily[net.version];
       if(!family.has(shift))family.set(shift,new Map());
       const networks=family.get(shift);
@@ -70,12 +86,17 @@ export function compileNetworks(groups) {
     }
   }
   return address => {
-    const ip=parseIp(address),hits=new Set();
-    for(const [shift,networks] of byFamily[ip.version]){
-      const indices=networks.get(ip.value>>shift);
-      if(indices)for(const index of indices)hits.add(index);
+    const v4=typeof address==='string'&&isIPv4(address);
+    const value=v4?ipv4Key(address):parseIp(address).value;
+    let hits;
+    for(const [shift,networks] of byFamily[v4?4:6]){
+      // JS masks shift counts modulo 32. The /0 group always uses key 0.
+      const indices=networks.get(v4?(shift===32?0:value>>>shift):value>>shift);
+      if(!indices)continue;
+      hits??=new Set();
+      for(const index of indices)hits.add(index);
     }
-    return [...hits].sort((a,b)=>a-b).map(index=>groups[index]);
+    return hits?[...hits].sort((a,b)=>a-b).map(index=>groups[index]):[];
   };
 }
 
