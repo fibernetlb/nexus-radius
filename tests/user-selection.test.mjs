@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createService } from '../src/service.mjs';
-import { prepareSelection } from '../public/user-selection.js';
+import { prepareSelection, selectedDirectory } from '../public/user-selection.js';
 
 const admin = { role: 'admin', id: randomUUID() };
 const reason = 'Service interruption adjustment';
@@ -49,7 +49,7 @@ test('invalid selections, unsupported operations and invalid grants cannot submi
     calls.push({ path, method }); return details(a);
   };
   for (const overrides of [
-    { rows: [] }, { rows: [a, { ...a }] }, { rows: Array.from({ length: 101 }, (_, i) => freshRow(i)) },
+    { rows: [] }, { rows: [a, { ...a }] }, { rows: Array.from({ length: 10001 }, (_, i) => freshRow(i)) },
     { rows: [{ username: a.username }] }, { rows: [{ id: a.id }] }, { action: 'unknown' },
     { action: 'add-days', reason, days: 0 }, { action: 'add-days', reason, days: 1.5 },
     { action: 'add-days', reason, days: 367 }, { action: 'reset-monthly-quota', reason: ' ' }
@@ -225,4 +225,111 @@ test('read-only status granted between review and confirmation prevents executio
   actor.read_only = true;
   await assert.rejects(review.execute());
   assert.deepEqual(calls, ['/users/' + row.id]);
+});
+
+function receipt({ action, dry_run, rows }) {
+  const target = action === 'activate' ? 'active' : action === 'suspend' ? 'suspended' : null;
+  const unchanged = rows.filter(row => row.status === target).length;
+  return { action, dry_run, atomic: true, total: rows.length, completed: rows.length - unchanged, unchanged,
+    queued: action === 'disconnect' && !dry_run ? rows.length : 0 };
+}
+
+test('all seven shared actions preview every group and submit a 2,974-user snapshot only once', async () => {
+  for (const action of ['activate','suspend','reset-mac','disconnect','reset-fup','reset-monthly-quota','add-days']) {
+    const rows = Array.from({ length: 2974 }, (_, i) => ({ ...freshRow(i), customer:'omitted', status:action==='activate'?'suspended':'active' }));
+    const calls = [], progress = [];
+    const request = async (path, { method, body }) => {
+      assert.equal(path, '/users/selection');
+      assert.equal(method, 'POST');
+      assert.equal(body.action, action);
+      assert.equal(body.days, action==='add-days'?2:undefined);
+      assert.equal(body.reason, ['reset-fup','reset-monthly-quota','add-days'].includes(action)?reason:undefined);
+      assert.ok(body.rows.length <= 100);
+      assert.ok(body.rows.every(r => Object.keys(r).sort().join(',')==='id,revision,status,username'));
+      calls.push(body);
+      return receipt(body);
+    };
+    const plan = await prepareSelection({ actor: admin, request, rows, action, reason, days:2, onProgress:r=>progress.push(r) });
+    assert.equal(calls.length, 30);
+    assert.ok(calls.every(b=>b.dry_run && !b.request_id));
+    const ids = rows.map(row=>row.id);
+    rows.reverse();
+    const [result, duplicate] = await Promise.all([plan.execute(),plan.execute()]);
+    assert.deepEqual(result,duplicate);
+    assert.equal(result.completed,2974);
+    assert.equal(result.queued,action==='disconnect'?2974:0);
+    assert.equal(result.failures.length,0);
+    assert.equal(calls.length,60);
+    assert.equal(calls.at(-1).rows.length,74);
+    assert.deepEqual(calls.slice(30).flatMap(b=>b.rows.map(r=>r.id)),ids);
+    assert.equal(new Set(calls.slice(30).map(b=>b.request_id)).size,30);
+    assert.deepEqual(progress.at(-1),{phase:'Processed',done:2974,total:2974});
+  }
+});
+
+test('large selections stop before any writes if the last preview fails or returns incomplete totals', async () => {
+  for (const conflict of [true,false]) {
+    const rows=Array.from({length:201},(_,i)=>freshRow(i));
+    let writes=0;
+    const request=async (path,{body})=>{
+      if(!body.dry_run)writes++;
+      if(body.rows.length===1){
+        if(conflict)throw Error('Paid reset requires individual confirmation');
+        return {...receipt(body),total:0};
+      }
+      return receipt(body);
+    };
+    await assert.rejects(prepareSelection({actor:admin,request,rows,action:'reset-fup',reason}), /Paid reset|confirm/);
+    assert.equal(writes,0);
+  }
+});
+
+test('interruptions preserve confirmed totals, identify uncertain writes and leave later users untouched', async () => {
+  for (const interruption of ['rejected','unknown','leave','readonly']) {
+    const rows=Array.from({length:231},(_,i)=>freshRow(i)),actor={...admin};
+    let sent=0,online=true;
+    const request=async (path,{body})=>{
+      if(!body.dry_run){
+        sent++;
+        if(interruption==='leave')online=false;
+        if(interruption==='readonly')actor.read_only=true;
+        if(sent===2)throw Object.assign(Error('Stopped'),interruption==='rejected'?{status:409}:{pendingIntent:true});
+      }
+      return receipt(body);
+    };
+    const plan=await prepareSelection({actor,request,rows,action:'disconnect',active:()=>online});
+    const result=await plan.execute();
+    assert.equal(result.completed,100);
+    assert.equal(result.uncertain,interruption==='unknown'?100:0);
+    assert.equal(result.unprocessed,131-result.uncertain);
+    assert.match(result.failures[0].username,/101–200/);
+    await plan.execute();
+    assert.equal(sent,online&&!actor.read_only?2:1);
+  }
+});
+
+test('10,000 Clearline users resolve missing metadata once and unchanged groups need no writes', async () => {
+  const items=Array.from({length:10000},(_,i)=>freshRow(i));
+  let reads=0,checks=0;
+  const request=async (path,options)=>{
+    if(!options){reads++;assert.match(path,/directory/);return {items};}
+    assert.equal(options.body.dry_run,true);
+    checks++;
+    return receipt(options.body);
+  };
+  const plan=await prepareSelection({actor:admin,request,rows:items.map(({id,username})=>({id,username})),action:'activate'});
+  assert.equal((await plan.execute()).unchanged,10000);
+  assert.equal(reads,1);
+  assert.equal(checks,100);
+});
+
+test('workbook selection cannot expand, use stale identities, or skip missing users',()=>{
+  const items=[freshRow(1),freshRow(2),freshRow(3)],selection=[items[2],items[0]];
+  assert.deepEqual(selectedDirectory(items,selection),selection);
+  assert.equal(selectedDirectory(items,[]),items);
+  for (const change of [{revision:100},{status:'suspended'},{username:'different'},{id:randomUUID()}]) {
+    assert.throws(()=>selectedDirectory(items,[{...items[0],...change}]));
+  }
+  assert.throws(()=>selectedDirectory(items.slice(0,2),selection));
+  assert.throws(()=>selectedDirectory([...items,items[0]],selection));
 });
