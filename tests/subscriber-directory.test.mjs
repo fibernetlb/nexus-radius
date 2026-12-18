@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {createService} from '../src/service.mjs';
 
-const fields=new Set(`id revision username name mobile plan_name reseller_name reseller_username online valid_until status used_bytes quota_bytes
+const fields=new Set(`id revision username name mobile plan_name reseller_name reseller_username online valid_until status inactive expired expiring_soon used_bytes quota_bytes
   monthly_recorded_bytes price_cents framed_ip mac_address last_activity uptime_seconds created_at address building
   switch_name device line_type line_id note download_bps upload_bps traffic archived archived_at provisioning_required
   presence_source presence_observed_at last_accounting_at accounting_fresh`.split(/\s+/));
@@ -37,6 +37,7 @@ function fixture(t) {
   function compare(actor=admin,query=defaults) {
     const full=request(actor,'/users/export',query),compact=directory(actor,query);
     assert.equal(compact.total,full.total);
+    assert.equal(compact.observed_at,new Date().toISOString());
     assert.equal(compact.page,1);
     assert.equal(compact.page_size,full.page_size);
     assert.deepEqual(compact.items.map(row=>row.id),full.items.map(row=>row.id));
@@ -97,6 +98,39 @@ test('directory shows the primary reseller login even when suspended or preceded
     assert.equal(rows.find(r=>r.username==='owned').reseller_username,'north-office');
     assert.equal(rows.find(r=>r.username==='other').reseller_username,'second@example.test');
   }
+});
+
+test('directory status flags match filters at the expiry and seven-day boundaries and respect suspensions',t=>{
+  const f=fixture(t),week=7*86400000;
+  const set=f.s.db.prepare('UPDATE subscribers SET status=?,valid_until=? WHERE id=?');
+  const add=(username,offset,owner=f.first,status='active')=>{
+    const row=f.create(username,owner);
+    set.run(status,offset===null?null:new Date(Date.now()+offset).toISOString(),row.id);
+  };
+  add('unset',null);
+  add('due',0);
+  add('soon',1);
+  add('boundary',week,null);
+  add('later',week+1);
+  add('stopped',week,f.first,'suspended');
+  add('blocked',week,f.second);
+  f.s.db.prepare("UPDATE resellers SET status='suspended' WHERE id=?").run(f.second.reseller_id);
+  const rows=status=>f.compare(f.admin,{...defaults,status});
+  const names=list=>list.map(r=>r.username).sort();
+  const all=rows('all'),special=rows('no_pending_refill');
+  assert.equal(all.length,7);
+  assert.equal(special.length,7);
+  for(const [flag,expected] of Object.entries({
+    inactive:['blocked','due','stopped','unset'],expired:['due','unset'],expiring_soon:['boundary','soon']
+  })){
+    assert.deepEqual(names(rows(flag)),expected);
+    for(const list of [all,special])for(const row of list)
+      assert.equal(row[flag],expected.includes(row.username),row.username+' '+flag);
+  }
+  assert.deepEqual(rows('online'),[]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(names(rows('expired')),['due','soon','unset']);
+  assert.deepEqual(names(rows('expiring_soon')),['boundary','later']);
 });
 
 test('directory returns the daily plan quota in bytes for limited and unlimited plans across filters',t=>{

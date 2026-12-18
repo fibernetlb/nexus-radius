@@ -83,6 +83,22 @@ html[data-dashboard-style=reference] .rf-user-list .rf-table tbody .rf-row-actio
 html[data-dashboard-style=reference] .rf-user-list .rf-table tbody input[type=checkbox]{display:block;margin-inline:auto;min-height:0}
 html[data-dashboard-style=reference] .rf-user-list .rf-table tbody .rf-status{line-height:18px;padding-block:1px}
 
+/* Each signal takes the full username width, or half when two apply. */
+html[data-dashboard-style=reference] .rf-user-list a.rf-user-login{
+ display:inline-block;position:relative;vertical-align:middle;min-width:2em;
+ white-space:nowrap;line-height:18px;padding:0 1px 5px;text-decoration:none
+}
+.rf-user-signals{display:flex;gap:2px;position:absolute;bottom:0;inset-inline:1px;height:4px;pointer-events:none}
+.rf-user-signal{display:block;flex:1 1 0;border-radius:2px}
+.rf-user-signal.is-online{background:#0d9960}
+.rf-user-signal.is-inactive{background:#8a909b}
+.rf-user-signal.is-expired{background:#dc3346}
+.rf-user-signal.is-expiring{background:#efbb09}
+html[data-reference-theme=dark] .rf-user-signal.is-online{background:#3ed890}
+html[data-reference-theme=dark] .rf-user-signal.is-inactive{background:#a2a7b0}
+html[data-reference-theme=dark] .rf-user-signal.is-expired{background:#ff6272}
+html[data-reference-theme=dark] .rf-user-signal.is-expiring{background:#ffda48}
+
 /* Keep the icon column aligned when long action names wrap. */
 html :is(.rf-action-grid,.us-menu) .rf-button.us-action{justify-content:flex-start;text-align:start;gap:9px;white-space:normal;overflow-wrap:anywhere}
 :is(.rf-action-grid,.us-menu){

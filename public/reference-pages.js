@@ -8,6 +8,7 @@ import {personalCopy} from './personal-copy.js';
 import {userGrid,additionalUserFields} from './admin-users.js';
 import {createUserColumns} from './user-column-settings.js';
 import {userColumnPicker} from './user-column-picker.js';
+import {createUsernameColumn} from './username-status.js';
 import {createUserSelection} from './user-selection.js';
 import {userActionButton} from './user-action-icons.js';
 import {showBulkProfiles} from './bulk-profiles.js';
@@ -244,8 +245,8 @@ export function createReferencePages(ctx) {
       clocks.set(node,row);
       return node;
     }
-    let quotaPoll=null,quotaById=new Map();
-    stopView=()=>{disposed=true;quotaPoll?.stop();quotaById.clear();stopClock?.();clocks.clear();live?.stop();live=null;watch?.destroy();rateCells.clear();};
+    let quotaPoll=null,quotaById=new Map(),usernames;
+    stopView=()=>{disposed=true;usernames?.stop();quotaPoll?.stop();quotaById.clear();stopClock?.();clocks.clear();live?.stop();live=null;watch?.destroy();rateCells.clear();};
     const title=archived?'Archived Users':status==='online'?'Online Users':'Users';
     const params=new URLSearchParams({status,line_type:line}),endpoint='/users/directory?'+params;
     const host=el('div',{class:'rf-user-list'}),liveState=el('span',{class:'rf-table-status',title:ONLINE_TRAFFIC_HELP,hidden:true});
@@ -289,7 +290,9 @@ export function createReferencePages(ctx) {
           display_fup_level:target.display_fup_level,display_quota_bytes:target.display_quota_bytes,
           time:q?.free_time_bytes,bypass:q?.network_bypass_bytes});
       }};
-    const definitions=[{key:'username',label:'User',filter:true,render:u=>{const link=el('a',{href:'#ref/users/edit/'+encodeURIComponent(u.id)+(actor.read_only||archived?'':'?tab=info')},u.username);return u.provisioning_required&&!archived?el('span',{},link,' ',el('span',{class:'rf-status is-warning'},'PPP password needed')):link;}},{key:'name',label:'Customer',filter:true},{key:'mobile',label:'Mobile',filter:true},{key:'plan_name',label:'Service',filter:true},{key:'reseller_username',label:'Reseller',filter:true,value:resellerLabel},onlineColumn,{key:'valid_until',label:'Expiry date',filter:true,render:u=>date(u.valid_until)},'status',usageColumn,'monthly_recorded_bytes','price_cents','framed_ip','mac_address','last_activity',
+    usernames=createUsernameColumn({observedAt:data.observed_at,readOnly:actor.read_only,archived,
+      refresh:()=>{if(active())currentTable.setRows(tableRows());}});
+    const definitions=[usernames.column,{key:'name',label:'Customer',filter:true},{key:'mobile',label:'Mobile',filter:true},{key:'plan_name',label:'Service',filter:true},{key:'reseller_username',label:'Reseller',filter:true,value:resellerLabel},onlineColumn,{key:'valid_until',label:'Expiry date',filter:true,render:u=>date(u.valid_until)},'status',usageColumn,'monthly_recorded_bytes','price_cents','framed_ip','mac_address','last_activity',
       {key:'uptime_seconds',label:'Uptime',filter:true,liveRate:true,value:u=>currentUptime(u),
         render:renderClock,searchValue:u=>formatUptime(currentUptime(u))},
       'created_at','address','building','switch_name','device','line_type','line_id','note'].map(c=>typeof c==='string'?{key:c,label:human(c.replace(/_cents$/,'')),filter:true,render:(u,v)=>/_bytes$/.test(c)?bytes(v):/_cents$/.test(c)?money(v,settings.billing_currency):/(_at|last_activity)$/.test(c)?date(v):shown(v)}:c);
@@ -375,7 +378,10 @@ export function createReferencePages(ctx) {
         loadTraffic:({query})=>request('/users/online-traffic'+(ratesVisible?query:'?watch='),{timeoutMs:3000}),
         reloadRows:async()=>directoryRows(await request(endpoint,{timeoutMs:3000})),onRows:next=>{
         next=next.filter(matchesStatus);
-        const stable=sameTrafficDirectory(rows,next)&&rows.every((row,i)=>row.username===next[i].username&&resellerLabel(row)===resellerLabel(next[i])&&(row.traffic?.status==='restricted')===(next[i].traffic?.status==='restricted'));
+        const stable=sameTrafficDirectory(rows,next)&&rows.every((row,i)=>row.username===next[i].username&&
+          row.valid_until===next[i].valid_until&&row.status===next[i].status&&row.inactive===next[i].inactive&&
+          row.expired===next[i].expired&&row.expiring_soon===next[i].expiring_soon&&row.provisioning_required===next[i].provisioning_required&&
+          resellerLabel(row)===resellerLabel(next[i])&&(row.traffic?.status==='restricted')===(next[i].traffic?.status==='restricted'));
         rows=retainTrafficRows(rows,next);
         if(!stable||(ratesVisible||stopClock)&&currentTable.hasLiveQuery()){
           currentTable.setRows(tableRows());
