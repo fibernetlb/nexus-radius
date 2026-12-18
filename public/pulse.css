@@ -1,9 +1,91 @@
-html[data-pulse] .pl-torch-controls,
-html[data-pulse] .pl-torch-controls label{display:flex;align-items:center;gap:8px}
-html[data-pulse] .pl-torch-controls{flex-wrap:wrap;gap:8px 18px;margin-bottom:12px}
-html[data-pulse] .pl-torch-controls label{font-size:13px;font-weight:650}
-html[data-pulse] .pl-torch-controls .rf-input{width:72px;min-height:32px;padding:5px 8px;font-variant-numeric:tabular-nums}
-html[data-pulse] .pl-torch-controls .rf-chart-status{margin:0}
+/* Keep the controls and summary still while only the flow list scrolls. */
+html[data-pulse] .rf-dialog.pl-torch-dialog{
+ width:min(1140px,calc(100vw - 32px));height:min(770px,calc(100dvh - 48px));
+ color:var(--rf-text);font:13px/1.45 Manrope,system-ui,sans-serif;font-variant-numeric:tabular-nums;
+ border-radius:12px;overflow:hidden
+}
+html[data-pulse] .pl-torch-dialog[open]{display:flex;flex-direction:column}
+html[data-pulse] .pl-torch-dialog .rf-dialog-heading{padding:10px 18px}
+html[data-pulse] .pl-torch-dialog .rf-dialog-heading h2{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+html[data-pulse] .pl-torch-dialog .rf-dialog-content{min-height:0;padding:0;flex:1}
+.pl-torch-view{height:100%;display:flex;flex-direction:column;min-height:0}
+.pl-torch-controls,.pl-torch-session,.pl-torch-controls label,.pl-torch-state{display:flex;align-items:center;gap:8px}
+.pl-torch-controls{padding:11px 18px;flex-wrap:wrap;gap:10px 16px}
+.pl-torch-session{flex:1;gap:14px;min-width:max-content}
+.pl-torch-state{font-weight:700}
+.pl-torch-state::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--rf-muted)}
+.pl-torch-state[data-state="Live"]::before{background:var(--rf-green);box-shadow:0 0 0 3px color-mix(in srgb,var(--rf-green) 14%,transparent)}
+.pl-torch-state:is([data-state="Starting"],[data-state="Waiting"])::before{background:var(--pl-brand)}
+.pl-torch-controls label{font-size:12px;font-weight:650}
+html[data-pulse] .pl-torch-controls .rf-input{width:66px;min-height:32px;padding:5px 8px;font-variant-numeric:tabular-nums}
+html[data-pulse] .pl-torch-controls .rf-button{min-width:102px;min-height:34px;padding:6px 13px;border-radius:7px}
+.pl-torch-warning{color:var(--rf-danger);padding-inline:18px}
+.pl-torch-summary{display:grid;grid-template-columns:1fr 1fr auto;gap:24px;padding:4px 18px 15px;align-items:center}
+.pl-torch-rate{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.pl-torch-rate>div>span,.pl-torch-meta,.pl-torch-note{font-size:12px;color:var(--rf-muted)}
+.pl-torch-rate strong{display:block;font-size:clamp(17px,1.65vw,22px);letter-spacing:-.035em;font-weight:700;white-space:nowrap}
+.pl-torch-trend{height:33px;width:128px;display:flex;flex-shrink:1;align-items:end;justify-content:end;gap:1px;border-bottom:1px solid var(--rf-line);color:var(--pl-brand)}
+.pl-torch-trend i{display:block;width:calc((100% - 31px)/32);background:currentColor;border-radius:1px}
+.pl-torch-rate.upload{border-left:1px solid var(--rf-line);padding-inline-start:24px}
+.pl-torch-rate.upload .pl-torch-trend{color:var(--rf-text)}
+.pl-torch-meta{display:grid;gap:3px;text-align:right;min-width:220px}
+.pl-torch-scroll{min-height:0;flex:1;overflow:auto;overscroll-behavior:contain;border-block:1px solid var(--rf-line);scrollbar-gutter:stable;overflow-anchor:none}
+.pl-torch-dialog .torch-flows{width:100%;table-layout:fixed;border-spacing:0;border-collapse:separate;min-width:820px;line-height:18px;font-size:12px}
+.torch-flows :is(td,th){padding:7px 12px;white-space:nowrap;text-align:left;border-bottom:1px solid var(--rf-line);text-overflow:ellipsis;overflow:hidden}
+.torch-flows th{position:sticky;top:0;background:var(--rf-canvas);color:var(--rf-muted);padding-block:0;z-index:1}
+.torch-flows th:nth-child(-n+2){width:23%}
+.torch-flows th:nth-child(3),.torch-flows th:last-child{width:11%}
+.torch-flows :is(td,th):nth-child(n+4){text-align:right;font-weight:600}
+.torch-flows td:nth-child(4){color:var(--rf-purple-ink)}
+.torch-flows th button{border:0;background:transparent;cursor:pointer;color:inherit;width:100%;text-align:inherit;font:inherit;font-weight:650;padding:9px 0}
+.torch-flows th button:focus-visible{outline-offset:-2px}
+.torch-flows th:not([aria-sort=none]){color:var(--rf-purple-ink)}
+.torch-flows th[aria-sort=ascending] button::after{content:' ↑'}
+.torch-flows th[aria-sort=descending] button::after{content:' ↓'}
+.torch-flows tbody tr:hover{background:var(--rf-hover)}
+.pl-torch-empty{padding:30px 18px;text-align:center;color:var(--rf-muted)}
+.pl-torch-note{margin:0;padding:9px 18px}
+@media(max-width:800px){
+ .pl-torch-summary{gap:12px;grid-template-columns:1fr 1fr;padding:4px 14px 10px}
+ .pl-torch-rate.upload{padding-inline-start:12px}
+ .pl-torch-meta{grid-column:1/-1;display:flex;justify-content:space-between;flex-wrap:wrap;text-align:left;min-width:0}
+ .pl-torch-controls{padding:10px 14px}
+}
+@media(max-width:870px){
+ .pl-torch-scroll{scrollbar-gutter:auto}
+ .pl-torch-dialog .torch-flows{display:block;min-width:0}
+ .torch-flows thead,.torch-flows tbody{display:block}
+ .torch-flows thead{position:sticky;top:0;z-index:1;background:var(--rf-canvas)}
+ .torch-flows tr{display:grid;grid-template-columns:minmax(0,1fr) 33% 23%;border-bottom:1px solid var(--rf-line);padding:4px 6px}
+ .torch-flows tr :is(th,td):nth-child(n){width:auto;text-align:left;border:0;padding:1px 6px;font-size:12px;position:static}
+ .torch-flows tr :is(th,td):nth-child(2){grid-column:1;grid-row:2}
+ .torch-flows tr :is(th,td):nth-child(4){grid-column:2;grid-row:1;text-align:right}
+ .torch-flows tr :is(th,td):nth-child(5){grid-column:2;grid-row:2;text-align:right}
+ .torch-flows tr :is(th,td):is(:nth-child(3),:last-child){grid-column:3;text-align:right}
+ .torch-flows th button{padding:4px 0}
+}
+@media(max-width:600px){
+ html[data-pulse] .rf-dialog.pl-torch-dialog{width:100%;height:100dvh;max-width:none;max-height:none;border-radius:0}
+ .pl-torch-session{flex-basis:100%}
+ .pl-torch-controls{justify-content:space-between;gap:8px}
+ .pl-torch-trend{display:none}
+ .pl-torch-note{font-size:11px;padding:7px 14px}
+ .pl-torch-meta{font-size:11px}
+ .pl-torch-rate strong{font-size:16px}
+ html[data-pulse] .pl-torch-controls .rf-button{min-height:40px}
+}
+@media(max-width:370px){
+ .torch-flows tr{padding-inline:2px}
+ .torch-flows tr :is(th,td):nth-child(n){font-size:11px;padding-inline:3px}
+ .pl-torch-rate strong{font-size:14px}
+}
+@media(max-height:510px){
+ .pl-torch-note{display:none}
+ html[data-pulse] .pl-torch-dialog .rf-dialog-heading{padding-block:4px}
+ .pl-torch-controls{padding-block:6px}
+ .pl-torch-summary{padding-block:2px 6px;row-gap:2px}
+}
+@media(max-height:340px){.pl-torch-view{overflow:auto}.pl-torch-scroll{flex:none;height:170px}}
 /* Pulse branding for sign-in and the authenticated dashboard. */
 .login,.boot{
  --pl-brand:#ff791c;--pl-on-brand:#15110e;--accent:var(--pl-brand);--on-accent:var(--pl-on-brand);

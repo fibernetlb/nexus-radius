@@ -859,7 +859,7 @@ function openOnlineTorch(row){
   const {id,username}=row;
   const current=()=>canShowOnlineTorch(actor,row)&&row.id===id&&row.username===username;
   const {dialog,body,actions}=detailsDialog('Torch '+username,TORCH_HELP);
-  const status=e('p',{role:'status'},'Choose Run Torch to start live samples.');
+  const status=e('p',{role:'status'},'Starting Torch…');
   const result=e('div');
   let shown;
   const run=button('Run Torch',()=>void controller.toggle(),'primary');
@@ -891,6 +891,7 @@ function openOnlineTorch(row){
   body.append(status,result);
   actions.replaceChildren(button('Close',()=>dialog.close()),run);
   dialog.addEventListener('close',()=>controller.destroy(),{once:true});
+  void controller.start();
 }
 function onlineTorchAction(row){
   return canShowOnlineTorch(state.actor,row)?rowActions(planAction('Torch','Torch for '+row.username,()=>openOnlineTorch(row))):'—';

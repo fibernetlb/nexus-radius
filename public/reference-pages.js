@@ -19,9 +19,10 @@ import {renderReferenceSystemControls} from './reference-system.js';
 import {createReferenceNases} from './reference-nases.js';
 import {createRadiusLogs} from './radius-logs.js';
 import {showPppoeClients} from './pppoe-clients.js';
-import {createOnlineUsersPoller,createTrafficWatch,trafficRateView,formatTrafficRate,onlineTrafficStateLabel,createTrafficCellBindings,retainTrafficRows,sameTrafficDirectory,localOnlineRow,ONLINE_TRAFFIC_HELP} from './online-traffic.js';
+import {createOnlineUsersPoller,createTrafficWatch,trafficRateView,onlineTrafficStateLabel,createTrafficCellBindings,retainTrafficRows,sameTrafficDirectory,localOnlineRow,ONLINE_TRAFFIC_HELP} from './online-traffic.js';
 import {createLiveTrafficSettings} from './live-traffic-settings.js';
-import {canRunUserDiagnostics,canShowOnlineTorch,pingSourceHelp,TORCH_HELP,TORCH_MAX_SECONDS,createTorchController} from './user-diagnostics.js';
+import {canRunUserDiagnostics,canShowOnlineTorch,pingSourceHelp} from './user-diagnostics.js';
+import {openTorchPanel} from './torch-panel.js';
 
 const items = value => Array.isArray(value) ? value : value?.items || [];
 const replace=(node,...children)=>Element.prototype.replaceChildren.call(node,...children.flat().filter(value=>value!==null&&value!==undefined&&value!==false));
@@ -616,38 +617,7 @@ export function createReferencePages(ctx) {
     d=dialog('Ping '+user.username,host,{actions:[button('Close',()=>d.close())],onClose:()=>d.remove()});document.body.append(d);d.showModal();
     request(base+'/actions/ping',{method:'POST',body:{}}).then(value=>{if(!host.isConnected)return;replace(host,message(value.reachable===true?'Replies received':value.reachable===false?'No replies received':'Reachability could not be determined'),message(pingSourceHelp(value)),details({target:value.target,observed_at:value.observed_at,packets:value.packets,rtt_ms:value.rtt_ms}),value.source!=='nas_api'&&value.raw?el('pre',{class:'rf-probe-output'},value.raw):null);}).catch(error=>{if(host.isConnected)replace(host,message(error.message,'error'));});
   }
-  function torchPanel(user) {
-    const host=el('div'),result=el('div'),status=el('p',{class:'rf-chart-status',role:'status'});let d,controller,shown;
-    const run=button('Run Torch',()=>void controller.toggle(),{variant:'primary'});
-    const {id,username}=user;
-    controller=createTorchController({request,subscriberId:id,operatorId:actor.id,allowed:canRunUserDiagnostics(actor),
-     isActive:()=>d?.open&&host.isConnected&&user.id===id&&user.username===username&&canRunUserDiagnostics(actor),onChange:model=>{
-      run.disabled=model.busy&&!model.live;run.textContent=model.live?'Stop Torch':'Run Torch';
-      status.textContent=model.status;
-      const value=model.result;
-      if(value&&value===shown)return;
-      shown=value;
-      replace(result,model.error?message(model.error,'error'):null,value?el('p',{class:'rf-chart-status'},`NAS API · ${value.target} · ${date(value.at)}`):null,value?el('p',{class:'rf-chart-status'},`${value.packets.toLocaleString()} packets · ${value.sample_seconds.toLocaleString(undefined,{maximumFractionDigits:3})} seconds · ${value.packet_limit}-packet limit${value.limited?' reached':''}.`):null,value?recordTable(value.flows,[
-        {key:'src',label:'Source',filter:false},{key:'dst',label:'Destination',filter:false},{key:'protocol',label:'Protocol',filter:false},
-        {key:'ports',label:'Ports (src / dst)',filter:false,sortable:false,render:row=>`${row.src_port??'—'} / ${row.dst_port??'—'}`},
-        {key:'upload_bps',label:'Upload',filter:false,align:'right',render:row=>formatTrafficRate(row.upload_bps)},
-        {key:'download_bps',label:'Download',filter:false,align:'right',render:row=>formatTrafficRate(row.download_bps)},
-        {key:'packets',label:'Packets',filter:false,align:'right'}
-      ],{search:false,pagination:false,caption:'Sampled traffic flows',emptyText:'No packet headers were observed during this sample.'}):null);
-    }});
-    const interval=el('input',{class:'rf-input',type:'number',min:1,max:TORCH_MAX_SECONDS,step:1,required:true,
-      'aria-label':'Torch refresh interval in seconds',value:String(controller.state.intervalSeconds),
-      onkeydown:event=>{if(event.key==='Enter'){event.preventDefault();interval.blur();}},
-      onchange:()=>{
-        if(!controller.setIntervalSeconds(Number(interval.value))){
-          status.textContent='Enter a whole number from 1 to '+TORCH_MAX_SECONDS+' seconds. The previous interval is still active.';
-        }else if(!controller.state.live)status.textContent='Choose Run Torch to start live samples.';
-        interval.value=String(controller.state.intervalSeconds);
-      }});
-    const controls=el('div',{class:'pl-torch-controls'},el('label',{},'Refresh every',interval,'s'),status);
-    host.append(controls,message(TORCH_HELP),result);status.textContent='Choose Run Torch to start live samples.';
-    d=dialog('Torch '+user.username,host,{actions:[button('Close',()=>d.close()),run],onClose:()=>{controller.destroy();d.remove();}});d.style.width='min(1100px, calc(100vw - 32px))';document.body.append(d);d.showModal();
-  }
+  function torchPanel(user) { openTorchPanel({actor,user,request}); }
   function refundPanel(user,data) {
     const paid=items(data.tabs.invoices).filter(i=>i.status==='paid'&&i.amount_cents>0),base='/users/'+encodeURIComponent(user.id);
     if(!paid.length)throw Error('This user has no paid invoice to refund.');
