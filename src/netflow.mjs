@@ -5,20 +5,26 @@ import { normalizeIp } from './ip.mjs';
 // templates, enterprise byte counters and cumulative counters are not guessed.
 const SAMPLING_FIELDS = new Set([34, 35, 48, 49, 50, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311]);
 const UINT32 = 0x100000000;
-const SAFE_MAX = BigInt(Number.MAX_SAFE_INTEGER);
 
 function fail(message) { throw new Error(`NetFlow: ${message}`); }
 function zeros(buffer) { return buffer.every(byte => byte === 0); }
 function uint(buffer) {
   if (buffer.length < 1 || buffer.length > 8) fail('integer field must have 1 to 8 octets');
-  let value = 0n;
-  for (const byte of buffer) value = (value << 8n) | BigInt(byte);
-  if (value > SAFE_MAX) fail('counter exceeds the safe integer range');
-  return Number(value);
+  return uintAt(buffer, 0, buffer.length);
+}
+function uintAt(buffer, offset, width) {
+  if (width <= 6) return buffer.readUIntBE(offset, width);
+  // Check the upper word before combining, so no input loses precision.
+  const high = buffer.readUIntBE(offset, width - 4);
+  if (high > 0x1fffff) fail('counter exceeds the safe integer range');
+  return high * UINT32 + buffer.readUInt32BE(offset + width - 4);
 }
 function ipv4(buffer) {
   if (buffer.length !== 4) fail('IPv4 field has an invalid length');
-  return [...buffer].join('.');
+  return ipv4At(buffer, 0);
+}
+function ipv4At(buffer, offset) {
+  return buffer[offset] + '.' + buffer[offset + 1] + '.' + buffer[offset + 2] + '.' + buffer[offset + 3];
 }
 function ipv6(buffer) {
   if (buffer.length !== 16) fail('IPv6 field has an invalid length');
@@ -31,6 +37,27 @@ function iso(milliseconds) {
 function uptimeTime(exportMs, uptime, switched) {
   if (!Number.isInteger(switched) || switched < 0 || switched >= UINT32) fail('invalid switched timestamp');
   return exportMs - ((uptime - switched + UINT32) % UINT32);
+}
+
+// Resolve byte positions when accepting a v9 template. A replacement template
+// gets its own layout, so a bad datagram never changes a previously valid one.
+function v9UptimeLayout(fields) {
+  const offsets = new Map();
+  let pos = 0;
+  for (const { type, length } of fields) {
+    // Absolute timestamps have precedence in the general decoder.
+    if (type >= 150 && type <= 153) return null;
+    offsets.set(type, { pos, length });
+    pos += length;
+  }
+  if (![8, 12, 22, 21].every(type => offsets.get(type)?.length === 4)) return null;
+  const bytes = offsets.get(1);
+  if (!bytes || bytes.length > 8) return null;
+  return {
+    src: offsets.get(8).pos, dst: offsets.get(12).pos,
+    first: offsets.get(22).pos, last: offsets.get(21).pos,
+    bytes: bytes.pos, width: bytes.length
+  };
 }
 
 export class NetflowDecoder {
@@ -225,7 +252,8 @@ export class NetflowDecoder {
       if (!options && !types.includes(1)) unsupported = true;
       // Both IPv4 and IPv6 endpoint pairs in a single record are ambiguous.
       if (!options && ((types.includes(8) && types.includes(27)) || (types.includes(12) && types.includes(28)))) unsupported = true;
-      state.templates.set(id, { id, fields, recordLength, options, unsupported, sampling, seen_at: now });
+      const layout = version === 9 && !options && !unsupported && !sampling ? v9UptimeLayout(fields) : null;
+      state.templates.set(id, { id, fields, recordLength, options, unsupported, sampling, layout, seen_at: now });
       count++;
     }
     return count;
@@ -238,6 +266,23 @@ export class NetflowDecoder {
     if (count === 0 && data.length) fail('data FlowSet has no complete record');
     const records = [];
     if (template.unsupported) return { count, records, warning: `Template ${template.id} contains unsupported or ambiguous fields; data was not counted` };
+    // Count and padding were verified for the whole set. Read only the five
+    // quota fields without constructing a map and one buffer per field.
+    if (template.layout) {
+      const layout = template.layout;
+      for (let i = 0; i < count; i++) {
+        const pos = i * template.recordLength;
+        const bytes = uintAt(data, pos + layout.bytes, layout.width);
+        const start = uptimeTime(context.exportMs, context.uptime, data.readUInt32BE(pos + layout.first));
+        const end = uptimeTime(context.exportMs, context.uptime, data.readUInt32BE(pos + layout.last));
+        if (end < start) fail('flow end precedes flow start');
+        if (bytes) records.push({
+          src: ipv4At(data, pos + layout.src), dst: ipv4At(data, pos + layout.dst),
+          bytes, started_at: iso(start), ended_at: iso(end)
+        });
+      }
+      return { count, records };
+    }
     for (let i = 0; i < count; i++) {
       let offset = i * template.recordLength;
       const values = new Map();

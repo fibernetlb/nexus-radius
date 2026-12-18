@@ -6,6 +6,48 @@ const address=value=>typeof value==='string'&&isIPv4(value)?value:normalizeIp(va
 const iso=time=>new Date(time).toISOString();
 const packetLimit=16, recordLimit=512;
 
+// This index can only disprove ownership. Include all session history, even
+// stopped and recovered sessions. Deletions can leave harmless extra entries.
+// Never cache an owner, plan, time interval, usage decision or bypass result.
+function addressCandidates(db){
+  const revision=db.prepare('SELECT revision FROM flow_address_revisions WHERE nas_id=?');
+  // Seek past each address in sessions_ip_time, regardless of how many
+  // historical sessions share it. One extra address detects overflow.
+  const addresses=db.prepare(`WITH RECURSIVE known(ip) AS (
+    SELECT min(framed_ip) FROM sessions WHERE nas_id=?
+    UNION ALL
+    SELECT (SELECT min(framed_ip) FROM sessions WHERE nas_id=? AND framed_ip>known.ip)
+    FROM known WHERE ip IS NOT NULL LIMIT 8193
+  ) SELECT ip FROM known WHERE ip IS NOT NULL`);
+  const snapshots=new Map();
+  function get(nas){
+    const prior=snapshots.get(nas);
+    if(!prior?.enabled)return null;
+    const generation=revision.get(nas)?.revision??0;
+    if(prior.generation===generation)return prior.ips;
+    // During reconnect bursts fall back to the full resolver rather than
+    // rebuilding repeatedly or using even one stale negative answer.
+    const now=performance.now();
+    if(now<prior.retryAt)return null;
+    const rows=addresses.all(nas,nas);
+    const ips=rows.length>8192?null:new Set(rows.map(row=>row.ip));
+    snapshots.set(nas,{enabled:true,generation,ips,retryAt:now+250});
+    return ips;
+  }
+  // Start with the full resolver. Build a set only when at least one in
+  // eight valid records went unmapped. This is a cost hint, never evidence
+  // of ownership. A replay or an invalid-only batch cannot change the hint.
+  function observe(nas,unmapped,valid){
+    if(!valid)return;
+    const enabled=unmapped*8>=valid,prior=snapshots.get(nas);
+    if(prior){prior.enabled=enabled;return;}
+    if(!enabled)return;
+    if(snapshots.size>=8)snapshots.delete(snapshots.keys().next().value);
+    snapshots.set(nas,{enabled,retryAt:0});
+  }
+  return {get,observe};
+}
+
 function compileBypasses(rows){
   if(!rows.length)return ()=>false;
   try{
@@ -41,6 +83,7 @@ function collectSplits(write){
 export function createFlowIngest({db,tx,run,fail,text,ip,integer,nasReuseCutoff,batchPlanLookup,
     planDay,dailyResetTimezone,writeDailyUsage,policies,referenceNases,referenceTelemetry,service}){
   const exporter=db.prepare('SELECT id,ip,exporter_ip,created_at FROM nas WHERE exporter_ip=? AND deleted_at IS NULL');
+  const candidates=addressCandidates(db);
   const mark=db.prepare('INSERT INTO flow_batches(exporter_ip,batch_id,received_at) VALUES(?,?,?) ON CONFLICT(exporter_ip,batch_id) DO NOTHING');
   const bypasses=db.prepare('SELECT cidr FROM bypasses ORDER BY cidr');
   const bypassIndex=networkRuleReader(()=>bypasses.all(),compileBypasses);
@@ -86,7 +129,8 @@ export function createFlowIngest({db,tx,run,fail,text,ip,integer,nasReuseCutoff,
       earliestEnd=Math.min(earliestEnd,record.end);
       earliestStart=Math.min(earliestStart,record.start);
       latestEnd=Math.max(latestEnd,record.end);
-      track(record.src,2*i);track(record.dst,2*i+1);
+      if(record.fromCandidate)track(record.src,2*i);
+      if(record.toCandidate)track(record.dst,2*i+1);
     }
     const ids=new Array(records.length*2);
     if(!records.length)return ids;
@@ -130,11 +174,15 @@ export function createFlowIngest({db,tx,run,fail,text,ip,integer,nasReuseCutoff,
     }
     if(batches.length>1&&total>recordLimit)fail(400,'Flow packet group is too large');
     const affected=new Set(),lookup=batchPlanLookup(),owners=new Map();
+    // A caller's outer transaction may roll back and reuse a revision.
+    // Publish candidates only from a top-level BEGIN IMMEDIATE snapshot.
+    const outer=db.isTransaction;
     const results=tx(()=>{
       // A NAS edit can commit while this writer waits for the transaction.
       const nas=exporter.get(source);
       if(nas?.id!==registration.id)fail(403,'Flow exporter is not registered');
       const received=Date.now(),stamp=iso(received),cutoff=nasReuseCutoff(nas);
+      const ips=outer===false?candidates.get(nas.id):null;
       const daily=collectSplits(writeDay),hourly=collectSplits(writeHour),monthly=collectSplits(writeMonth);
       const totals=new Map(),days=new Map();
       let rules,bypassMatch,counters,zone,policyWrites,hourWrites,accepted=0,rejected=0,unmapped=0,ambiguous=0;
@@ -178,6 +226,7 @@ export function createFlowIngest({db,tx,run,fail,text,ip,integer,nasReuseCutoff,
         affected.add(id);
       }
       const valid=[];
+      let observed=0;
       const result=batches.map(({records,batch_id})=>{
         const duplicate=!mark.run(source,batch_id,stamp).changes;
         const stats={duplicate,accepted:0,rejected:0,unmapped:0,ambiguous:0};
@@ -190,9 +239,12 @@ export function createFlowIngest({db,tx,run,fail,text,ip,integer,nasReuseCutoff,
             const start=Date.parse(record.started_at),end=Date.parse(record.ended_at);
             if(!Number.isFinite(start)||!Number.isFinite(end)||start>end||end>received+300000||
                 start<received-48*3600000||cutoff!==null&&start<cutoff){stats.rejected++;continue;}
-            valid.push({src,dst,bytes,start,end,stats});
+            const fromCandidate=!ips||ips.has(src),toCandidate=!ips||ips.has(dst);
+            if(!fromCandidate&&!toCandidate){stats.unmapped++;unmapped++;continue;}
+            valid.push({src,dst,bytes,start,end,stats,fromCandidate,toCandidate});
           }catch{stats.rejected++;}
         }
+        observed+=records.length-stats.rejected;
         rejected+=stats.rejected;
         return stats;
       });
@@ -217,6 +269,7 @@ export function createFlowIngest({db,tx,run,fail,text,ip,integer,nasReuseCutoff,
       hourWrites?.flush();
       daily.flush();monthly.flush();hourly.flush();
       if(accepted)counts.run(stamp,accepted,rejected,unmapped,ambiguous);
+      if(outer===false)candidates.observe(nas.id,unmapped,observed);
       return result;
     });
     if(affected.size){
