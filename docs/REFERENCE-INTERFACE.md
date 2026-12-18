@@ -1,24 +1,23 @@
-# Reference interface
+# Pulse dashboard
 
-Nexus RADIUS offers two dashboard styles: **Clearline style** and **Reference
-style**. The header chooser saves the signed-in operator's preference. The
-Reference header also offers its own light/dark choice. Both styles use the same
-Nexus users, services, invoices, payments, usage and settings. Save current edits
-before switching styles.
+Nexus RADIUS opens **Pulse** for every operator, including anyone who previously
+saved another dashboard style. The header's light and dark modes change the
+colors within Pulse. The browser remembers that choice for each operator.
 
-Reference navigation uses routes such as `#ref/overview`, `#ref/users`,
-`#ref/services`, `#ref/resellers/list` and `#ref/settings/preferences`. The menu
-groups Subscribers, Sales & Money, Network, Engage, Insights and System. Use
-**Jump to…** or Ctrl/Cmd K to find a page. On smaller windows, the navigation
-button opens a drawer; Escape closes it. Existing Clearline routes remain
-available through its style.
+Use the sidebar to open a page under **Network**, **Business**, **Operations**
+or **System**. Related tabs appear across the top of the workspace. Choose
+**Find a page** or press Ctrl+K (⌘K on Mac) to search. In a narrow window,
+open the sidebar with the menu button and press Escape to close it.
+
+Existing bookmarks such as `#ref/overview`, `#ref/users`, `#ref/services`,
+`#ref/resellers/list` and `#ref/settings/preferences` open in Pulse.
 
 ## Access
 
 Administrators manage the full native system. Resellers operate within their
-assigned subscriber and financial scope. Activated restricted accounts have one
-reseller scope and supported view permissions; they can change their own
-appearance, password and two-factor settings while business changes are denied.
+assigned subscriber and financial scope. Restricted accounts can view records
+for one reseller according to their permissions. They can change their own
+color mode, password and two-factor settings. Business records are read-only.
 Permission names shown in a group do not imply every external/source permission
 has a running native implementation.
 
@@ -29,18 +28,18 @@ codes invalidates existing sessions and requires a new sign-in.
 
 ## Users and prepaid billing
 
-Create a user with a PPP login, service and ownership/contact details. In Reference
-style, adding or renewing a user assigned to a reseller debits that reseller's
-prepaid wallet. Review the quoted price, currency, period and remaining balance
-before confirming. Insufficient funds or an outdated quote cancel the complete
-operation. Wallet debit, payment, service validity and the action receipt commit
-together. Direct accounts retain unpaid invoices and manual payments. Clearline's
-existing manual billing workflow remains available.
+Create a user with a PPP login, service, owner and contact details. Adding or
+renewing a user assigned to a reseller debits that reseller's prepaid wallet.
+Review the quoted price, currency, period and remaining balance before
+confirming. Insufficient funds or an outdated quote cancel the operation.
+The wallet debit, payment, service validity and receipt are saved together.
 
-Paying the exact invoice amount activates or extends the configured full service period.
-The configured service can use days or calendar months. Issued invoices retain
-their price/currency/period snapshot; changing a future service price does not
-rewrite paid history.
+For a direct account, open **Business → Invoices** (`#ref/billing`) to issue a
+renewal invoice or record a manual payment. To find an existing invoice, choose
+**Unpaid invoices** (`#ref/billing?filter=pending`). Select **Record payment**
+on the invoice, enter the exact amount received and a unique payment reference,
+then confirm. A service payment activates or extends the period shown on the
+invoice. Issued invoices keep their original price, currency and service period.
 
 The user editor groups Overview, Info, Location, Documents, Quota, Live graph,
 Invoices, Wallet, Counters, Refills and Logs. Each panel describes unavailable
@@ -87,7 +86,7 @@ Static IP rentals have their own inventory, tariffs and invoices. Traffic
 counters/queues report accepted flow measurements; classification changes affect
 future accepted traffic.
 
-Register/edit a NAS in Nases to maintain the RADIUS server's client configuration.
+Open **Network → NAS servers** to register or edit a RADIUS client.
 The local apply status indicates pending, applied or failed/retry state. NAS
 registration does not configure the remote concentrator's RADIUS destination,
 shared secret, address pools or operating system. Session policy delivery is
@@ -152,8 +151,5 @@ the machine completed shutdown. Domain/branding records require an active routin
 integration before they affect live hosting. Settings marked saved-only remain
 draft configuration.
 
-Reference-style menu and tab compatibility describes the interface structure.
-Nexus continues to apply its documented native prepaid, RADIUS and measurement
-semantics. The capability notices on each page identify active local behavior,
-saved drafts, missing telemetry and required external integrations. This document
-does not assert a deployment, provider connection or imported operational data.
+The capability notices on each page identify active features, saved drafts,
+missing telemetry and required external integrations.
