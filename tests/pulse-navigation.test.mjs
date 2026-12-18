@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createReferenceShell, REFERENCE_NAVIGATION} from '../public/reference-layout.js';
 
-// Exercise both shells with the same small DOM, including focus and bubbling.
+// Exercise Pulse navigation with a small DOM, including focus and bubbling.
 class Element {
   constructor(tag) {
     this.tag=tag;this.children=[];this.events={};this.style={};this.dataset={};this.className='';
@@ -65,12 +65,11 @@ function shell(t,options={}) {
     previous.set(name,Object.getOwnPropertyDescriptor(globalThis,name));
     Object.defineProperty(globalThis,name,{value,configurable:true});
   }
-  view=createReferenceShell({pulse:true,actor:{role:'admin'},route:'#ref/users',onNavigate:path=>visited.push(path),...options});
+  view=createReferenceShell({actor:{role:'admin'},route:'#ref/users',onNavigate:path=>visited.push(path),...options});
   doc.append(view.element);
   const sidebar=view.element.querySelector('aside');
   return {sidebar,view,visited};
 }
-const panel=(root,button)=>[...root.tree()].find(n=>n.id&&n.id===button['aria-controls']);
 const link=(root,path)=>root.querySelectorAll('a').find(a=>a.href==='#ref'+path);
 const groups=REFERENCE_NAVIGATION.flatMap(s=>s.items.filter(item=>item.children));
 
@@ -214,16 +213,28 @@ for(const actor of [{role:'admin',read_only:true},{role:'reseller'}]){
   });
 }
 
-test('Reference keeps its original sidebar groups and active submenu',t=>{
+test('Pulse is the only shell even when an old caller asks for the retired layout',t=>{
   const {sidebar,view}=shell(t,{pulse:false});
-  assert.equal(view.element.querySelector('.pl-section-tabs'),undefined);
-  const buttons=sidebar.querySelectorAll('.rf-nav-group');
-  assert.equal(buttons.length,groups.length);
-  const users=buttons.find(b=>b.textContent==='Users');
-  assert.equal(users['aria-expanded'],'true');
-  assert.equal(link(panel(sidebar,users),'/users')['aria-current'],'page');
-  const services=buttons.find(b=>b.textContent==='Services');
-  services.emit('click');
-  assert.equal(services['aria-expanded'],'true');
-  assert.ok(link(panel(sidebar,services),'/services/add'));
+  assert.ok(view.element.classList.contains('pl-shell'));
+  assert.ok(sidebar.querySelector('.pl-mark'));
+  assert.equal(view.element.querySelectorAll('select').length,0);
+  assert.equal(view.element.querySelector('.rf-assistant'),undefined);
+  assert.equal(view.element.querySelector('.rf-header-location').querySelector('.rf-jump')['aria-label'],'Find a page');
+  assert.deepEqual(selected(activeTabs(view)),['#ref/users']);
+  assert.deepEqual(selected(sidebar.querySelector('.rf-navigation')),['#ref/users']);
+});
+
+test('Pulse toggles light and dark colors while keeping the active workspace',t=>{
+  const saved=[];
+  const {view}=shell(t,{theme:'dark',onThemeChange:value=>saved.push(value)});
+  const button=view.element.querySelectorAll('button').find(node=>node['aria-label']==='Light mode');
+  assert.ok(button);
+  assert.equal(document.documentElement.dataset.referenceTheme,'dark');
+  button.emit('click');
+  assert.equal(button['aria-label'],'Dark mode');
+  assert.equal(document.documentElement.dataset.referenceTheme,'light');
+  button.emit('click');
+  assert.equal(document.documentElement.dataset.referenceTheme,'dark');
+  assert.deepEqual(saved,['light','dark']);
+  assert.deepEqual(selected(activeTabs(view)),['#ref/users']);
 });
