@@ -405,7 +405,17 @@ export function referenceForm(fields = [], options = {}) {
     form.append(fieldNode);
   });
   if (options.actions) form.append(el('div', { class: 'rf-form-actions' }, options.actions));
-  form.addEventListener('submit', e => { e.preventDefault(); if (!form.reportValidity()) return; const values = Object.fromEntries([...controls].map(([name, control]) => [name, control.type === 'checkbox' ? control.checked : control.multiple ? [...control.selectedOptions].map(option => option.value) : control.type === 'number' ? control.value === '' ? null : Number(control.value) : control.value])); options.onSubmit?.(values, form); });
+  const readValues = () => Object.fromEntries([...controls].map(([name, control]) => [name, control.type === 'checkbox' ? control.checked : control.multiple ? [...control.selectedOptions].map(option => option.value) : control.type === 'number' ? control.value === '' ? null : Number(control.value) : control.value]));
+  const original = options.changedOnly ? readValues() : null;
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    if (!form.reportValidity()) return;
+    const values = readValues();
+    if (original) for (const name of Object.keys(values)) {
+      if (JSON.stringify(values[name]) === JSON.stringify(original[name])) delete values[name];
+    }
+    options.onSubmit?.(values, form);
+  });
   form.controls = controls; form.setValues = values => { for (const [name, value] of Object.entries(values)) { const control = controls.get(name); if (control) { if (control.type === 'checkbox') control.checked = !!value; else if (control.multiple) { const selectedValues = new Set((Array.isArray(value) ? value : []).map(String)); [...control.options].forEach(option => option.selected = selectedValues.has(option.value)); } else control.value = value ?? ''; } } }; return form;
 }
 
@@ -513,7 +523,7 @@ export function referenceTable({ columns = [], rows = [], search = false, pagina
     tr.classList.toggle('rf-clickable-row',true);
     tr.setAttribute('aria-selected',String(selected.has(key)));
     tr.addEventListener('click',event=>{
-      if (event.defaultPrevented || event.target.closest?.('button,a,input,select,textarea,label,summary,[contenteditable],[role="button"],[role="link"],[role="checkbox"],[role="switch"],[role="menuitem"],[data-no-row-select],.ae-cell,.rf-row-actions')) return;
+      if (event.defaultPrevented || event.target.closest?.('button,a,input,select,textarea,label,summary,[contenteditable],[role="button"],[role="link"],[role="checkbox"],[role="switch"],[role="menuitem"],[data-no-row-select],.rf-row-actions')) return;
       tr.focus({preventScroll:true});
       selectRow(key,!selected.has(key));
     });

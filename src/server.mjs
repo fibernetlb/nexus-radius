@@ -2,13 +2,14 @@ import http from 'node:http';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import https from 'node:https';
-import { readFileSync, statSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve, dirname, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createService } from './service.mjs';
 import { startFlowWorker } from './flow-worker.mjs';
+import { startRadiusLogWorker } from './radius-log-worker.mjs';
 import { createPolicyDispatcher, DISPATCH_INTERVAL_MS } from './policy-dispatch.mjs';
 import { requestUpdates, validateUpdateRequest, disabledUpdateStatus, UpdateClientError } from './update-client.mjs';
 import { requestNasControl, validateNasSyncRequest, disabledNasStatus, NasClientError } from './nas-client.mjs';
@@ -41,8 +42,11 @@ if(demo && !['127.0.0.1','::1'].includes(bind)) throw new Error('Demo must bind 
 if(!['127.0.0.1','::1'].includes(internalBind)) throw new Error('Internal RADIUS HTTP must bind to loopback. Use a local FreeRADIUS instance.');
 if(!tls && !['127.0.0.1','::1'].includes(bind)) throw new Error('External HTTP requires TLS_CERT_PATH and TLS_KEY_PATH.');
 const liveTrafficClient=demo?null:createLiveTrafficClient();
-const service = createService({dbPath:env.DATABASE_PATH || resolve('data/nexus.sqlite'), encryptionKey:key,
-  timezone:env.TIMEZONE || 'Asia/Beirut', adminEmail:adminLogin, adminPassword:env.ADMIN_PASSWORD, demo,version,flowCollectorPort:flowPort,radiusLogging:true,liveTrafficClient});
+const databasePath=env.DATABASE_PATH||resolve('data/nexus.sqlite');
+if(!demo)mkdirSync(dirname(databasePath),{recursive:true,mode:0o700});
+const logWorker=demo?null:await startRadiusLogWorker({path:resolve(dirname(databasePath),'radius-events.sqlite'),key});
+const service = createService({dbPath:databasePath, encryptionKey:key,
+  timezone:env.TIMEZONE || 'Asia/Beirut', adminEmail:adminLogin, adminPassword:env.ADMIN_PASSWORD, demo,version,flowCollectorPort:flowPort,radiusLogging:true,logWorker,liveTrafficClient});
 liveTrafficClient?.start(host=>service.liveTrafficConnection(host));
 const secureBackups=startSecureBackups({dbPath:env.DATABASE_PATH || resolve('data/nexus.sqlite'),key,enabled:!demo});
 const root = resolve(dirname(fileURLToPath(import.meta.url)),'../public');

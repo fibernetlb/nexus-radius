@@ -1,6 +1,5 @@
 import { passwordField } from './password-visibility.js';
 import {subscriberEditor} from './subscriber-editor.js';
-import {createAdminCells,leaveAdminPage} from './admin-cells.js';
 import {resellerGrid} from './admin-resellers.js';
 import {resellerEditor} from './reseller-editor.js';
 import {personalCopy} from './personal-copy.js';
@@ -300,7 +299,7 @@ function reloadAccount(hash){
   location.reload();
 }
 async function switchAccount(path,data,hash){
-  if(changingView||!leaveAdminPage())return;
+  if(changingView)return;
   changingView=true;
   try{
     await api(path,{method:'POST',body:data});
@@ -434,7 +433,7 @@ async function startWorkspace() {
 }
 function focusMainAfterNavigation(main, requested) { if (requested && main.isConnected && !main.contains(document.activeElement)) main.focus({ preventScroll: true }); }
 async function loadPage({ focusMain = false, runtimeReady = false } = {}) {
-  if (!state.actor || startingActor===state.actor || !leaveAdminPage()) return;
+  if (!state.actor || startingActor===state.actor) return;
   const actor=state.actor,turn=++navigationTurn,hash=location.hash;
   const current=()=>turn===navigationTurn&&actor===state.actor&&hash===location.hash;
   editorChoices.clear();
@@ -857,17 +856,11 @@ async function adminResellerRows(){
     if(!data.items.length||rows.length>=data.total||!data.total)return rows;
   }
 }
-function clearlineGrid(page,rows) {
+function resellerColumns(rows) {
   const actor=state.actor;
   if(!actor||actor.role!=='admin'||actor.read_only)return null;
-  const options={actor,api,request:(path,opts)=>api('/reference'+path,opts),toast,refresh:()=>loadPage()};
-  if(page==='resellers')return resellerGrid({...options,rows,settings:state.settings,
-    openAccount:row=>editReseller(row),loginAs:loginAsReseller});
-  if(page==='nas')return createAdminCells({...options,
-    save:async(row,changes)=>{
-      await api('/nas/'+encodeURIComponent(row.id),{method:'PATCH',body:{...changes,revision:row.revision}});
-    },afterSave:()=>requestNasApply({afterSave:true})});
-  return null;
+  return resellerGrid({actor,toast,rows,settings:state.settings,
+    openAccount:row=>editReseller(row),loginAs:loginAsReseller})?.columns;
 }
 function openOnlineTorch(row){
   const actor=state.actor;
@@ -982,9 +975,9 @@ function listPanel() {
   if (recordFilters[page]) toolbar.append(e('select', { class: 'control filter-select', 'aria-label': `Filter ${page}`, onchange: ev => { state.filter = ev.target.value; history.replaceState(null, '', `#${page}${state.filter === 'all' ? '' : `?filter=${encodeURIComponent(state.filter)}`}`); if(page==='subscribers')syncOnlineUsersView(panel);renderTable(tableContent); } }, recordFilters[page].map(([value, label]) => e('option', { value, selected: value === state.filter }, label))));
   else toolbar.append(e('span', { class: 'caption-5 muted' }, plural(rows.length, 'record')));
   const tableContent = e('div', { id: 'table-content' });
-  const grid=tableContent.adminGrid=clearlineGrid(page,rows);
+  if(page==='resellers')tableContent.resellerColumns=resellerColumns(rows);
   const selection=tableContent.userSelection=page==='subscribers'?clearlineUserSelection():null;
-  const panel = e('section', { class: 'panel', 'aria-label': pages[page].nav }, toolbar, grid?(page==='resellers'?grid.bar:grid.bar()):null, selection?.element, tableContent, e('div', { class: 'panel-footer' }, e('span', { id: 'result-count' }, plural(rows.length, 'record')), page === 'subscribers' ? e('span', {}, `Daily usage · ${dailyResetTimezone()}`) : help('Values reflect the last refresh.', 'Record freshness')));
+  const panel = e('section', { class: 'panel', 'aria-label': pages[page].nav }, toolbar, selection?.element, tableContent, e('div', { class: 'panel-footer' }, e('span', { id: 'result-count' }, plural(rows.length, 'record')), page === 'subscribers' ? e('span', {}, `Daily usage · ${dailyResetTimezone()}`) : help('Values reflect the last refresh.', 'Record freshness')));
   if(page==='subscribers')$('.panel-footer',panel).append(e('span',{class:'online-traffic-state',title:ONLINE_TRAFFIC_HELP,hidden:state.filter!=='online'},'Checking rates…'));
   // Subscriber rows need the active view's Live controls before first paint.
   if(page!=='subscribers')renderTable(tableContent);
@@ -1063,22 +1056,15 @@ function renderTable(host) {
     invoices: [['Invoice', r => cell(r.number || r.id, date(r.created_at))], ['Subscriber', r => cell(r.subscriber_name || r.username, r.username)], ['Item', r => cell(r.plan_name, r.kind === 'refill' ? 'Daily quota refill' : servicePeriod(r))], ['Amount', r => money(r.amount_cents, r.currency)], ['Status', r => badge(r.status === 'paid' ? 'Paid' : r.status === 'cancelled' ? 'Cancelled' : 'Awaiting payment', r.status === 'paid' ? 'success' : r.status === 'cancelled' ? '' : 'warning')], ['', r => rowActions(r.status === 'pending' ? button('Record payment', () => editPayment(r), 'small', 'receipt') : e('span', { class: 'caption-5 muted' }, r.status === 'paid' ? r.payment_reference || 'Payment recorded' : 'Cancelled'))]],
     bypasses: [['Subnet name', r => cell(r.name)], ['Remote subnet', r => e('span', { class: 'mono' }, r.cidr)], ['Scope', () => badge('All subscribers', 'success')], ['Added', r => date(r.created_at)], ...(isAdmin() ? [['', r => rowActions(button('Remove', () => deleteBypass(r), 'small danger', 'trash'))]] : [])],
     sessions: [['Subscriber', r => cell(r.subscriber_name || r.name || r.username, r.username)], ['Address', r => e('span', { class: 'mono' }, r.framed_ip || '—')], ['Access server', r => cell(r.nas_name || r.nas_ip, r.session_id || r.acct_session_id)], ['Accounting traffic', r => hintedCell(`${bytes(r.input_bytes)} up / ${bytes(r.output_bytes)} down`, 'Accounting totals include bypass traffic.', 'Accounting traffic')], ['Status', r => r.ended_at || r.stopped_at || r.status === 'stopped' ? badge('Ended') : r.online === false ? badge('Stale accounting', 'warning') : badge('Online', 'success')], ['Policy delivery', r => r.ended_at || r.online === false ? '—' : r.coa_error ? cell(badge('Retrying CoA', 'warning'), `${count(r.coa_attempts)} attempts · ${r.coa_error}`) : r.applied_policy ? badge('Acknowledged', 'success') : badge('Pending')], ['Last update', r => date(r.updated_at || r.last_seen, true)]],
-    nas: [['Access server', r => cell(r.name, r.ip)], ['Flow exporter', r => e('span', { class: 'mono' }, r.exporter_ip)], ['Shaper profile', r => badge(r.rate_profile === 'dashboard-split' ? 'Dashboard split' : 'Standard Filter-Id')], ['CoA port', r => String(r.coa_port)], ['Added', r => date(r.created_at)], ['', r => rowActions(planAction('Settings', `Settings for ${r.name}`, () => editNas(r), 'sliders'))]],
+    nas: [['Access server', r => r.name], ['NAS IP', r => e('span', { class: 'mono' }, r.ip)], ['Flow exporter', r => e('span', { class: 'mono' }, r.exporter_ip)], ['Shaper profile', r => badge(r.rate_profile === 'dashboard-split' ? 'Dashboard split' : 'Standard Filter-Id')], ['CoA port', r => String(r.coa_port)], ['Added', r => date(r.created_at)], ['', r => rowActions(planAction('Settings', `Settings for ${r.name}`, () => editNas(r), 'sliders'))]],
   };
-  const grid=host.adminGrid;
   if(page==='subscribers'&&state.filter==='online'&&canRunUserDiagnostics(state.actor))definitions.subscribers.push(['Actions',onlineTorchAction]);
   if(host.userSelection)definitions.subscribers.unshift(host.userSelection.column);
-  if(grid&&page==='resellers'){
-    definitions.resellers=grid.columns.map(c=>[c.label,r=>{
+  if(host.resellerColumns&&page==='resellers'){
+    definitions.resellers=host.resellerColumns.map(c=>[c.label,r=>{
       const v=c.value?c.value(r):r[c.key];
       return c.render?c.render(r,v):String(v??'—');
     }]);
-  }
-  if(grid&&page==='nas'){
-    const edit=(name,label,config={})=>[label,r=>grid.cell(r,{name,label,required:true,...config},r[name])];
-    definitions.nas=[edit('name','Access server'),edit('ip','NAS IP'),edit('exporter_ip','Flow exporter'),
-      edit('rate_profile','Shaper profile',{type:'select',options:['filter-id','dashboard-split']}),
-      edit('coa_port','CoA port',{type:'number',min:1,max:65535,step:1}),...definitions.nas.slice(-2)];
   }
   const columns = definitions[page];
   const makeRow=row=>{
@@ -2258,7 +2244,7 @@ function editAllServices() {
 }
 async function editReseller(selected) {
   const actor=state.actor,host=$('#editor-host'),page=navigationTurn;
-  if(!host||!isAdmin()||actor.read_only||!leaveAdminPage())return;
+  if(!host||!isAdmin()||actor.read_only)return;
   const turn=++editorTurn,active=()=>actor===state.actor&&page===navigationTurn&&turn===editorTurn&&host.isConnected;
   const request=(path,opts)=>api('/reference'+path,opts);
   host.replaceChildren(loading());
@@ -2329,7 +2315,6 @@ function editNas(row) {
 }
 window.addEventListener('hashchange', event => {
   if (state.actor && (!event.newURL || event.newURL===location.href)) {
-    if(!leaveAdminPage()){if(event.oldURL)history.replaceState(null,'',event.oldURL);return;}
     loadPage({ focusMain: true });
   }
 });

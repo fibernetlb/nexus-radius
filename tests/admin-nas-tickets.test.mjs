@@ -17,6 +17,7 @@ class Element {
   prepend(node){node.parentElement=this;this.children.unshift(node);}
   remove(){if(this.parentElement)this.parentElement.children=this.parentElement.children.filter(n=>n!==this);this.parentElement=null;}
   replaceChildren(...nodes){this.children=[];this.append(...nodes);}
+  replaceWith(next){next.parentElement=this.parentElement;this.parentElement.children.splice(this.parentElement.children.indexOf(this),1,next);}
   get isConnected(){return this===document.body||!!this.parentElement?.isConnected;}
   get textContent(){return this.children.map(c=>c?.textContent??String(c)).join('');}
   set textContent(value){this.replaceChildren(value);}
@@ -37,7 +38,11 @@ class Element {
   close(){this.open=false;this.emit('close');}
   *tree(){yield this;for(const node of this.children)if(node instanceof Element)yield* node.tree();}
   contains(child){return [...this.tree()].includes(child);}
-  querySelectorAll(s){return [...this.tree()].filter(n=>s.startsWith('.')?n.classList.contains(s.slice(1)):s.split(',').includes(n.tag));}
+  querySelectorAll(s){
+    const attribute=/^([a-z]*)\[([^=]+)="([^"]+)"\]$/.exec(s);
+    return [...this.tree()].filter(n=>attribute?(!attribute[1]||n.tag===attribute[1])&&n[attribute[2]]===attribute[3]:
+      s.startsWith('.')?n.classList.contains(s.slice(1)):s.split(',').includes(n.tag));
+  }
   querySelector(s){return this.querySelectorAll(s)[0];}
   button(label){return this.querySelectorAll('button').find(n=>n.textContent===label);}
 }
@@ -49,7 +54,7 @@ function ui(t,{actor={},ping=false,rejectOnce=''}={}) {
   document.append(body);
   const storage={getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)};
   const window=Object.assign(new Element('window'),{localStorage:storage});
-  for(const [key,value] of Object.entries({Element,Node:Element,document,window,sessionStorage:storage})){
+  for(const [key,value] of Object.entries({Element,Node:Element,document,window,sessionStorage:storage,location:{hostname:'192.0.2.10'}})){
     const old=Object.getOwnPropertyDescriptor(globalThis,key);
     Object.defineProperty(globalThis,key,{value,configurable:true});
     t.after(()=>old?Object.defineProperty(globalThis,key,old):delete globalThis[key]);
@@ -75,9 +80,10 @@ function ui(t,{actor={},ping=false,rejectOnce=''}={}) {
     if(method==='PATCH'&&path.startsWith('/reference/nases/')){
       const row=nases.find(n=>path.endsWith('/'+n.id));
       if(row.revision!==body.revision||row.metadata_revision!==body.metadata_revision)throw Object.assign(Error('Reload the NAS settings'),{status:409});
-      if(row.id===rejectOnce){rejectOnce='';throw Error('Check this API port');}
+      if(row.id===rejectOnce){rejectOnce='';throw Object.assign(Error('Check this API port'),{status:400});}
+      const sync_required=row.ip!==body.ip;
       Object.assign(row,body,{metadata_revision:row.metadata_revision+1});
-      return {nas:{...row},sync_required:'ip' in body};
+      return {nas:{...row},sync_required};
     }
     if(method==='PATCH')return {...ticket,...body,revision:4};
     if(path.startsWith('/reference/tickets/'))return {items:[{...ticket,subscriber_id:'s1',assignee_id:'a1'}],statuses:['open','closed'],priorities:['low','medium'],counts:{}};
@@ -93,144 +99,164 @@ function ui(t,{actor={},ping=false,rejectOnce=''}={}) {
   return {render,main,body,calls,routes,notices,nases};
 }
 
-function cells(main,label){
-  return main.querySelectorAll('.ae-cell').filter(c=>c.getAttribute('aria-label')?.startsWith(label+' · '));
-}
-function change(main,label,value,index=0){
-  const cell=cells(main,label)[index];
-  assert.ok(cell,'Missing editor for '+label);
-  cell.click();
-  const input=cell.querySelector('.ae-input');
-  assert.ok(input,'Could not open '+label);
-  if(input.type!=='checkbox'){input.value=value;input.oninput();}
-  input.blur();
+function openNas({main,body},index=0){
+  const row=main.querySelector('tbody').querySelectorAll('tr')[index];
+  row.button('Connection settings').emit('click');
+  const dialog=body.querySelector('dialog');
+  assert.ok(dialog?.open);
+  const field=name=>dialog.querySelector('[name="'+name+'"]');
+  const save=async()=>{dialog.querySelector('form').emit('submit');await setImmediate();};
+  return {dialog,field,save};
 }
 
-test('NAS table saves changed fields with both revisions, applies once and unlocks after refresh',async t=>{
-  const {render,main,calls}=ui(t);
-  await render('/nases');
-  assert.equal(cells(main,'Ping through API').length,0);
-  assert.equal(cells(main,'RADIUS secret').length,0);
-  assert.equal(cells(main,'API password').length,0);
-  change(main,'NAS address','192.0.2.21');
-  change(main,'API port','9443');
-  change(main,'Counters enabled',false);
-  change(main,'NAS address','192.0.2.22',1);
-  assert.equal(calls.some(c=>c.method==='PATCH'),false);
-  await main.button('Save all changes').click();
+test('NAS rows stay read-only and Actions opens the connection form with revision checks and one apply',async t=>{
+  const view=ui(t),{main,body,calls}=view;
+  await view.render('/nases');
+  const table=main.querySelector('tbody');
+  assert.equal(main.button('Save all changes'),undefined);
+  assert.equal(main.button('Discard'),undefined);
+  assert.equal(table.querySelectorAll('.ae-cell').length,0);
+  assert.equal(table.querySelectorAll('input,select,textarea').length,0);
+  assert.match(table.textContent,/Server 1/);
+  assert.match(table.textContent,/192\.0\.2\.1/);
+  assert.match(table.textContent,/Unavailable/);
+  assert.match(table.textContent,/198\.51\.100\.0\/24/);
+  assert.match(table.textContent,/Disabled/);
+  for(const cell of table.querySelectorAll('td'))cell.emit('click');
+  assert.equal(body.querySelector('dialog'),undefined);
+  assert.equal(table.querySelectorAll('input,select,textarea').length,0);
+  assert.equal(table.querySelectorAll('.rf-nas-menu-trigger').length,2);
+  assert.equal(table.querySelectorAll('.rf-nas-delete-action').length,2);
+  const {field,save}=openNas(view);
+  assert.equal(field('ping_via_api').disabled,true);
+  field('ip').value='192.0.2.21';
+  field('api_port').value='9443';
+  field('counters_enabled').checked=false;
+  assert.equal(calls.some(c=>c.method!=='GET'),false);
+  await save();
   const updates=calls.filter(c=>c.method==='PATCH');
-  assert.deepEqual(updates.map(c=>c.path),['/reference/nases/nas1','/reference/nases/nas2']);
-  assert.deepEqual(updates[0].body,{revision:'1'.repeat(64),metadata_revision:1,ip:'192.0.2.21',api_port:9443,counters_enabled:false});
-  assert.deepEqual(updates[1].body,{revision:'2'.repeat(64),metadata_revision:2,ip:'192.0.2.22'});
+  assert.deepEqual(updates.map(c=>c.path),['/reference/nases/nas1']);
+  const {revision,metadata_revision,ip,api_port,counters_enabled}=updates[0].body;
+  assert.deepEqual({revision,metadata_revision,ip,api_port,counters_enabled},
+    {revision:'1'.repeat(64),metadata_revision:1,ip:'192.0.2.21',api_port:9443,counters_enabled:false});
   assert.equal(calls.filter(c=>c.path==='/nas/sync').length,1);
-  change(main,'NAS name','New name');
-  await main.button('Save all changes').click();
+  const next=openNas(view);
+  next.field('name').value='New name';
+  await next.save();
   assert.equal(calls.filter(c=>c.path==='/nas/sync').length,1);
   assert.equal(calls.filter(c=>c.method==='PATCH').at(-1).body.metadata_revision,2);
 });
 
-test('NAS connector enables API ping; discard abandons the batch',async t=>{
-  const {render,main,calls}=ui(t,{ping:true});
-  await render('/nases');
-  change(main,'Ping through API',true);
-  change(main,'Shaper profile','dashboard-split');
-  await main.button('Discard').click();
-  assert.equal(main.button('Save all changes').disabled,true);
-  assert.equal(calls.some(c=>c.method!=='GET'),false);
+test('NAS connector enables API ping in the form and Cancel abandons the changes',async t=>{
+  const view=ui(t,{ping:true});
+  await view.render('/nases');
+  const {field,dialog}=openNas(view);
+  assert.ok(!field('ping_via_api').disabled);
+  field('ping_via_api').checked=true;
+  field('rate_profile').value='dashboard-split';
+  dialog.button('Cancel').emit('click');
+  assert.equal(dialog.open,false);
+  assert.equal(view.calls.some(c=>c.method!=='GET'),false);
+  assert.equal(openNas(view).field('rate_profile').value,'filter-id');
 });
 
-test('expired pool subnet can be set, preserved on unrelated edits and cleared without applying RADIUS clients',async t=>{
-  const {render,main,calls,nases}=ui(t);
-  const label='Expired subscriber subnet';
-  await render('/nases');
-  assert.deepEqual(cells(main,label).map(c=>c.textContent),['198.51.100.0/24','Disabled']);
-  assert.match(cells(main,label)[0].title,/routing rules/);
-  change(main,label,' 203.0.113.0/24 ',1);
-  change(main,'API port','9090');
-  await main.button('Save all changes').click();
+test('the NAS dialog preserves unrelated subnets and clearing one pool requires no RADIUS apply',async t=>{
+  const view=ui(t),{calls,nases}=view;
+  await view.render('/nases');
+  const second=openNas(view,1);
+  assert.match(second.dialog.textContent,/routing rules/);
+  second.field('expired_pool_cidr').value=' 203.0.113.0/24 ';
+  await second.save();
+  const first=openNas(view);
+  first.field('api_port').value='9090';
+  await first.save();
   const updates=calls.filter(c=>c.method==='PATCH');
-  assert.deepEqual(updates.map(c=>c.body),[
-    {expired_pool_cidr:'203.0.113.0/24',revision:'2'.repeat(64),metadata_revision:2},
-    {api_port:9090,revision:'1'.repeat(64),metadata_revision:1}
-  ]);
+  assert.equal(updates[0].body.expired_pool_cidr,'203.0.113.0/24');
+  assert.equal(Object.hasOwn(updates[1].body,'expired_pool_cidr'),false);
   assert.deepEqual(nases.map(n=>n.expired_pool_cidr),['198.51.100.0/24','203.0.113.0/24']);
-  change(main,label,'',1);
-  await main.button('Save all changes').click();
-  assert.deepEqual(calls.filter(c=>c.method==='PATCH').at(-1).body,{expired_pool_cidr:'',revision:'2'.repeat(64),metadata_revision:3});
-  assert.equal(cells(main,label)[1].textContent,'Disabled');
+  const clear=openNas(view,1);
+  clear.field('expired_pool_cidr').value='';
+  await clear.save();
+  const last=calls.filter(c=>c.method==='PATCH').at(-1);
+  assert.equal(last.body.expired_pool_cidr,'');
+  assert.equal(last.body.metadata_revision,3);
   assert.equal(calls.some(c=>c.path==='/nas/sync'),false);
 });
 
-test('expired pool inline validation rejects invalid subnets and retains a stale draft without overwriting another edit',async t=>{
-  const {render,main,calls,nases,notices}=ui(t);
-  const label='Expired subscriber subnet';
-  await render('/nases');
-  change(main,label,'0.0.0.0/0');
-  await main.button('Save all changes').click();
+test('NAS form rejects invalid subnets and keeps a stale draft without overwriting another edit',async t=>{
+  const view=ui(t),{calls,nases}=view;
+  await view.render('/nases');
+  const {field,save,dialog}=openNas(view);
+  field('expired_pool_cidr').value='0.0.0.0/0';
+  await save();
   assert.equal(calls.some(c=>c.method==='PATCH'),false);
-  assert.match(notices.at(-1),/Enter an IPv4 subnet/);
-  change(main,label,'203.0.113.0/24');
+  assert.match(dialog.textContent,/Enter an IPv4 subnet/);
+  field('expired_pool_cidr').value='203.0.113.0/24';
   nases[0].metadata_revision++;
-  await main.button('Save all changes').click();
-  assert.match(notices.at(-1),/Reload the NAS settings/);
-  assert.equal(cells(main,label)[0].textContent,'203.0.113.0/24');
+  await save();
+  assert.match(dialog.textContent,/NAS changed/);
+  assert.equal(field('expired_pool_cidr').value,'203.0.113.0/24');
   assert.equal(nases[0].expired_pool_cidr,'198.51.100.0/24');
   assert.equal(calls.filter(c=>c.method==='PATCH').length,1);
   assert.equal(calls.some(c=>c.path==='/nas/sync'),false);
-  await main.button('Discard').click();
 });
 
-test('a mixed NAS batch applies successful changes and retries only failed rows',async t=>{
-  const {render,main,calls,notices}=ui(t,{rejectOnce:'nas2'});
-  await render('/nases');
-  change(main,'NAS address','192.0.2.21');
-  change(main,'API port','9443',1);
-  await main.button('Save all changes').click();
-  assert.match(notices.at(-1),/Check this API port/);
-  assert.equal(calls.filter(c=>c.path==='/nas/sync').length,1);
-  change(main,'API port','9444',1);
-  await main.button('Save all changes').click();
+test('a failed NAS form save retries only the selected record',async t=>{
+  const view=ui(t,{rejectOnce:'nas2'}),{calls}=view;
+  await view.render('/nases');
+  const {field,save,dialog}=openNas(view,1);
+  field('api_port').value='9443';
+  await save();
+  assert.match(dialog.textContent,/Check the NAS address/);
+  assert.equal(dialog.open,true);
+  field('api_port').value='9444';
+  await save();
   const updated=calls.filter(c=>c.method==='PATCH');
-  assert.deepEqual(updated.map(c=>c.path),['/reference/nases/nas1','/reference/nases/nas2','/reference/nases/nas2']);
-  assert.deepEqual(updated[2].body,{api_port:9444,revision:'2'.repeat(64),metadata_revision:2});
-  assert.equal(calls.filter(c=>c.path==='/nas/sync').length,1);
+  assert.deepEqual(updated.map(c=>c.path),['/reference/nases/nas2','/reference/nases/nas2']);
+  assert.equal(updated[1].body.api_port,9444);
+  assert.equal(updated[1].body.metadata_revision,2);
+  assert.equal(calls.filter(c=>c.path==='/nas/sync').length,0);
 });
+
+function recordForm({main,body},label='Edit'){
+  assert.equal(main.button('Save all changes'),undefined);
+  assert.equal(main.querySelectorAll('.ae-cell').length,0);
+  main.button(label).emit('click');
+  const dialog=body.querySelector('dialog');
+  assert.ok(dialog?.open);
+  const form=dialog.querySelector('form');
+  return {dialog,control:name=>form.controls.get(name),save:async()=>{
+    form.emit('submit');await setImmediate();
+  }};
+}
 
 for(const route of ['/tickets/dashboard','/tickets/board']){
-  test('admin saves only the ticket changes from '+route,async t=>{
-    const {render,main,calls,routes}=ui(t);
+  test('admin saves only the ticket form changes from '+route,async t=>{
+    const view=ui(t),{render,calls,routes}=view;
     await render(route);
-    change(main,'Assignee','o1');
-    change(main,'Subscriber','');
-    change(main,'Description','Checked traffic');
-    await main.button('Save all changes').click();
+    const {control,save}=recordForm(view);
+    control('assignee_id').value='o1';
+    control('subscriber_id').value='';
+    control('description').value='Checked traffic';
+    await save();
     assert.deepEqual(calls.filter(c=>c.method==='PATCH'),[{path:'/reference/tickets/t1',method:'PATCH',body:{assignee_id:'o1',subscriber_id:null,description:'Checked traffic',revision:3}}]);
     assert.deepEqual(routes,[route]);
   });
 }
 
-test('admin ticket cells scope assignees and subscribers and can clear both links',async t=>{
-  const {render,main,body,calls}=ui(t);
+test('ticket form scopes assignees and subscribers and can clear both links',async t=>{
+  const view=ui(t),{render,main,calls}=view;
   await render('/tickets/dashboard');
   assert.match(main.textContent,/first-client/);
-  assert.equal(main.button('Edit'),undefined);
-  const assigneeCell=cells(main,'Assignee')[0],userCell=cells(main,'Subscriber')[0];
-  assigneeCell.click();
-  const assignee=assigneeCell.querySelector('.ae-input');
+  const {control,save}=recordForm(view),assignee=control('assignee_id'),user=control('subscriber_id');
   assert.deepEqual(assignee.options.map(o=>o.value),['','a1','a2','o1']);
-  assignee.value='';assignee.oninput();assignee.blur();
-  userCell.click();
-  const user=userCell.querySelector('.ae-input');
   assert.deepEqual(user.options.map(o=>o.value),['','s1']);
-  assert.equal(user.options.find(o=>o.selected).value,'s1');
-  user.value='';user.oninput();user.blur();
-  await main.button('Save all changes').click();
+  assert.equal(user.value,'s1');
+  assignee.value='';user.value='';
+  await save();
   const updated=calls.find(c=>c.method==='PATCH');
   assert.equal(updated.path,'/reference/tickets/t1');
-  assert.equal(updated.body.revision,3);
-  assert.equal(updated.body.subscriber_id,null);
-  assert.equal(updated.body.assignee_id,null);
-  assert.ok(!('reseller_id' in updated.body));
+  assert.deepEqual(updated.body,{revision:3,subscriber_id:null,assignee_id:null});
 });
 
 test('new ticket follows the selected subscriber and clears incompatible choices on reseller change',async t=>{
@@ -248,53 +274,51 @@ test('new ticket follows the selected subscriber and clears incompatible choices
   assert.deepEqual(allowed(),['','a1','a2','o1']);
 });
 
-test('helpdesk limits assignments to staff, preserves claims and excludes subscriber links',async t=>{
-  const {render,main,body}=ui(t);
+test('helpdesk limits assignment and hides edits for tickets held by another operator',async t=>{
+  const view=ui(t),{render,main}=view;
   await render('/helpdesk/all');
-  assert.equal(cells(main,'Assignee').length,1);
-  assert.equal(cells(main,'Subscriber').length,0);
-  assert.equal(main.button('Edit'),undefined);
-  const assignee=cells(main,'Assignee')[0];
-  assignee.click();
-  assert.deepEqual(assignee.querySelector('.ae-input').options.map(o=>o.value),['','a1','a2']);
+  assert.equal(main.querySelectorAll('button').filter(button=>button.textContent==='Edit').length,1);
+  assert.ok(main.button('Claim'));
+  const {control}=recordForm(view);
+  assert.equal(control('subscriber_id'),undefined);
+  assert.deepEqual(control('assignee_id').options.map(o=>o.value),['','a1','a2']);
 });
 
-test('Escape ignores the change event on blur and restores the previous cell draft',async t=>{
-  const {render,main,calls}=ui(t);
+test('closing an edit discards changes and reopening loads the saved customer',async t=>{
+  const view=ui(t),{render,calls}=view;
   await render('/customers');
-  const cell=cells(main,'Customer name')[0];
-  const cancel=value=>{
-    cell.click();
-    const input=cell.querySelector('.ae-input');
-    input.value=value;input.oninput();
-    input.blur=()=>{input.onchange?.();input.onblur();};
-    input.onkeydown({key:'Escape',preventDefault(){},stopPropagation(){}});
-  };
-  cancel('Cancelled');
-  assert.equal(cell.textContent,'Sample');
-  assert.equal(main.button('Save all changes').disabled,true);
-  change(main,'Customer name','Kept');
-  cancel('Replaced');
-  await main.button('Save all changes').click();
-  assert.equal(calls.find(c=>c.method==='PATCH').body.name,'Kept');
+  const first=recordForm(view);
+  first.control('name').value='Cancelled';
+  first.control('name').emit('input');
+  first.dialog.close();
+  const reopened=recordForm(view);
+  assert.equal(reopened.control('name').value,'Sample');
+  await reopened.save();
+  assert.ok(!calls.some(c=>c.method==='PATCH'));
+  reopened.control('name').value='Kept';
+  await reopened.save();
+  assert.deepEqual(calls.find(c=>c.method==='PATCH').body,{revision:5,name:'Kept'});
 });
 
-test('customer edits keep login credentials separate and clear ownership with null',async t=>{
-  const {render,main,calls}=ui(t);
+test('customer forms keep login credentials separate and clear ownership with null',async t=>{
+  const view=ui(t),{render,calls,main}=view;
   await render('/customers');
-  assert.equal(main.button('Edit'),undefined);
-  assert.equal(cells(main,'Portal password').length,0);
-  change(main,'Reseller','');
-  change(main,'Customer name','Sample customer');
-  await main.button('Save all changes').click();
+  assert.ok(main.button('Portal login'));
+  const {control,save}=recordForm(view);
+  assert.equal(control('password'),undefined);
+  assert.equal(control('portal_login'),undefined);
+  control('reseller_id').value='';
+  control('name').value='Sample customer';
+  await save();
   assert.deepEqual(calls.filter(c=>c.method==='PATCH'),[{path:'/reference/customers/c1',method:'PATCH',body:{revision:5,reseller_id:null,name:'Sample customer'}}]);
 });
-test('schema-driven addon fields and the displayed price share one patch',async t=>{
-  const {render,main,calls}=ui(t);
+test('schema-driven addon form fields and displayed price share one patch',async t=>{
+  const view=ui(t),{render,calls}=view;
   await render('/addons');
-  change(main,'Price','1.15');
-  change(main,'Primary DNS','192.0.2.8');
-  await main.button('Save all changes').click();
+  const {control,save}=recordForm(view);
+  control('price_cents').value='1.15';
+  control('primary_dns').value='192.0.2.8';
+  await save();
   assert.deepEqual(calls.filter(c=>c.method==='PATCH'),[{path:'/reference/addons/plan',method:'PATCH',body:{revision:2,price_cents:115,primary_dns:'192.0.2.8'}}]);
 });
 

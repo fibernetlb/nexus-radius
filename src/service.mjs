@@ -183,10 +183,10 @@ export function createFlowWriter({db,timezone,reconcile}){
     createReferenceTelemetry(context),{reconcile});
 }
 
-export function createService({ dbPath = ':memory:', encryptionKey, timezone = 'Asia/Beirut', adminEmail, adminPassword, demo = false, version='development', flowCollectorPort=2055, radiusLogging=false, radiusLogPath, liveTrafficClient=null } = {}) {
+export function createService({ dbPath = ':memory:', encryptionKey, timezone = 'Asia/Beirut', adminEmail, adminPassword, demo = false, version='development', flowCollectorPort=2055, radiusLogging=false, radiusLogPath, logWorker=null, liveTrafficClient=null } = {}) {
   const db = openDatabase(dbPath, { timezone }), box = secretBox(encryptionKey);
   let resellerViews;
-  const radiusEvents=createRadiusEvents({enabled:radiusLogging,path:radiusLogPath??(dbPath===':memory:'?':memory:':resolve(dirname(dbPath),'radius-events.sqlite')),key:encryptionKey});
+  const radiusEvents=logWorker??createRadiusEvents({enabled:radiusLogging,path:radiusLogPath??(dbPath===':memory:'?':memory:':resolve(dirname(dbPath),'radius-events.sqlite')),key:encryptionKey});
   const sentActions = new Map();
   let commerce, policies, referenceSubscribers, referenceAuth, referenceAccess, referenceUserControls,referencePolicyObserver,referencePunishment,referenceTelemetry,referenceNases;
   const {dayOf,planDay,inCurrentMonth,get,all,run,activeNasSession,billingSettings,
@@ -1094,7 +1094,16 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   service.startReferenceMaintenance=()=>{if(systemMaintenanceTimer)return;systemMaintenanceTimer=setInterval(()=>{try{referenceTelemetry.tick();}catch(error){console.error('Scheduled telemetry capture failed:',error.message);}try{referenceAuthLog.prune(10000);}catch(error){console.error('Scheduled authentication history cleanup failed:',error.message);}if(maintenanceJob)return;maintenanceJob=trackSystem(referenceSystem.tick()).catch(error=>console.error('Scheduled database snapshot failed:',error.message)).finally(()=>{maintenanceJob=null;});},60000);systemMaintenanceTimer.unref();};
   service.stopReferenceMaintenance=()=>{clearInterval(systemMaintenanceTimer);systemMaintenanceTimer=null;};
   const originalClose=service.close;
-  service.close=()=>{service.stopReferenceMaintenance();void referenceDiagnostics.close();const finish=()=>{radiusEvents.close();return originalClose();};return systemJobs.size?Promise.allSettled([...systemJobs]).then(finish):finish();};
+  service.close=()=>{
+    service.stopReferenceMaintenance();
+    void referenceDiagnostics.close();
+    const finish=()=>{
+      if(logWorker)return logWorker.close().finally(()=>originalClose());
+      radiusEvents.close();
+      return originalClose();
+    };
+    return systemJobs.size?Promise.allSettled([...systemJobs]).then(finish):finish();
+  };
   service.authorizeApi=(actor,method,path)=>referenceAccess.authorize({actor,method,path});
   service.referenceRequest=request=>{
     request={...request,actor:service.authorizeApi(request.actor,request.method,'/api/reference'+request.path)};

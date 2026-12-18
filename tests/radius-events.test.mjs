@@ -61,6 +61,68 @@ test('interim retention is24h while retained lifecycle evidence survives up to7d
  const all=store.query({from:'2032-02-01T00:00:00.000Z'});assert.equal(all.items.length,1);assert.equal(all.items[0].code,'ACCT_START_ACCEPTED');assert.equal(store.prune(),1);advance(6*86400000);assert.equal(store.prune(),1);assert.equal(store.coverage().stored_events,0);
 });
 
+test('steady event flushes avoid recounts and search both retention ranges by event time',t=>{
+ const f=temporary(t),prepared=[],prepare=DatabaseSync.prototype.prepare;
+ t.mock.method(DatabaseSync.prototype,'prepare',function(sql,...args){prepared.push(sql);return prepare.call(this,sql,...args);});
+ const {store,advance}=fixture(t,{path:f.path,maxRows:7});
+ f.track(store);
+ const expiry=prepared.find(sql=>sql.startsWith('DELETE FROM radius_events WHERE seq IN(')&&sql.includes('event_at'));
+ assert.ok(expiry);
+ prepared.length=0;
+ for(let i=0;i<12;i++){
+  store.enqueue({code:'ACCT_INTERIM_ACCEPTED'});advance(250);
+  assert.equal(store.flush(),true);
+  assert.equal(store.coverage().stored_events,Math.min(i+1,7));
+ }
+ assert.ok(!prepared.some(sql=>/\bCOUNT\s*\(/i.test(sql)),'flush and coverage must not recount the sidecar');
+ const reader=new DatabaseSync(f.path,{readOnly:true});
+ try{
+  const plan=reader.prepare('EXPLAIN QUERY PLAN '+expiry).all('2032-02-03','','2032-02-09',1000).map(row=>row.detail);
+  assert.equal(plan.filter(line=>/SEARCH radius_events USING .*radius_events_time/.test(line)).length,2);
+  assert.ok(!plan.some(line=>/SCAN radius_events/.test(line)));
+  assert.deepEqual(reader.prepare('SELECT seq FROM radius_events ORDER BY seq').all().map(r=>r.seq),[6,7,8,9,10,11,12]);
+ }finally{reader.close();}
+});
+
+test('retention handles backdated batches and drains both expiry windows in sequence order with strict boundaries',t=>{
+ const f=temporary(t),day=86400000,{store,advance}=fixture(t,{path:f.path});
+ f.track(store);
+ const enqueue=(age,code)=>{advance(-age);assert.ok(store.enqueue({code}));advance(age);};
+ // Advance the scan before older queued observations arrive.
+ assert.equal(store.prune(),0);
+ enqueue(2*day,'ACCT_INTERIM_ACCEPTED');
+ enqueue(8*day,'ACCT_START_ACCEPTED');
+ enqueue(day,'ACCT_INTERIM_ACCEPTED');
+ enqueue(7*day,'ACCT_STOP_ACCEPTED');
+ assert.ok(store.flush());
+ const reader=new DatabaseSync(f.path,{readOnly:true});
+ try{
+  const remaining=()=>reader.prepare('SELECT seq FROM radius_events ORDER BY seq').all().map(r=>r.seq);
+  assert.equal(store.prune(1),1);assert.deepEqual(remaining(),[2,3,4]);
+  assert.equal(store.prune(1),1);assert.deepEqual(remaining(),[3,4]);
+  assert.equal(store.prune(1),0);assert.equal(store.coverage().stored_events,2);
+  advance(1);assert.equal(store.prune(1),1);assert.deepEqual(remaining(),[4]);
+  assert.equal(store.prune(1),1);assert.deepEqual(remaining(),[]);
+  assert.equal(store.coverage().pruned_events,4);assert.equal(store.coverage().stored_events,0);
+ }finally{reader.close();}
+});
+
+test('a rolled back retention sweep leaves the interim cursor and row cap accurate on retry and reopen',t=>{
+ const f=temporary(t);let fail=false;
+ const {store,advance}=fixture(t,{path:f.path,maxRows:2,writeBatch:()=>{if(fail)throw Error('synthetic write failure');}});
+ f.track(store);
+ store.enqueue({code:'ACCT_INTERIM_ACCEPTED'});store.enqueue({code:'ACCT_START_ACCEPTED'});assert.ok(store.flush());
+ advance(86400001);fail=true;store.enqueue({code:'SERVICE_STARTED'});assert.equal(store.flush(),false);
+ assert.equal(store.coverage().stored_events,2);assert.equal(store.coverage().pruned_events,0);
+ fail=false;assert.equal(store.prune(),1);
+ for(const code of ['SERVICE_STARTED','SERVICE_STOPPING','ACCT_STOP_ACCEPTED'])store.enqueue({code});
+ assert.ok(store.flush());assert.equal(store.coverage().stored_events,2);store.close();
+ const reopened=f.track(createRadiusEvents({enabled:true,path:f.path,key,autoStart:false,maxRows:2,now:()=>Date.parse('2032-02-11T12:00:01.000Z')}));
+ const {coverage,items}=reopened.query();
+ assert.deepEqual(items.map(r=>r.code),['ACCT_STOP_ACCEPTED','SERVICE_STOPPING']);
+ assert.equal(coverage.stored_events,2);assert.equal(coverage.pruned_events,3);assert.equal(coverage.dropped_events,1);
+});
+
 test('private sidecar reopens with stable evidence/counters and clean shutdown flushes all bounded queued entries',t=>{
  const f=temporary(t);let store=createRadiusEvents({enabled:true,path:f.path,key,autoStart:false,queueLimit:2});store.enqueue({code:'SERVICE_STARTED'});store.enqueue({code:'SERVICE_STOPPING'});store.enqueue({code:'SERVICE_STARTED'});store.close();
  store=f.track(createRadiusEvents({enabled:true,path:f.path,key,autoStart:false}));assert.equal(store.query().total,2);assert.equal(store.coverage().dropped_events,1);assert.equal(store.coverage().unclean_shutdowns,0);
@@ -82,6 +144,13 @@ test('sidecar page limit remains bounded when a high-volume batch exhausts stora
  const f=temporary(t),store=f.track(createRadiusEvents({enabled:true,path:f.path,key,autoStart:false,maxBytes:65536,queueLimit:100}));
  assert.equal(store.coverage().available,true);for(let round=0;round<10;round++){for(let index=0;index<100;index++)store.enqueue({code:'AUTH_POLICY_ALLOWED',user_id:'user-id',username:'u'.repeat(64),nas_id:'nas-id',nas_name:'n'.repeat(160),nas_ip:'192.0.2.1',details:{source:'policy_backend',http_status:200}});assert.doesNotThrow(()=>store.flush());}
  assert.ok(lstatSync(f.path).size<=65536);assert.ok(store.coverage().dropped_events>0);assert.equal(JSON.stringify(store.coverage()).includes(f.path),false);
+ assert.ok(store.enqueue({code:'SERVICE_STARTED'}));assert.ok(store.flush());
+ const reader=new DatabaseSync(f.path,{readOnly:true});
+ try{
+  const coverage=store.coverage();
+  assert.equal(coverage.stored_events,reader.prepare('SELECT COUNT(*) n FROM radius_events').get().n);
+  assert.equal(coverage.stored_events+coverage.pruned_events+coverage.dropped_events,1001);
+ }finally{reader.close();}
 });
 
 test('CoA outcome classifier accepts only authenticated result vocabulary and fixed transport codes',()=>{
