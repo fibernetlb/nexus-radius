@@ -83,21 +83,32 @@ html[data-dashboard-style=reference] .rf-user-list .rf-table tbody .rf-row-actio
 html[data-dashboard-style=reference] .rf-user-list .rf-table tbody input[type=checkbox]{display:block;margin-inline:auto;min-height:0}
 html[data-dashboard-style=reference] .rf-user-list .rf-table tbody .rf-status{line-height:18px;padding-block:1px}
 
-/* Each signal takes the full username width, or half when two apply. */
-html[data-dashboard-style=reference] .rf-user-list a.rf-user-login{
- display:inline-block;position:relative;vertical-align:middle;min-width:2em;
- white-space:nowrap;line-height:18px;padding:0 1px 5px;text-decoration:none
+/* One fitted box per username. Keep the split behind the text, with no center border. */
+html[data-dashboard-style=reference] .rf-shell .rf-user-list .rf-table a.rf-user-login{
+ display:inline-block;position:relative;isolation:isolate;vertical-align:middle;
+ box-sizing:border-box;max-width:100%;overflow:hidden;text-overflow:ellipsis;
+ white-space:nowrap;line-height:18px;padding:3px 7px;border-radius:5px;
+ color:#000;font-weight:600;text-decoration:none
 }
-.rf-user-signals{display:flex;gap:2px;position:absolute;bottom:0;inset-inline:1px;height:4px;pointer-events:none}
-.rf-user-signal{display:block;flex:1 1 0;border-radius:2px}
-.rf-user-signal.is-online{background:#0d9960}
-.rf-user-signal.is-inactive{background:#8a909b}
-.rf-user-signal.is-expired{background:#dc3346}
-.rf-user-signal.is-expiring{background:#efbb09}
-html[data-reference-theme=dark] .rf-user-signal.is-online{background:#3ed890}
-html[data-reference-theme=dark] .rf-user-signal.is-inactive{background:#a2a7b0}
-html[data-reference-theme=dark] .rf-user-signal.is-expired{background:#ff6272}
-html[data-reference-theme=dark] .rf-user-signal.is-expiring{background:#ffda48}
+html[data-dashboard-style=reference] .rf-user-list .rf-table a.rf-user-login:focus-visible{outline-offset:1px}
+html[data-reference-theme=dark] .rf-shell .rf-user-list .rf-table a.rf-user-login{background:#fff}
+.rf-user-signals{display:flex;position:absolute;inset:0;z-index:-1;border-radius:inherit;pointer-events:none}
+.rf-user-signal{
+ flex:1 1 0;border:2px solid var(--signal);background:#fff;
+ background:color-mix(in srgb,var(--signal) 20%,white)
+}
+.rf-user-signal:first-child{border-start-start-radius:inherit;border-end-start-radius:inherit}
+.rf-user-signal:last-child{border-start-end-radius:inherit;border-end-end-radius:inherit}
+.rf-user-signal:not(:last-child){border-inline-end:0}
+.rf-user-signal:not(:first-child){border-inline-start:0}
+.rf-user-signal.is-online{--signal:#0d9960}
+.rf-user-signal.is-inactive{--signal:#8a909b}
+.rf-user-signal.is-expired{--signal:#dc3346}
+.rf-user-signal.is-expiring{--signal:#efbb09}
+html[data-reference-theme=dark] .rf-user-signal.is-online{--signal:#3ed890}
+html[data-reference-theme=dark] .rf-user-signal.is-inactive{--signal:#a2a7b0}
+html[data-reference-theme=dark] .rf-user-signal.is-expired{--signal:#ff6272}
+html[data-reference-theme=dark] .rf-user-signal.is-expiring{--signal:#ffda48}
 
 /* Keep the icon column aligned when long action names wrap. */
 html :is(.rf-action-grid,.us-menu) .rf-button.us-action{justify-content:flex-start;text-align:start;gap:9px;white-space:normal;overflow-wrap:anywhere}
