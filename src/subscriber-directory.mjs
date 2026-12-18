@@ -4,11 +4,11 @@ import {quotaDisplay} from './quota-display.mjs';
 
 // The directory is a display projection. Keep invoice histories, customer
 // logins, wallets and policy internals out of the response to ordinary lists.
-const visibleFields='id revision username name mobile plan_name reseller_name reseller_username online valid_until status used_bytes quota_bytes monthly_recorded_bytes price_cents framed_ip mac_address last_activity uptime_seconds created_at address building switch_name device line_type line_id note download_bps upload_bps traffic archived archived_at provisioning_required presence_source presence_observed_at last_accounting_at accounting_fresh'.split(' ');
+const visibleFields='id revision username name mobile plan_name reseller_name reseller_username online valid_until status inactive expired expiring_soon used_bytes quota_bytes monthly_recorded_bytes price_cents framed_ip mac_address last_activity uptime_seconds created_at address building switch_name device line_type line_id note download_bps upload_bps traffic archived archived_at provisioning_required presence_source presence_observed_at last_accounting_at accounting_fresh'.split(' ');
 const compact=row=>Object.fromEntries(visibleFields.filter(k=>row[k]!==undefined).map(k=>[k,row[k]]));
 const special=new Set(['monthly_fup','overdue','owes_money','pending_refill','no_pending_refill','has_freetime']);
 const supported=new Set(['all','online','offline','active','inactive','stopped','expired','expiring_soon','archived','top_daily','top_monthly','has_static_ip','line_cancelled']);
-const page=items=>({items,page:1,page_size:items.length,total:items.length});
+const page=(items,observed_at)=>({items,page:1,page_size:items.length,total:items.length,observed_at});
 
 // Match the primary login shown in List Resellers. Resolve once per list, even
 // when thousands of subscribers belong to a single reseller.
@@ -30,17 +30,17 @@ export function createSubscriberDirectory(ctx,{actorCheck,keys,defaults,full}){
   keys(query,['status','line_type'],'directory filter');
   const {status='all',line_type='all'}=query;
   if(!['all','none','fiber','dsl'].includes(line_type))fail(400,'Invalid line type');
+  const at=Date.now(),stamp=new Date(at).toISOString(),archive=status==='archived';
   // Complex billing and policy filters continue to use their canonical logic.
   if(special.has(status)){
    const rows=full(actor,query,{exportAll:true}).items,display=quotaDisplay(db);
-   return page(rows.map(display?row=>Object.assign(compact(row),display(row.plan_id)):compact));
+   return page(rows.map(display?row=>Object.assign(compact(row),display(row.plan_id)):compact),stamp);
   }
   if(!supported.has(status))fail(400,'Invalid user status');
-  const at=Date.now(),stamp=new Date(at).toISOString(),archive=status==='archived';
   const {today,traffic}=ctx.directoryTraffic(actor,at,archive);
   const off=summarizeAccountingIntervals([],at,{allowed:traffic.allowed});
   const online=traffic.bySubscriber;
-  if(status==='online'&&!online.size)return page([]);
+  if(status==='online'&&!online.size)return page([],stamp);
   const cycles=service.invoiceCycleSettings();
   const months=new Map(),zones=new Map();
   const display=quotaDisplay(db,(planId,settings)=>{
@@ -84,15 +84,16 @@ export function createSubscriberDirectory(ctx,{actorCheck,keys,defaults,full}){
    const line=profile.line_type??defaults.line_type;
    if(line_type!=='all'&&line!==line_type)continue;
    const live=online.get(s.id),rates=live??off;
+   const until=Date.parse(s.valid_until),active=s.status==='active'&&until>at&&(!s.reseller_id||s.reseller_status==='active');
+   const expired=!s.valid_until||until<=at,expiring_soon=active&&until<=at+7*86400000;
    if(status!=='all'&&status!=='online'&&status!=='offline'){
-    const until=Date.parse(s.valid_until),active=s.status==='active'&&until>at&&(!s.reseller_id||s.reseller_status==='active');
     if(status==='active'&&!active||status==='inactive'&&active||status==='stopped'&&s.status!=='suspended'||
-       status==='expired'&&s.valid_until&&!(until<=at)||status==='expiring_soon'&&!(active&&until<=at+604800000)||
+       status==='expired'&&!expired||status==='expiring_soon'&&!expiring_soon||
        status==='line_cancelled'&&!profile.line_cancelled||status==='has_static_ip'&&!s.static_ip&&!s.leased_ip)continue;
    }
    const price=profile.own_price?profile.own_price_cents:retailEnabled(service,s.reseller_id,cycles)?s.price_cents:s.reseller_price??s.price_cents;
    out.push({id:s.id,username:s.username,name:s.name,status:s.status,plan_name:s.plan_name,reseller_name:s.reseller_name,
-    reseller_username:usernames.get(s.reseller_id)??null,
+    reseller_username:usernames.get(s.reseller_id)??null,inactive:!active,expired,expiring_soon,
     valid_until:s.valid_until,created_at:s.created_at,used_bytes:s.used_bytes,quota_bytes:s.quota_bytes,revision:s.revision??0,
     ...display?.(s.plan_id),
     archived_at:s.archived_at,archived:!!s.archived_at,price_cents:price,monthly_recorded_bytes:commonMonth?s.month_usage??0:monthly.get(s.id,months.get(s.plan_id))?.chargeable_bytes??0,
@@ -105,6 +106,6 @@ export function createSubscriberDirectory(ctx,{actorCheck,keys,defaults,full}){
   }
   if(status==='top_daily')out.sort((a,b)=>b.used_bytes-a.used_bytes||a.username.localeCompare(b.username));
   if(status==='top_monthly')out.sort((a,b)=>b.monthly_recorded_bytes-a.monthly_recorded_bytes||a.username.localeCompare(b.username));
-  return page(out);
+  return page(out,stamp);
  };
 }
