@@ -85,6 +85,22 @@ html[data-dashboard-style=reference] .rf-user-list .rf-table tbody .rf-status{li
 
 /* Keep the icon column aligned when long action names wrap. */
 html :is(.rf-action-grid,.us-menu) .rf-button.us-action{justify-content:flex-start;text-align:start;gap:9px;white-space:normal;overflow-wrap:anywhere}
-html :is(.rf-action-grid,.us-menu) .us-action>.us-action-icon{flex:0 0 17px;width:17px;height:17px;color:var(--rf-purple-ink,#a43e00);pointer-events:none}
-html :is(.rf-action-grid,.us-menu) .us-action>.us-action-icon.is-warning{color:var(--rf-danger,#b4253d)}
-html :is(.rf-action-grid,.us-menu) .us-action:disabled>.us-action-icon{color:inherit}
+:is(.rf-action-grid,.us-menu){
+ --us-blue:#205dc8;--us-teal:#007585;--us-green:#08784d;--us-violet:#743cc7;
+ --us-orange:#ba5006;--us-pink:#b02b78;--us-red:#c62538
+}
+html[data-reference-theme=dark] :is(.rf-action-grid,.us-menu){
+ --us-blue:#89bbff;--us-teal:#56d9e5;--us-green:#5fe1aa;--us-violet:#c7a3ff;
+ --us-orange:#ffab65;--us-pink:#ff98d1;--us-red:#ff8894
+}
+.us-action-icon[data-tone=blue]{--us-ink:var(--us-blue)}
+.us-action-icon[data-tone=teal]{--us-ink:var(--us-teal)}
+.us-action-icon[data-tone=green]{--us-ink:var(--us-green)}
+.us-action-icon[data-tone=violet]{--us-ink:var(--us-violet)}
+.us-action-icon[data-tone=orange]{--us-ink:var(--us-orange)}
+.us-action-icon[data-tone=pink]{--us-ink:var(--us-pink)}
+.us-action-icon[data-tone=red]{--us-ink:var(--us-red)}
+html :is(.rf-action-grid,.us-menu) .us-action>.us-action-icon{
+ box-sizing:border-box;flex:0 0 26px;width:26px;height:26px;padding:4px;border-radius:7px;pointer-events:none;
+ color:var(--us-ink);background:color-mix(in srgb,currentColor 10%,transparent)
+}

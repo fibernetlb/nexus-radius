@@ -34,7 +34,15 @@ const paths=new Map([
   ['suspend','M3 12a9 9 0 1 0 18 0 9 9 0 0 0-18 0M10 9v6m4-6v6'],
   ['change bulk','M3 4h18v6H3zM3 10v10h8M9 4v16m5-2 6-6 2 2-6 6-3 1z']
 ]);
-const warning=new Set(['disconnect','stop connection','suspend','delete']);
+const tones=new Map([
+  ['blue',['edit','copy details','rename','change bulk']],
+  ['teal',['ping','view user sessions','bind mac','rent static']],
+  ['green',['wallet','renew','activate','restore','unpunish']],
+  ['violet',['change service','in/active','add on','add days']],
+  ['orange',['torch','refill','add overdue days','reset mac']],
+  ['pink',['reset fup','reset monthly quota','refund']],
+  ['red',['disconnect','stop connection','suspend','delete','punish','cancel refill']]
+].flatMap(([tone,keys])=>keys.map(key=>[key,tone])));
 const sharedNames=new Map([['reset daily fup','reset fup'],['reset monthly fup','reset monthly quota']]);
 const ns='http://www.w3.org/2000/svg';
 export function userActionButton(label,onClick,options={}){
@@ -45,7 +53,7 @@ export function userActionButton(label,onClick,options={}){
   const icon=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
   for(const [name,value] of Object.entries({viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',
     'stroke-width':'1.8','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true',
-    focusable:'false',class:'rf-icon us-action-icon'+(warning.has(key)?' is-warning':'')}))icon.setAttribute(name,value);
+    focusable:'false',class:'rf-icon us-action-icon','data-tone':tones.get(key)??'blue'}))icon.setAttribute(name,value);
   path.setAttribute('d',paths.get(key));
   icon.append(path);
   const control=referenceButton(label,onClick,{...options,className:'us-action'});
