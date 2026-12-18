@@ -29,40 +29,60 @@ export async function localAddresses(host,interfaces=networkInterfaces){
 }
 const fresh=(when,at)=>Number.isFinite(Date.parse(when))&&at>=Date.parse(when)&&at-Date.parse(when)<4000;
 
-export function sessionSource(row,source,addresses,admitted=false){
- if(source?.localKnown&&source.local.has(row.sid)){
-  return source.local.get(row.sid)===row.username&&!admitted?
-   {source:'pppoe_local',target:null}:{source:'conflict',target:null};
+// This directory is informational. Only the accounting admission path may
+// mark a subscriber Online here or authorize policy changes.
+export function sessionSource(row,source,addresses,admitted=false,match='',host=null){
+ const conflict={source:'conflict',target:null};
+ const route=source?.radius?.get(row.sid);
+ const local=source?.localKnown&&source.local.has(row.sid);
+ if(match==='duplicate'||local&&(route||admitted||source.local.get(row.sid)!==row.username))return conflict;
+ if(local)return {source:'pppoe_local',target:null};
+ if(route){
+  if(route.username!==row.username||!row.ip||route.ip!==row.ip)return conflict;
+  const remote=addresses.size>0&&!addresses.has(route.owner);
+  if(admitted&&remote)return conflict;
+  // A proxy route identifies the owner, including sessions carried across
+  // a priority change. It cannot create a local admission on its own.
+  return {source:admitted?'this_radius':remote?'external_radius':'radius_owner',target:null,owner:route.owner};
  }
  if(admitted)return {source:'this_radius',target:null};
+ if(match==='mismatch'||match==='ambiguous')return conflict;
+ if(match==='observed')return {source:'accounting_only',target:null};
  const target=source?.target??null;
- // A configured destination cannot prove which fallback accepted a login.
+ if(target&&(target===host||target==='::1'||target.startsWith('127.')))return {source:'proxy_target',target:null};
  if(!source?.localKnown)return {source:'unavailable',target};
  if(target&&addresses.size&&!addresses.has(target))return {source:'other_radius',target};
  return {source:'unverified',target};
 }
 
 const sessionKey=row=>JSON.stringify([row.sid,row.username]);
-function admittedSessions(db,snap,at){
- const seen=new Set(),ambiguous=new Set();
- for(const item of snap.items){
-  const key=sessionKey(item);
-  if(seen.has(key))ambiguous.add(key);
-  seen.add(key);
+function sessionMatches(db,host,items,at){
+ const candidates=new Map(),instances=new Map(),matches=new Map();
+ for(const item of items){
+  const key=sessionKey(item),slot=JSON.stringify([item.instance,item.sid]);
+  const prior=instances.get(slot);
+  if(prior){matches.set(prior,'duplicate');matches.set(item,'duplicate');}
+  instances.set(slot,item);
+  if(!candidates.has(key))candidates.set(key,[]);
+  candidates.get(key).push(item);
  }
- const rows=db.prepare(`SELECT t.acct_session_id sid,s.username,t.framed_ip
+ const rows=db.prepare(`SELECT t.acct_session_id sid,s.username,t.framed_ip,${localAdmission()} admitted
    FROM sessions t JOIN nas n ON n.id=t.nas_id JOIN subscribers s ON s.id=t.subscriber_id
-   WHERE n.ip=? AND n.deleted_at IS NULL AND t.ended_at IS NULL AND ${localAdmission()}
-   AND t.last_seen>? AND t.last_seen<=?`).iterate(snap.host,new Date(at-180000).toISOString(),new Date(at).toISOString());
- const admitted=new Map();
+   WHERE n.ip=? AND n.deleted_at IS NULL AND t.ended_at IS NULL
+   AND t.last_seen>? AND t.last_seen<=?`).iterate(host,new Date(at-180000).toISOString(),new Date(at).toISOString());
  for(const row of rows){
-  const key=sessionKey(row);
-  if(seen.has(key)&&!ambiguous.has(key))admitted.set(key,row.framed_ip);
+  const same=candidates.get(sessionKey(row));
+  if(!same)continue;
+  const eligible=same.filter(item=>!row.framed_ip||!item.ip||item.ip===row.framed_ip);
+  for(const item of same){
+   if(matches.get(item)==='duplicate')continue;
+   if(matches.has(item)||eligible.length>1||same.length>1&&(!row.framed_ip||!item.ip)){
+    matches.set(item,'ambiguous');
+   }else if(eligible[0]===item)matches.set(item,row.admitted?'admitted':'observed');
+   else if(same.length===1)matches.set(item,'mismatch');
+  }
  }
- return row=>{
-  const ip=admitted.get(sessionKey(row));
-  return ip!==undefined&&(!ip||!row.ip||ip===row.ip);
- };
+ return matches;
 }
 
 // This view intentionally has no path to subscriber creation, quota or billing.
@@ -71,15 +91,16 @@ export function createPppoeDirectory({db,liveTrafficClient:client,service,fail,n
  let loading=null,cache=null;
  async function sources(host){
   const at=now();
-  if(cache?.host===host&&at>=cache.at&&at-cache.at<4500)return cache.value;
-  if(!loading)loading=(async()=>{
-   try{
-    const value=await client.sources();
-    cache={host,value,at};
-    return value;
-   }catch{cache=null;return [];}
-  })().finally(()=>{loading=null;});
-  return loading;
+  if(cache?.host===host&&at>=cache.at&&at-cache.at<3000)return cache.value;
+  if(loading?.host===host)return loading.result;
+  const current={host};
+  loading=current;
+  current.result=Promise.resolve().then(()=>client.sources()).catch(()=>[]).then(value=>{
+   if(current!==loading||now()-at>=4000)return [];
+   cache={host,value,at};
+   return value;
+  }).finally(()=>{if(loading===current)loading=null;});
+  return current.result;
  }
  return async(actor,query)=>{
   const check=()=>{
@@ -99,16 +120,18 @@ export function createPppoeDirectory({db,liveTrafficClient:client,service,fail,n
   const unavailable=s=>({data:{status:s.status==='live'?'stale':s.status??'not_configured',items:[],rates:[],total:null,revision:null,instances_ok:0,observed_at:null}});
   let initial=client.snapshot();
   if(!ready(initial)&&client.currentSnapshot){initial=await client.currentSnapshot();check();}
-  if(!ready(initial)){cache=null;return unavailable(initial);}
+  if(!ready(initial)){cache=null;loading=null;return unavailable(initial);}
   const [info,addresses]=await Promise.all([sources(initial.host),localAddresses(initial.host)]);
   const snap=client.currentSnapshot?await client.currentSnapshot():client.snapshot(),at=now();
   check();
   if(!ready(snap)||snap.host!==initial.host)return unavailable(snap);
-  const items=[],rates=[],admitted=admittedSessions(db,snap,at);
-  for(const row of snap.items){
-   if(!fresh(row.observed_at,at))continue;
+  const active=snap.items.filter(row=>fresh(row.observed_at,at));
+  const items=[],rates=[],matches=sessionMatches(db,snap.host,active,at);
+  for(const row of active){
+   const match=matches.get(row);
    const id=digest([snap.host,row.instance,row.sid,row.username,row.ifname,row.ifindex,row.ip]);
-   items.push({id,instance:row.instance,username:row.username,ip:row.ip,ifname:row.ifname,...sessionSource(row,info[row.instance-1],addresses,admitted(row))});
+   const attribution=sessionSource(row,info[row.instance-1],addresses,match==='admitted',match,snap.host);
+   items.push({id,instance:row.instance,username:row.username,ip:row.ip,ifname:row.ifname,owner:null,...attribution});
    if(watch.has(id))rates.push({id,observed_at:row.observed_at,interval_seconds:row.interval_seconds,download_bps:row.download_bps,upload_bps:row.upload_bps});
   }
   // Keep the second and subsequent responses small on a stable NAS.

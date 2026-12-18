@@ -96,33 +96,50 @@ def identity(value):
     return value
 
 
+def source_address(value, *, route=False):
+    need(type(value) is str and len(value) <= 45 and '%' not in value)
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        raise CollectorError('protocol_error') from None
+    need(str(address) == value and not address.is_unspecified and not address.is_multicast)
+    if route:
+        need(value != '255.255.255.255' and not getattr(address, 'ipv4_mapped', None))
+
+
 def source_inventory(value):
-    """Keep only a complete, ordered inventory with exact local session proofs."""
-    exact(value, ('instances',))
+    """Accept complete legacy inventories or schema 2 with scoped session owners."""
+    need(type(value) is dict)
+    owners = 'schema' in value
+    exact(value, ('schema', 'instances') if owners else ('instances',))
+    if owners:
+        integer(value['schema'], 2, 2)
     need(type(value['instances']) is list and len(value['instances']) == 38)
+    fields = ('instance', 'target', 'local_known', 'local') + (('radius',) if owners else ())
     count = 0
     for expected, item in enumerate(value['instances'], 1):
-        exact(item, ('instance', 'target', 'local_known', 'local'))
+        exact(item, fields)
         integer(item['instance'], expected, expected)
-        target = item['target']
-        if target is not None:
-            need(type(target) is str and len(target) <= 45 and '%' not in target)
-            try:
-                address = ipaddress.ip_address(target)
-            except ValueError:
-                raise CollectorError('protocol_error') from None
-            need(str(address) == target and not address.is_unspecified and not address.is_multicast)
+        if item['target'] is not None:
+            source_address(item['target'])
         need(type(item['local_known']) is bool)
-        need(type(item['local']) is list and len(item['local']) <= 5000)
         need(item['local_known'] or not item['local'])
-        count += len(item['local'])
-        need(count <= MAX_ROWS)
-        seen = set()
-        for marker in item['local']:
-            exact(marker, ('sid', 'username'))
-            identity({'instance': expected, **marker})
-            need(marker['sid'] not in seen)
-            seen.add(marker['sid'])
+        # Keep the two types of evidence independent. Conflicting local and
+        # RADIUS records must reach the directory for explicit conflict display.
+        for kind in (('local', 'radius') if owners else ('local',)):
+            entries = item[kind]
+            need(type(entries) is list and len(entries) <= 5000)
+            count += len(entries)
+            need(count <= MAX_ROWS)
+            seen = set()
+            for marker in entries:
+                exact(marker, ('sid', 'username', 'ip', 'owner') if kind == 'radius' else ('sid', 'username'))
+                identity({'instance': expected, 'sid': marker['sid'], 'username': marker['username']})
+                need(marker['sid'] not in seen)
+                seen.add(marker['sid'])
+                if kind == 'radius':
+                    source_address(marker['ip'], route=True)
+                    source_address(marker['owner'], route=True)
     return value
 
 

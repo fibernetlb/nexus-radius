@@ -26,17 +26,40 @@ export function normalizeLiveTrafficSnapshot(value){
  if(value.instances_ok!==undefined&&(!Number.isInteger(value.instances_ok)||value.instances_ok<0||value.instances_ok>38))throw new LiveTrafficError();
  return{...status,observed_at:value.observed_at,items,instances_ok:value.instances_ok??null};
 }
+function sourceAddress(value){
+ if(typeof value!=='string'||value.includes('%'))return false;
+ const family=isIP(value);
+ if(family===4){
+  const first=Number(value.split('.')[0]);
+  return value!=='0.0.0.0'&&value!=='255.255.255.255'&&(first<224||first>239);
+ }
+ return family===6&&value!=='::'&&!/^ff/i.test(value)&&new URL('http://['+value+']/').hostname==='['+value+']';
+}
+
 export function normalizeTrafficSources(value){
- if(!plain(value)||!Array.isArray(value.instances)||value.instances.length!==38)throw new LiveTrafficError();
+ const v2=value?.schema===2;
+ const exact=(obj,fields)=>plain(obj)&&Object.keys(obj).length===fields.length&&fields.every(k=>Object.hasOwn(obj,k));
+ if(!exact(value,v2?['schema','instances']:['instances'])||!Array.isArray(value.instances)||value.instances.length!==38)throw new LiveTrafficError();
+ const fields=['instance','target','local_known','local'];
+ if(v2)fields.push('radius');
  let count=0;
  return value.instances.map((instance,i)=>{
-  if(!plain(instance)||instance.instance!==i+1||typeof instance.local_known!=='boolean'||!Array.isArray(instance.local)||instance.local.length>5000||(!instance.local_known&&instance.local.length)||!(instance.target===null||typeof instance.target==='string'&&isIP(instance.target)))throw new LiveTrafficError();
-  const local=new Map();
-  for(const row of instance.local){
-   if(++count>10000||!plain(row)||!printable(row.sid,128)||!printable(row.username,253)||local.has(row.sid))throw new LiveTrafficError();
-   local.set(row.sid,row.username);
+  if(!exact(instance,fields)||instance.instance!==i+1||typeof instance.local_known!=='boolean'||
+     !(instance.target===null||sourceAddress(instance.target)))throw new LiveTrafficError();
+  function markers(rows,routes){
+   if(!Array.isArray(rows)||rows.length>5000||(count+=rows.length)>10000)throw new LiveTrafficError();
+   const seen=new Map();
+   for(const row of rows){
+    if(!exact(row,routes?['sid','username','ip','owner']:['sid','username'])||!printable(row.sid,128)||
+       !/^[!-~]+$/.test(row.sid)||row.sid.includes('|')||!printable(row.username,253)||seen.has(row.sid))throw new LiveTrafficError();
+    if(routes&&(!sourceAddress(row.ip)||!sourceAddress(row.owner)))throw new LiveTrafficError();
+    seen.set(row.sid,routes?{username:row.username,ip:row.ip,owner:row.owner}:row.username);
+   }
+   return seen;
   }
-  return{target:instance.target,localKnown:instance.local_known,local};
+  const local=markers(instance.local,false);
+  if(!instance.local_known&&local.size)throw new LiveTrafficError();
+  return {target:instance.target,localKnown:instance.local_known,local,...(v2?{radius:markers(instance.radius,true)}:{})};
  });
 }
 export function normalizeNasDiagnostic(action,value){

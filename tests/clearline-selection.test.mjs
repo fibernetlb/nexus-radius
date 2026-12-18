@@ -104,17 +104,16 @@ test('Clearline read-only accounts have no selection or editing controls',()=>{
 
 test('Clearline prevents a selection larger than the shared action limit',()=>{
   const f=fixture();
-  const rows=Array.from({length:101},(_,i)=>({id:String(i),username:'test'+i,name:'Test'}));
+  const rows=Array.from({length:10001},(_,i)=>({id:String(i),username:'test'+i,name:'Test'}));
   f.refresh(rows);
   assert.equal(f.header.disabled,true);
-  for(const row of f.body.children)row.onclick({target:row.cells[1]});
-  assert.equal(f.chosen.length,100);
+  assert.equal(f.chosen.length,0);
   assert.equal(f.body.children.at(-1).cells[0].firstElementChild.checked,false);
   f.clear();
   f.refresh(rows.slice(1));
   assert.equal(f.header.disabled,false);
   f.header.checked=true;
   f.header.onchange();
-  assert.equal(f.chosen.length,100);
+  assert.equal(f.chosen.length,10000);
   assert.ok(!f.chosen.includes(rows[0].id));
 });

@@ -403,7 +403,7 @@ export function referenceDialog(title, content, options = {}) {
   return dialog;
 }
 
-export function referenceTable({ columns = [], rows = [], search = false, pagination = true, pageSize = 15, pageSizes = [5, 10, 15, 30, 50, 100, 500], emptyText = 'No records found.', rowKey = row => row.id, liveRows = false, selectable = false, selectOnRowClick = false, onSelectionChange, onRowClick, className = '', caption } = {}) {
+export function referenceTable({ columns = [], rows = [], search = false, pagination = true, pageSize = 15, pageSizes = [5, 10, 15, 30, 50, 100, 500], emptyText = 'No records found.', rowKey = row => row.id, liveRows = false, selectable = false, selectOnRowClick = false, selectMatching = false, onSelectionChange, onRowClick, className = '', caption } = {}) {
   let source = [...rows], query = '', filters = {}, sortKey = null, ascending = true, page = 1; const selected = new Set();
   const rowSelection = selectable && selectOnRowClick;
   const wrapper = el('div', { class: `rf-table-component ${className}` }), table = el('table', { class: 'rf-table' }), tbody = el('tbody'), thead = el('thead');
@@ -429,7 +429,22 @@ export function referenceTable({ columns = [], rows = [], search = false, pagina
   });
   thead.append(headerRow); if (columns.some(column => column.filter === true)) thead.append(filterRow);
   table.append(thead, tbody);
-  if (search) wrapper.append(el('div', { class: 'rf-table-toolbar' }, el('div', { class: 'rf-search-field' }, referenceIcon('search'), el('input', { type: 'search', class: 'rf-input', placeholder: typeof search === 'string' ? search : 'Search records', 'aria-label': typeof search === 'string' ? search : 'Search records', oninput: e => { query = e.target.value.trim().toLocaleLowerCase(); page = 1; render(); } }))));
+  const matchingLimit = 10000;
+  let matches, matchingButton, matchingNote;
+  if (rowSelection && selectMatching) {
+    matchingButton = referenceButton('', () => {
+      if (!matches?.length || matches.length > matchingLimit) return;
+      // Replace any hidden selection with a snapshot. Later live arrivals
+      // can change the displayed match count but must never select themselves.
+      wrapper.setSelected(matches.map(rowKey));
+    }, { variant: 'quiet', title: 'Replace the current selection with matching users across all pages' });
+    matchingNote = el('span', { class: 'rf-table-status', role: 'status' });
+  }
+  if (search || matchingButton) {
+    const field = search ? el('div', { class: 'rf-search-field' }, referenceIcon('search'),
+      el('input', { type: 'search', class: 'rf-input', placeholder: typeof search === 'string' ? search : 'Search records', 'aria-label': typeof search === 'string' ? search : 'Search records', oninput: e => { query = e.target.value.trim().toLocaleLowerCase(); page = 1; render(); } })) : null;
+    wrapper.append(el('div', { class: 'rf-table-toolbar', style: matchingButton ? { flexWrap: 'wrap' } : null }, field, matchingNote, matchingButton));
+  }
   wrapper.append(el('div', { class: 'rf-table-scroll', tabindex: '0', role: 'region', 'aria-label': caption || 'Records' }, table), el('div', { class: 'rf-table-footer' }, state, pager));
   function filteredRows() { const output = source.filter(row => (!query || columns.some(column => filterValue(row, column).includes(query))) && columns.every(column => !filters[column.key] || filterValue(row, column).includes(filters[column.key]))); if (sortKey) { const column = columns.find(c => c.key === sortKey); output.sort((a, b) => { const av = value(a, column), bv = value(b, column); return (column.compare ? column.compare(a, b) : typeof av === 'number' && typeof bv === 'number' ? av - bv : String(av ?? '').localeCompare(String(bv ?? ''), undefined, { numeric: true })) * (ascending ? 1 : -1); }); } return output; }
   function visibleRows() { const filtered = filteredRows(); return pagination ? filtered.slice((page - 1) * pageSize, page * pageSize) : filtered; }
@@ -479,6 +494,16 @@ export function referenceTable({ columns = [], rows = [], search = false, pagina
   const emptyRow = el('tr', {}, el('td', { colspan: columns.length + Number(selectable), class: 'rf-empty' },el('span',{class:'rf-empty-text'},emptyText)));
   function render(patch = false) {
     const filtered = filteredRows(), pages = Math.max(1, Math.ceil(filtered.length / pageSize)); page = Math.max(1, Math.min(page, pages));
+    if (matchingButton) {
+      if (matches?.length !== filtered.length) {
+        const overLimit = filtered.length > matchingLimit;
+        matchingButton.textContent = `Select all matching (${filtered.length.toLocaleString()})`;
+        matchingButton.disabled = !filtered.length || overLimit;
+        matchingNote.hidden = !overLimit;
+        matchingNote.textContent = overLimit ? `Narrow the filters to ${matchingLimit.toLocaleString()} users or fewer.` : '';
+      }
+      matches = filtered;
+    }
     const visible = pagination ? filtered.slice((page-1)*pageSize,page*pageSize) : filtered;
     const next = new Map(), desired = [];
     if (!patch) tbody.replaceChildren();

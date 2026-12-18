@@ -280,7 +280,7 @@ export function createReferencePages(ctx) {
     if(status==='online'){chosen.add('download_bps');chosen.add('upload_bps');}
     const selection=!actor.read_only&&!archived?createUserSelection({actor,request,toast,refresh,
       clear:()=>currentTable.clearSelection(),openSingle:userActions,
-      openBulk:ids=>{drafts.set('bulkSelection',ids);navigate('/users/update-bulk');}
+      openBulk:(_ids,rows)=>{drafts.set('bulkSelection',rows);navigate('/users/update-bulk');}
     }):null;
     const download=button('Download selected',()=>downloadUsers(true),{disabled:true});
     const downloadAll=button('Download',()=>downloadUsers(false));
@@ -369,7 +369,7 @@ export function createReferencePages(ctx) {
       visible.push({key:'actions',label:'Actions',sortable:false,filter:false,render:u=>el('div',{class:'rf-row-actions'},
         button('Actions',()=>selection&&selected.length>1&&selected.includes(u.id)?selection.show():userActions(u),{variant:'quiet','aria-label':'Actions for '+u.username}))});
       const showQuota=!archived&&chosen.has('used_bytes');
-      currentTable=recordTable(tableRows(),visible,{search:'Search users',liveRows:showQuota||ratesAt>=0||!!stopClock||status==='online',selectable:!actor.read_only,selectOnRowClick:!!selection,onSelectionChange:selectionChanged,caption:'Subscribers'});
+      currentTable=recordTable(tableRows(),visible,{search:'Search users',liveRows:showQuota||ratesAt>=0||!!stopClock||status==='online',selectable:!actor.read_only,selectOnRowClick:!!selection,selectMatching:!!selection,onSelectionChange:selectionChanged,caption:'Subscribers'});
       if(watch)watch.controls.hidden=ratesAt<0;
       if(selected.length)currentTable.setSelected(selected);
       replace(host,currentTable);syncLive(ratesAt>=0);syncQuota(showQuota);
@@ -660,14 +660,15 @@ export function createReferencePages(ctx) {
     const csv=adding||updating&&query.get('format')==='csv';
     const title=adding?'Add Bulk':updating?'Update Bulk':'Change Bulk';
     if(actor.read_only){replace(main,heading(title),panel('Read-only access','You need edit access to change subscriber information.'));return;}
-    const ids=updating?drafts.get('bulkSelection')??[]:[];
+    const selectedRows=updating?drafts.get('bulkSelection')??[]:[];
+    const ids=selectedRows.map(row=>row.id);
     drafts.delete('bulkSelection');
     const editorHost=el('div',{role:'tabpanel'}),sheetHost=el('div',{role:'tabpanel',hidden:true});
     const active=()=>token===generation&&main.isConnected;
     let dirty=false,changed=false,locked=false;
     const pppHost=el('div',{role:'tabpanel',hidden:true});
     const unsaved=()=>dirty||Boolean(editorHost.querySelector('textarea[name="csv"]')?.value.trim());
-    const setup=pppSetupTab({actor,api,active:()=>active()&&!pppHost.hidden,dirty:unsaved,
+    const setup=pppSetupTab({actor,api,selectedRows,active:()=>active()&&!pppHost.hidden,dirty:unsaved,
       onSaved:()=>{changed=true;},lock:value=>{locked=value;bar.inert=value;}});
     if(setup){
       pppHost.append(heading(title),setup.node);
@@ -675,18 +676,19 @@ export function createReferencePages(ctx) {
     }
     const bar=tabs([{label:csv?'CSV editor':'Table editor',value:'editor'},{label:'Excel',value:'excel',icon:'grid'},
       ...(setup?[{label:'PPP passwords',value:'ppp',icon:'lock'}]:[])],section=>{
-      if(locked){bar.select(pppHost.hidden?'excel':'ppp',false);return;}
+      if(locked){bar.select(!editorHost.hidden?'editor':pppHost.hidden?'excel':'ppp',false);return;}
       if(section!=='ppp')setup?.reset();
       if(section==='editor'&&changed){refresh();return;}
       editorHost.hidden=section!=='editor';sheetHost.hidden=section!=='excel';pppHost.hidden=section!=='ppp';
     },{label:title+' format',className:'ex-tabs'});
-    const sheet=excelTab({actor,api,request,mode:adding?'create':'profile',reviewPending,active:()=>active()&&!sheetHost.hidden,
+    const sheet=excelTab({actor,api,request,selectedRows,mode:adding?'create':'profile',reviewPending,active:()=>active()&&!sheetHost.hidden,
       dirty:unsaved,
       onSaved:()=>{changed=true;},lock:value=>{locked=value;bar.inert=value;}});
     sheetHost.append(heading(title),sheet);
     replace(main,bar,editorHost,sheetHost,setup?pppHost:null);
     if(csv)await bulkUsers(editorHost,updating);
-    else await showBulkProfiles(editorHost,{request,actor,navigate,toast,title,selectedIds:ids,reviewPending,active,onDraft:value=>{dirty=value;}});
+    else await showBulkProfiles(editorHost,{request,actor,navigate,toast,title,selectedIds:ids,selectedRows,reviewPending,active,
+      onBusy:value=>{locked=value;bar.inert=value;},onDraft:value=>{dirty=value;}});
   }
   async function bulkUsers(main,update=false) {
     let preview=null;const previewHost=el('div');

@@ -1,6 +1,7 @@
 import {referenceElement as el,referenceButton as button,referencePanel as panel,referenceTable as table,referenceIcon as icon} from './reference-layout.js';
 import {readXlsx,writeXlsx} from './subscriber-xlsx.js';
 import {pppTemplate,parsePppTemplate} from './ppp-template.js';
+import {selectedDirectory} from './user-selection.js';
 
 const endpoint='/reference/users/ppp-setup';
 const mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -11,7 +12,7 @@ const columns=labels=>Object.entries(labels).map(([key,label])=>({key,label,filt
 
 // This tab has no draft storage or automatic retries. Only subscriber metadata
 // reaches preview. Exclude skipped passwords entirely from the apply request.
-export function pppSetupTab({actor,api,active,dirty,lock,onSaved}){
+export function pppSetupTab({actor,api,active,dirty,lock,onSaved,selectedRows=[]}){
   if(actor.role!=='admin'||actor.read_only)return null;
   const status=el('p',{class:'ex-status',role:'status','aria-live':'polite'});
   const review=el('div',{class:'ex-review'});
@@ -21,9 +22,10 @@ export function pppSetupTab({actor,api,active,dirty,lock,onSaved}){
   const controls=el('div',{class:'ex-buttons'},download,upload,pick);
   const help=el('div',{class:'ex-how'},el('span',{class:'ex-mark'},icon('lock')),
     el('div',{},el('h3',{},'Import PPP passwords'),
+      selectedRows.length?el('p',{},selectedRows.length.toLocaleString()+' selected users only.'):null,
       el('p',{},'Download the Nexus template and fill only New PPP password. Blank cells keep the current password.')));
   const hint=el('details',{class:'ex-guide'},el('summary',{},'How to prepare the workbook'),
-    el('p',{},'The template lists eligible subscribers across all pages. Keep each username, client ID and revision together. Archived and cancelled lines are excluded.'),
+    el('p',{},(selectedRows.length?'Select only eligible subscribers.':'The template lists eligible subscribers across all pages.')+' Keep each username, client ID and revision together. Archived and cancelled lines are excluded.'),
     el('p',{},'Use text cells to preserve leading zeros. Enter 1–256 printable characters. Formulas and numeric cells are rejected.'),
     el('p',{},'The filled workbook contains readable passwords. Keep it private and remove it after use. Nexus never exports saved passwords.'));
   const node=el('div',{class:'ex-work ppp-setup'},panel({label:'PPP password setup'},
@@ -59,7 +61,7 @@ export function pppSetupTab({actor,api,active,dirty,lock,onSaved}){
   async function directory(){
     const data=await api(endpoint);
     if(!Array.isArray(data?.items)||data.items.some(row=>typeof row?.provisioning_required!=='boolean'))throw Error();
-    return data.items;
+    return selectedDirectory(data.items,selectedRows);
   }
   async function exportTemplate(){
     reset();say('Preparing a blank password column…');

@@ -1051,7 +1051,7 @@ function subscriberIdentity(row) {
 function clearlineUserSelection() {
   const actor=state.actor;
   if(!actor||actor.read_only||!['admin','reseller'].includes(actor.role))return null;
-  const selected=new Map(),entries=new Map(),limit=100;
+  const selected=new Map(),entries=new Map(),limit=10000;
   const all=e('input',{type:'checkbox','aria-label':'Select all visible subscribers',onchange:()=>selectAll(all.checked)});
   const actions=createUserSelection({actor,settings:state.settings,request:(path,opts)=>api('/reference'+path,opts),
     toast,refresh:()=>loadPage(),clear:()=>selectAll(false)});

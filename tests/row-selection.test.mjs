@@ -155,12 +155,83 @@ test('live refresh retains selected rows, rate controls and focus and removes de
   assert.equal(live.checked,true);
 });
 
+test('select all matching replaces hidden IDs with every search and column match across pages',t=>{
+  const users=Array.from({length:3000},(_,i)=>({id:i+1,username:(i%2?'north-':'south-')+i,plan:i%3?'basic':'pro'}));
+  const {table,body,all,changes}=fixture(t,{rows:users,selectMatching:true,pageSize:15,
+    columns:[{key:'username',label:'Login',filter:true},{key:'plan',label:'Service',filter:true}]});
+  const button=table.find('button','Select all matching ('+(3000).toLocaleString()+')');
+  button.emit('click');
+  assert.equal(changes.length,1);
+  assert.equal(changes[0].length,3000);
+  assert.equal(body.children.length,15);
+  assert.equal(all.checked,true);
+  all.checked=false;all.emit('change');
+  assert.equal(table.getSelected().length,2985);
+  assert.equal(table.getSelected()[0],16);
+
+  table.setSelected([1]);
+  const search=[...table.tree()].find(n=>n['aria-label']==='Search records');
+  const plan=[...table.tree()].find(n=>n['aria-label']==='Filter Service');
+  search.value='north-';search.emit('input');
+  plan.value='pro';plan.emit('input');
+  assert.equal(button.textContent,'Select all matching (500)');
+  assert.deepEqual(table.getSelected(),[1]);
+  table.find('button','Next').emit('click');
+  button.emit('click');
+  assert.equal(all.checked,true);
+  assert.deepEqual(table.getSelected(),users.filter(u=>u.username.startsWith('north-')&&u.plan==='pro').map(u=>u.id));
+  search.value='no-match';search.emit('input');
+  assert.equal(button.disabled,true);
+  button.emit('click');
+  assert.equal(table.getSelected().length,500);
+});
+
+test('select all matching keeps a snapshot and uses the latest live rows even when the count stays the same',t=>{
+  const {table,body,changes}=fixture(t,{liveRows:true,selectMatching:true});
+  const button=table.find('button','Select all matching (3)');
+  const live=body.children[0].find('label').find('input');
+  live.checked=true;live.focus();
+  button.emit('click');
+  table.setRows([rows[0],rows[2],{id:4,username:'delta'}]);
+  assert.deepEqual(changes,[[1,2,3],[1,3]]);
+  button.emit('click');
+  assert.deepEqual(table.getSelected(),[1,3,4]);
+  table.setRows([...rows,{id:4,username:'delta'}]);
+  assert.equal(button.textContent,'Select all matching (4)');
+  assert.deepEqual(table.getSelected(),[1,3,4]);
+  assert.equal(document.activeElement,live);
+  assert.equal(live.checked,true);
+});
+
+test('select all matching explains the limit and allows exactly 10,000 after filtering',t=>{
+  const users=Array.from({length:10001},(_,i)=>({id:i+1,username:(i<10000?'inside':'outside')+i}));
+  const {table,all}=fixture(t,{rows:users,selectMatching:true});
+  const button=table.find('button','Select all matching ('+(10001).toLocaleString()+')');
+  const note=table.find('span','Narrow the filters to '+(10000).toLocaleString()+' users or fewer.');
+  assert.equal(note.hidden,false);
+  assert.equal(button.disabled,true);
+  all.checked=true;all.emit('change');
+  button.emit('click');
+  assert.deepEqual(table.getSelected(),[1,2]);
+  const search=[...table.tree()].find(n=>n['aria-label']==='Search records');
+  search.value='inside';search.emit('input');
+  assert.equal(button.disabled,false);
+  assert.equal(note.hidden,true);
+  button.emit('click');
+  assert.equal(table.getSelected().length,10000);
+  assert.equal(table.getSelected().includes(10001),false);
+});
+
 test('row selection requires both opt-ins and does not replace navigation on other tables',t=>{
   const opened=[];
-  const link=fixture(t,{selectOnRowClick:false,onRowClick:r=>opened.push(r.id)});
+  const label='Select all matching (3)';
+  assert.equal(fixture(t).table.find('button',label),undefined);
+  const link=fixture(t,{selectOnRowClick:false,selectMatching:true,onRowClick:r=>opened.push(r.id)});
+  assert.equal(link.table.find('button',label),undefined);
   link.body.children[0].emit('click');
   assert.deepEqual(opened,[1]);assert.deepEqual(link.changes,[]);
-  const restricted=fixture(t,{selectable:false});
+  const restricted=fixture(t,{selectable:false,selectMatching:true});
+  assert.equal(restricted.table.find('button',label),undefined);
   restricted.body.children[0].emit('click');
   restricted.table.setSelected([1,2]);
   assert.deepEqual(restricted.table.getSelected(),[]);

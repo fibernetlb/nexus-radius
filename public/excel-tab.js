@@ -1,5 +1,6 @@
 import {referenceElement as el,referenceButton as button,referencePanel as panel,referenceTable as table,referenceIcon as icon} from './reference-layout.js';
 import {clientSheets,readClients,groupRows,fieldTitle} from './client-excel.js';
+import {selectedDirectory} from './user-selection.js';
 import {writeXlsx,readXlsx} from './subscriber-xlsx.js';
 
 const format=(amount,currency)=>new Intl.NumberFormat('en-US',{style:'currency',currency}).format(amount/100);
@@ -7,7 +8,7 @@ const count=n=>n.toLocaleString()+' client'+(n===1?'':'s');
 const tableColumns=labels=>Object.entries(labels).map(([key,label])=>({key,label,filter:false}));
 const workbookMime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-export function excelTab({actor,api,request,mode,active,dirty,onSaved,reviewPending,lock}){
+export function excelTab({actor,api,request,mode,active,dirty,onSaved,reviewPending,lock,selectedRows=[]}){
   const adding=mode==='create';
   const status=el('p',{class:'ex-status',role:'status','aria-live':'polite'});
   const host=el('div',{class:'ex-review'});
@@ -18,10 +19,11 @@ export function excelTab({actor,api,request,mode,active,dirty,onSaved,reviewPend
   const actions=el('div',{class:'ex-buttons'},download,adding?blank:null,upload,input);
   const note=el('div',{class:'ex-how'},el('span',{class:'ex-mark'},icon('grid')),
     el('div',{},el('h3',{},adding?'Add clients from Excel':'Edit clients in Excel'),
+      selectedRows.length?el('p',{},selectedRows.length.toLocaleString()+' selected users only.'):null,
       el('p',{},adding?'Append new rows with a username, customer name and service. Leave the three gray columns empty.':
         'Edit the blue columns on the Clients sheet. Keep the gray columns unchanged. Removing rows never deletes clients.')));
   const info=el('details',{class:'ex-guide'},el('summary',{},'Workbook details'),
-    el('p',{},'The full list includes all non-archived clients you can access, regardless of filters. Login parameters, service, billing, network and usage sheets are for reference. Passwords are excluded.'),
+    el('p',{},(selectedRows.length?'Only the selected clients are included.':'The full list includes all non-archived clients you can access, regardless of filters.')+' Login parameters, service, billing, network and usage sheets are for reference. Passwords are excluded.'),
     el('p',{},adding?'Check service and reseller names against the reference sheets. Review charges for each group of up to 100. After adding clients, administrators can use the PPP passwords tab.':
       'Clearing an optional field clears its saved value. Only administrators can rename offline clients. Services and resellers can only be assigned to new clients here.'),
     el('p',{},'Save as .xlsx without formulas, links or extra columns. Keep the file private. Download a fresh copy after saving.'));
@@ -48,7 +50,7 @@ export function excelTab({actor,api,request,mode,active,dirty,onSaved,reviewPend
       api('/plans'),actor.role==='admin'?api('/resellers'):[]
     ]);
     if(!Array.isArray(data.items)||data.total!=null&&data.total!==data.items.length)throw Error('The full client list could not be loaded. Try again.');
-    const users=data.items;
+    const users=selectedDirectory(data.items,selectedRows);
     const own=users.find(u=>u.reseller_id===actor.reseller_id);
     const resellers=actor.role==='admin'?partners:[{id:actor.reseller_id,name:own?.reseller_name||actor.reseller_name||'',status:own?.reseller_status}];
     return {actor,users,plans,resellers};
