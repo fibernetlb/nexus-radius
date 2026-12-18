@@ -46,20 +46,25 @@ function flowTable(){
   return {scroll,update(value,note){
     flows=value?.flows??[];
     empty.hidden=flows.length>0;
-    empty.textContent=note||'No traffic in this sample.';
+    empty.textContent=note||'No flows in this sample. Interface rates are measured separately.';
     paint();
   }};
 }
 
-// Display a short trend for each direction. Never retain a history of endpoints.
-function rateSummary(name,direction){
+// Interface counters are independent of the capped flow sample below.
+function rateSummary(direction){
   const total=el('strong',{},'—'),history=[];
   const trend=el('span',{class:'pl-torch-trend','aria-hidden':'true'});
-  const node=el('div',{class:'pl-torch-rate '+direction,title:'Estimated rate across the flows shown. Last 32 samples.'},
-    el('div',{},el('span',{},name),total),trend);
-  function update(value){
-    if(!value){history.length=0;total.textContent='—';trend.replaceChildren();return;}
-    const rate=value.flows.reduce((sum,row)=>sum+row[direction+'_bps'],0);
+  const unavailable='No fresh PPP interface reading.';
+  const node=el('div',{class:'pl-torch-rate '+direction,title:unavailable},
+    el('div',{},el('span',{},'Interface '+direction),total),trend);
+  let observed;
+  function update(rates){
+    if(observed===rates?.observed_at)return;
+    observed=rates?.observed_at;
+    if(!rates){history.length=0;total.textContent='—';trend.replaceChildren();node.title=unavailable;return;}
+    const rate=rates[direction+'_bps'];
+    node.title='PPP interface at '+time.format(new Date(observed))+' · Last 32 readings';
     total.textContent=formatTrafficRate(rate);
     history.push(rate);if(history.length>32)history.shift();
     const max=Math.max(1,...history);
@@ -72,7 +77,7 @@ export function openTorchPanel({actor,user,request}){
   if(!canRunUserDiagnostics(actor))return;
   const {id,username}=user;
   let d,controller,shown;
-  const down=rateSummary('Download','download'),up=rateSummary('Upload','upload'),table=flowTable();
+  const down=rateSummary('download'),up=rateSummary('upload'),table=flowTable();
   const live=el('span',{class:'pl-torch-state',role:'status'}),ip=el('span',{class:'pl-torch-ip'});
   const run=button('Stop Torch',()=>void controller.toggle(),{variant:'primary'});
   const meta=el('div',{class:'pl-torch-meta'}),warning=el('p',{class:'pl-torch-warning',role:'alert',hidden:true});
@@ -83,18 +88,21 @@ export function openTorchPanel({actor,user,request}){
       const value=model.result;
       run.disabled=model.busy&&!model.live;
       run.textContent=model.live?'Stop Torch':'Run Torch';
-      const state=!model.live?'Stopped':model.status.startsWith('NAS busy')?'Waiting':value?'Live':'Starting';
+      const state=model.paused?'Paused':!model.live?'Stopped':model.retrying?'Waiting':value||model.rates?'Live':'Starting';
       if(live.textContent!==state){live.textContent=state;live.setAttribute('data-state',state);}
+      down.update(model.rates);up.update(model.rates);
       if(shown===value&&value)return;
       shown=value;
       ip.textContent=value?.target??'';
-      down.update(value);up.update(value);
       if(value){
-        const packets=value.packets+' packets'+(value.limited?' · limit reached':'');
-        meta.replaceChildren(el('span',{},value.flows.length+' flows · '+packets),
-          el('span',{},'Sampled '+time.format(new Date(value.at))+' · '+value.sample_seconds.toLocaleString(undefined,{maximumFractionDigits:3})+' s'));
+        const count=value.flows.length+' flow'+(value.flows.length===1?'':'s');
+        const packets=value.packets+' packet'+(value.packets===1?'':'s')+(value.limited?' · limit reached':'');
+        meta.replaceChildren(el('span',{},'Flow sample · '+time.format(new Date(value.at))+' · '+value.sample_seconds.toLocaleString(undefined,{maximumFractionDigits:3})+' s'),
+          el('span',{},count+' · '+packets));
       }else meta.replaceChildren();
-      table.update(value,model.error||(!model.live?'Torch stopped.':!value?model.status:''));
+      const note=model.paused?'Torch paused while the tab is hidden.':!model.live?'Torch stopped.':
+        !value&&model.rates?'Waiting for a new flow sample.':!value?model.status:'';
+      table.update(value,model.error||note);
     }});
   const interval=el('input',{class:'rf-input',type:'number',min:1,max:TORCH_MAX_SECONDS,step:1,required:true,
     'aria-label':'Torch refresh interval in seconds',value:String(controller.state.intervalSeconds),

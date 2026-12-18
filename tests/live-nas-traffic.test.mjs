@@ -79,6 +79,19 @@ test('diagnostic projection strips raw captures and rejects unsafe addresses or 
  const flow={src:'100.64.1.2',dst:'203.0.113.2',protocol:'TCP',src_port:1234,dst_port:443,upload_bps:8000,download_bps:0,packets:1};const torch={at:iso(AT),flows:[flow],packets:1,sample_seconds:1.01,packet_limit:512,limited:false,pcap:'synthetic-hidden'};
  assert.equal(JSON.stringify(normalizeNasDiagnostic('torch',torch)).includes('synthetic-hidden'),false);assert.throws(()=>normalizeNasDiagnostic('torch',{...torch,packets:513}));assert.throws(()=>normalizeNasDiagnostic('torch',{...torch,flows:[{...flow,src:'$(arbitrary)'}]}));
 });
+test('mixed Torch protocols survive the collector to browser projection without accepting malformed tokens',async()=>{
+ const {validateTorchResult}=await import('../public/user-diagnostics.js');
+ const flow={src:'192.0.2.1',dst:'198.51.100.1',src_port:null,dst_port:null,upload_bps:8000,download_bps:0,packets:1};
+ const sample=protocols=>normalizeNasDiagnostic('torch',{at:iso(AT),sample_seconds:1,packet_limit:512,limited:false,
+   packets:protocols.length,flows:protocols.map(protocol=>({...flow,protocol}))});
+ const mixed=sample(['tcp','UDP','icmp','IP 50','sctp','esp','gre','ip-47','47','ip-255','ip-256','a'.repeat(16)]);
+ const result=validateTorchResult({...mixed,source:'nas_api',subscriber_id:'fixture',target:flow.src},'fixture');
+ assert.deepEqual(result.flows.map(row=>row.protocol),['TCP','UDP','ICMP','IP 50','OTHER','OTHER','OTHER','IP 47','IP 47','IP 255','OTHER','OTHER']);
+ assert.ok(result.flows.every(row=>row.upload_bps===8000&&row.packets===1));
+ for(const token of [null,47,{},'','a'.repeat(17),'two words','gre\n','bad/label','<tcp>']){
+   assert.throws(()=>sample(['tcp',token]),{status:503});
+ }
+});
 test('actual service maps only registered fresh sessions and leaves business/accounting tables unchanged',async t=>{
  t.mock.method(Date,'now',()=>AT);let current=snapshot();const connector={snapshot:()=>current,invalidate:()=>{},status:async()=>snapshot()};
  const s=createService({encryptionKey:'b7'.repeat(32),adminEmail:'fixture-api-admin',adminPassword:'SyntheticApiAdmin!123',liveTrafficClient:connector});t.after(()=>s.close());
