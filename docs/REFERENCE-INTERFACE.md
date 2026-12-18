@@ -28,7 +28,9 @@ codes invalidates existing sessions and requires a new sign-in.
 
 ## Live Torch
 
-Open **Online Users**, choose **Torch** for a subscriber and click **Run Torch**.
+Click **Torch** for one subscriber in **Online Users** to start sampling immediately.
+The two rate totals include the flows shown in the current sample. The small
+charts show up to 32 recent samples. Click a column heading to sort the flows.
 Set **Refresh every** to a whole number from 1 to 60 seconds. The default is
 1 second. You can change it while Torch runs. This browser remembers your
 choice for your operator account.
@@ -36,7 +38,8 @@ choice for your operator account.
 The interval runs from the start of one request to the start of the next.
 If the NAS needs longer, Torch waits for the current sample to finish.
 Rates are estimates. **Stop Torch**, closing the dialog or hiding the tab
-ends live updates. A new PPP session requires a fresh start.
+ends live updates. Choose **Run Torch** to restart. A new PPP session requires
+a fresh start.
 
 ## Users and prepaid billing
 

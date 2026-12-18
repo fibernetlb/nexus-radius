@@ -617,8 +617,8 @@ test('Pulse Torch samples one second apart from the start and applies a new inte
     return torchSample('session1','current','192.0.2.17',starts.length);
   }});
   assert.deepEqual([interval.type,interval.min,interval.max,interval.step,interval.value],['number','1','60','1','1']);
-  assert.deepEqual(starts,[]);
-  panel.button('Run Torch').click();await setImmediate();
+  assert.deepEqual(starts,[0]);
+  assert.ok(!panel.button('Stop Torch').disabled);
   await advance(350);
   first.resolve();await setImmediate();
   await advance(649);
@@ -637,19 +637,73 @@ test('Pulse Torch samples one second apart from the start and applies a new inte
 });
 
 test('Pulse Torch remembers the interval in the browser separately for each operator',async t=>{
-  const localStore=new Map(),requests=[];
+  const localStore=new Map();
   for(const [id,expected,change] of [['operator-a','1','4'],['operator-b','1'],['operator-a','4']]){
     await t.test(id+' opens with a '+expected+' s interval',async t=>{
-      const {panel,interval}=await openTorchInterval(t,{id,localStore,torch:request=>requests.push(request)});
+      const requests=[];
+      const {panel,interval}=await openTorchInterval(t,{id,localStore,torch:request=>{
+        requests.push(request);
+        return torchSample('session1','current','192.0.2.17');
+      }});
       assert.equal(interval.value,expected);
       if(change){interval.value=change;interval.emit('change');}
+      assert.equal(requests.length,1);
       panel.close();
     });
   }
-  assert.deepEqual(requests,[]);
 });
 
-test('Online Users starts live Torch on demand for only the chosen row, even with multiple users selected',async t=>{
+test('Pulse Torch updates the visible flow totals and preserves the selected sort and scroll position',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2030-01-10T18:00:00Z')});
+  const frames=[[[12,2],[3,10],[4,3]],[[4,20],[9,5],[3,9]]];
+  let samples=0;
+  const {panel}=await openTorchInterval(t,{torch:()=>{
+    const rates=frames[samples],sample=torchSample('session1','current','192.0.2.17',++samples);
+    const flows=rates.map(([down,up],index)=>({...sample.flows[0],dst:'198.51.100.'+(10*samples+index),
+      download_bps:down*1e6,upload_bps:up*1e6}));
+    return {...sample,flows,packets:flows.length};
+  }});
+  await setImmediate();
+  const scroll=panel.querySelector('.pl-torch-scroll'),table=scroll.querySelector('table'),body=table.querySelector('tbody');
+  assert.ok(table.classList.contains('torch-flows'));
+  const totals=()=>panel.all('strong').map(node=>node.textContent).filter(s=>s.endsWith('Mbit/s'));
+  const destinations=()=>body.all('tr').map(row=>row.all('td')[1].textContent);
+  const addresses=(...ids)=>ids.map(id=>'198.51.100.'+id+':443');
+  assert.deepEqual(totals(),['19 Mbit/s','15 Mbit/s']);
+  assert.deepEqual(destinations(),addresses(10,12,11));
+  table.button('Upload').click();
+  assert.deepEqual(destinations(),addresses(11,12,10));
+  scroll.scrollTop=27;scroll.scrollLeft=18;
+  t.mock.timers.tick(1000);await setImmediate();
+  assert.equal(samples,2);
+  assert.ok(panel.querySelector('.pl-torch-scroll')===scroll);
+  assert.ok(scroll.querySelector('table')===table&&table.querySelector('tbody')===body);
+  assert.deepEqual([scroll.scrollTop,scroll.scrollLeft],[27,18]);
+  assert.deepEqual(totals(),['16 Mbit/s','34 Mbit/s']);
+  assert.deepEqual(destinations(),addresses(20,22,21));
+  panel.close();
+});
+
+test('Pulse Torch offers Run Torch after a failed first sample and waits for a manual retry',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const requests=[];
+  const {panel}=await openTorchInterval(t,{torch:request=>{
+    requests.push(request);
+    if(requests.length===1)throw Object.assign(Error('No session'),{status:409});
+    return torchSample('session1','current','192.0.2.17');
+  }});
+  await setImmediate();
+  assert.ok(!panel.button('Run Torch').disabled);
+  t.mock.timers.tick(6000);await setImmediate();
+  assert.equal(requests.length,1);
+  panel.button('Run Torch').click();await setImmediate();
+  assert.deepEqual(requests.map(request=>request.body),[{},{}]);
+  assert.ok(!panel.button('Stop Torch').disabled);
+  assert.match(panel.textContent,/192\.0\.2\.17/);
+  panel.close();
+});
+
+test('Clicking Torch starts sampling only the chosen row immediately, even with multiple users selected',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const advance=async()=>{t.mock.timers.tick(6000);await setImmediate();};
   const {ordinary,frame}=directoryPresence(),requests=[];
@@ -664,10 +718,14 @@ test('Online Users starts live Torch on demand for only the chosen row, even wit
     }
   });
   await render('/users?status=online');
+  await advance();
+  assert.deepEqual(requests,[],'opening the list must not start Torch');
   for(const user of [ordinary,second]){
     const input=main.all('input').find(i=>i['aria-label']==='Select '+user.username);
     input.checked=true;input.emit('change');
   }
+  await advance();
+  assert.deepEqual(requests,[],'selecting rows must not start Torch');
   const target=main.all('button').find(b=>b['aria-label']==='Torch for second-user');
   assert.ok(target);
   assert.ok(target.parent.all('button').some(b=>b['aria-label']==='Actions for second-user'));
@@ -675,10 +733,9 @@ test('Online Users starts live Torch on demand for only the chosen row, even wit
   const panel=body.querySelector('dialog');
   assert.ok(panel?.open);
   assert.match(panel.textContent,/Torch second-user/);
-  await advance();
-  assert.deepEqual(requests,[]);
-  panel.button('Run Torch').click();await setImmediate();
   const initial={path:'/reference/users/session4/actions/torch',query:{},method:'POST',body:{}};
+  assert.deepEqual(requests,[initial],'one click must start exactly one sample');
+  assert.equal(panel.button('Run Torch'),undefined);
   assert.ok(!panel.button('Stop Torch').disabled);
   await advance();
   assert.deepEqual(requests,[initial],'a pending sample must not overlap another request');
@@ -716,9 +773,8 @@ test('Online Users discards an unfinished Torch sample after Stop and starts cle
   await render('/users?status=online');
   const start=async user=>{
     main.all('button').find(b=>b['aria-label']==='Torch for '+user.username).click();
-    const panel=body.querySelector('dialog');
-    panel.button('Run Torch').click();await setImmediate();
-    return panel;
+    await setImmediate();
+    return body.querySelector('dialog');
   };
   const old=await start(ordinary);
   assert.ok(!old.button('Stop Torch').disabled);

@@ -152,10 +152,11 @@ test('Clearline offers live Torch for an eligible online subscriber only and ref
   state.actor.read_only=true;assert.equal(view(row),'—');state.actor.read_only=false;
   const action=view(row);
   assert.equal(action.name,'Torch for demo-user');
-  action.onclick();await advance();assert.equal(calls.length,0);
+  assert.equal(calls.length,0);
+  action.onclick();
   const run=actions.children[1];
-  assert.equal(run.textContent,'Run Torch');
-  run.onclick();await setImmediate();
+  assert.equal(run.textContent,'Stop Torch');
+  await setImmediate();
   assert.equal(calls.length,1);assert.equal(calls[0].path,'/reference/users/demo/actions/torch');
   assert.equal(calls[0].options.method,'POST');assert.deepEqual(Object.keys(calls[0].options.body),[]);
   assert.equal(run.textContent,'Stop Torch');assert.ok(!run.disabled);
@@ -178,7 +179,7 @@ for(const change of [{online:false},{id:'other',username:'other-user'}]){
     const {row,view,actions,body,calls,advance}=clearlineTorch(t);
     view(row).onclick();
     const run=actions.children[1];
-    run.onclick();await setImmediate();
+    await setImmediate();
     assert.match(JSON.stringify(body.children),/192\.0\.2\.120/);
     Object.assign(row,change);
     await advance();await advance();
