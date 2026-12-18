@@ -34,8 +34,9 @@ Live updates keep your scroll position.
 
 ## Live Ping
 
-Choose **Ping** beside an online user or in their Actions menu. The first
-measurement starts immediately using the subscriber's configured source.
+Open an online subscriber's **Actions** card and choose **Ping** beside
+**Torch**. The first measurement starts immediately using the subscriber's
+configured source.
 The panel shows the session address, source, reply time and packet loss.
 The chart and totals cover up to the latest 60 readings. Incomplete readings
 are excluded from loss, while a confirmed missing reply counts as loss.

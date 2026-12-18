@@ -103,7 +103,7 @@ function fixture(t,{actor={role:'admin'},available=true,beforeRead,provisioning=
     if(ping&&url.pathname.endsWith('/actions/ping'))return ping({path:url.pathname,query,method,body:options.body});
     calls.push({path:url.pathname,query,method,body:options.body});
     if (method!=='GET'||options.body) throw Error('Unexpected write');
-    if(torch&&userData&&/^\/reference\/users\/session\d+$/.test(url.pathname)){
+    if(userData&&/^\/reference\/users\/session\d+$/.test(url.pathname)){
       const user=userData('/reference/users/directory',query).items.find(row=>row.id===url.pathname.split('/').at(-1));
       assert.ok(user,'Actions must request a user from the fixture directory');
       return {user:{...user},tabs:{invoices:{items:[]},refills:[]},controls:{},revision:1};
@@ -604,37 +604,60 @@ function pingReading(sequence,source='nas_api',latency=10,changes={}){
     rtt_ms:ok?{avg:latency,min:latency,max:latency,mdev:0}:null,raw:'private-ping-output',...changes};
 }
 
+async function subscriberActions(main,body,user){
+  for(const name of ['Ping','Torch']){
+    assert.equal(main.button(name),undefined,name+' belongs only in the Actions popup');
+    assert.ok(!main.all('button').some(b=>b['aria-label']?.startsWith(name+' for ')));
+  }
+  const actions=main.all('button').find(b=>b['aria-label']==='Actions for '+user.username);
+  assert.ok(actions);
+  actions.click();await setImmediate();
+  const menu=body.querySelector('dialog');
+  assert.ok(menu?.open&&menu.textContent.includes(user.username));
+  return menu;
+}
+
+async function diagnosticThroughActions(main,body,user,name,beforeStart=()=>{}){
+  const menu=await subscriberActions(main,body,user);
+  const choices=menu.querySelector('.rf-action-grid').all('button').map(b=>b.textContent);
+  assert.deepEqual(choices.slice(0,2),['Ping','Torch']);
+  assert.deepEqual(choices.filter(label=>label==='Ping'||label==='Torch'),['Ping','Torch']);
+  beforeStart();
+  menu.button(name).click();await setImmediate();
+  assert.equal(menu.open,false);
+  const panel=body.querySelector('dialog');
+  assert.ok(panel?.open&&panel.textContent.includes(name+' '+user.username));
+  return panel;
+}
+
 async function pingDirectory(t,ping,actor={role:'admin'}){
   t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2030-01-10T18:00:00Z')});
   const {ordinary,frame}=directoryPresence(),second={...ordinary,id:'session4',username:'another-user'};
+  const third={...ordinary,id:'session5',username:'third-user'};
   const requests=[];
-  const {main,body,render}=fixture(t,{actor,userData:()=>frame(ordinary,second),ping:request=>{
+  const {main,body,render}=fixture(t,{actor,userData:()=>frame(ordinary,second,third),ping:request=>{
     requests.push(request);
     return ping(requests.length);
   }});
   const advance=async ms=>{t.mock.timers.tick(ms);await setImmediate();};
   await render('/users?status=online');
-  const open=()=>{
-    const button=main.all('button').find(n=>n['aria-label']==='Ping for synthetic-user');
-    assert.ok(button?.parent.all('button').some(n=>n['aria-label']==='Actions for synthetic-user'));
-    assert.equal(button.parent.button('Torch'),undefined);
-    button.click();
-    return body.querySelector('dialog');
-  };
+  const open=()=>diagnosticThroughActions(main,body,ordinary,'Ping',()=>{
+    assert.deepEqual(requests,[],'opening the Actions popup must not start Ping');
+  });
   return {main,requests,advance,open};
 }
 
 for(const source of ['nas_api','radius']){
-  test('Online Users starts one live Ping for a chosen subscriber and pins '+source+' across updates',async t=>{
+  test('Actions → Ping starts one live Ping for the chosen subscriber and pins '+source+' across updates',async t=>{
     const {main,requests,advance,open}=await pingDirectory(t,i=>pingReading(i,source,[10,null,30][i-1]));
-    for(const name of ['synthetic-user','another-user']){
-      const box=main.all('input').find(n=>n['aria-label']==='Select '+name);
+    const selection=name=>main.all('input').find(n=>n['aria-label']==='Select '+name);
+    for(const name of ['another-user','third-user']){
+      const box=selection(name);
       box.checked=true;box.emit('change');
     }
     await advance(3000);
     assert.deepEqual(requests,[],'loading or selecting subscribers must not run a diagnostic');
-    const panel=open();
-    assert.ok(panel?.open);
+    const panel=await open();
     const initial={path:'/reference/users/session1/actions/ping',method:'POST',body:{live:true},query:{}};
     const repeat={...initial,body:{live:true,expected_session_id:'connection1',expected_source:source}};
     assert.deepEqual(requests,[initial]);
@@ -655,13 +678,15 @@ for(const source of ['nas_api','radius']){
     panel.close();await advance(7000);
     assert.equal(requests.length,3);
     assert.match(main.querySelector('.us-selection').textContent,/2 users selected/);
+    assert.ok(selection('another-user').checked&&selection('third-user').checked);
+    assert.ok(!selection('synthetic-user').checked);
   });
 }
 
 test('Stop Ping cancels refresh, discards a late sample and restarts with a fresh scope',async t=>{
   const pending=Promise.withResolvers();
   const {requests,advance,open}=await pingDirectory(t,i=>i===1?pending.promise:pingReading(i));
-  const panel=open();
+  const panel=await open();
   await advance(6000);
   assert.equal(requests.length,1);
   assert.ok(!panel.button('Stop Ping').disabled);
@@ -682,7 +707,7 @@ test('An unverified first Ping waits for manual retry and hides the transport er
     if(i===1)throw Object.assign(Error('private-transport-output'),{status:409});
     return pingReading(i);
   });
-  const panel=open();await setImmediate();
+  const panel=await open();
   await advance(7000);
   assert.equal(requests.length,1);
   assert.doesNotMatch(panel.textContent,/private-transport-output/);
@@ -696,7 +721,7 @@ test('An unverified first Ping waits for manual retry and hides the transport er
 test('A changed session stops Ping and requires a manual restart, without showing the other session',async t=>{
   const {requests,advance,open}=await pingDirectory(t,i=>i===2
     ?pingReading(i,'radius',18,{session_id:'other',target:'192.0.2.80'}):pingReading(i,'radius'),{role:'reseller'});
-  const panel=open();await setImmediate();
+  const panel=await open();
   await advance(1000);await advance(5000);
   assert.equal(requests.length,2);
   assert.doesNotMatch(panel.textContent,/192\.0\.2\.80|private-ping-output/);
@@ -713,29 +738,11 @@ function torchSample(subscriber_id,session_id,target,sequence=1){
     packets:1,sample_seconds:1,packet_limit:512,limited:false};
 }
 
-async function torchThroughActions(main,body,user,beforeStart=()=>{}){
-  assert.equal(main.button('Torch'),undefined,'Torch belongs only in the Actions popup');
-  assert.ok(!main.all('button').some(b=>b['aria-label']?.startsWith('Torch for ')));
-  const actions=main.all('button').find(b=>b['aria-label']==='Actions for '+user.username);
-  assert.ok(actions?.parent.all('button').some(b=>b['aria-label']==='Ping for '+user.username));
-  actions.click();await setImmediate();
-  const menu=body.querySelector('dialog');
-  assert.ok(menu?.open&&menu.textContent.includes(user.username));
-  const choices=menu.all('button').filter(b=>b.textContent==='Torch');
-  assert.equal(choices.length,1,'Actions offers Torch exactly once');
-  beforeStart();
-  choices[0].click();await setImmediate();
-  assert.equal(menu.open,false);
-  const panel=body.querySelector('dialog');
-  assert.ok(panel?.open&&panel.textContent.includes('Torch '+user.username));
-  return panel;
-}
-
 async function openTorchInterval(t,{id='operator-a',localStore,torch}){
   const {ordinary,frame}=directoryPresence();
   const {main,body,render}=fixture(t,{actor:{id,role:'admin'},localStore,userData:()=>frame(ordinary),torch});
   await render('/users?status=online');
-  const panel=await torchThroughActions(main,body,ordinary);
+  const panel=await diagnosticThroughActions(main,body,ordinary,'Torch');
   const interval=panel.all('input').find(i=>i['aria-label']==='Torch refresh interval in seconds');
   assert.ok(interval,'Torch offers a refresh interval in seconds');
   return {panel,interval};
@@ -861,7 +868,7 @@ test('Actions → Torch starts sampling only the chosen user, keeping other sele
   }
   await advance();
   assert.deepEqual(requests,[],'selecting rows must not start Torch');
-  const panel=await torchThroughActions(main,body,second,()=>{
+  const panel=await diagnosticThroughActions(main,body,second,'Torch',()=>{
     assert.deepEqual(requests,[],'opening the Actions popup must not start Torch');
   });
   const initial={path:'/reference/users/session4/actions/torch',query:{},method:'POST',body:{}};
@@ -902,7 +909,7 @@ test('Online Users discards an unfinished Torch sample after Stop and starts cle
     }
   });
   await render('/users?status=online');
-  const start=user=>torchThroughActions(main,body,user);
+  const start=user=>diagnosticThroughActions(main,body,user,'Torch');
   const old=await start(ordinary);
   assert.ok(!old.button('Stop Torch').disabled);
   old.button('Stop Torch').click();
@@ -931,13 +938,15 @@ test('offline and NAS-only rows offer no direct Ping or Torch shortcut',async t=
   assert.ok(!main.all('button').some(b=>b['aria-label']?.startsWith('Torch for ')));
 });
 
-test('read-only operators have no Ping or Torch shortcut on Online Users',async t=>{
+test('read-only operators have no Ping or Torch in Online Users or the Actions popup',async t=>{
   const {ordinary,frame}=directoryPresence();
-  const {main,render}=fixture(t,{actor:{role:'admin',read_only:true},userData:()=>frame(ordinary)});
+  const {main,body,render}=fixture(t,{actor:{role:'admin',read_only:true},userData:()=>frame(ordinary)});
   await render('/users?status=online');
   assert.match(main.textContent,/synthetic-user/);
-  assert.ok(!main.all('button').some(b=>b['aria-label']?.startsWith('Ping for ')));
-  assert.ok(!main.all('button').some(b=>b['aria-label']?.startsWith('Torch for ')));
+  const menu=await subscriberActions(main,body,ordinary);
+  assert.equal(menu.button('Ping'),undefined);
+  assert.equal(menu.button('Torch'),undefined);
+  menu.close();
 });
 
 test('Online excludes legacy PPPoE matches and stale NAS rows on load, refresh and download, preserving the local watch',async t=>{

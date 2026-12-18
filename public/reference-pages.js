@@ -376,9 +376,7 @@ export function createReferencePages(ctx) {
       visible.push({key:'actions',label:'Actions',sortable:false,filter:false,
         liveKey:u=>JSON.stringify([u.id,u.username,canShowOnlineTorch(actor,u)]),
         render:u=>el('div',{class:'rf-row-actions'},
-          button('Actions',()=>selection&&selected.length>1&&selected.includes(u.id)?selection.show():userActions(u),{variant:'quiet','aria-label':'Actions for '+u.username}),
-          !archived&&canShowOnlineTorch(actor,u)?button('Ping',()=>pingPanel(u),
-            {variant:'quiet','aria-label':'Ping for '+u.username,title:'Live ping for '+u.username}):null)});
+          button('Actions',()=>selection&&selected.length>1&&selected.includes(u.id)?selection.show():userActions(u),{variant:'quiet','aria-label':'Actions for '+u.username}))});
       const showQuota=!archived&&chosen.has('used_bytes');
       currentTable=recordTable(tableRows(),visible,{search:'Search users',liveRows:showQuota||ratesAt>=0||!!stopClock||status==='online',selectable:!actor.read_only,selectOnRowClick:!!selection,selectMatching:!!selection,onSelectionChange:selectionChanged,caption:'Subscribers'});
       if(watch)watch.controls.hidden=ratesAt<0;
@@ -561,8 +559,12 @@ export function createReferencePages(ctx) {
       if(pageGeneration!==generation)return;
       const add=(label,fn,{disabled=false,reason=''}={})=>entries.push(button(label,()=>{d.close();Promise.resolve().then(fn).catch(error=>toast(error.message,true));},{variant:'quiet',disabled,title:reason||undefined}));
       const tab=name=>navigate('/users/edit/'+encodeURIComponent(user.id)+'?tab='+name);
-      const quickTorch=canShowOnlineTorch(actor,row);
-      if(quickTorch)add('Torch',()=>torchPanel(user));
+      const addDiagnostics=()=>{
+        add('Ping',()=>pingPanel(user));
+        add('Torch',()=>torchPanel(user));
+      };
+      const diagnosticsFirst=canShowOnlineTorch(actor,row);
+      if(diagnosticsFirst)addDiagnostics();
       const execute=async(action,body={})=>{const result=await request(base+'/'+action,{method:'POST',body:{...body,request_id:crypto.randomUUID()}});toast(result.queued_sessions!=null?'Disconnect queued; check session delivery status':'Action recorded');refresh();return result;};
       const grant=(action,label,days=false)=>modalEditor(label,[...(days?[number('days','Days',{required:true,min:1,max:366})]:[]),text('reason','Reason',{required:true,type:'textarea'}),check('confirm_complimentary','Confirm this is a complimentary grant without a charge')],{save:values=>request(base+'/actions/'+action,{method:'POST',body:{...values,request_id:crypto.randomUUID()}})});
       add('Edit',()=>tab('info'));add('View User Sessions',()=>tab('live_graph'));add('Wallet',()=>tab('wallet'));add('Copy Details',async()=>{await navigator.clipboard.writeText(`${user.username}\n${user.name}\n${user.plan_name}\n${user.framed_ip||''}`);toast('User details copied');});
@@ -594,7 +596,7 @@ export function createReferencePages(ctx) {
         add('Add On',()=>navigate('/addons/users?subscriber_id='+encodeURIComponent(user.id)));add('Rent Static',()=>navigate('/services/static-ip'));
         add('Stop Connection',async()=>{await request(base,{method:'PATCH',body:{revision:data.revision,status:'suspended'}});refresh();});
         add(user.archived_at?'Restore':'Delete',()=>user.archived_at?request(base+'/restore',{method:'POST',body:{revision:data.revision}}).then(refresh):modalEditor('Archive user',[text('reason','Reason',{required:true,help:'Billing history is kept. Restore the user from Archived Users.'})],{save:values=>request(base+'/archive',{method:'POST',body:{...values,revision:data.revision}}),afterSave:()=>navigate('/users/archived')}));
-        if(canRunUserDiagnostics(actor)){add('Ping',()=>pingPanel(user));if(!quickTorch)add('Torch',()=>torchPanel(user));}
+        if(!diagnosticsFirst&&canRunUserDiagnostics(actor))addDiagnostics();
         add('Punish',async()=>{const plans=await api('/plans');modalEditor('Restrict user speed',[select('profile_plan_id','Rate template',plans.map(p=>option(p.id,p.name)),{required:true,help:'Uses the selected service’s compatible rate profile. Billing, address assignment and measured usage are preserved.'}),text('reason','Reason',{required:true,type:'textarea',props:{minlength:3}})],{key:base+'/punish',save:values=>request(base+'/actions/punish',{method:'POST',body:{...values,request_id:crypto.randomUUID()}})});},{disabled:actor.role!=='admin',reason:'An administrator must select a compatible rate template.'});
         add('Unpunish',()=>modalEditor('Restore normal speed',[text('reason','Reason',{required:true,type:'textarea',props:{minlength:3}})],{key:base+'/unpunish',save:values=>request(base+'/actions/unpunish',{method:'POST',body:{...values,request_id:crypto.randomUUID()}})}),{disabled:actor.role!=='admin'||!data.punishment?.active,reason:data.punishment?.active?'Administrator access required.':'This user has no active speed restriction.'});
         add('Refund',()=>refundPanel(user,data),{disabled:actor.role!=='admin',reason:'Only an administrator can record a refund.'});
