@@ -1,5 +1,5 @@
 import {localAdmission} from './accounting-recovery.mjs';
-import { addDirections, directionColumns, directionValues, withDirections } from './flow-directions.mjs';
+import { addDirections, directionColumns, addDirectionValues, withDirections } from './flow-directions.mjs';
 import {indexLiveTraffic,summarizeNasTraffic} from './live-traffic.mjs';
 const HOUR=3600000,DAY=86400000,MAX=Number.MAX_SAFE_INTEGER;
 const failDefault=(status,message)=>{throw Object.assign(new Error(message),{status});};
@@ -133,7 +133,22 @@ export function createReferenceTelemetry(ctx){
   return{recorded:true,sample_id:Number(inserted.lastInsertRowid),rates_available:upload!==null,counter_reset:reset};
  }
  let hourlyStatements;
- function recordFlow(value){
+ function createFlowWrites(){
+  const owners=new Map(),buckets=new Map();
+  return {owners,buckets,flush(){
+   requireTransaction();
+   for(const row of buckets.values()){
+    hourlyStatements.write.run(row.subscriberId,row.hour,row.total,row.free,JSON.stringify(row.dimensions),
+     new Date(row.current).toISOString(),...row.directions);
+   }
+   for(const [subscriberId,owner] of owners){
+    if(owner.pruneBefore!==undefined)hourlyStatements.prune.run(subscriberId,utcHour(owner.pruneBefore));
+   }
+   owners.clear();
+   buckets.clear();
+  }};
+ }
+ function recordFlow(value,pending){
   requireTransaction();object(value,['subscriber_id','plan_id','policy_day','timestamp','chargeable_bytes','bypass_bytes','direction']);
   if(value.direction!==undefined&&!['download','upload'].includes(value.direction))fail(400,'Flow direction must be download or upload');
   const subscriberId=id(value.subscriber_id),planId=id(value.plan_id),policyDay=day(value.policy_day),at=timestamp(value.timestamp),current=clock(),charged=integer(value.chargeable_bytes,'Chargeable bytes'),bypass=integer(value.bypass_bytes,'Bypass bytes');
@@ -148,19 +163,42 @@ export function createReferenceTelemetry(ctx){
      dimensions_json=excluded.dimensions_json,updated_at=excluded.updated_at,${addDirections}`),
    prune:db.prepare('DELETE FROM reference_hourly_usage WHERE subscriber_id=? AND hour_utc<?')
   };
-  const sub=hourlyStatements.owner.get(subscriberId);
-  if(!sub||sub.plan_id!==planId)fail(400,'Accepted flow plan must match the subscriber plan');
+  const writes=pending??createFlowWrites();
+  let owner=writes.owners.get(subscriberId);
+  if(!owner){
+   const sub=hourlyStatements.owner.get(subscriberId);
+   if(!sub||sub.plan_id!==planId)fail(400,'Accepted flow plan must match the subscriber plan');
+   const latest=hourlyStatements.latest.get(subscriberId);
+   owner={planId,latest:latest?Date.parse(latest.hour_utc):0};
+   writes.owners.set(subscriberId,owner);
+  }
+  if(owner.planId!==planId)fail(400,'Accepted flow plan must match the subscriber plan');
   if(at>current+300000)fail(400,'Flow end timestamp is too far in the future');
-  const latest=hourlyStatements.latest.get(subscriberId),edge=Math.max(Math.floor(current/HOUR)*HOUR,Math.floor(at/HOUR)*HOUR,latest?Date.parse(latest.hour_utc):0),cutoff=utcHour(edge-743*HOUR),hour=utcHour(at);if(hour<cutoff)return{recorded:false,reason:'outside_hourly_retention'};
-  const old=hourlyStatements.bucket.get(subscriberId,hour),dimensions=old?JSON.parse(old.dimensions_json):[];
-  if(!Array.isArray(dimensions)||dimensions.length>32)fail(500,'Hourly telemetry dimensions require review');
+  // Include previous accepted records from this transaction when moving
+  // the retention edge. Prune just once per subscriber at the furthest edge.
+  const start=Math.floor(at/HOUR)*HOUR,edge=Math.max(Math.floor(current/HOUR)*HOUR,start,owner.latest),cutoff=edge-743*HOUR;
+  if(start<cutoff)return{recorded:false,reason:'outside_hourly_retention'};
+  const key=subscriberId+'|'+start;
+  let bucket=writes.buckets.get(key);
+  if(!bucket){
+   const hour=utcHour(start),old=hourlyStatements.bucket.get(subscriberId,hour),dimensions=old?JSON.parse(old.dimensions_json):[];
+   if(!Array.isArray(dimensions)||dimensions.length>32)fail(500,'Hourly telemetry dimensions require review');
+   bucket={subscriberId,hour,dimensions,total:old?.chargeable_bytes??0,free:old?.bypass_bytes??0};
+   writes.buckets.set(key,bucket);
+  }
+  const {hour,dimensions}=bucket;
   let target=dimensions.find(item=>item.plan_id===planId&&item.policy_day===policyDay);
   if(!target){if(dimensions.length>=32)fail(429,'An hourly bucket supports at most 32 plan/policy-day combinations');target={plan_id:planId,policy_day:policyDay,chargeable_bytes:0,bypass_bytes:0};dimensions.push(target);}
   target.chargeable_bytes=add(integer(target.chargeable_bytes,'Stored dimension bytes'),charged);
   target.bypass_bytes=add(integer(target.bypass_bytes,'Stored dimension bytes'),bypass);
-  const total=add(old?.chargeable_bytes||0,charged),free=add(old?.bypass_bytes||0,bypass);
-  hourlyStatements.write.run(subscriberId,hour,total,free,JSON.stringify(dimensions),new Date(current).toISOString(),...directionValues(value.direction,charged,bypass));
-  hourlyStatements.prune.run(subscriberId,cutoff);return{recorded:true,hour_utc:hour,policy_day:policyDay};
+  bucket.total=add(bucket.total,charged);
+  bucket.free=add(bucket.free,bypass);
+  bucket.directions=addDirectionValues(bucket.directions,value.direction,charged,bypass);
+  bucket.current=current;
+  owner.latest=Math.max(owner.latest,start);
+  owner.pruneBefore=Math.max(owner.pruneBefore??cutoff,cutoff);
+  if(!pending)writes.flush();
+  return{recorded:true,hour_utc:hour,policy_day:policyDay};
  }
  function currentActor(actor,path,permission){check?.(actor);const stored=actor?.id&&get('SELECT id,role,reseller_id,status FROM operators WHERE id=?',actor.id);if(!stored||stored.status!=='active'||!['admin','reseller'].includes(stored.role))fail(401,'Sign in to continue');if(stored.role==='reseller'&&(!stored.reseller_id||get('SELECT status FROM resellers WHERE id=?',stored.reseller_id)?.status!=='active'))fail(401,'This reseller account is disabled');const linked=!!get("SELECT name FROM sqlite_master WHERE type='table' AND name='reference_operator_access'")&&!!get('SELECT operator_id FROM reference_operator_access WHERE operator_id=?',stored.id),authorize=ctx.authorizeRequest||service?.authorizeApi;let current={...actor,...stored};if(typeof authorize==='function')current=authorize(current,'GET','/api/reference'+path);else if(linked||actor.read_only)fail(403,'Restricted telemetry reads require the central authorizer');if(!current||current.role!==stored.role||current.reseller_id!==stored.reseller_id)fail(401,'Telemetry scope changed; sign in again');if(linked||current.read_only){if(!Array.isArray(current.permissions)||!current.permissions.includes('view_users')||permission&&!current.permissions.includes(permission))fail(403,'This restricted account does not have the required telemetry view permission');}return current;}
  function subscriber(actor,value){const row=get('SELECT id,reseller_id FROM subscribers WHERE id=?',id(value));if(!row||actor.role!=='admin'&&row.reseller_id!==actor.reseller_id)fail(404,'User not found');return row;}
@@ -215,5 +253,5 @@ export function createReferenceTelemetry(ctx){
    return{data:{items,total:items.length,observed_at:result.observed_at,complete:true,truncated:false,membership:'fresh_active_sessions',poll_min_interval_seconds:result.poll_min_interval_seconds,...(result.reader_status===undefined?{}:{reader_status:result.reader_status}),basis:'Online requires a matching local Access-Accept, accounting Start and fresh local accounting within 180 seconds. NAS counters supply rates only. All PPPoE clients includes other connections.'}};
   }
   const user=path.match(/^\/users\/([A-Za-z0-9][A-Za-z0-9_-]{0,127})\/(live-graph|quota\/hourly)$/),report=['/reports/active-users','/reports/online-users-per-service'].includes(path);if(!user&&!report)return undefined;if(method!=='GET')fail(405,'Use GET for retained telemetry');const current=currentActor(actor,path,user?(user[2]==='live-graph'?'view_user_graph':null):'view_dashboard_active');if(user&&user[2]==='live-graph'){object(query,[]);return{data:live(current,user[1])};}if(user)return{data:hourly(current,user[1],query)};return{data:historical(current,path,query)};}
- return{recordAccounting,recordFlow,currentTraffic,tick,handle,limits};
+ return{recordAccounting,recordFlow,createFlowWrites,currentTraffic,tick,handle,limits};
 }

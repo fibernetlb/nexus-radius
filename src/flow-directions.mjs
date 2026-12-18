@@ -20,6 +20,16 @@ export function directionValues(direction, charged, bypass) {
   return [null, null, null, null];
 }
 
+// Accumulate only this transaction's deltas. Match addDirections exactly:
+// NULL stays unknown, including a monthly bypass column that overflowed.
+export function addDirectionValues(totals, direction, charged, bypass) {
+  if (!totals || (direction !== 'download' && direction !== 'upload')) return directionValues(direction, charged, bypass);
+  const i = direction === 'download' ? 0 : 1;
+  if (totals[i] !== null) totals[i] = Number.isSafeInteger(totals[i] + charged) ? totals[i] + charged : null;
+  if (totals[i + 2] !== null) totals[i + 2] = Number.isSafeInteger(totals[i + 2] + bypass) ? totals[i + 2] + bypass : null;
+  return totals;
+}
+
 export function withDirections(row) {
   const { chargeable_download_bytes: down, chargeable_upload_bytes: up, bypass_download_bytes: freeDown, bypass_upload_bytes: freeUp, ...usage } = row;
   const bypass = freeDown + freeUp, download = down + freeDown, upload = up + freeUp;

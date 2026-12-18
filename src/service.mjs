@@ -113,7 +113,9 @@ function serviceEditSummary(before,after) {
   return changed.join(', ').slice(0,380)||'Service settings';
 }
 
-export function createService({ dbPath = ':memory:', encryptionKey, timezone = 'Asia/Beirut', adminEmail, adminPassword, demo = false, version='development', flowCollectorPort=2055, radiusLogging=false, radiusLogPath, liveTrafficClient=null } = {}) {
+// Keep the service and worker on the same quota calendar, ownership and plan
+// lookup code. Each connection owns its statements and transaction state.
+function databaseAccess(db,timezone){
   const dayFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
   const dayOf = time => dayFormatter.format(new Date(time));
   const inCurrentMonth = (value, now) => {
@@ -126,11 +128,6 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     if(!policyDayFormats.has(zone))policyDayFormats.set(zone,new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}));
     return policyDayFormats.get(zone).format(new Date(time));
   };
-  const db = openDatabase(dbPath, { timezone }), box = secretBox(encryptionKey);
-  let resellerViews;
-  const radiusEvents=createRadiusEvents({enabled:radiusLogging,path:radiusLogPath??(dbPath===':memory:'?':memory:':resolve(dirname(dbPath),'radius-events.sqlite')),key:encryptionKey});
-  const sentActions = new Map();
-  let commerce, policies, referenceSubscribers, referenceAuth, referenceAccess, referenceUserControls,referencePolicyObserver,referencePunishment,referenceTelemetry,referenceNases;
   const get = (sql, ...args) => plain(db.prepare(sql).get(...args));
   const all = (sql, ...args) => db.prepare(sql).all(...args).map(plain);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
@@ -149,6 +146,52 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       throw error;
     }
   };
+  function plan(id) { const row = get('SELECT * FROM plans WHERE id=?', id); if (!row) fail(404, 'Plan not found'); return planRow(row); }
+  // A large service catalogue entry has many repeated attributes. Reuse its
+  // parsed value only within this synchronous, read-only policy evaluation.
+  function batchPlanLookup() {
+    const plans = new Map();
+    return id => {
+      if (plans.has(id)) return plans.get(id);
+      const value = plan(id);
+      if (plans.size < 64) plans.set(id, value);
+      return value;
+    };
+  }
+  function nasReuseCutoff(nas) {
+    const previous=get('SELECT MAX(deleted_at) retired_at FROM nas WHERE deleted_at IS NOT NULL AND (ip=? OR exporter_ip=?)',nas.ip,nas.exporter_ip);
+    // RADIUS event timestamps have second precision. Apply the boundary only
+    // to reused addresses; initial onboarding retains its existing behavior.
+    return previous?.retired_at?Math.floor(Math.max(Date.parse(nas.created_at),Date.parse(previous.retired_at))/1000)*1000:null;
+  }
+  const writeDailyUsage = db.prepare(`INSERT INTO daily_usage(subscriber_id,day,chargeable_bytes,bypass_bytes,${directionColumns}) VALUES(?,?,?,?,?,?,?,?)
+    ON CONFLICT(subscriber_id,day) DO UPDATE SET chargeable_bytes=chargeable_bytes+excluded.chargeable_bytes,
+      bypass_bytes=bypass_bytes+excluded.bypass_bytes,${addDirections}`);
+  const ingestWith=(policies,referenceNases,referenceTelemetry,service)=>
+    createFlowIngest({db,tx,run,fail,text,ip,integer,nasReuseCutoff,batchPlanLookup,
+      planDay,dailyResetTimezone,writeDailyUsage,policies,referenceNases,referenceTelemetry,service});
+  return {db,timezone,dayOf,planDay,inCurrentMonth,get,all,run,activeNasSession,
+    billingSettings,billingCurrency,quotaBytesPerMb,dailyResetTimezone,tx,plan,
+    batchPlanLookup,nasReuseCutoff,ingestWith};
+}
+
+// Collector-only construction. No operator bootstrap, credentials, maintenance
+// jobs, delivery queue or NAS API clients are started in the worker.
+export function createFlowWriter({db,timezone,reconcile}){
+  const context=databaseAccess(db,timezone);
+  return context.ingestWith(createServicePolicies(context),createReferenceNases(context),
+    createReferenceTelemetry(context),{reconcile});
+}
+
+export function createService({ dbPath = ':memory:', encryptionKey, timezone = 'Asia/Beirut', adminEmail, adminPassword, demo = false, version='development', flowCollectorPort=2055, radiusLogging=false, radiusLogPath, liveTrafficClient=null } = {}) {
+  const db = openDatabase(dbPath, { timezone }), box = secretBox(encryptionKey);
+  let resellerViews;
+  const radiusEvents=createRadiusEvents({enabled:radiusLogging,path:radiusLogPath??(dbPath===':memory:'?':memory:':resolve(dirname(dbPath),'radius-events.sqlite')),key:encryptionKey});
+  const sentActions = new Map();
+  let commerce, policies, referenceSubscribers, referenceAuth, referenceAccess, referenceUserControls,referencePolicyObserver,referencePunishment,referenceTelemetry,referenceNases;
+  const {dayOf,planDay,inCurrentMonth,get,all,run,activeNasSession,billingSettings,
+    billingCurrency,quotaBytesPerMb,dailyResetTimezone,tx,plan,batchPlanLookup,
+    nasReuseCutoff,ingestWith}=databaseAccess(db,timezone);
   // Validate tentative policy changes within their existing mutation commit.
   // Callers keep their own post-commit reconciliation and uncertainty handling.
   const profileTx=fn=>tx(()=>{const result=fn();referencePunishment?.validateActive();return result;});
@@ -172,18 +215,6 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     check(actor); const [where, args] = scoped(actor);
     const row = get(`SELECT s.* FROM subscribers s WHERE s.id=?${where}`, id, ...args);
     if (!row) fail(404, 'Subscriber not found'); return row;
-  }
-  function plan(id) { const row = get('SELECT * FROM plans WHERE id=?', id); if (!row) fail(404, 'Plan not found'); return planRow(row); }
-  // A large service catalogue entry has many repeated attributes. Reuse its
-  // parsed value only within this synchronous, read-only policy evaluation.
-  function batchPlanLookup() {
-    const plans = new Map();
-    return id => {
-      if (plans.has(id)) return plans.get(id);
-      const value = plan(id);
-      if (plans.size < 64) plans.set(id, value);
-      return value;
-    };
   }
   function validateNasInput(data, { editing = false } = {}) {
     if (!data || typeof data !== 'object' || Array.isArray(data)) fail(400, 'NAS settings must be an object');
@@ -212,15 +243,6 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     if (get('SELECT id FROM nas WHERE ip=? AND id<>? AND deleted_at IS NULL', nasIp, excludeId)) fail(409, 'This NAS IP address is already registered to another access server');
     if (get('SELECT id FROM nas WHERE exporter_ip=? AND id<>? AND deleted_at IS NULL', exporterIp, excludeId)) fail(409, 'This flow exporter IP is already assigned to another access server');
   }
-  function nasReuseCutoff(nas) {
-    const previous=get('SELECT MAX(deleted_at) retired_at FROM nas WHERE deleted_at IS NOT NULL AND (ip=? OR exporter_ip=?)',nas.ip,nas.exporter_ip);
-    // RADIUS event timestamps have second precision. Apply the boundary only
-    // to reused addresses; initial onboarding retains its existing behavior.
-    return previous?.retired_at?Math.floor(Math.max(Date.parse(nas.created_at),Date.parse(previous.retired_at))/1000)*1000:null;
-  }
-  const writeDailyUsage = db.prepare(`INSERT INTO daily_usage(subscriber_id,day,chargeable_bytes,bypass_bytes,${directionColumns}) VALUES(?,?,?,?,?,?,?,?)
-    ON CONFLICT(subscriber_id,day) DO UPDATE SET chargeable_bytes=chargeable_bytes+excluded.chargeable_bytes,
-      bypass_bytes=bypass_bytes+excluded.bypass_bytes,${addDirections}`);
   function usage(subscriberId, day = planDay(null, Date.now())) { return get('SELECT chargeable_bytes,bypass_bytes FROM daily_usage WHERE subscriber_id=? AND day=?', subscriberId, day) ?? { chargeable_bytes: 0, bypass_bytes: 0 }; }
   const expiredPoolName = 'expired';
   const expiredSessionSeconds = 3600;
@@ -1061,8 +1083,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   const referenceAuthLog=createReferenceAuthLog(referenceContext);
   const referenceRadiusLogs=createReferenceRadiusLogs({...referenceContext,store:radiusEvents});
   referenceNases=createReferenceNases(referenceContext);
-  const flowIngest=createFlowIngest({db,tx,all,run,fail,text,ip,integer,nasReuseCutoff,batchPlanLookup,
-    planDay,dailyResetTimezone,writeDailyUsage,policies,referenceNases,referenceTelemetry,service});
+  const flowIngest=ingestWith(policies,referenceNases,referenceTelemetry,service);
   const referenceLiveTraffic=createReferenceLiveTraffic(referenceContext);
   // Internal startup seam only; no HTTP route exposes decrypted API credentials.
   service.liveTrafficConnection=host=>referenceNases.trafficConnection(host);
