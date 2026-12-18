@@ -159,7 +159,7 @@ test('long samples never overlap for one operator and keep the shared two-job li
   assert.equal(calls.length,5);
 });
 
-test('Torch accepts only an optional session ID, and NAS ping still requires an empty body',async t=>{
+test('Torch accepts only an optional session ID, and one-shot NAS ping requires an empty body',async t=>{
   const {request,calls}=fixture(t);
   const valid={expected_session_id:'fixture-session'};
   for(const value of [null,0,false,{},[], '', 'a b','/target', 'x'.repeat(129)])
@@ -171,6 +171,62 @@ test('Torch accepts only an optional session ID, and NAS ping still requires an 
   assert.equal(calls.length,0);
   assert.equal((await request({},undefined,'ping')).reachable,true);
   assert.deepEqual(calls.map(call=>call.action),['ping']);
+});
+
+test('live NAS Ping repeats for the same session without sharing accelerated cadence with Torch',async t=>{
+  const {request,calls,advance,row}=fixture(t);
+  const ping=body=>request(body,undefined,'ping');
+  const first=await ping({live:true});
+  const repeat={live:true,expected_session_id:first.session_id,expected_source:first.source};
+  assert.equal(first.source,'nas_api');assert.equal(first.target,row.ip);
+  assert.equal(first.packets.transmitted,1);assert.equal(first.rtt_ms.avg,2);
+  advance(850);
+  await assert.rejects(ping(repeat),{status:429});
+  advance(150);
+  await assert.rejects(request({expected_session_id:first.session_id}),{status:429});
+  await assert.rejects(ping({live:true}),{status:429});
+  assert.equal((await ping(repeat)).session_id,first.session_id);
+  assert.deepEqual(calls,Array(2).fill({action:'ping',identity:{instance:row.instance,sid:row.sid,username:row.username}}));
+  advance(5000);
+  await request();
+  advance(1000);
+  await assert.rejects(ping(repeat),{status:429});
+  assert.equal(calls.length,3);
+});
+
+test('live NAS Ping rejects changed source, mismatched session and any target selectors',async t=>{
+  const {request,calls,advance,account,row}=fixture(t);
+  const ping=body=>request(body,undefined,'ping');
+  const first=await ping({live:true});
+  const repeat={live:true,expected_session_id:first.session_id,expected_source:first.source};
+  for(const body of [{live:'1'},{...repeat,target:row.ip},{live:true,expected_source:'nas_api'},
+    {...repeat,expected_session_id:''},{...repeat,expected_source:'other'}])
+    await assert.rejects(ping(body),{status:400});
+  await assert.rejects(ping({...repeat,expected_source:'radius'}),{status:409});
+  await assert.rejects(ping({...repeat,expected_session_id:'different'}),{status:409});
+  advance(5000);account('Stop');row.sid='new-sid';account('Start');
+  await assert.rejects(ping(repeat),{status:409});
+  assert.equal(calls.length,1);
+});
+
+test('live NAS Ping rechecks the route, active accounting and access after sampling',async t=>{
+  for(const [reason,status,change] of [
+    ['accounting stopped',409,f=>f.account('Stop')],
+    ['accounting stale',409,f=>f.advance(180000)],
+    ['address changed',409,f=>{f.row.ip='198.51.100.199';}],
+    ['source changed',409,f=>f.s.db.prepare("UPDATE reference_settings SET payload_json='{}' WHERE section LIKE 'nas:%'").run()],
+    ['ownership changed',404,f=>f.s.db.prepare('UPDATE subscribers SET reseller_id=NULL WHERE id=?').run(f.sub.id)]
+  ]){
+    await t.test(reason,async child=>{
+      const f=fixture(child,{owned:true}),actor=f.s.login(f.owner.email,f.password).actor;
+      const ping=body=>f.request(body,actor,'ping');
+      const first=await ping({live:true});
+      f.advance(1000);
+      f.client.onSample=()=>change(f);
+      await assert.rejects(ping({live:true,expected_source:first.source,expected_session_id:first.session_id}),{status});
+      assert.equal(f.calls.length,2);
+    });
+  }
 });
 
 test('Torch stops before sampling an ended session, even after the same subscriber reconnects',async t=>{

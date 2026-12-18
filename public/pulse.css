@@ -86,6 +86,41 @@ html[data-pulse] .pl-torch-controls .rf-button{min-width:102px;min-height:34px;p
  .pl-torch-summary{padding-block:2px 6px;row-gap:2px}
 }
 @media(max-height:340px){.pl-torch-view{overflow:auto}.pl-torch-scroll{flex:none;height:170px}}
+html[data-pulse] .rf-dialog.pl-ping-dialog{width:min(850px,calc(100vw - 32px));height:min(710px,calc(100dvh - 44px))}
+.pl-ping-dialog .pl-torch-session{min-width:0;flex-wrap:wrap;gap:6px 12px}
+.pl-ping-source{overflow-wrap:anywhere}
+.pl-ping-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:9px 18px;gap:12px}
+.pl-ping-summary>div+div{border-left:1px solid var(--rf-line);padding-left:15px}
+.pl-ping-summary span,.pl-ping-trace{font-size:12px;color:var(--rf-muted)}
+.pl-ping-summary strong{display:block;font-size:clamp(17px,2vw,22px);letter-spacing:-.03em;line-height:1.45}
+.pl-ping-trace{margin:8px 18px 15px}
+.pl-ping-trace>div:first-child{display:flex;justify-content:space-between}
+.pl-ping-chart{margin-top:7px;display:grid;grid-template-columns:repeat(60,1fr);align-items:end;height:clamp(45px,10dvh,96px);gap:2px;border-block:1px solid var(--rf-line);background:linear-gradient(var(--rf-line),var(--rf-line)) center/100% 1px no-repeat}
+.pl-ping-chart i{background:var(--pl-brand);border-radius:2px 2px 0 0}
+.pl-ping-chart i.is-loss{background:repeating-linear-gradient(135deg,var(--rf-danger) 0 2px,transparent 2px 4px)}
+.pl-ping-chart i.is-unknown{background:var(--rf-muted);opacity:.4}
+.pl-ping-table{width:100%;border-collapse:separate;border-spacing:0;line-height:18px;font-size:13px;table-layout:fixed}
+.pl-ping-table :is(th,td){text-align:right;padding:7px 16px;border-bottom:1px solid var(--rf-line)}
+.pl-ping-table th{position:sticky;top:0;background:var(--rf-canvas);color:var(--rf-muted);font-weight:650;font-size:12px}
+.pl-ping-table :is(th,td):nth-child(-n+3){text-align:left}
+.pl-ping-table :is(th,td):first-child{width:12%;color:var(--rf-muted)}
+.pl-ping-table :is(th,td):last-child{width:12%}
+.pl-ping-table tr:hover{background:var(--rf-hover)}
+.pl-ping-table .is-reply{color:var(--rf-green);font-weight:650}
+.pl-ping-dialog .is-loss{color:var(--rf-danger)}
+@media(max-width:650px){
+ html[data-pulse] .rf-dialog.pl-ping-dialog{width:100%;height:100dvh;max-width:none;max-height:none;border-radius:0}
+ .pl-ping-summary{grid-template-columns:1fr 1fr;gap:6px 12px;padding:4px 14px}
+ .pl-ping-summary>div:nth-child(3){border:0;padding-left:0}
+ .pl-ping-trace{margin:6px 14px 10px}
+ .pl-ping-table :is(th,td){padding:7px 4px;font-size:11px;overflow-wrap:anywhere}
+ .pl-ping-table :is(th,td):first-child{padding-left:9px;width:11%}
+ .pl-ping-table :is(th,td):last-child{padding-right:9px;width:11%}
+ .pl-ping-table :is(th,td):nth-child(2){width:21%}
+ .pl-ping-table :is(th,td):nth-child(4){width:29%}
+}
+@media(max-height:500px){.pl-ping-trace{display:none}.pl-ping-summary{padding-block:0 5px}}
+@media(max-height:410px){.pl-ping-dialog .pl-torch-view{overflow:auto}.pl-ping-dialog .pl-torch-scroll{flex:none;height:150px}}
 /* Pulse branding for sign-in and the authenticated dashboard. */
 .login,.boot{
  --pl-brand:#ff791c;--pl-on-brand:#15110e;--accent:var(--pl-brand);--on-accent:var(--pl-on-brand);
@@ -411,4 +446,29 @@ html[data-pulse] .pl-dashboard :is(.pl-issue,.pl-feed,.pl-balance):hover{backgro
  .pl-dashboard .pl-title h1{font-size:17px}
  .pl-dashboard .pl-value{font-size:19px}
  html[data-pulse] .pl-dashboard .pl-add .rf-icon{display:none}
+}
+
+/* Keep column labels and their filters in one sticky row group. The table
+   still owns horizontal scrolling, so both rows track the columns exactly. */
+@media screen {
+ html[data-pulse] .pl-shell .rf-main :is(.rf-table-scroll,.rf-nas-table-scroll,.rl-table-scroll,.table-wrap,.svc-table-wrap){
+  max-height:max(210px,56vh,calc(100vh - 326px));
+  max-height:max(210px,56dvh,calc(100dvh - 326px));
+  overflow:auto;
+  scroll-padding-block-start:48px;
+ }
+ html[data-pulse] .pl-shell .rf-main .rf-table-scroll:has(.rf-table-filters){scroll-padding-block-start:80px}
+ html[data-pulse] .pl-shell .rf-main :is(.rf-table-scroll,.rf-nas-table-scroll,.rl-table-scroll,.table-wrap,.svc-table-wrap)>table>thead{
+  position:sticky;top:0;z-index:5;
+  background:var(--rf-canvas);
+  box-shadow:0 1px var(--rf-line);
+ }
+}
+/* Leave room for wrapped actions on compact screens and the reseller banner. */
+@media screen and (min-width:901px) and (min-height:580px) {
+ html[data-pulse] .pl-shell .rf-workspace:not(:has(>.rv-header)) .rf-main:not(.service-plans-page)
+  :is(.rf-page-heading,.page-heading,.svc-page-head,.rl-heading):has(h1):not(dialog *){
+  position:sticky;top:var(--rf-header-height);z-index:12;
+  background:var(--rf-canvas);box-shadow:0 6px var(--rf-canvas);
+ }
 }

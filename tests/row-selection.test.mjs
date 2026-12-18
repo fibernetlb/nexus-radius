@@ -73,6 +73,24 @@ function fixture(t,options={}){
   return {table,changes,opened,body:table.find('tbody'),all:table.find('thead').find('input')};
 }
 
+test('live data keeps the list position while paging, sorting and searching return to the first row',t=>{
+  const {table}=fixture(t,{liveRows:true});
+  const viewport=table.find('table').parentNode;
+  viewport.scrollLeft=45;viewport.scrollTop=270;
+  table.setRows(rows.map(row=>({...row})));
+  assert.equal(viewport.scrollTop,270);
+  table.find('button','Next').emit('click');
+  assert.equal(viewport.scrollTop,0);
+  viewport.scrollTop=150;
+  table.find('thead').find('button').emit('click');
+  assert.equal(viewport.scrollTop,0);
+  viewport.scrollTop=150;
+  const search=[...table.tree()].find(node=>node.type==='search');
+  search.value='beta';search.emit('input');
+  assert.equal(viewport.scrollTop,0);
+  assert.equal(viewport.scrollLeft,45);
+});
+
 test('mouse and keyboard toggle independent selections in place and keep the page checkbox in sync',t=>{
   const {table,body,changes,all}=fixture(t);
   const [first,second]=body.children,live=first.find('label').find('input');

@@ -27,7 +27,8 @@ const state = { actor: null, settings: { ...defaultSettings }, page: 'overview',
 let runtimeActor=null,startingActor=null,navigationTurn=0,editorTurn=0;
 const editorChoices=new Map();
 let updatesView = null, updateIntent = null, nasView = null, nasIntent = null;
-let referenceShell=null, referencePages=null;
+let referenceShell=null, referencePages=null, shellActor=null, pendingButton=null, runtimeReadAt=0;
+let shellVersion, shellDemo;
 let onlineUsersView=null;
 let quotaView=null;
 let liveTrafficSettingsView=null;
@@ -49,28 +50,43 @@ function pulseColorMode(actor,value){
 }
 async function renderReferenceWorkspace({focusMain,current,runtimeReady}) {
   const hash=location.hash.slice(1),[page,query='']=hash.split('?');const route=hash.startsWith('ref')?hash.slice(3):referencePathForLegacy(page||'overview',query);
-  if(!runtimeReady && !(runtimeActor===state.actor && route.split('?')[0]==='/users')){
+  // Only bootstrap settings are reused briefly. All page data still comes from authenticated reads.
+  if(!runtimeReady && (runtimeActor!==state.actor || Date.now()-runtimeReadAt>=30000)){
     try{await refreshRuntime(current);}catch(error){if(!current())return;toast(error.message,true);}
   }
   if(!current())return;
-  referenceShell?.destroy();
-  const theme=pulseColorMode(state.actor);
-  // Shared form and table styles use this namespace in every Pulse workspace.
-  document.documentElement.dataset.dashboardStyle='reference';
-  document.documentElement.dataset.referenceTheme=theme;
-  document.documentElement.dataset.pulse='true';
-  referenceShell=createReferenceShell({onReturnToAdmin:returnToAdmin,actor:state.actor,version:state.settings.version,route,theme,
-    onNavigate:path=>{const hash='#ref'+(path==='/'?'/overview':path);if(location.hash===hash)loadPage();else location.hash=hash;},
-    onThemeChange:value=>pulseColorMode(state.actor,value),onAccountAction:action=>{
-    if(action==='fullscreen'){if(document.fullscreenElement)document.exitFullscreen();else document.documentElement.requestFullscreen().catch(e=>toast(e.message,true));}
-    else location.hash='#ref'+(action==='password'?'/account/password':'/account');
-  },onSignOut:signOut});
-  const main=referenceShell.main;main.id='main';const refSkip=referenceShell.element.querySelector('a[href="#reference-main"]');if(refSkip&&document.querySelector('.skip-link'))refSkip.remove();app.replaceChildren(referenceShell.element);
-  if(isAdmin())referenceShell.element.querySelector('.rf-header-tools')?.prepend(securityButton());
-  if(state.settings.demo)referenceShell.element.querySelector('.rf-header-location')?.append(e('span',{class:'environment demo','aria-label':'Demonstration data'},e('span',{class:'rf-demo-wide'},'Demonstration data'),e('span',{class:'rf-demo-short','aria-hidden':'true'},'Demo')));
+  pendingButton?.remove();pendingButton=null;
+  if(referenceShell&&shellActor===state.actor&&referenceShell.element.isConnected&&
+     shellVersion===state.settings.version&&shellDemo===state.settings.demo){
+    referenceShell.changePage(route);
+    if(isAdmin())refreshSecurityCount(state.actor);
+  }else{
+    shellActor=state.actor;
+    shellVersion=state.settings.version;shellDemo=state.settings.demo;
+    referenceShell?.destroy();
+    const theme=pulseColorMode(state.actor);
+    // Shared form and table styles use this namespace in every Pulse workspace.
+    document.documentElement.dataset.dashboardStyle='reference';
+    document.documentElement.dataset.referenceTheme=theme;
+    document.documentElement.dataset.pulse='true';
+    referenceShell=createReferenceShell({onReturnToAdmin:returnToAdmin,actor:state.actor,version:state.settings.version,route,theme,
+      onNavigate:path=>{const hash='#ref'+(path==='/'?'/overview':path);if(location.hash===hash)loadPage();else location.hash=hash;},
+      onThemeChange:value=>pulseColorMode(state.actor,value),onAccountAction:action=>{
+      if(action==='fullscreen'){if(document.fullscreenElement)document.exitFullscreen();else document.documentElement.requestFullscreen().catch(e=>toast(e.message,true));}
+      else location.hash='#ref'+(action==='password'?'/account/password':'/account');
+    },onSignOut:signOut});
+    const refSkip=referenceShell.element.querySelector('a[href="#reference-main"]');if(refSkip&&document.querySelector('.skip-link'))refSkip.remove();app.replaceChildren(referenceShell.element);
+    if(isAdmin())referenceShell.element.querySelector('.rf-header-tools')?.prepend(securityButton());
+    if(state.settings.demo)referenceShell.element.querySelector('.rf-header-location')?.append(e('span',{class:'environment demo','aria-label':'Demonstration data'},e('span',{class:'rf-demo-wide'},'Demonstration data'),e('span',{class:'rf-demo-short','aria-hidden':'true'},'Demo')));
+  }
+  const main=referenceShell.main;main.id='main';
   if(!referencePages)referencePages=createReferencePages({api,loginAs:loginAsReseller,actor:state.actor,settings:new Proxy({},{get:(_,key)=>state.settings[key]}),toast,navigate:(route,{reload=false}={})=>{const target='#ref'+(route==='/'?'/overview':route);if(reload||location.hash===target)loadPage();else location.hash=target;},legacy:renderReferenceLegacy});
   await referencePages.render(route,main);if(!current()||!referencePages||!main.isConnected)return;focusMainAfterNavigation(main,focusMain);app.setAttribute('aria-busy','false');
-  const pending=referencePages.pendingActions();if(pending.length)referenceShell?.element.querySelector('.rf-header-tools')?.prepend(button(`${pending.length} pending`,()=>referencePages.reviewPending(pending[0]),'','clock'));
+  const pending=referencePages.pendingActions();
+  if(pending.length){
+    pendingButton=button(`${pending.length} pending`,()=>referencePages.reviewPending(pending[0]),'','clock');
+    referenceShell.element.querySelector('.rf-header-tools')?.prepend(pendingButton);
+  }
 }
 async function renderReferenceLegacy(page,main,query=new URLSearchParams()) {
   const turn=navigationTurn,actor=state.actor;
@@ -356,7 +372,7 @@ function renderLogin(errorMessage = '') {
   delete document.documentElement.dataset.pulse;
   securityView?.sessionEnded();
   securitySummary=null;
-  navigationTurn++;runtimeActor=null;startingActor=null;editorChoices.clear();state.data={};
+  navigationTurn++;runtimeActor=null;startingActor=null;shellActor=null;pendingButton=null;editorChoices.clear();state.data={};
   stopQuotaView();
   stopOnlineUsersView();
   liveTrafficSettingsView?.destroy();liveTrafficSettingsView=null;
@@ -402,7 +418,7 @@ async function refreshRuntime(current) {
   const runtime=await api('/settings');
   if(!current())return;
   Object.assign(state.settings,runtime);
-  runtimeActor=state.actor;
+  runtimeActor=state.actor;runtimeReadAt=Date.now();
 }
 async function startWorkspace() {
   const actor=state.actor;
@@ -411,7 +427,7 @@ async function startWorkspace() {
   const runtime=await api('/settings').catch(()=>null);
   if(!actor||actor!==state.actor)return;
   startingActor=null;
-  if(runtime){Object.assign(state.settings,runtime);runtimeActor=actor;}
+  if(runtime){Object.assign(state.settings,runtime);runtimeActor=actor;runtimeReadAt=Date.now();}
   if(actor.read_only&&!actor.permissions.includes('view_dashboard_active')&&['','#overview','#ref/overview','#ref/'].includes(location.hash))
     history.replaceState(null,'','#ref/users');
   await loadPage({runtimeReady:runtimeActor===actor});

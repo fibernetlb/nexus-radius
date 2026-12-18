@@ -130,6 +130,23 @@ test('Pulse keeps one direct sidebar link for every section with no dropdown nav
   assert.deepEqual(selected(activeTabs(view)),['#ref/users']);
 });
 
+test('Changing pages retains the navigation and isolates the page from stale callbacks',t=>{
+  const {view,sidebar}=shell(t);
+  const header=view.element.querySelector('.rf-header');
+  const before=view.main;
+  before.classList.add('services-content');
+  view.changePage('/users?status=online');
+  assert.equal(view.element.querySelector('.rf-header'),header);
+  assert.equal(view.element.querySelector('aside'),sidebar);
+  assert.notEqual(view.main,before);
+  before.append('An old request finished');
+  assert.doesNotMatch(view.element.textContent,/An old request finished/);
+  assert.ok(!view.main.classList.contains('services-content'));
+  assert.deepEqual(selected(activeTabs(view)),['#ref/users?status=online']);
+  view.changePage('/services');
+  assert.deepEqual(selected(activeTabs(view)),['#ref/services']);
+});
+
 test('Online users stays inside Users and highlights the parent sidebar link',t=>{
   const {sidebar,view}=shell(t);
   for(const path of ['/users?status=online','/users?line_type=fiber&status=1']){

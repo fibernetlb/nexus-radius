@@ -26,9 +26,30 @@ Authentication supports an authenticator app and one-use recovery codes. Save
 recovery codes when first displayed. Enabling, disabling or replacing recovery
 codes invalidates existing sessions and requires a new sign-in.
 
+## Scrolling long lists
+
+Column headings and filters stay together above the records as you scroll.
+Sorting, searching and switching pages return the list to its first row.
+Live updates keep your scroll position.
+
+## Live Ping
+
+Choose **Ping** beside an online user or in their Actions menu. The first
+measurement starts immediately using the subscriber's configured source.
+The panel shows the session address, source, reply time and packet loss.
+The chart and totals cover up to the latest 60 readings. Incomplete readings
+are excluded from loss, while a confirmed missing reply counts as loss.
+
+Set **Refresh every** to 1–60 seconds. It defaults to one second and is
+remembered separately from Torch for this operator in this browser.
+A slow reply can delay the next measurement. **Stop Ping**, hiding the tab
+or closing the panel stops refreshes. If the session or source changes,
+start a fresh measurement. No address or command can be entered.
+
 ## Live Torch
 
-Click **Torch** for one subscriber in **Online Users** to start sampling immediately.
+In **Online Users**, open one subscriber's **Actions** and choose **Torch**.
+Sampling starts immediately.
 The two rate totals include the flows shown in the current sample. The small
 charts show up to 32 recent samples. Click a column heading to sort the flows.
 Set **Refresh every** to a whole number from 1 to 60 seconds. The default is
