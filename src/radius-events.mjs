@@ -1,4 +1,5 @@
 import {DatabaseSync} from 'node:sqlite';
+import {isMainThread,workerData} from 'node:worker_threads';
 import {protectConnection} from './sql-policy.mjs';
 import {createHmac,randomUUID} from 'node:crypto';
 import {constants,openSync,closeSync,lstatSync,fstatSync,realpathSync,existsSync} from 'node:fs';
@@ -72,14 +73,33 @@ function openPrivate(path){
  try{const after=privateFile(path,{required:true});if(before.dev!==after.dev||before.ino!==after.ino)throw new Error('Operational store changed during open');return db;}catch(error){db.close();throw error;}
 }
 
+// Stamp, validate and fingerprint at receipt. Only the validated event crosses
+// the worker boundary. The server's encryption key stays with the producer.
+export function prepareRadiusEvent(input,key,stamp=()=>new Date().toISOString()){
+ try{
+   if(!plain(input)||Object.keys(input).some(name=>!['code','user_id','username','unknown_username','nas_id','nas_name','nas_ip','details'].includes(name))||!Object.hasOwn(codes,input.code))return null;
+   const event={id:randomUUID(),event_at:stamp(),received_at:stamp(),...codes[input.code],code:input.code,user_id:null,username:null,username_fingerprint:null,nas_id:null,nas_name:null,nas_ip:null,details:details(input.details)};
+   for(const name of['user_id','nas_id'])if(input[name]!==undefined&&input[name]!==null){if(typeof input[name]!=='string'||!ID.test(input[name]))return null;event[name]=input[name];}
+   if(input.username!==undefined&&input.username!==null){if(!event.user_id||!safeText(input.username,64))return null;event.username=input.username;}
+   if(input.unknown_username!==undefined&&input.unknown_username!==null){if(event.user_id||!validRadiusUsername(input.unknown_username))return null;event.username=input.unknown_username;event.username_fingerprint=createHmac('sha256',Buffer.from(key,'hex')).update('radius-operational-unknown-name-v1\0').update(input.unknown_username).digest('hex');}
+   if(input.nas_name!==undefined&&input.nas_name!==null){if(!event.nas_id||!safeText(input.nas_name,160))return null;event.nas_name=input.nas_name;}
+   if(input.nas_ip!==undefined&&input.nas_ip!==null)event.nas_ip=normalizeIp(input.nas_ip);
+   return Buffer.byteLength(JSON.stringify(event))<=2048?event:null;
+ }catch{return null;}
+}
+
 export function createRadiusEvents({enabled=false,path=':memory:',key,now=()=>Date.now(),maxRows=200000,maxBytes=MAX_BYTES,queueLimit=2048,batchSize=100,autoStart=true,writeBatch}={}){
+ const fromOwner=!isMainThread&&workerData?.kind==='radius-log';
  let db=null,timer=null,closed=false,available=false,lastError=null,queue=[],dropped=0,persistedDropped=0,pruned=0,startedAt=null,lastFlush=null,unclean=0,nextMaintenance=now()+60000;
+ // This sidecar has a single writer. Rebuild from durable rows on every open
+ // and advance the count and retention cursor only after successful writes.
+ let stored=0,interimFrom='',expire,removeOldest;
  const pathName=path===':memory:'?path:resolve(path);
  const limits={retention_days:7,interim_retention_hours:24,max_rows:maxRows,max_database_bytes:maxBytes,wal_pressure_threshold_bytes:MAX_WAL,write_batch_limit:batchSize,prune_batch_limit:1000,queue_limit:queueLimit};
  const stamp=()=>new Date(now()).toISOString();
  const invalid=()=>{dropped++;return false;};
  if(enabled)try{
-  if(!/^[a-f0-9]{64}$/i.test(key??'')||!Number.isSafeInteger(maxRows)||maxRows<1||maxRows>200000||!Number.isSafeInteger(maxBytes)||maxBytes<65536||maxBytes>MAX_BYTES||!Number.isSafeInteger(queueLimit)||queueLimit<1||queueLimit>2048||!Number.isSafeInteger(batchSize)||batchSize<1||batchSize>100)throw new Error('Invalid operational store configuration');
+  if((!fromOwner&&!/^[a-f0-9]{64}$/i.test(key??''))||!Number.isSafeInteger(maxRows)||maxRows<1||maxRows>200000||!Number.isSafeInteger(maxBytes)||maxBytes<65536||maxBytes>MAX_BYTES||!Number.isSafeInteger(queueLimit)||queueLimit<1||queueLimit>2048||!Number.isSafeInteger(batchSize)||batchSize<1||batchSize>100)throw new Error('Invalid operational store configuration');
   db=pathName===':memory:'?new DatabaseSync(':memory:'):openPrivate(pathName);
   const version=db.prepare('PRAGMA user_version').get().user_version;if(version>1)throw new Error('Operational store schema is newer');
   const objects=db.prepare("SELECT type,name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").all();
@@ -90,6 +110,16 @@ export function createRadiusEvents({enabled=false,path=':memory:',key,now=()=>Da
   if(version===0)db.exec(`BEGIN;CREATE TABLE radius_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,event_at TEXT NOT NULL,received_at TEXT NOT NULL,category TEXT NOT NULL,type TEXT NOT NULL,code TEXT NOT NULL,severity TEXT NOT NULL,outcome TEXT NOT NULL,user_id TEXT,username TEXT,username_fingerprint TEXT,nas_id TEXT,nas_name TEXT,nas_ip TEXT,details_json TEXT NOT NULL CHECK(json_valid(details_json)));
    CREATE INDEX radius_events_time ON radius_events(event_at,seq);CREATE INDEX radius_events_category ON radius_events(category,event_at,seq);CREATE INDEX radius_events_nas ON radius_events(nas_id,event_at,seq);CREATE INDEX radius_events_user ON radius_events(user_id,event_at,seq);CREATE TABLE radius_log_state(key TEXT PRIMARY KEY,value TEXT NOT NULL);PRAGMA user_version=1;COMMIT;`);
   protectConnection(db,{events:true});
+  stored=db.prepare('SELECT COUNT(*) n FROM radius_events').get().n;
+  // The two time ranges are disjoint. Preserve insertion order even when the
+  // clock moves backwards, without scanning the table on every 250 ms flush.
+  expire=db.prepare(`DELETE FROM radius_events WHERE seq IN(
+   SELECT seq FROM radius_events INDEXED BY radius_events_time WHERE event_at<?
+   UNION ALL
+   SELECT seq FROM radius_events INDEXED BY radius_events_time WHERE event_at>=? AND event_at<?
+    AND category='accounting' AND type='interim'
+   ORDER BY seq LIMIT ?)`);
+  removeOldest=db.prepare('DELETE FROM radius_events WHERE seq IN(SELECT seq FROM radius_events ORDER BY seq LIMIT ?)');
   const state=name=>db.prepare('SELECT value FROM radius_log_state WHERE key=?').get(name)?.value;
   startedAt=state('capture_started_at')??stamp();persistedDropped=Number(state('dropped_events')??0);pruned=Number(state('pruned_events')??0);unclean=Number(state('unclean_shutdowns')??0)+(state('clean_shutdown')==='0'?1:0);
   for(const[name,value]of[['capture_started_at',startedAt],['clean_shutdown','0'],['unclean_shutdowns',String(unclean)]])db.prepare('INSERT OR REPLACE INTO radius_log_state VALUES(?,?)').run(name,value);
@@ -98,28 +128,31 @@ export function createRadiusEvents({enabled=false,path=':memory:',key,now=()=>Da
  }catch{lastError='STORE_UNAVAILABLE';try{db?.close();}catch{}db=null;}
  function enqueue(input){
   if(!enabled||closed)return false;
-  try{
-   if(!plain(input)||Object.keys(input).some(name=>!['code','user_id','username','unknown_username','nas_id','nas_name','nas_ip','details'].includes(name))||!Object.hasOwn(codes,input.code))return invalid();
-   const event={id:randomUUID(),event_at:stamp(),received_at:stamp(),...codes[input.code],code:input.code,user_id:null,username:null,username_fingerprint:null,nas_id:null,nas_name:null,nas_ip:null,details:details(input.details)};
-   for(const name of['user_id','nas_id'])if(input[name]!==undefined&&input[name]!==null){if(typeof input[name]!=='string'||!ID.test(input[name]))return invalid();event[name]=input[name];}
-   if(input.username!==undefined&&input.username!==null){if(!event.user_id||!safeText(input.username,64))return invalid();event.username=input.username;}
-   if(input.unknown_username!==undefined&&input.unknown_username!==null){if(event.user_id||!validRadiusUsername(input.unknown_username))return invalid();event.username=input.unknown_username;event.username_fingerprint=createHmac('sha256',Buffer.from(key,'hex')).update('radius-operational-unknown-name-v1\0').update(input.unknown_username).digest('hex');}
-   if(input.nas_name!==undefined&&input.nas_name!==null){if(!event.nas_id||!safeText(input.nas_name,160))return invalid();event.nas_name=input.nas_name;}
-   if(input.nas_ip!==undefined&&input.nas_ip!==null)event.nas_ip=normalizeIp(input.nas_ip);
-   if(Buffer.byteLength(JSON.stringify(event))>2048||!available||queue.length>=queueLimit)return invalid();
-   queue.push(event);return true;
-  }catch{return invalid();}
+  if(!available||queue.length>=queueLimit)return invalid();
+  const event=fromOwner?input:prepareRadiusEvent(input,key,stamp);
+  if(!event)return invalid();
+  queue.push(event);return true;
  }
+ function noteDrops(count){if(Number.isSafeInteger(count)&&count>0)dropped+=count;}
  function persistState(nextPruned=pruned){const total=persistedDropped+dropped;for(const[name,value]of[['dropped_events',total],['pruned_events',nextPruned]])db.prepare('INSERT OR REPLACE INTO radius_log_state VALUES(?,?)').run(name,String(value));return total;}
- function pruneRows(limit=1000){
-  if(!db||!available)return 0;
-  const cutoff=new Date(now()-7*DAY).toISOString(),interim=new Date(now()-DAY).toISOString();
-  let removed=Number(db.prepare('DELETE FROM radius_events WHERE seq IN(SELECT seq FROM radius_events WHERE event_at<? OR (category=? AND type=? AND event_at<?) ORDER BY seq LIMIT ?)').run(cutoff,'accounting','interim',interim,limit).changes);
-  const count=db.prepare('SELECT COUNT(*) n FROM radius_events').get().n,excess=Math.max(0,count-maxRows);
-  if(excess)removed+=Number(db.prepare('DELETE FROM radius_events WHERE seq IN(SELECT seq FROM radius_events ORDER BY seq LIMIT ?)').run(Math.min(excess,limit)).changes);
-  return removed;
+ function trimOldest(count){return count>0?Number(removeOldest.run(count).changes):0;}
+ function pruneRows(limit){
+  const time=now(),cutoff=new Date(time-7*DAY).toISOString(),interim=new Date(time-DAY).toISOString();
+  const expired=Number(expire.run(cutoff,interimFrom>cutoff?interimFrom:cutoff,interim,limit).changes);
+  // A full batch can leave eligible records behind. Repeat the window until
+  // it is exhausted. The seven-day check never skips earlier timestamps.
+  const next=expired<limit?interim:interimFrom;
+  return {removed:expired+trimOldest(Math.min(limit,stored-expired-maxRows)),next};
  }
- function prune(limit=1000){if(!Number.isSafeInteger(limit)||limit<1||limit>10000)return 0;const removed=pruneRows(limit);pruned+=removed;return removed;}
+ function prune(limit=1000){
+  if(!db||!available||closed||!Number.isSafeInteger(limit)||limit<1||limit>10000)return 0;
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   const {removed,next}=pruneRows(limit);
+   db.exec('COMMIT');
+   stored-=removed;pruned+=removed;interimFrom=next;return removed;
+  }catch(error){if(db.isTransaction)db.exec('ROLLBACK');throw error;}
+ }
  function flush(maxBatch=batchSize){
   if(!db||!available||closed)return false;
   if(!queue.length&&!dropped&&now()<nextMaintenance)return true;
@@ -128,22 +161,29 @@ export function createRadiusEvents({enabled=false,path=':memory:',key,now=()=>Da
     for(const suffix of['','-wal','-shm'])privateFile(pathName+suffix);
     if((privateFile(pathName+'-wal')?.size??0)>MAX_WAL){db.exec('PRAGMA wal_checkpoint(TRUNCATE)');if((privateFile(pathName+'-wal')?.size??0)>MAX_WAL){dropped+=queue.length;queue=[];lastError='WAL_BUSY';return false;}}
    }
-   const batch=queue.splice(0,Math.min(maxBatch,batchSize));db.exec('BEGIN IMMEDIATE');
+   db.exec('BEGIN IMMEDIATE');const batch=queue.splice(0,Math.min(maxBatch,batchSize));
    try{
-    let removed=pruneRows(1000);const count=db.prepare('SELECT COUNT(*) n FROM radius_events').get().n;if(count+batch.length>maxRows)removed+=Number(db.prepare('DELETE FROM radius_events WHERE seq IN(SELECT seq FROM radius_events ORDER BY seq LIMIT ?)').run(count+batch.length-maxRows).changes);
+    let {removed,next}=pruneRows(1000);
+    removed+=trimOldest(stored-removed+batch.length-maxRows);
     const insert=db.prepare('INSERT INTO radius_events(id,event_at,received_at,category,type,code,severity,outcome,user_id,username,username_fingerprint,nas_id,nas_name,nas_ip,details_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
     writeBatch?.(batch);
-    for(const event of batch)insert.run(event.id,event.event_at,event.received_at,event.category,event.type,event.code,event.severity,event.outcome,event.user_id,event.username,event.username_fingerprint,event.nas_id,event.nas_name,event.nas_ip,JSON.stringify(event.details));
-    const excess=db.prepare('SELECT MAX(COUNT(*)-?,0) n FROM radius_events').get(maxRows).n;if(excess)removed+=Number(db.prepare('DELETE FROM radius_events WHERE seq IN(SELECT seq FROM radius_events ORDER BY seq LIMIT ?)').run(excess).changes);
-    const totalDropped=persistState(pruned+removed);db.exec('COMMIT');persistedDropped=totalDropped;dropped=0;pruned+=removed;lastFlush=stamp();lastError=null;nextMaintenance=now()+60000;
+    for(const event of batch){
+     insert.run(event.id,event.event_at,event.received_at,event.category,event.type,event.code,event.severity,event.outcome,event.user_id,event.username,event.username_fingerprint,event.nas_id,event.nas_name,event.nas_ip,JSON.stringify(event.details));
+     // Queued observations can predate the last sweep after a clock change.
+     if(event.type==='interim'&&event.event_at<next)next=event.event_at;
+    }
+    removed+=trimOldest(stored-removed+batch.length-maxRows);
+    const totalDropped=persistState(pruned+removed);db.exec('COMMIT');
+    stored+=batch.length-removed;interimFrom=next;
+    persistedDropped=totalDropped;dropped=0;pruned+=removed;lastFlush=stamp();lastError=null;nextMaintenance=now()+60000;
     if(pathName!==':memory:'&&(privateFile(pathName+'-wal')?.size??0)>MAX_WAL){try{db.exec('PRAGMA wal_checkpoint(TRUNCATE)');}catch{}if((privateFile(pathName+'-wal')?.size??0)>MAX_WAL)lastError='WAL_BUSY';}
     return true;
-   }catch(error){if(db.isTransaction)db.exec('ROLLBACK');dropped+=batch.length;lastError='WRITE_FAILED';if(error?.errcode===13)try{const removed=db.prepare('DELETE FROM radius_events WHERE seq IN(SELECT seq FROM radius_events ORDER BY seq LIMIT 1000)').run();pruned+=Number(removed.changes);}catch{}return false;}
+   }catch(error){if(db.isTransaction)db.exec('ROLLBACK');dropped+=batch.length;lastError='WRITE_FAILED';if(error?.errcode===13)try{const removed=trimOldest(1000);stored-=removed;pruned+=removed;}catch{}return false;}
   }catch{lastError='STORE_UNAVAILABLE';dropped+=queue.length;queue=[];return false;}
  }
  function coverage(){
   let count=0,oldest=null,newest=null;
-  if(db&&available)try{const row=db.prepare('SELECT COUNT(*) n,MIN(event_at) oldest,MAX(event_at) newest FROM radius_events').get();count=row.n;oldest=row.oldest;newest=row.newest;}catch{available=false;lastError='STORE_UNAVAILABLE';}
+  if(db&&available)try{const row=db.prepare('SELECT (SELECT MIN(event_at) FROM radius_events) oldest,(SELECT MAX(event_at) FROM radius_events) newest').get();count=stored;oldest=row.oldest;newest=row.newest;}catch{available=false;lastError='STORE_UNAVAILABLE';}
   let walBytes=0;try{if(pathName!==':memory:')walBytes=privateFile(pathName+'-wal')?.size??0;}catch{}
   return {source:'application_events',enabled,available,capture_started_at:startedAt,oldest_event_at:oldest,newest_event_at:newest,...limits,wal_bytes:walBytes,stored_events:count,queued_events:queue.length,dropped_events:persistedDropped+dropped,pruned_events:pruned,unclean_shutdowns:unclean,last_flush_at:lastFlush,error_code:lastError,partial:true,historical_backfill:false,counter_basis:'Persisted sidecar counters plus current process; an abrupt stop may lose queued observations.',wal_basis:'A bounded write/prune batch may exceed the pressure threshold. Checkpoint and backpressure pause subsequent writes while a reader prevents truncation.'};
  }
@@ -162,7 +202,7 @@ export function createRadiusEvents({enabled=false,path=':memory:',key,now=()=>Da
  }
  function close(){if(closed)return;clearInterval(timer);for(let attempts=0;queue.length&&attempts<Math.ceil(queueLimit/batchSize);attempts++)if(!flush())break;dropped+=queue.length;queue=[];try{if(db){persistState();db.prepare('INSERT OR REPLACE INTO radius_log_state VALUES(?,?)').run('clean_shutdown','1');db.exec('PRAGMA wal_checkpoint(TRUNCATE)');}}catch{}finally{try{db?.close();}catch{}closed=true;}}
  if(enabled&&available&&autoStart){timer=setInterval(()=>flush(),250);timer.unref();}
- return{enqueue,flush,query,coverage,close,prune,filters:RADIUS_LOG_FILTERS};
+ return{enqueue,flush,query,coverage,close,prune,filters:RADIUS_LOG_FILTERS,...(fromOwner?{noteDrops,pending:()=>queue.length}:{})};
 }
 
 export function coaEventCode(disconnect,result,{constructionFailure=false}={}){

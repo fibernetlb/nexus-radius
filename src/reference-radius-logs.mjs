@@ -34,6 +34,8 @@ export function createReferenceRadiusLogs({db,store,fail=failDefault,now=()=>Dat
   if(path!=='/radius-logs'&&path!=='/radius-logs/export')return undefined;
   admin(actor);if(method!=='GET')fail(405,'Use GET for RADIUS logs');if(!plain(body)||Object.keys(body).length)fail(400,'RADIUS log reads do not accept a body');
   const selected=filters(query),data=store.query(selected,{exporting:path.endsWith('/export')});
-  return{data:{...data,capabilities:{native_logs_url:'/api/reference/radius-logs/native',export:true},filters:RADIUS_LOG_FILTERS}};
+  const response=rows=>({data:{...rows,capabilities:{native_logs_url:'/api/reference/radius-logs/native',export:true},filters:RADIUS_LOG_FILTERS}});
+  if(typeof data?.then!=='function')return response(data);
+  return data.then(rows=>{admin(actor);return response(rows);});
  }};
 }
