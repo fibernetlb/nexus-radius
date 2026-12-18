@@ -55,12 +55,13 @@ function quotaFrame(items=[],collector){
     complete:true,truncated:false,items,...(collector?{collector}:{})};
 }
 
-function fixture(t,{actor={role:'admin'},available=true,beforeRead,provisioning=false,userData,quotaData=quotaFrame,profileData,torch}={}) {
+function fixture(t,{actor={role:'admin'},available=true,beforeRead,provisioning=false,userData,quotaData=quotaFrame,profileData,torch,localStore=new Map()}={}) {
   const main=new Element('main'),body=new Element('body'),calls=[],routes=[],storage=new Map();
   const downloads=[],alerts=[];
   const globals={Element,Node:Element,document:{body,downloads,addEventListener(){},removeEventListener(){},createElement:tag=>new Element(tag),
     createElementNS:(_,tag)=>new Element(tag),createTextNode:s=>s},
     sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}};
+  if(torch)globals.window={localStorage:{getItem:k=>localStore.get(k)??null,setItem:(k,v)=>localStore.set(k,String(v)),removeItem:k=>localStore.delete(k)}};
   for(const [key,value] of Object.entries(globals)){
     const old=Object.getOwnPropertyDescriptor(globalThis,key);
     Object.defineProperty(globalThis,key,{value,configurable:true});
@@ -594,6 +595,59 @@ function torchSample(subscriber_id,session_id,target,sequence=1){
     flows:[{src:target,dst:'198.51.100.'+sequence,protocol:'TCP',src_port:1234,dst_port:443,upload_bps:4000,download_bps:0,packets:1}],
     packets:1,sample_seconds:1,packet_limit:512,limited:false};
 }
+
+async function openTorchInterval(t,{id='operator-a',localStore,torch}){
+  const {ordinary,frame}=directoryPresence();
+  const {main,body,render}=fixture(t,{actor:{id,role:'admin'},localStore,userData:()=>frame(ordinary),torch});
+  await render('/users?status=online');
+  main.all('button').find(b=>b['aria-label']==='Torch for '+ordinary.username).click();
+  const panel=body.querySelector('dialog');
+  const interval=panel.all('input').find(i=>i['aria-label']==='Torch refresh interval in seconds');
+  assert.ok(interval,'Torch offers a refresh interval in seconds');
+  return {panel,interval};
+}
+
+test('Pulse Torch samples one second apart from the start and applies a new interval while live',async t=>{
+  const epoch=Date.parse('2030-01-10T18:00:00Z'),starts=[],first=Promise.withResolvers();
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:epoch});
+  const advance=async ms=>{t.mock.timers.tick(ms);await setImmediate();};
+  const {panel,interval}=await openTorchInterval(t,{torch:async ()=>{
+    starts.push(Date.now()-epoch);
+    if(starts.length===1)await first.promise;
+    return torchSample('session1','current','192.0.2.17',starts.length);
+  }});
+  assert.deepEqual([interval.type,interval.min,interval.max,interval.step,interval.value],['number','1','60','1','1']);
+  assert.deepEqual(starts,[]);
+  panel.button('Run Torch').click();await setImmediate();
+  await advance(350);
+  first.resolve();await setImmediate();
+  await advance(649);
+  assert.deepEqual(starts,[0]);
+  await advance(1);
+  assert.deepEqual(starts,[0,1000]);
+  assert.ok(!interval.disabled);
+  interval.value='3';interval.emit('change');
+  await advance(2999);
+  assert.deepEqual(starts,[0,1000]);
+  await advance(1);
+  assert.deepEqual(starts,[0,1000,4000]);
+  panel.button('Stop Torch').click();await advance(6000);
+  assert.deepEqual(starts,[0,1000,4000]);
+  panel.close();
+});
+
+test('Pulse Torch remembers the interval in the browser separately for each operator',async t=>{
+  const localStore=new Map(),requests=[];
+  for(const [id,expected,change] of [['operator-a','1','4'],['operator-b','1'],['operator-a','4']]){
+    await t.test(id+' opens with a '+expected+' s interval',async t=>{
+      const {panel,interval}=await openTorchInterval(t,{id,localStore,torch:request=>requests.push(request)});
+      assert.equal(interval.value,expected);
+      if(change){interval.value=change;interval.emit('change');}
+      panel.close();
+    });
+  }
+  assert.deepEqual(requests,[]);
+});
 
 test('Online Users starts live Torch on demand for only the chosen row, even with multiple users selected',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
