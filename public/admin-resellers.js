@@ -1,5 +1,4 @@
-import {createAdminCells} from './admin-cells.js';
-import {referenceButton as button} from './reference-layout.js';
+import {referenceButton as button,referenceDialog as dialog,referenceElement as el} from './reference-layout.js';
 
 const label = r => r?.login?.trim() || r?.username?.trim() || r?.name?.trim() || 'Unavailable';
 const amount = (value, currency) => new Intl.NumberFormat(undefined,{style:'currency',currency}).format(value/100);
@@ -127,16 +126,41 @@ export function resellerForm({rows,row=null,settings,passwordField}) {
   };
 }
 
-export function resellerGrid({rows,allRows=rows,actor,request,toast,refresh,settings,openAccount}) {
-  if (actor?.role!=='admin' || actor.read_only) return null;
+export function resellerGrid({rows,allRows=rows,actor,toast,settings,openAccount,loginAs}) {
+  const allowed=()=>actor?.role==='admin'&&!actor.read_only;
+  if (!allowed()) return null;
   const currency = settings.billing_currency;
   const fields = profileFields(currency);
   const parents = new Map(allRows.map(r=>[r.id,label(r)]));
-  const cells = createAdminCells({actor,toast,refresh,save:(row,patch)=>request('/resellers/'+encodeURIComponent(row.id),{
-    method:'PATCH',body:profileChanges(fields,row,patch)
-  })});
-  if (!cells) return null;
-  const editable = fields.map(field=>{
+  function loginUnavailable(row){
+    if(!allowed()||!loginAs)return 'Full administrator access is required.';
+    if(!row.id||row.deleted_at||row.status!=='active')return 'This reseller account is inactive.';
+    if(!row.login?.trim())return 'This reseller has no dashboard login.';
+    if(row.supported?.login_as===false||row.password_configured===false||
+      (row.login_status!=null&&row.login_status!=='active'))return 'This dashboard login is disabled or unavailable.';
+    return '';
+  }
+  function actions(row){
+    if(!allowed())return;
+    const reason=loginUnavailable(row);
+    const entry=button('Login as',async()=>{
+      if(entry.disabled||loginUnavailable(row))return;
+      entry.disabled=true;
+      panel.close();
+      try{await loginAs(row);}catch(error){toast?.(error.message,true);}
+    },{variant:'primary',disabled:!!reason,title:reason||undefined});
+    const profile=openAccount?button('Profile',()=>{
+      panel.close();
+      if(allowed())openAccount(row);
+    }):null;
+    const panel=dialog('Actions · '+label(row),el('div',{},
+      el('div',{class:'us-menu'},entry,profile),
+      reason?el('p',{class:'rf-message',role:'status'},reason):null
+    ),{className:'us-dialog',onClose:()=>panel.remove()});
+    document.body.append(panel);
+    panel.showModal();
+  }
+  const profile = fields.map(field=>{
     const key = field.name;
     const value = r=>{
       if (key==='parent_reseller_id') return r.parent_reseller_id ? parents.get(r.parent_reseller_id) || 'Unavailable' : '—';
@@ -145,25 +169,26 @@ export function resellerGrid({rows,allRows=rows,actor,request,toast,refresh,sett
       return read(field,r);
     };
     return {key,label:field.label,filter:true,value,render:r=>{
-      if(key==='login' && openAccount)return button(label(r),()=>openAccount(r),{
+      if(key==='login' && openAccount)return button(label(r),()=>{if(allowed())openAccount(r);},{
         variant:'quiet',className:'subscriber-login','aria-label':'Edit reseller '+label(r)
       });
       const display = key==='credit_limit_cents' ? amount(value(r),currency) : value(r);
-      const editor = key==='parent_reseller_id' ? {...field,options:parentOptions(allRows,r)}
-        : field.profileOnly ? {...field,help:'Profile only. This setting does not change billing or network policy.'} : field;
-      return cells.cell(r,editor,display===''?'—':String(display));
+      return display===''?'—':String(display);
     }};
   });
   const columns = [
-    editable[1],editable[0],editable[2],
+    profile[1],profile[0],profile[2],
     {key:'total_users',label:'Users',filter:true},
     {key:'active_users',label:'Active',filter:true},
     {key:'online_users',label:'Online',filter:true},
-    editable[3],
+    profile[3],
     {key:'balance',label:'Balance',value:r=>r.wallet?.length?r.wallet.map(w=>amount(w.balance_cents,w.currency)).join(' · '):amount(0,currency)},
-    editable.find(c=>c.key==='credit_limit_cents'),
+    profile.find(c=>c.key==='credit_limit_cents'),
     {key:'outstanding_by_currency',label:'Unpaid purchases',value:r=>r.outstanding_by_currency?.length?r.outstanding_by_currency.map(w=>amount(w.amount_cents,w.currency)).join(' · '):'—'},
-    ...editable.slice(4).filter(c=>c.key!=='credit_limit_cents')
+    ...profile.slice(4).filter(c=>c.key!=='credit_limit_cents'),
+    {key:'actions',label:'Actions',sortable:false,filter:false,render:r=>
+      button('Actions',()=>actions(r),{variant:'quiet',className:document.documentElement?.dataset?.dashboardStyle==='clearline'?'btn small':'',
+        'aria-label':'Actions for '+label(r),'aria-haspopup':'dialog'})}
   ];
-  return {columns,bar:cells.bar()};
+  return {columns,bar:null};
 }

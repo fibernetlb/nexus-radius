@@ -83,7 +83,7 @@ export function createReferencePages(ctx) {
   const nases=createReferenceNases({api,navigate,actor,settings,toast});
   const radiusLogs=createRadiusLogs({api,actor,toast,style:'reference'});
   const drafts=new Map(),userTabs=new Map();let generation=0,currentRoute='/',stopView=null;
-  const intents=createReferenceIntents({send:(path,options)=>api('/reference'+path,options),storageKey:'nexus.reference.pending.'+actor.id});
+  const intents=createReferenceIntents({send:(path,options)=>api('/reference'+path,options),storageKey:'nexus.reference.pending.'+actor.id+(actor.admin_view?'.admin.'+actor.admin_view.id:'')});
   const request=(path,options={})=>intents.request(path,options);
   async function collection(path) {
     const first=await request(path);
@@ -846,6 +846,8 @@ export function createReferencePages(ctx) {
     if(path.startsWith('/tickets/')||path.startsWith('/helpdesk/'))return ticketPage(main,path);
     if(path==='/notifications')return notificationPage(main);
     if(path==='/settings/preferences')return preferencePage(main,query);
+    if(actor.admin_view&&['/settings/two-factor-auth','/account','/account/password'].includes(path))
+      return replace(main,heading('Account settings'),message('Return to admin to manage account security.'));
     if(path==='/settings/two-factor-auth')return securityPage(main);
     if(path==='/settings/backups')return backupsPage(main);
     if(path==='/settings/network'){
@@ -1027,7 +1029,7 @@ export function createReferencePages(ctx) {
     const adminOnly=path.endsWith('admin-list'),visible=resellerListRows(rows,adminOnly);
     const accounts=adminOnly?rows.filter(r=>r.permission_group==='admin_reseller'):rows;
     const openAccount=r=>navigate('/resellers/edit/'+encodeURIComponent(r.id));
-    const grid=resellerGrid({rows:accounts,allRows:rows,actor,request,toast,refresh,settings,openAccount});
+    const grid=resellerGrid({rows:accounts,allRows:rows,actor,request,toast,refresh,settings,openAccount,loginAs:ctx.loginAs});
     const columns=grid?.columns??['name','login',{key:'Parent',label:'Parent',filter:true},'total_users','active_users','online_users','status',{key:'balance',label:'Balance',render:r=>r.wallet?.length?r.wallet.map(w=>money(w.balance_cents,w.currency)).join(' · '):money(0,settings.billing_currency)},{key:'credit_limit_cents',label:'Credit limit',render:r=>money(r.credit_limit_currency===settings.billing_currency?r.credit_limit_cents:0,settings.billing_currency)},{key:'outstanding_by_currency',label:'Unpaid purchases',render:r=>r.outstanding_by_currency?.length?r.outstanding_by_currency.map(w=>money(w.amount_cents,w.currency)).join(' · '):'—'}];
     replace(main,heading(adminOnly?'List Admin Resellers':'List Resellers',[
       button('Download',()=>exportCsv(visible,'resellers')),

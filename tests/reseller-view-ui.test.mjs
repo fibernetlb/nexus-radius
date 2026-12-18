@@ -1,0 +1,122 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createReferenceShell,REFERENCE_NAVIGATION,resellerViewBanner} from '../public/reference-layout.js';
+
+class Element {
+  constructor(tag){
+    this.tag=tag;this.children=[];this.events=new Map();this.dataset={};this.style={};this.className='';this.value='';
+    this.classList={
+      contains:name=>this.className.split(/\s+/).includes(name),
+      add:name=>{this.className+=' '+name;},
+      toggle:(name,enable)=>{
+        const words=new Set(this.className.split(/\s+/));
+        if(enable)words.add(name);else words.delete(name);
+        this.className=[...words].join(' ');
+      }
+    };
+  }
+  insertBefore(node,next){
+    if(node instanceof Element){node.remove();node.parent=this;}
+    this.children.splice(next?this.children.indexOf(next):this.children.length,0,node);
+  }
+  remove(){if(this.parent)this.parent.children=this.parent.children.filter(n=>n!==this);this.parent=null;}
+  append(...nodes){for(const n of nodes)this.insertBefore(n);}
+  replaceChildren(...nodes){this.children=[];this.append(...nodes);}
+  get lastElementChild(){return this.children.at(-1);}
+  get textContent(){return this.children.map(child=>child.textContent??child).join('');}
+  set textContent(text){this.replaceChildren(text);}
+  setAttribute(name,value){this[name]=name==='hidden'||value;}
+  removeAttribute(name){delete this[name];}
+  addEventListener(type,callback){this.events.set(type,callback);}
+  removeEventListener(type){this.events.delete(type);}
+  click(){return this.events.get('click')?.({currentTarget:this,target:this});}
+  focus(){}
+  showModal(){this.open=true;}
+  close(){this.open=false;}
+  *tree(){yield this;for(const child of this.children)if(child instanceof Element)yield* child.tree();}
+  querySelectorAll(selector){return [...this.tree()].filter(n=>selector.startsWith('.')?n.classList.contains(selector.slice(1)):n.tag===selector);}
+  querySelector(selector){return this.querySelectorAll(selector)[0];}
+}
+
+function dom(t){
+  const document=Object.assign(new Element('document'),{
+    documentElement:new Element('html'),createElement:tag=>new Element(tag),
+    createElementNS:(_,tag)=>new Element(tag),createTextNode:String
+  });
+  const window=Object.assign(new Element('window'),{matchMedia:()=>Object.assign(new Element('media'),{matches:false})});
+  for(const [name,value] of Object.entries({document,window,Node:Element})){
+    const saved=Object.getOwnPropertyDescriptor(globalThis,name);
+    Object.defineProperty(globalThis,name,{configurable:true,value});
+    t.after(()=>saved?Object.defineProperty(globalThis,name,saved):delete globalThis[name]);
+  }
+}
+
+const view={id:'context-id',admin_login:'operator',login:'partner'};
+const actor={role:'reseller',name:'Partner',admin_view:view};
+
+test('the shared banner is scoped, uses text for identities and allows one return at a time',async t=>{
+  dom(t);
+  assert.equal(resellerViewBanner(null),null);
+  assert.equal(resellerViewBanner({role:'admin'}),null);
+  assert.equal(resellerViewBanner({role:'reseller'}),null);
+  let release,calls=0;
+  const login='<strong>example</strong>'+'x'.repeat(90);
+  const banner=resellerViewBanner({...actor,admin_view:{...view,login}},()=>{
+    calls++;return new Promise(resolve=>{release=resolve;});
+  });
+  assert.deepEqual(banner.querySelectorAll('bdi').map(n=>n.textContent),[view.admin_login,login]);
+  assert.equal(banner.querySelector('strong'),undefined);
+  assert.equal(banner.querySelectorAll('bdi')[1].title,login);
+  assert.doesNotMatch(banner.textContent,/context-id/);
+  const button=banner.querySelector('button');
+  assert.equal(button.textContent,'Return to admin');
+  const pending=button.click();
+  assert.equal(button.disabled,true);
+  await button.click();assert.equal(calls,1);
+  release();await pending;assert.equal(button.disabled,false);
+});
+
+test('a failed return keeps the reseller view visible and offers a retry',async t=>{
+  dom(t);
+  const banner=resellerViewBanner(actor,async()=>{throw Error('untrusted error detail');});
+  const button=banner.querySelector('button');
+  await button.click();
+  assert.equal(button.disabled,false);
+  assert.equal(banner.querySelector('.rv-error').hidden,false);
+  assert.doesNotMatch(banner.textContent,/untrusted error detail/);
+  assert.equal(resellerViewBanner(actor).querySelector('button').disabled,true);
+});
+
+for(const pulse of [false,true])test((pulse?'Pulse':'Reference')+' shows both identities and excludes security and appearance controls from the reseller view',async t=>{
+  dom(t);
+  const original=structuredClone(REFERENCE_NAVIGATION);
+  let returns=0;
+  const shell=createReferenceShell({actor,pulse,route:'/users',onReturnToAdmin:()=>{returns++;}});
+  t.after(()=>shell.destroy());
+  const root=shell.element,bar=root.querySelector('.rv-header'),banner=bar.querySelector('.rv-banner');
+  assert.ok(bar.querySelector('.rf-header'));
+  assert.match(banner.textContent,/Signed in as operator/);
+  assert.match(banner.textContent,/Reseller partner/);
+  await banner.querySelector('button').click();
+  assert.equal(returns,1);
+  assert.equal(root.querySelector('.rf-style-select'),undefined);
+  assert.equal(root.querySelectorAll('button').some(b=>b['aria-label']==='Dark mode'),false);
+  const menu=root.querySelector('.rf-account-menu');
+  assert.doesNotMatch(menu.textContent,/Edit profile|Change password/);
+  assert.match(menu.textContent,/Log out/);
+  shell.setRoute('/settings/two-factor-auth');
+  shell.setRoute('/money/pending');
+  assert.equal(root.querySelector('.rv-banner'),banner);
+  root.querySelector('.rf-jump').click();
+  const links=root.querySelectorAll('a').map(a=>a.href);
+  for(const path of ['/users','/money/pending','/retail-invoices'])assert.ok(links.includes('#ref'+path));
+  assert.ok(!links.some(href=>/^#ref\/(settings|permissions|readonly-users|nases|account|updates)\b/.test(href)));
+  assert.deepEqual(REFERENCE_NAVIGATION,original);
+  const ordinary=createReferenceShell({pulse,actor:{role:'reseller'}});
+  t.after(()=>ordinary.destroy());
+  assert.equal(ordinary.element.querySelector('.rv-banner'),undefined);
+  assert.ok(ordinary.element.querySelector('.rf-style-select'));
+  assert.match(ordinary.element.querySelector('.rf-account-menu').textContent,/Change password/);
+  ordinary.element.querySelector('.rf-jump').click();
+  assert.ok(ordinary.element.querySelectorAll('a').some(a=>a.href==='#ref/settings/two-factor-auth'));
+});

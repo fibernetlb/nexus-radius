@@ -178,9 +178,38 @@ function pulseBrand(){
 }
 function focusable(root) { return [...root.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex="0"]')].filter(node => !node.hidden && node.getClientRects().length); }
 
-export function createReferenceShell({ actor = {}, version = '', route = '/', theme, wallet, pulse=false, onNavigate, onStyleChange, onThemeChange, onAccountAction, onSignOut } = {}) {
-  const administrator=actor.role==='admin'&&!actor.read_only;
-  const sections=pulse?pulseNavigation():REFERENCE_NAVIGATION;
+export function resellerViewBanner(actor,onReturnToAdmin){
+  const view=actor?.admin_view;
+  if(!view)return null;
+  const identity=(label,login)=>el('span',{class:'rv-identity'},label,el('bdi',{title:login},login));
+  const error=el('span',{class:'rv-error',role:'alert',hidden:true},'Could not return to admin. Try again or sign out.');
+  const back=el('button',{type:'button',disabled:typeof onReturnToAdmin!=='function',onclick:async event=>{
+    if(back.disabled)return;
+    back.disabled=true;
+    error.hidden=true;
+    try{await onReturnToAdmin(event);}
+    catch{error.hidden=false;}
+    finally{back.disabled=false;}
+  }},'Return to admin');
+  if(view.expires_at)back.title='Reseller access expires at '+new Date(view.expires_at).toLocaleTimeString();
+  return el('div',{class:'rv-banner',role:'region','aria-label':'Reseller view'},
+    el('div',{class:'rv-identities'},identity('Signed in as ',view.admin_login),identity('Reseller ',view.login)),back,error);
+}
+
+// Build a separate navigation tree so the sidebar, section tabs and page
+// search all omit account controls without changing the normal dashboard.
+function resellerViewSections(sections){
+  return sections.filter(section=>section.label!=='SYSTEM').map(section=>({
+    ...section,items:section.items.filter(item=>item.path!=='/nases').map(item=>
+      item.label==='Resellers'?{...item,children:item.children.filter(child=>child.path==='/resellers/list')}:item)
+  }));
+}
+
+export function createReferenceShell({ actor = {}, version = '', route = '/', theme, wallet, pulse=false, onNavigate, onStyleChange, onThemeChange, onAccountAction, onSignOut, onReturnToAdmin } = {}) {
+  const banner=resellerViewBanner(actor,onReturnToAdmin);
+  const administrator=!banner&&actor.role==='admin'&&!actor.read_only;
+  const navigation=pulse?pulseNavigation():REFERENCE_NAVIGATION;
+  const sections=banner?resellerViewSections(navigation):navigation;
   const handlers = [], links = new Map(), groups = [], allRoutes = flatNavigation(sections).filter(item=>!item.adminOnly||administrator);
   const listen = (target, event, fn) => { target.addEventListener(event, fn); handlers.push(() => target.removeEventListener(event, fn)); };
   let currentRoute = routePath(route), drawerOpen = false, previousFocus, collapsed = false, destroyed = false;
@@ -220,7 +249,7 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   }
   const collapseButton = referenceButton('Collapse menu', () => setCollapsed(!collapsed), { icon: 'collapse', className: 'rf-collapse' });
   const license = el('a', { href: routeHref('/settings/license') }, 'License'); listen(license, 'click', e => go('/settings/license', e));
-  sidebar.append(el('div', { class: 'rf-sidebar-footer' }, collapseButton, el('div', { class: 'rf-version' }, el('span', {}, version ? `Nexus ${version}` : 'Nexus RADIUS'), license)));
+  sidebar.append(el('div', { class: 'rf-sidebar-footer' }, collapseButton, el('div', { class: 'rf-version' }, el('span', {}, version ? `Nexus ${version}` : 'Nexus RADIUS'), banner?null:license)));
   const mobileButton = referenceButton('Open navigation', () => openDrawer(), { icon: 'menu', className: 'rf-icon-button rf-mobile-menu', 'aria-label': 'Open navigation', 'aria-controls': 'reference-navigation', 'aria-expanded': 'false' });
   const breadcrumb = el('nav', { class: 'rf-breadcrumb', 'aria-label': 'Breadcrumb' });
   const clock = el('time', { class: 'rf-clock' });
@@ -243,13 +272,14 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   const closeAccount = () => { accountMenu.hidden = true; accountButton.setAttribute('aria-expanded', 'false'); };
   const menuItems = [['Edit profile', 'user', 'profile'], ['Change password', 'lock', 'password'], ['Full screen', 'expand', 'fullscreen'], ['Log out', 'logout', 'signout']];
   for (const [label, icon, action] of menuItems) {
+    if(banner&&(action==='profile'||action==='password'))continue;
     const callback = action === 'signout' ? onSignOut : onAccountAction;
     accountMenu.append(referenceButton(label, () => { closeAccount(); callback?.(action); }, { icon, className: `rf-account-item ${action === 'signout' ? 'rf-text-danger' : ''}`, role: 'menuitem', disabled: !callback }));
   }
   listen(accountButton, 'click', () => { accountMenu.hidden = !accountMenu.hidden; accountButton.setAttribute('aria-expanded', String(!accountMenu.hidden)); if (!accountMenu.hidden) focusable(accountMenu)[0]?.focus(); });
   const account = el('div', { class: 'rf-account' }, accountButton, accountMenu);
-  const header = el('header', { class: 'rf-header' }, el('div', { class: 'rf-header-location' }, mobileButton, breadcrumb), el('div', { class: 'rf-header-tools' }, clock, walletBlock, styleSelect, assistant, themeButton, account));
-  const workspace = el('div', { class: 'rf-workspace' }, header, sectionTabs?.bar, content);
+  const header = el('header', { class: 'rf-header' }, el('div', { class: 'rf-header-location' }, mobileButton, breadcrumb), el('div', { class: 'rf-header-tools' }, clock, walletBlock, banner?null:[styleSelect,assistant,themeButton], account));
+  const workspace = el('div', { class: 'rf-workspace' }, banner?el('div',{class:'rv-header'},banner,header):header, sectionTabs?.bar, content);
   if(pulse){
     if(wallet==null)walletBlock.hidden=true;
     accountButton.insertBefore(el('span',{class:'pl-identity'},identity),accountButton.lastElementChild);

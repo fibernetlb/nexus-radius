@@ -11,7 +11,7 @@ import { mountServicesWorkspace, resetServicesWorkspace } from './services-works
 import { pendingGroups as matrixPendingGroups, addPendingGroup as addMatrixPendingGroup, removePendingGroup as removeMatrixPendingGroup, setPendingGroup as setMatrixPendingGroup } from './service-matrix.js';
 import { fitMatrixColumns } from './matrix-layout.js';
 import { fetchJsonWithTimeout } from './api-request.js';
-import { createReferenceShell } from './reference-layout.js';
+import { createReferenceShell, resellerViewBanner } from './reference-layout.js';
 import {quotaGauge} from './quota-candles.js';
 import { createReferencePages } from './reference-pages.js';
 import { createRadiusLogs } from './radius-logs.js';
@@ -84,7 +84,7 @@ async function renderReferenceWorkspace({focusMain,current,runtimeReady}) {
   const theme=pulse?pulseColorMode(state.actor):state.appearance.reference_theme;
   document.documentElement.dataset.dashboardStyle='reference';document.documentElement.dataset.referenceTheme=theme;
   if(pulse)document.documentElement.dataset.pulse='true';else delete document.documentElement.dataset.pulse;
-  referenceShell=createReferenceShell({actor:state.actor,version:state.settings.version,route,theme,pulse,onNavigate:(path)=>{const hash='#ref'+(path==='/'?'/overview':path);if(location.hash===hash)loadPage();else location.hash=hash;},onStyleChange:changeDashboardStyle,onThemeChange:async theme=>{
+  referenceShell=createReferenceShell({onReturnToAdmin:returnToAdmin,actor:state.actor,version:state.settings.version,route,theme,pulse,onNavigate:(path)=>{const hash='#ref'+(path==='/'?'/overview':path);if(location.hash===hash)loadPage();else location.hash=hash;},onStyleChange:changeDashboardStyle,onThemeChange:async theme=>{
     if(pulse){pulseColorMode(state.actor,theme);return;}
     try{state.appearance=await api('/ui-preferences',{method:'PATCH',body:{reference_theme:theme}});referenceShell?.setTheme(state.appearance.reference_theme);}catch(error){referenceShell?.setTheme(state.appearance.reference_theme);toast(error.message,true);}},onAccountAction:action=>{
     if(action==='fullscreen'){if(document.fullscreenElement)document.exitFullscreen();else document.documentElement.requestFullscreen().catch(e=>toast(e.message,true));}
@@ -94,7 +94,7 @@ async function renderReferenceWorkspace({focusMain,current,runtimeReady}) {
   const main=referenceShell.main;main.id='main';const refSkip=referenceShell.element.querySelector('a[href="#reference-main"]');if(refSkip&&document.querySelector('.skip-link'))refSkip.remove();app.replaceChildren(referenceShell.element);
   if(isAdmin())referenceShell.element.querySelector('.rf-header-tools')?.prepend(securityButton());
   if(state.settings.demo)referenceShell.element.querySelector('.rf-header-location')?.append(e('span',{class:'environment demo','aria-label':'Demonstration data'},e('span',{class:'rf-demo-wide'},'Demonstration data'),e('span',{class:'rf-demo-short','aria-hidden':'true'},'Demo')));
-  if(!referencePages)referencePages=createReferencePages({api,actor:state.actor,onlineBack:()=>state.appearance.dashboard_style==='clearline'?'#subscribers?filter=online':'#ref/users?status=online',settings:new Proxy({},{get:(_,key)=>state.settings[key]}),toast,navigate:(route,{reload=false}={})=>{const target='#ref'+(route==='/'?'/overview':route);if(reload||location.hash===target)loadPage();else location.hash=target;},legacy:renderReferenceLegacy});
+  if(!referencePages)referencePages=createReferencePages({api,loginAs:loginAsReseller,actor:state.actor,onlineBack:()=>state.appearance.dashboard_style==='clearline'?'#subscribers?filter=online':'#ref/users?status=online',settings:new Proxy({},{get:(_,key)=>state.settings[key]}),toast,navigate:(route,{reload=false}={})=>{const target='#ref'+(route==='/'?'/overview':route);if(reload||location.hash===target)loadPage();else location.hash=target;},legacy:renderReferenceLegacy});
   await referencePages.render(route,main);if(!current()||!referencePages||!main.isConnected)return;focusMainAfterNavigation(main,focusMain);app.setAttribute('aria-busy','false');
   const pending=referencePages.pendingActions();if(pending.length)referenceShell?.element.querySelector('.rf-header-tools')?.prepend(button(`${pending.length} pending`,()=>referencePages.reviewPending(pending[0]),'','clock'));
 }
@@ -295,10 +295,38 @@ function expired(s) { return !s.valid_until || new Date(s.valid_until) <= new Da
 function notice(title, body, variant = '') { return variant === 'warning' ? e('div', { class: 'notice warning' }, icon('clock'), e('div', {}, e('p', { class: 'title-4' }, title), body ? e('p', {}, body) : null)) : e('div', { class: 'compact-note' }, e('span', { class: 'title-4' }, title), body ? help(body, title) : null); }
 function cell(primary, secondary, cls = '') { return e('div', { class: cls }, e('span', { class: 'cell-primary' }, primary ?? '—'), secondary ? e('span', { class: 'cell-secondary' }, secondary) : null); }
 function toast(message, error = false) { const n = e('div', { class: `toast${error ? ' error' : ''}` }, e('span', {}, message), e('button', { type: 'button', 'aria-label': 'Dismiss notification', onclick: () => n.remove() }, icon('close'))); $('#notifications').append(n); setTimeout(() => n.remove(), 6500); }
+// A full navigation discards the old account's data, dialogs and polling jobs.
+// Keep the original admin cookie. The server controls the active reseller scope.
+let changingView=false;
+function reloadAccount(hash){
+  changingView=true;
+  history.replaceState(null,'',hash);
+  location.reload();
+}
+async function switchAccount(path,data,hash){
+  if(changingView||!leaveAdminPage())return;
+  changingView=true;
+  try{
+    await api(path,{method:'POST',body:data});
+    reloadAccount(hash);
+  }catch(error){
+    changingView=false;
+    if(error.code==='RESELLER_VIEW_CHANGED'||error.code==='REQUEST_TIMEOUT')reloadAccount('#overview');
+    else throw error;
+  }
+}
+function loginAsReseller(row){
+  if(!isAdmin()||state.actor.read_only||state.actor.admin_view)return;
+  return switchAccount('/auth/reseller-view',{reseller_id:row.id,login:row.login,revision:row.revision},'#overview');
+}
+function returnToAdmin(){
+  if(state.actor?.admin_view)return switchAccount('/auth/reseller-view/exit',{},'#resellers');
+}
 async function api(path, { method = 'GET', body, timeoutMs = 30000 } = {}) {
   const actor=state.actor;
-  const { response, payload } = await fetchJsonWithTimeout(`/api${path}`, { method, credentials: 'same-origin', headers: { 'X-Requested-With': 'accel-radius', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, timeoutMs);
+  const { response, payload } = await fetchJsonWithTimeout(`/api${path}`, { method, credentials: 'same-origin', headers: { ...(actor?.admin_view?{'X-Nexus-View':actor.admin_view.id}:{}), 'X-Requested-With': 'accel-radius', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, timeoutMs);
   if (!response.ok) {
+    if(payload.code==='RESELLER_VIEW_CHANGED'&&!changingView&&actor&&actor===state.actor)reloadAccount('#overview');
     if (response.status === 401 && actor && actor===state.actor && !verificationRejected(path,payload.code)) { state.actor = null; state.matrixDrafts.clear(); state.planTableDrafts.clear(); renderLogin('Your session expired. Sign in to continue.'); }
     const message = payload.error === 'Source DNS must be IPv4' ? 'DNS must be IPv4' : payload.error;
     throw Object.assign(new Error(message || `Request failed (${response.status}). Try again.`), { status: response.status, ...(typeof payload.code==='string'?{code:payload.code}:{}), ...(typeof payload.plan_id === 'string' ? { plan_id: payload.plan_id } : {}), ...(typeof payload.field === 'string' ? { field: payload.field } : {}) });
@@ -454,10 +482,10 @@ function shell() {
   const main = e('main', { class: 'content', id: 'main', tabindex: '-1' });
   const menu = e('button', { type: 'button', class: 'icon-button menu-button', 'aria-label': 'Open navigation', 'aria-expanded': 'false', 'aria-controls': sidebar.id, 'aria-haspopup': 'dialog' }, icon('menu'));
   const topbar = e('header', { class: 'topbar' }, e('div', { class: 'topbar-left' }, menu, e('div', { class: 'breadcrumb' }, e('span', {}, p.nav))), e('div', { class: 'topbar-right' }, e('span', { class: 'topbar-date caption-2 muted' }, date(new Date())), state.settings.demo ? e('span', { class: 'environment demo' }, 'Demonstration data') : null, help(`Daily allowances follow the service timezone. NetFlow separates chargeable and bypass traffic; accounting identifies sessions. Reached allowances apply FUP through CoA, expired or suspended accounts disconnect, and a recorded prepaid payment extends service once. Bypass rules affect future flow ingestion; connection speeds still apply. Nexus RADIUS ${state.settings.version}.`, 'How daily policy works')));
-  const styleSelect=e('select',{class:'control dashboard-style-switch','aria-label':'Dashboard style',onchange:async event=>{event.target.disabled=true;await changeDashboardStyle(event.target.value);if(event.target.isConnected)event.target.disabled=false;}},e('option',{value:'clearline'},'Clearline'),e('option',{value:'reference'},'Reference style'),e('option',{value:'pulse'},'Pulse'));styleSelect.value='clearline';$('.topbar-right',topbar).prepend(styleSelect);
+  const styleSelect=e('select',{class:'control dashboard-style-switch','aria-label':'Dashboard style',onchange:async event=>{event.target.disabled=true;await changeDashboardStyle(event.target.value);if(event.target.isConnected)event.target.disabled=false;}},e('option',{value:'clearline'},'Clearline'),e('option',{value:'reference'},'Reference style'),e('option',{value:'pulse'},'Pulse'));styleSelect.value='clearline';if(!state.actor.admin_view)$('.topbar-right',topbar).prepend(styleSelect);
   if(isAdmin())$('.topbar-right',topbar).prepend(securityButton());
   const overlay = e('button', { type: 'button', class: 'mobile-overlay', 'aria-label': 'Close navigation', tabindex: -1, hidden: true });
-  const workspace = e('div', { class: 'workspace' }, topbar, main), shellNode = e('div', { class: 'shell' }, sidebar, overlay, workspace);
+  const workspace = e('div', { class: 'workspace' }, resellerViewBanner(state.actor,returnToAdmin), topbar, main), shellNode = e('div', { class: 'shell' }, sidebar, overlay, workspace);
   app.replaceChildren(shellNode);
   navigationView = mountNavigation(shellNode, sidebar, workspace, menu, closeNavigation, overlay);
   const currentLink = $('[aria-current=page]', nav);
@@ -1035,7 +1063,7 @@ function clearlineGrid(page,rows) {
   if(!actor||actor.role!=='admin'||actor.read_only)return null;
   const options={actor,api,request:(path,opts)=>api('/reference'+path,opts),toast,refresh:()=>loadPage()};
   if(page==='resellers')return resellerGrid({...options,rows,settings:state.settings,
-    openAccount:row=>editReseller(row)});
+    openAccount:row=>editReseller(row),loginAs:loginAsReseller});
   if(page==='nas')return createAdminCells({...options,
     save:async(row,changes)=>{
       await api('/nas/'+encodeURIComponent(row.id),{method:'PATCH',body:{...changes,revision:row.revision}});

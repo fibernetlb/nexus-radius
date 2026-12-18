@@ -176,62 +176,107 @@ test('parent selector excludes descendants and inactive branches',()=>{
     [{value:'',label:'No parent'},{value:'z',label:'Valid'}]);
 });
 
-test('the grid resolves parent names outside the filter and posts one versioned PATCH per changed row',async t=>{
-  const elements=[];
+function gridFixture(t) {
   class Control {
-    children=[]; isConnected=true;
-    classList={toggle(){},add(){},remove(){},contains(){return false;}};
+    constructor(tag){this.tag=tag;this.children=[];}
     setAttribute(key,value){this[key]=value;}
-    removeAttribute(key){delete this[key];}
     append(...parts){this.children.push(...parts);}
-    replaceChildren(...parts){this.children=parts;}
-    focus(){}
     addEventListener(event,handler){this['on'+event]=handler;}
+    get textContent(){return this.children.map(child=>child.textContent??child).join('');}
+    showModal(){this.open=true;}
+    close(){this.open=false;this.onclose?.();}
+    remove(){this.removed=true;}
   }
-  const previous=globalThis.document;
-  t.after(()=>{if(previous===undefined)delete globalThis.document;else globalThis.document=previous;});
+  const previous=globalThis.document,previousNode=globalThis.Node;
+  t.after(()=>{
+    if(previous===undefined)delete globalThis.document;else globalThis.document=previous;
+    if(previousNode===undefined)delete globalThis.Node;else globalThis.Node=previousNode;
+  });
+  const body=new Control('body');
   globalThis.document={
-    createElement(){const node=new Control();elements.push(node);return node;},
-    createTextNode(value){return value;},
-    querySelectorAll(){return elements.filter(node=>node.className==='ae-cell');}
+    body,documentElement:{dataset:{dashboardStyle:'reference'}},
+    createElement:tag=>new Control(tag),createElementNS:(_ns,tag)=>new Control(tag),createTextNode:value=>String(value)
   };
-  const previousNode=globalThis.Node;
-  t.after(()=>{if(previousNode===undefined)delete globalThis.Node;else globalThis.Node=previousNode;});
   globalThis.Node=Control;
   const parent={id:'a',login:'parent-login',status:'active'};
   const branch={id:'b',name:'Branch',login:'branch-login',parent_reseller_id:'a',status:'active',revision:3,
-    credit_limit_currency:'USD',credit_limit_cents:555,skip_transfer_approval:true};
+    credit_limit_currency:'USD',credit_limit_cents:555,skip_transfer_approval:true,supported:{login_as:true}};
   const second={...branch,id:'c',name:'Second',login:'other-login',revision:7};
-  const calls=[];let refreshes=0,opened;
-  const {columns,bar}=resellerGrid({rows:[branch,second],allRows:[parent,branch,second],settings,actor:{role:'admin'},
-    openAccount:row=>{opened=row;},request:(path,opts)=>calls.push({path,...opts}),refresh:()=>refreshes++});
+  const actor={role:'admin'},opened=[],switched=[];
+  const {columns,bar}=resellerGrid({rows:[branch,second],allRows:[parent,branch,second],settings,actor,
+    openAccount:row=>opened.push(row),loginAs:row=>switched.push(row)});
   const column=key=>columns.find(c=>c.key===key);
+  function find(node,label){
+    if(node.tag==='button'&&node.textContent===label)return node;
+    for(const child of node.children??[]){
+      const found=find(child,label);
+      if(found)return found;
+    }
+  }
+  function show(row){
+    const trigger=column('actions').render(row);
+    assert.equal(trigger['aria-haspopup'],'dialog');
+    trigger.onclick();
+    const panel=body.children.at(-1);
+    assert.ok(panel.open);
+    return {panel,entry:find(panel,'Login as'),profile:find(panel,'Profile')};
+  }
+  return {actor,column,columns,bar,branch,second,opened,switched,show};
+}
+
+test('reseller cells are display only and the username opens the full profile',t=>{
+  const {column,columns,bar,branch,opened,switched}=gridFixture(t);
+  assert.equal(bar,null);
+  assert.equal(columns[0].key,'login');
+  assert.equal(columns.at(-1).key,'actions');
+  assert.equal(column('actions').sortable,false);
+  assert.equal(column('actions').filter,false);
+  assert.equal(column('parent_reseller_id').value(branch),'parent-login');
+  assert.equal(column('parent_reseller_id').render(branch),'parent-login');
+  assert.equal(column('credit_limit_cents').value(branch),555);
+  assert.equal(column('skip_transfer_approval').render(branch),'Yes');
+  for(const col of columns){
+    if(!col.render||['login','actions'].includes(col.key))continue;
+    assert.equal(typeof col.render(branch),'string');
+  }
+  for(const key of ['password','new_password','password_configured'])assert.equal(column(key),undefined);
   const link=column('login').render(branch);
   assert.equal(link['aria-label'],'Edit reseller branch-login');
   link.onclick();
-  assert.equal(opened,branch);
-  assert.equal(column('actions'),undefined);
-  assert.equal(column('parent_reseller_id').value(branch),'parent-login');
-  assert.equal(column('balance').render,undefined);
-  assert.equal(column('new_password'),undefined);
-  assert.equal(column('password'),undefined);
-  function change(row,key,value) {
-    const cell=column(key).render(row);
-    cell.onclick({target:cell,stopPropagation(){}});
-    const input=cell.children[0];
-    input.value=value;input.oninput();input.onblur();
-    return input;
+  assert.deepEqual(opened,[branch]);
+  assert.deepEqual(switched,[]);
+});
+
+test('Actions opens a per-reseller menu and only an explicit Login as delegates the selected account',async t=>{
+  const {column,branch,second,opened,switched,show}=gridFixture(t);
+  assert.equal(column('actions').render(branch)['aria-label'],'Actions for branch-login');
+  const view=show(branch);
+  view.profile.onclick();
+  assert.deepEqual(opened,[branch]);
+  assert.ok(view.panel.removed);
+  document.documentElement.dataset.dashboardStyle='clearline';
+  assert.match(column('actions').render(second).className,/btn small/);
+  const {panel,entry}=show(second);
+  assert.match(panel.textContent,/other-login/);
+  assert.deepEqual(switched,[]);
+  assert.equal(entry.disabled,undefined);
+  await Promise.all([entry.onclick(),entry.onclick()]);
+  assert.deepEqual(switched,[second]);
+  assert.ok(panel.removed);
+});
+
+test('inactive, deleted, unprovisioned and disallowed resellers cannot be used for Login as',async t=>{
+  const {actor,branch,switched,show}=gridFixture(t);
+  for(const patch of [{login:null},{login:'   '},{id:null},{status:'suspended'},{deleted_at:'2030-01-01'},
+      {login_status:'suspended'},{password_configured:false},{supported:{login_as:false}}]){
+    const {panel,entry}=show({...branch,...patch});
+    assert.equal(entry.disabled,true);
+    assert.ok(entry.title&&panel.textContent.includes(entry.title));
+    await entry.onclick();
+    panel.close();
   }
-  const selector=change(branch,'parent_reseller_id','');
-  assert.deepEqual(selector.children.map(o=>o.textContent),['No parent','parent-login','other-login']);
-  change(branch,'credit_limit_cents','12.35');
-  change(branch,'nas_ips','192.0.2.1, 192.0.2.3');
-  change(second,'vlans','10, 20');
-  assert.equal(calls.length,0);
-  await bar.children.find(node=>node.textContent==='Save all changes').onclick();
-  assert.deepEqual(calls,[
-    {path:'/resellers/b',method:'PATCH',body:{revision:3,parent_reseller_id:null,credit_limit_cents:1235,nas_ips:['192.0.2.1','192.0.2.3']}},
-    {path:'/resellers/c',method:'PATCH',body:{revision:7,vlans:[10,20]}}
-  ]);
-  assert.equal(refreshes,1);
+  const {entry}=show(branch);
+  actor.read_only=true;
+  await entry.onclick();
+  assert.deepEqual(switched,[]);
 });

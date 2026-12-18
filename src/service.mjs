@@ -17,6 +17,7 @@ import { createBillingHistory } from './billing-history.mjs';
 import { createAccountingRecovery, actionAllowed, guardJoin, managedSession, localAdmission } from './accounting-recovery.mjs';
 import { createReferenceAuth } from './reference-auth.mjs';
 import { createReferenceAccess, READONLY_SERVICE_READ_PERMISSIONS } from './reference-access.mjs';
+import {createResellerViews} from './reseller-view.mjs';
 import { createReferenceSystem } from './reference-system.mjs';
 import { createReferenceUserControls } from './reference-user-controls.mjs';
 import { createReferenceDocuments } from './reference-documents.mjs';
@@ -126,6 +127,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     return policyDayFormats.get(zone).format(new Date(time));
   };
   const db = openDatabase(dbPath, { timezone }), box = secretBox(encryptionKey);
+  let resellerViews;
   const radiusEvents=createRadiusEvents({enabled:radiusLogging,path:radiusLogPath??(dbPath===':memory:'?':memory:':resolve(dirname(dbPath),'radius-events.sqlite')),key:encryptionKey});
   const sentActions = new Map();
   let commerce, policies, referenceSubscribers, referenceAuth, referenceAccess, referenceUserControls,referencePolicyObserver,referencePunishment,referenceTelemetry,referenceNases;
@@ -158,6 +160,12 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   }
   const scoped = actor => actor.role === 'admin' ? ['', []] : [' AND s.reseller_id=?', [actor.reseller_id]];
   function audit(actor, action, detail, resellerId = null) {
+    const view=resellerViews?.delegation();
+    if(view&&actor?.id===view.operatorId){
+      actor=view.admin;
+      resellerId=view.resellerId;
+      detail='Via reseller '+view.login+' · '+detail;
+    }
     run('INSERT INTO audit VALUES(?,?,?,?,?,?)', randomId(), actor?.id ?? null, resellerId ?? actor?.reseller_id ?? null, action, detail, iso());
   }
   function subscriber(actor, id) {
@@ -1030,6 +1038,12 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   referenceAuth=createReferenceAuth({...referenceContext,verifyPassword});
   referenceContext.verifyPppAdmin=referenceAuth.verifyPppAdmin;
   referenceAccess=createReferenceAccess(referenceContext);
+  service.resellerViews=resellerViews=createResellerViews({
+    audit,fail,lookup:referenceSubscribers.resellerViewTarget,project:referenceAccess.projectActor,
+    authenticated:(binding,id)=>!!get(`SELECT 1 FROM login_sessions l JOIN operators o ON o.id=l.operator_id
+      WHERE l.token_hash=? AND o.id=? AND l.expires_at>? AND o.status='active' AND o.role='admin'
+        AND NOT EXISTS (SELECT 1 FROM reference_operator_access a WHERE a.operator_id=o.id)`,binding,id,iso())
+  });
   referenceUserControls=createReferenceUserControls(referenceContext);
   referenceContext.selectionControls=referenceUserControls;
   referencePunishment=createReferencePunishment(referenceContext);
