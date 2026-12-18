@@ -88,6 +88,7 @@ async function body(req,maxBytes=262144){
   if(!String(req.headers['content-type']||'').startsWith('application/json'))throw fail(415,'Use application/json.');
   let length=0;const chunks=[];
   for await(const chunk of req){length+=chunk.length;if(length>maxBytes)throw fail(413,maxBytes===12582912?'Request body exceeds 12 MiB.':maxBytes===2097152?'Bulk request body exceeds 2 MiB.':maxBytes===16384?'NAS request body exceeds 16 KiB.':maxBytes===4096?'Authentication reply body exceeds 4 KiB.':maxBytes===2048?'Update request body exceeds 2 KiB.':'Request body exceeds 256 KiB.');chunks.push(chunk);}
+  service.resellerViews.recheck();
   try{const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!data || typeof data!=='object' || Array.isArray(data))throw 0;return data;}catch{throw fail(400,'A JSON object is required.');}
 }
 function protectMutation(req){
@@ -125,8 +126,10 @@ const webHandler=async(req,res)=>{
         res.setHeader('Set-Cookie',cookie(result.token));
         return json(res,200,{data:result.actor});
       }
-      const token=sessionToken(req);let actor=service.authenticate(token);
-      if(!actor)throw fail(401,'Sign in to continue.');
+      const token=sessionToken(req),principal=service.authenticate(token);
+      if(!principal)throw fail(401,'Sign in to continue.');
+      return await service.resellerViews.handle({principal,binding:tokenHash(token),header:req.headers['x-nexus-view'],
+        method:req.method,path,query:url.search,read:()=>body(req,2048),answer:data=>json(res,200,{data})},async actor=>{
       actor=service.authorizeApi(actor,req.method,path);
       const admin=()=>{if(actor.role!=='admin')throw fail(403,'Administrator access is required.');};
       if(path.startsWith('/api/security/')){
@@ -280,6 +283,7 @@ const webHandler=async(req,res)=>{
       match=path.match(/^\/api\/bypasses\/([^/]+)$/);
       if(match && req.method==='DELETE')return json(res,200,{data:service.deleteBypass(actor,decodeURIComponent(match[1]))??{ok:true}});
       throw fail(404,'API route not found.');
+      });
     }
     if(req.method!=='GET' && req.method!=='HEAD')throw fail(405,'Use GET for this page.');
     let relative=decodeURIComponent(path);
