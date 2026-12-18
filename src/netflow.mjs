@@ -30,9 +30,12 @@ function ipv6(buffer) {
   if (buffer.length !== 16) fail('IPv6 field has an invalid length');
   return normalizeIp(Array.from({ length: 8 }, (_, i) => buffer.readUInt16BE(i * 2).toString(16)).join(':'));
 }
-function iso(milliseconds) {
+function validTime(milliseconds) {
   if (!Number.isSafeInteger(milliseconds) || milliseconds < 0 || milliseconds > 8640000000000000) fail('invalid flow timestamp');
-  return new Date(milliseconds).toISOString();
+  return milliseconds;
+}
+function iso(milliseconds) {
+  return new Date(validTime(milliseconds)).toISOString();
 }
 function uptimeTime(exportMs, uptime, switched) {
   if (!Number.isInteger(switched) || switched < 0 || switched >= UINT32) fail('invalid switched timestamp');
@@ -60,13 +63,30 @@ function v9UptimeLayout(fields) {
   };
 }
 
+// Internal to the collector. Carry IPv4 keys and UTC milliseconds directly
+// to the session lookup, without retaining the original datagram or allocating
+// strings for endpoints that have no local subscriber.
+export class WireFlow {
+  constructor(src, dst, bytes, start, end) {
+    if ((src >>> 0) !== src || (dst >>> 0) !== dst) fail('invalid IPv4 address');
+    if (!Number.isSafeInteger(bytes) || bytes < 0) fail('counter exceeds the safe integer range');
+    this.src = src;
+    this.dst = dst;
+    this.bytes = bytes;
+    this.start = validTime(start);
+    this.end = validTime(end);
+    if (end < start) fail('flow end precedes flow start');
+  }
+}
+
 export class NetflowDecoder {
-  constructor({ template_ttl_ms = 1_800_000, max_domains = 256, max_templates = 1024, now = Date.now } = {}) {
+  constructor({ compact = false, template_ttl_ms = 1_800_000, max_domains = 256, max_templates = 1024, now = Date.now } = {}) {
     if (!Number.isFinite(template_ttl_ms) || template_ttl_ms <= 0 || !Number.isInteger(max_domains) || max_domains < 1 || !Number.isInteger(max_templates) || max_templates < 1) throw new Error('Invalid decoder limits');
     this.templateTtl = template_ttl_ms;
     this.maxDomains = max_domains;
     this.maxTemplates = max_templates;
     this.now = now;
+    this.compact = compact === true;
     this.domains = new Map();
   }
 
@@ -276,7 +296,10 @@ export class NetflowDecoder {
         const start = uptimeTime(context.exportMs, context.uptime, data.readUInt32BE(pos + layout.first));
         const end = uptimeTime(context.exportMs, context.uptime, data.readUInt32BE(pos + layout.last));
         if (end < start) fail('flow end precedes flow start');
-        if (bytes) records.push({
+        if (bytes && this.compact) records.push(new WireFlow(
+          data.readUInt32BE(pos + layout.src), data.readUInt32BE(pos + layout.dst), bytes, start, end
+        ));
+        else if (bytes) records.push({
           src: ipv4At(data, pos + layout.src), dst: ipv4At(data, pos + layout.dst),
           bytes, started_at: iso(start), ended_at: iso(end)
         });

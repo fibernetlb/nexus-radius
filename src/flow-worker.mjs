@@ -76,7 +76,7 @@ function collect({dbPath,timezone,host,port}){
   if(db.prepare('PRAGMA journal_mode').get().journal_mode!=='wal')throw Error('NetFlow requires WAL mode');
   protectConnection(db);
   const stats={packets:0,decode_errors:0,ingest_errors:0,last_packet:null,last_error:null};
-  const udp=dgram.createSocket('udp4'),decoder=new NetflowDecoder();
+  const udp=dgram.createSocket('udp4'),decoder=new NetflowDecoder({compact:true});
   const send=data=>parentPort.postMessage(data);
   const pending=new Set();
   let awaiting=false,closing=false,dirty=false,lastEvent=-Infinity;
