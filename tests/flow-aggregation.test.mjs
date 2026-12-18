@@ -60,6 +60,72 @@ test('address reuse resolves each flow interval within the same packet, includin
   assert.equal(usage.get(next).bytes,31);
 });
 
+test('one group resolves reassigned addresses per flow and preserves each packet outcome',t=>{
+  const {s,db,id,subscribe}=fixture(t),next=subscribe('next',peer);
+  const at=seconds=>iso(Date.now()+seconds*1000);
+  const move=db.prepare('UPDATE sessions SET framed_ip=?,started_at=?,ended_at=?,last_seen=? WHERE subscriber_id=?');
+  move.run(client,at(-600),at(-300),at(-300),id);
+  move.run(client,at(-300),null,at(-178),next);
+  const row=(start,end,bytes)=>({src:remote,dst:client,bytes,started_at:at(start),ended_at:at(end)});
+  const a=packet('first-owner',[row(-400,-300,7),row(-301,-299,21)]);
+  const b=packet('second-owner',[row(-299,2,11),row(-299,3,9),row(-300,-300,20),row(-301,-501,15)]);
+  const empty={duplicate:false,accepted:0,rejected:0,unmapped:0,ambiguous:0};
+  const results=s.ingestFlowBatches([a,a,b,packet('alone',[row(-601,-510,22)])]);
+  assert.deepEqual(results,[{...empty,accepted:1,unmapped:1},{...empty,duplicate:true},
+    {...empty,accepted:1,rejected:1,unmapped:1,ambiguous:1},{...empty,unmapped:1}]);
+  const read=db.prepare('SELECT sum(chargeable_bytes) n FROM daily_usage WHERE subscriber_id=?');
+  assert.equal(read.get(id).n,7);
+  assert.equal(read.get(next).n,11);
+  const stats=db.prepare('SELECT * FROM collector_stats WHERE id=1').get();
+  assert.deepEqual([stats.accepted_batches,stats.rejected_records,stats.unmapped_records,stats.ambiguous_records],[3,1,3,1]);
+});
+
+test('an ambiguous endpoint never inherits the owner of a covering session in another datagram',t=>{
+  const {s,db,id,subscribe}=fixture(t),next=subscribe('overlap',peer);
+  const at=seconds=>iso(Date.now()+seconds*1000);
+  db.prepare('UPDATE sessions SET framed_ip=?,started_at=?,ended_at=? WHERE subscriber_id=?')
+    .run(client,at(-90),at(-60),next);
+  const result=s.ingestFlowBatches([packet('in-overlap',[flow(remote,client,81,70000)]),
+    packet('after-overlap',[flow(remote,client,82,1000)])]);
+  assert.deepEqual(result.map(x=>[x.ambiguous,x.accepted]),[[1,0],[0,1]]);
+  assert.deepEqual(db.prepare('SELECT subscriber_id,chargeable_bytes FROM daily_usage').all().map(x=>[x.subscriber_id,x.chargeable_bytes]),[[id,82]]);
+});
+
+test('guarded daily additions reject stored overflow and allow the same group after correction',t=>{
+  const {s,db,id,actor}=fixture(t);
+  s.createBypass(actor,{name:'Cache',cidr:cache+'/32'});
+  s.ingestFlow(packet('seed',[flow(remote,client,1)]));
+  const before=()=>['flow_batches','daily_usage','daily_usage_split','policy_monthly_usage','reference_hourly_usage','collector_stats']
+    .map(table=>db.prepare('SELECT * FROM '+table).all());
+  const retry=[packet('regular',[flow(remote,client,2)]),packet('free',[flow(cache,client,3)])];
+  const set=db.prepare('UPDATE daily_usage SET chargeable_bytes=?,bypass_bytes=? WHERE subscriber_id=?');
+  const max=Number.MAX_SAFE_INTEGER;
+  for(const [charged,free] of [[max-1,0],[1,max-2]]){
+    set.run(charged,free,id);
+    const state=before();
+    assert.throws(()=>s.ingestFlowBatches(retry),/Daily usage exceeds safe integer capacity/);
+    assert.deepEqual(before(),state);
+  }
+  set.run(max-2,max-3,id);
+  assert.deepEqual(s.ingestFlowBatches(retry).map(r=>r.accepted),[1,1]);
+  const row=db.prepare('SELECT chargeable_bytes,bypass_bytes FROM daily_usage').get();
+  assert.equal(row.chargeable_bytes,max);
+  assert.equal(row.bypass_bytes,max);
+});
+
+test('compiled IPv4 matches the CIDR reference for every prefix and unsigned edge',()=>{
+  const groups=Array.from({length:33},(_,prefix)=>({prefix,subnets:['203.0.113.255/'+prefix,'255.255.255.255/'+prefix]}));
+  groups.push({prefix:128,subnets:['::/0','2001:db8::1/128']});
+  const lookup=compileNetworks(groups);
+  const probes=['0.0.0.0','127.255.255.255','128.0.0.0','203.0.113.255','255.255.255.255','::1','::ffff:203.0.113.255','2001:db8::1'];
+  for(let b=0;b<32;b++){
+    const flip=(0xcb0071ff^(1<<b))>>>0;
+    probes.push([24,16,8,0].map(s=>(flip>>>s)&255).join('.'));
+  }
+  for(const ip of probes)assert.deepEqual(lookup(ip),groups.filter(g=>g.subnets.some(net=>matchesCidr(ip,net))),ip);
+  for(const value of ['192.0.2.01','1.2.3',' 255.255.255.255','1.2.3.256','::1%eth0',null])assert.throws(()=>lookup(value));
+});
+
 test('compiled prefixes match all original groups exactly and notice changes between transactions',()=>{
   const subnets=Array.from({length:256},(_,i)=>'198.51.'+i+'.0/24');
   let rows=[{id:'a',subnets:JSON.stringify([...subnets,'198.51.100.1/32','2001:db8::1/128'])},
