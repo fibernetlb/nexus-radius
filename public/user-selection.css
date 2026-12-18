@@ -49,7 +49,26 @@ html[data-dashboard-style=reference] .rf-user-tools select[name=status]{min-widt
 .rf-user-columns[aria-expanded=true]::after{transform:translateY(1px) rotate(225deg)}
 .rf-user-tools .rf-user-watch{margin-inline-start:auto;border-inline-start:1px solid var(--rf-line);padding-inline-start:10px;font-variant-numeric:tabular-nums}
 .rf-user-tools .rf-click-hint{display:none}
-html[data-dashboard-style=reference] .rf-user-controls .rf-column-options-list{border-top:1px solid var(--rf-line);padding:9px 12px;gap:2px 12px}
+html[data-dashboard-style=reference] .rf-user-controls .rf-column-options-list{display:flex;flex-direction:column;border-top:1px solid var(--rf-line);padding:9px 12px;gap:10px}
+.rf-user-controls .rf-column-guide,.rf-column-strip,.rf-column-chip,.rf-column-chip label,.rf-column-available label{display:flex;align-items:center}
+.rf-column-guide,.rf-column-strip{flex-wrap:wrap;gap:7px}
+.rf-column-guide>span{color:var(--rf-muted)}
+.rf-column-guide>button{margin-inline-start:auto}
+.rf-column-chip{border-radius:7px;border:1px solid var(--rf-control-line);background:var(--rf-surface);gap:3px}
+.rf-column-chip label,.rf-column-available label{gap:6px;min-height:28px;cursor:pointer;white-space:nowrap}
+.rf-column-chip label:has(:disabled){cursor:default}
+.rf-column-chip input,.rf-column-available input{accent-color:var(--rf-purple);margin:0}
+.rf-column-chip .rf-column-step{display:grid;place-items:center;border:0;border-radius:6px;background:none;color:var(--rf-muted);width:27px;height:29px;padding:0;cursor:pointer}
+.rf-column-chip .rf-column-step:disabled{opacity:.25;cursor:default}
+.rf-column-chip .rf-column-step:is(:hover,:focus-visible):enabled{background:var(--rf-purple-soft);color:var(--rf-purple-ink)}
+.rf-column-step .rf-icon{width:14px;height:14px}
+.rf-column-step.is-left .rf-icon{transform:rotate(180deg)}
+.rf-column-available{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:2px 14px;border-top:1px solid var(--rf-line);padding-top:8px}
+.rf-user-list .rf-movable-column,.rf-user-list .rf-movable-column .rf-sort-button{cursor:grab;user-select:none}
+.rf-user-list th.rf-movable-column.is-column-dragging{opacity:.52;cursor:grabbing}
+.rf-user-list th.rf-movable-column.is-column-before{box-shadow:inset 3px 0 var(--pl-brand,var(--rf-purple))}
+.rf-user-list th.rf-movable-column.is-column-after{box-shadow:inset -3px 0 var(--pl-brand,var(--rf-purple))}
+@media(pointer:coarse){.rf-column-chip .rf-column-step{width:36px;height:36px}}
 @container (max-width:1060px){
   .rf-user-tools{gap:6px;padding-inline:6px}
   .rf-user-tools .rf-user-watch{padding-inline-start:6px}
@@ -63,3 +82,9 @@ html[data-dashboard-style=reference] .rf-user-list .rf-table tbody td:not(.rf-em
 html[data-dashboard-style=reference] .rf-user-list .rf-table tbody .rf-row-actions .rf-button{min-height:24px;padding:2px 6px;font-size:12px;line-height:18px}
 html[data-dashboard-style=reference] .rf-user-list .rf-table tbody input[type=checkbox]{display:block;margin-inline:auto;min-height:0}
 html[data-dashboard-style=reference] .rf-user-list .rf-table tbody .rf-status{line-height:18px;padding-block:1px}
+
+/* Keep the icon column aligned when long action names wrap. */
+html :is(.rf-action-grid,.us-menu) .rf-button.us-action{justify-content:flex-start;text-align:start;gap:9px;white-space:normal;overflow-wrap:anywhere}
+html :is(.rf-action-grid,.us-menu) .us-action>.us-action-icon{flex:0 0 17px;width:17px;height:17px;color:var(--rf-purple-ink,#a43e00);pointer-events:none}
+html :is(.rf-action-grid,.us-menu) .us-action>.us-action-icon.is-warning{color:var(--rf-danger,#b4253d)}
+html :is(.rf-action-grid,.us-menu) .us-action:disabled>.us-action-icon{color:inherit}

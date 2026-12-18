@@ -6,7 +6,10 @@ import {currentUptime,createQuotaPoller,quotaFeedWarning} from './online-traffic
 import {resellerEditor} from './reseller-editor.js';
 import {personalCopy} from './personal-copy.js';
 import {userGrid,additionalUserFields} from './admin-users.js';
+import {createUserColumns} from './user-column-settings.js';
+import {userColumnPicker} from './user-column-picker.js';
 import {createUserSelection} from './user-selection.js';
+import {userActionButton} from './user-action-icons.js';
 import {showBulkProfiles} from './bulk-profiles.js';
 import {mountProradiusImport} from './proradius-import.js';
 import {confirmDelete} from './backup-delete.js';
@@ -293,8 +296,15 @@ export function createReferencePages(ctx) {
     if(!archived)definitions.splice(6,0,...['download','upload'].map(direction=>({key:direction+'_bps',liveRate:true,label:direction==='download'?'Download':'Upload',filter:true,align:'right',value:u=>trafficRateView(u,direction).value,searchValue:u=>trafficRateView(u,direction).text,render:u=>rateCells.render(u,direction)})));
     const grid=fullAdmin?userGrid({actor,request,params}):null;
     if(grid)definitions.push(...grid.moreColumns());
-    const chosen=new Set(['username','name','mobile','plan_name','reseller_username','online','valid_until','status','used_bytes']);
-    if(status==='online'){chosen.add('download_bps');chosen.add('upload_bps');}
+    definitions.push({key:'actions',label:'Actions',sortable:false,filter:false,
+      liveKey:u=>JSON.stringify([u.id,u.username,canShowOnlineTorch(actor,u)]),
+      render:u=>el('div',{class:'rf-row-actions'},
+        button('Actions',()=>selection&&selected.length>1&&selected.includes(u.id)?selection.show():userActions(u),{variant:'quiet','aria-label':'Actions for '+u.username}))});
+    const defaults=['username','name','mobile','plan_name','reseller_username','online','valid_until','status','used_bytes','actions'];
+    if(status==='online')defaults.push('download_bps','upload_bps');
+    const layout=createUserColumns({actor,archived,online:status==='online',definitions,defaults,
+      onError:()=>toast('Browser storage is unavailable. This column layout will last until you leave the page.',true)});
+    const {chosen}=layout;
     const selection=!actor.read_only&&!archived?createUserSelection({actor,request,toast,refresh,
       clear:()=>currentTable.clearSelection(),openSingle:userActions,
       openBulk:(_ids,rows)=>{drafts.set('bulkSelection',rows);navigate('/users/update-bulk');}
@@ -379,35 +389,39 @@ export function createReferencePages(ctx) {
         if(liveState.textContent!==text)liveState.textContent=text;
       },isActive:active,eligible,onlineOnly:status==='online'});
     };
+    function orderedColumns(){
+      const visible=layout.visible().map(column=>({...column,movable:true}));
+      const ratesAt=visible.findIndex(c=>c.key==='download_bps'||c.key==='upload_bps');
+      // The Live checkbox travels with the first visible rate, separate from row selection.
+      if(ratesAt>=0)visible.splice(ratesAt,0,{key:'live',label:'Live',width:'1%',align:'center',sortable:false,filter:false,liveKey:u=>JSON.stringify([u.username,u.online,u.traffic?.status==='restricted']),render:u=>watch.checkbox(u)});
+      return {visible,ratesAt};
+    }
+    let detailsReady=false,loadingDetails=false;
+    async function loadExtraColumns(){
+      if(!grid||detailsReady||loadingDetails||!additionalUserFields.some(f=>chosen.has(f.name)))return;
+      loadingDetails=true;
+      try{
+        await grid.load();
+        detailsReady=true;
+        if(active())currentTable.setRows(tableRows());
+      }catch(error){if(active())toast(error.message,true);}
+      finally{loadingDetails=false;}
+    }
     const renderRows=()=>{
       rateCells.clear();
       stopClock?.();clocks.clear();
       stopClock=!archived&&chosen.has('uptime_seconds')?everySecond(paintClocks,active):null;
-      const visible=definitions.filter(c=>chosen.has(c.key));
-
-      const ratesAt=visible.findIndex(c=>c.key==='download_bps'||c.key==='upload_bps');
-      // The Live control follows the rate columns. It never enters the bulk selection set.
-      if(ratesAt>=0)visible.splice(ratesAt,0,{key:'live',label:'Live',width:'1%',align:'center',sortable:false,filter:false,liveKey:u=>JSON.stringify([u.username,u.online,u.traffic?.status==='restricted']),render:u=>watch.checkbox(u)});
-      visible.push({key:'actions',label:'Actions',sortable:false,filter:false,
-        liveKey:u=>JSON.stringify([u.id,u.username,canShowOnlineTorch(actor,u)]),
-        render:u=>el('div',{class:'rf-row-actions'},
-          button('Actions',()=>selection&&selected.length>1&&selected.includes(u.id)?selection.show():userActions(u),{variant:'quiet','aria-label':'Actions for '+u.username}))});
+      const {visible,ratesAt}=orderedColumns();
       const showQuota=!archived&&chosen.has('used_bytes');
-      currentTable=recordTable(tableRows(),visible,{search:'Search users',liveRows:showQuota||ratesAt>=0||!!stopClock||status==='online',selectable:!actor.read_only,selectOnRowClick:!!selection,selectMatching:!!selection,onSelectionChange:selectionChanged,caption:'Subscribers'});
+      currentTable=recordTable(tableRows(),visible,{search:'Search users',liveRows:showQuota||ratesAt>=0||!!stopClock||status==='online',selectable:!actor.read_only,selectOnRowClick:!!selection,selectMatching:!!selection,onSelectionChange:selectionChanged,onColumnMove:picker.move,caption:'Subscribers'});
       if(watch)watch.controls.hidden=ratesAt<0;
       if(selected.length)currentTable.setSelected(selected);
       replace(host,currentTable);syncLive(ratesAt>=0);syncQuota(showQuota);
+      void loadExtraColumns();
     };
-    const choices=el('div',{id:'rf-user-column-choices',class:'rf-column-options-list',role:'group','aria-label':'Visible columns'},...definitions.map(c=>el('label',{},el('input',{type:'checkbox',checked:chosen.has(c.key),disabled:c.key==='username',onchange:async event=>{
-      const input=event.target;
-      if(input.checked&&grid&&additionalUserFields.some(f=>f.name===c.key)){
-        input.disabled=true;
-        try{await grid.load(c.key);if(!active())return;}
-        catch(error){input.checked=false;toast(error.message,true);return;}
-        finally{input.disabled=false;}
-      }
-      input.checked?chosen.add(c.key):chosen.delete(c.key);renderRows();
-    }}),c.label)));
+    const picker=userColumnPicker({definitions,layout,onVisibility:renderRows,
+      onOrder:()=>currentTable.reorderColumns(orderedColumns().visible.map(c=>c.key))});
+    const choices=picker.element;
     choices.hidden=true;
     const columns=button('Columns',()=>{
       choices.hidden=!choices.hidden;
@@ -572,7 +586,7 @@ export function createReferencePages(ctx) {
     try {
       const data=await request('/users/'+encodeURIComponent(row.id)),user=data.user,base='/users/'+encodeURIComponent(user.id),entries=[];let d;
       if(pageGeneration!==generation)return;
-      const add=(label,fn,{disabled=false,reason=''}={})=>entries.push(button(label,()=>{d.close();Promise.resolve().then(fn).catch(error=>toast(error.message,true));},{variant:'quiet',disabled,title:reason||undefined}));
+      const add=(label,fn,{disabled=false,reason=''}={})=>entries.push(userActionButton(label,()=>{d.close();Promise.resolve().then(fn).catch(error=>toast(error.message,true));},{variant:'quiet',disabled,title:reason||undefined}));
       const tab=name=>navigate('/users/edit/'+encodeURIComponent(user.id)+'?tab='+name);
       const addDiagnostics=()=>{
         add('Ping',()=>pingPanel(user));
