@@ -84,6 +84,37 @@ test('accounting, flow and CoA results reconcile all sessions of affected subscr
   t.diagnostic('2300 subscribers, interim ' + (afterInterim-started).toFixed(1) + ' ms, flow ' + (afterFlow-beforeFlow).toFixed(1) + ' ms');
 });
 
+test('repeated batches reread restrictions, usage and ownership after changes and rollback', t => {
+  const { service, db, actor, plan, actions } = fixture(t, 2);
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const zone = service.getBillingSettings(actor).daily_reset_timezone;
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+  const reconcile = () => {
+    service.reconcile([username(0), username(0), username(1)]);
+    return actions().map(a => [a.session_id, a.policy]);
+  };
+  db.prepare('UPDATE sessions SET applied_policy=?').run(buildRatePolicy(plan, 0, 'dashboard-split'));
+  assert.deepEqual(reconcile(), []);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec("INSERT INTO accounting_recovery(session_id) VALUES('row-1')");
+    db.prepare("UPDATE subscribers SET status='suspended' WHERE id=?").run(username(1));
+    db.prepare('INSERT INTO reference_subscriber_profiles(subscriber_id,settings_json,created_at,updated_at) VALUES(?,?,?,?)')
+      .run(username(0), JSON.stringify({line_cancelled:true}), iso(now), iso(now));
+    assert.deepEqual(reconcile(), [['row-0', 'disconnect']]);
+    db.prepare("UPDATE reference_subscriber_profiles SET settings_json='{}' WHERE subscriber_id=?").run(username(0));
+    db.prepare('INSERT INTO daily_usage(subscriber_id,day,chargeable_bytes,bypass_bytes) VALUES(?,?,?,0)')
+      .run(username(0), day, plan.daily_quota_bytes);
+    assert.deepEqual(reconcile(), [['row-0', buildRatePolicy(plan, plan.daily_quota_bytes, 'dashboard-split')]]);
+  } finally {
+    db.exec('ROLLBACK');
+  }
+  assert.deepEqual(reconcile(), []);
+  db.prepare("UPDATE subscribers SET status='suspended' WHERE id=?").run(username(1));
+  assert.deepEqual(reconcile(), [['row-1', 'disconnect']]);
+});
+
 test('Stop removes an in-flight action immediately and its late response cannot reapply policy', t => {
   const { service, db, account, actions } = fixture(t, 1);
   const [pending] = service.pendingActions();
