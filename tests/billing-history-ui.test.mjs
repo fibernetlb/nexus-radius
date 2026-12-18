@@ -436,7 +436,7 @@ test('Used Bytes updates in place and retains measured NetFlow usage through wat
 test('Preferences saves the selected FUP target, restores base, and renames the dashboard in place',async t=>{
   const quota='daily-quota-fup',brand='dashboard-name',writes=[];
   const sections=[{section:quota,title:'Daily quota FUP calculation',revision:3,values:{level:0},available_levels:[1,2,7]},
-    {section:brand,title:'Dashboard name',revision:0,values:{name:'Nexus RADIUS'}}];
+    {section:brand,title:'Dashboard name & logo',revision:0,values:{name:'Nexus RADIUS'}}];
   const schema={[quota]:{fields:{level:{type:'integer'}}},[brand]:{fields:{name:{type:'string',max:64}}}};
   const {main,render,alerts}=fixture(t,{preferences:(path,method,body)=>{
     if(method==='GET')return {sections,schema};
@@ -451,7 +451,7 @@ test('Preferences saves the selected FUP target, restores base, and renames the 
     main.all('form')[0].requestSubmit();await setImmediate();
     assert.equal(String(main.all('select')[0].value),value);
   }
-  main.button('Dashboard name').click();await setImmediate();
+  main.button('Dashboard name & logo').click();await setImmediate();
   assert.equal(main.all('input')[0].value,'Nexus RADIUS');
   main.all('input')[0].value='Fiber & City';
   main.all('form')[0].requestSubmit();await setImmediate();
@@ -462,6 +462,51 @@ test('Preferences saves the selected FUP target, restores base, and renames the 
   assert.equal(alerts.length,3);
 });
 
+test('Company logo preview is local until Save, preserves aspect ratio, and can be removed',async t=>{
+  const route='/settings/preferences/dashboard-name',writes=[],draws=[];
+  const section={section:'dashboard-name',title:'Dashboard name & logo',revision:0,values:{name:'Fiber'}};
+  const image='data:image/png;base64,iVBORw0KGgoAAA==';
+  const {main,render}=fixture(t,{preferences:(path,method,body)=>{
+    if(method==='GET')return {sections:[section],schema:{'dashboard-name':{fields:{name:{type:'string'},logo:{type:'dashboard_logo'}}}}};
+    writes.push({path,method,body});
+    return {...section,revision:body.revision+1,values:{name:body.values.name,...(body.values.logo?{logo:image}:{})}};
+  }});
+  const previous=Object.getOwnPropertyDescriptor(globalThis,'createImageBitmap');
+  let closed=0;
+  Object.defineProperty(globalThis,'createImageBitmap',{configurable:true,value:async()=>({width:480,height:120,close(){closed++;}})});
+  t.after(()=>previous?Object.defineProperty(globalThis,'createImageBitmap',previous):delete globalThis.createImageBitmap);
+  document.documentElement={dataset:{}};
+  const original=document.createElement;
+  document.createElement=tag=>tag!=='canvas'?original(tag):{
+    getContext:()=>({drawImage:(_,x,y,w,h)=>draws.push([x,y,w,h]),getImageData:(x,y,w,h)=>({data:new Uint8ClampedArray(w*h*4).fill(126)})}),
+    toDataURL:()=>image
+  };
+  await render('/settings/preferences?tab=dashboard-name');
+  const choose=async file=>{
+    const field=main.all('input').find(c=>c.type==='file');
+    field.files=[file];await field.emit('change');
+  };
+  await choose(new Blob(['<svg/>'],{type:'image/png'}));assert.match(main.textContent,/Choose a PNG/);
+  await choose({size:5*1024*1024+1});assert.match(main.textContent,/up to 5 MB/);
+  assert.equal(main.all('img').length,0);
+  await choose(new Blob([new Uint8Array([137,80,78,71,13,10,26,10])]));
+  assert.deepEqual(draws,[[0,0,192,48]]);
+  assert.equal(closed,1);
+  assert.equal(main.all('img')[0].src,image);
+  assert.equal(writes.length,0);
+  main.all('input')[0].value='New Fiber';
+  main.all('form')[0].requestSubmit();await setImmediate();
+  assert.deepEqual(writes,[{path:'/reference'+route,method:'PATCH',body:{revision:0,values:{name:'New Fiber',
+    logo:{width:192,height:48,rgba:Buffer.alloc(192*48*4,126).toString('base64')}}}}]);
+  assert.equal(document.documentElement.dataset.dashboardLogo,image);
+  main.button('Remove logo').click();
+  assert.equal(main.all('img').length,0);
+  assert.equal(document.documentElement.dataset.dashboardLogo,image);
+  main.all('form')[0].requestSubmit();await setImmediate();
+  assert.deepEqual(writes[1].body,{revision:1,values:{name:'New Fiber',logo:null}});
+  assert.equal(document.documentElement.dataset.dashboardLogo,'');
+});
+
 test('The Users percentage refreshes for a changed FUP level even if usage never changes',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const {ordinary}=directoryPresence();
@@ -470,14 +515,34 @@ test('The Users percentage refreshes for a changed FUP level even if usage never
   let display=target;
   const {main,render}=fixture(t,{userData:()=>({items:[{...row}]}),quotaData:()=>quotaFrame([{...row,...display}])});
   await render('/users');
-  const cells=()=>main.all('tbody')[0].children[0].textContent;
-  assert.match(cells(),/75%/);assert.match(cells(),/FUP 2/);
+  const descriptor=Object.getOwnPropertyDescriptor(globalThis,'window');
+  Object.defineProperty(globalThis,'window',{configurable:true,value:{innerWidth:920,innerHeight:600,addEventListener(){},removeEventListener(){}}});
+  t.after(()=>descriptor?Object.defineProperty(globalThis,'window',descriptor):delete globalThis.window);
+  const box=()=>({left:350,right:400,top:60,bottom:200,width:50,height:140});
+  Object.defineProperty(Element.prototype,'getBoundingClientRect',{configurable:true,value:box});
+  t.after(()=>delete Element.prototype.getBoundingClientRect);
+  function check(percent,allowance){
+    const meter=main.all('a').find(a=>a.className==='qc-link');
+    assert.ok(meter.textContent.includes(percent));
+    assert.deepEqual(meter.children.map(c=>c.className.split(' ')[0]),['qc-value','qc-percent','qc-meter']);
+    assert.deepEqual(meter.children.slice(0,2).map(c=>c.textContent),['9 GB',percent]);
+    assert.equal(meter.all('i')[0].style.width,percent==='75%'?'75%':'100%');
+    assert.equal(meter.all('small').length,0);
+    assert.ok(meter['aria-label'].includes('Daily quota · '+percent+' · '+allowance));
+    meter.emit('pointerenter');
+    const tip=meter.all('span').find(node=>node.role==='tooltip');
+    assert.ok(tip.textContent.includes('Daily quota'+percent+allowance));
+    assert.match(tip.textContent,/Total.*Free.*Counted.*Bypass/);
+    assert.doesNotMatch(meter.textContent+' '+meter['aria-label'],/FUP|→|base|target/i);
+    meter.emit('pointerleave');
+  }
+  check('75%','9 GB of 12 GB counted');
   display={...target,display_quota_bytes:null};
   t.mock.timers.tick(20000);await setImmediate();
-  assert.match(cells(),/150%/);assert.match(cells(),/FUP 2 → Base/);
+  check('150%','9 GB of 6 GB counted');
   display={};
   t.mock.timers.tick(20000);await setImmediate();
-  assert.match(cells(),/150%/);assert.doesNotMatch(cells(),/FUP 2/);
+  check('150%','9 GB of 6 GB counted');
 });
 
 test('Used Bytes refreshes without rates, respects a reset, shows missing NetFlow and stops when hidden',async t=>{
