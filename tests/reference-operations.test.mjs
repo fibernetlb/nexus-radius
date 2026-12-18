@@ -96,7 +96,9 @@ test('notification delivery writes a real scoped local inbox and never reports e
 
 test('settings store only known typed values and encrypt write-only secrets',t=>{
  const {call,db,owner,ctx}=fixture(t);
- const initial=call('GET','/settings/preferences');assert.equal(initial.sections.length,14);
+ const initial=call('GET','/settings/preferences');assert.equal(initial.sections.length,16);
+ assert.equal(initial.sections.find(s=>s.section==='daily-quota-fup').values.level,0);
+ assert.equal(initial.sections.find(s=>s.section==='dashboard-name').values.name,'Nexus RADIUS');
  assert.deepEqual(Object.keys(initial.schema.tr069.fields),['enabled']);
  const key=' private-provider-key ';
  const saved=call('PATCH','/settings/preferences/ai-assistant',{revision:0,values:{enabled:true,anthropic_api_key:key,model:'haiku-4.5'}});

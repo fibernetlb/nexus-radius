@@ -1,4 +1,4 @@
-import { formatUptime, referenceElement as el, referenceButton as button, referenceHeading as heading, referencePanel as panel, referenceTable as table, referenceTabs as tabs, referenceForm as form, referenceDialog as dialog } from './reference-layout.js';
+import { applyDashboardName, formatUptime, referenceElement as el, referenceButton as button, referenceHeading as heading, referencePanel as panel, referenceTable as table, referenceTabs as tabs, referenceForm as form, referenceDialog as dialog } from './reference-layout.js';
 import {subscriberEditor} from './subscriber-editor.js';
 import {quotaGauge,quotaCandles,quotaAmounts,quotaHint} from './quota-candles.js';
 import {currentUptime,createQuotaPoller,quotaFeedWarning} from './online-traffic.js';
@@ -275,12 +275,14 @@ export function createReferencePages(ctx) {
     const allowance=row=>quotaById.get(row.id)?.quota_bytes??row.quota_bytes;
     const usageColumn={key:'used_bytes',label:'Used Bytes',filter:true,value:used,
       liveKey:row=>{
-        const q=quotaById.get(row.id);
-        return [used(row),q?.bypass_bytes,allowance(row),q?.free_time_bytes,q?.network_bypass_bytes].join('/');
+        const q=quotaById.get(row.id),target=q??row;
+        return [used(row),q?.bypass_bytes,allowance(row),q?.free_time_bytes,q?.network_bypass_bytes,
+          target.display_fup_level,target.display_quota_bytes].join('/');
       },
       render:(row,value)=>{
-        const q=quotaById.get(row.id);
+        const q=quotaById.get(row.id),target=q??row;
         return quotaGauge({id:row.id,used:value,free:q?.bypass_bytes,limit:allowance(row),
+          display_fup_level:target.display_fup_level,display_quota_bytes:target.display_quota_bytes,
           time:q?.free_time_bytes,bypass:q?.network_bypass_bytes});
       }};
     const definitions=[{key:'username',label:'User',filter:true,render:u=>{const link=el('a',{href:'#ref/users/edit/'+encodeURIComponent(u.id)+(actor.read_only||archived?'':'?tab=info')},u.username);return u.provisioning_required&&!archived?el('span',{},link,' ',el('span',{class:'rf-status is-warning'},'PPP password needed')):link;}},{key:'name',label:'Customer',filter:true},{key:'mobile',label:'Mobile',filter:true},{key:'plan_name',label:'Service',filter:true},{key:'reseller_username',label:'Reseller',filter:true,value:resellerLabel},onlineColumn,{key:'valid_until',label:'Expiry date',filter:true,render:u=>date(u.valid_until)},'status',usageColumn,'monthly_recorded_bytes','price_cents','framed_ip','mac_address','last_activity',
@@ -334,11 +336,16 @@ export function createReferencePages(ctx) {
           if(!active()||!quotaPoll)return;
           quotaNotice(fullAdmin?quotaFeedWarning(snapshot):'');
           const next=new Map(snapshot.items.map(row=>[row.id,row]));
-          const changed=rows.some(row=>(next.get(row.id)?.used_bytes??row.used_bytes)!==used(row)||
-            (next.get(row.id)?.quota_bytes??row.quota_bytes)!==allowance(row)||
-            next.get(row.id)?.free_time_bytes!==quotaById.get(row.id)?.free_time_bytes||
-            next.get(row.id)?.network_bypass_bytes!==quotaById.get(row.id)?.network_bypass_bytes||
-            next.get(row.id)?.bypass_bytes!==quotaById.get(row.id)?.bypass_bytes);
+          const changed=rows.some(row=>{
+            const before=quotaById.get(row.id),after=next.get(row.id);
+            // Absence on a fresh item disables the target even if the directory had one.
+            const prior=before??row,target=after??row;
+            return (after?.used_bytes??row.used_bytes)!==(before?.used_bytes??row.used_bytes)||
+              (after?.quota_bytes??row.quota_bytes)!==(before?.quota_bytes??row.quota_bytes)||
+              target.display_fup_level!==prior.display_fup_level||target.display_quota_bytes!==prior.display_quota_bytes||
+              after?.free_time_bytes!==before?.free_time_bytes||after?.network_bypass_bytes!==before?.network_bypass_bytes||
+              after?.bypass_bytes!==before?.bypass_bytes;
+          });
           quotaById=next;
           if(changed)currentTable.setRows(tableRows());
         },
@@ -895,6 +902,26 @@ export function createReferencePages(ctx) {
     const show=async slug=>{const turn=++preferenceTurn;liveSettings?.destroy();liveSettings=null;try{
       if(slug==='live-traffic'&&canManageLive){liveSettings=createLiveTrafficSettings({actorId:actor.id,request:api,element:el,button:(label,action)=>button(label,action,{variant:'quiet'}),panel,noteClass:'rf-chart-status',isActive:()=>!disposed&&turn===preferenceTurn&&ticket===generation&&main.isConnected});replace(content,liveSettings.element);await liveSettings.load();return;}
       const row=data.sections.find(s=>s.section===slug),schema=data.schema[slug],fields=await schemaFields(schema.fields);if(turn!==preferenceTurn)return;
+      if(slug==='daily-quota-fup'||slug==='dashboard-name'){
+        const isQuota=slug==='daily-quota-fup';
+        let field;
+        if(isQuota){
+          const levels=row.available_levels??[],current=row.values.level;
+          const choices=[option(0,'Base quota (default)'),...levels.map(n=>option(n,'FUP '+n))];
+          if(current>0&&!levels.includes(current))choices.push({...option(current,'FUP '+current+' · unavailable'),disabled:true});
+          field=select('level','Display level',choices,{required:true,help:'Users shows counted bytes as a percentage of this threshold. Services without this level use their base quota. Counting and speeds stay the same.'});
+        }else{
+          field=text('name','Display name',{required:true,props:{maxlength:64,autocomplete:'off'},help:'Shown to everyone in the sidebar, on the sign-in page and in the browser tab. Enter Nexus RADIUS to restore the original name.'});
+        }
+        replace(content,editor(row.title,[field],{values:row.values,key:'preference/'+slug,cancel:false,submitLabel:'Save',success:isQuota?'Daily quota display saved':'Dashboard name saved',
+          save:values=>request('/settings/preferences/'+slug,{method:'PATCH',body:{revision:row.revision,values:isQuota?{level:Number(values.level)}:{name:values.name}}}),
+          afterSave:async saved=>{
+            Object.assign(row,saved);
+            if(!isQuota)applyDashboardName(saved.values.name);
+            if(!disposed&&turn===preferenceTurn&&ticket===generation)await show(slug);
+          }
+        }));return;
+      }
       if(slug==='billing-cycle'){
         const names={enabled:'Monthly cycle for imported plans',day:'Renewal day of month',expiry_time:'Local expiry time',prorate:'Prorate first period',separate_customer_price:'Separate customer price and discount',retail_invoices:'Issue customer invoices',allow_reseller_credit:'Allow configured reseller credit limits',charge_daily_reset:'Charge reseller for confirmed daily FUP resets'};
         for(const field of fields)if(names[field.name])field.label=names[field.name];

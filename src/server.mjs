@@ -8,6 +8,7 @@ import { resolve, dirname, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createService } from './service.mjs';
+import { dashboardHtml } from './dashboard-name.mjs';
 import { startFlowWorker } from './flow-worker.mjs';
 import { startRadiusLogWorker } from './radius-log-worker.mjs';
 import { createPolicyDispatcher, DISPATCH_INTERVAL_MS } from './policy-dispatch.mjs';
@@ -348,7 +349,8 @@ const webHandler=async(req,res)=>{
     const type=mime+(mime.startsWith('text/')?'; charset=utf-8':'');
     if(['text/javascript','text/css','image/svg+xml','font/woff2'].includes(mime))return await sendAsset(req,res,file,stat,type);
     headers(res);res.writeHead(200,{'Content-Type':type});
-    res.end(req.method==='HEAD'?undefined:readFileSync(file));
+    if(req.method==='HEAD')return res.end();
+    res.end(file===resolve(root,'index.html')?dashboardHtml(service.db,readFileSync(file,'utf8')):readFileSync(file));
   }catch(error){
     const status=error instanceof URIError?400:Number.isInteger(error.status)&&error.status>=400&&error.status<=599?error.status:500;
     if(status>=500)console.error('Web request failed:',error.stack);

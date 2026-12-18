@@ -55,7 +55,7 @@ function quotaFrame(items=[],collector){
     complete:true,truncated:false,items,...(collector?{collector}:{})};
 }
 
-function fixture(t,{actor={role:'admin'},available=true,beforeRead,provisioning=false,userData,quotaData=quotaFrame,profileData,torch,ping,localStore=new Map()}={}) {
+function fixture(t,{actor={role:'admin'},available=true,beforeRead,provisioning=false,userData,quotaData=quotaFrame,profileData,torch,ping,preferences,localStore=new Map()}={}) {
   const main=new Element('main'),body=new Element('body'),calls=[],routes=[],storage=new Map();
   const downloads=[],alerts=[];
   const globals={Element,Node:Element,document:{body,downloads,addEventListener(){},removeEventListener(){},createElement:tag=>new Element(tag),
@@ -101,6 +101,7 @@ function fixture(t,{actor={role:'admin'},available=true,beforeRead,provisioning=
     // The opt-in diagnostic stub is independent of the read-only history API.
     if(torch&&url.pathname.endsWith('/actions/torch'))return torch({path:url.pathname,query,method,body:options.body});
     if(ping&&url.pathname.endsWith('/actions/ping'))return ping({path:url.pathname,query,method,body:options.body});
+    if(preferences&&url.pathname.startsWith('/reference/settings/preferences'))return preferences(url.pathname,method,options.body);
     calls.push({path:url.pathname,query,method,body:options.body});
     if (method!=='GET'||options.body) throw Error('Unexpected write');
     if(userData&&/^\/reference\/users\/session\d+$/.test(url.pathname)){
@@ -430,6 +431,53 @@ test('Used Bytes updates in place and retains measured NetFlow usage through wat
   assert.equal(calls.filter(c=>c.path.endsWith('/directory')).length,1);
   assert.equal(calls.filter(c=>c.path.endsWith('/quota-usage')).length,1);
   assert.equal(calls.filter(c=>c.path.endsWith('/online-traffic')).length,2);
+});
+
+test('Preferences saves the selected FUP target, restores base, and renames the dashboard in place',async t=>{
+  const quota='daily-quota-fup',brand='dashboard-name',writes=[];
+  const sections=[{section:quota,title:'Daily quota FUP calculation',revision:3,values:{level:0},available_levels:[1,2,7]},
+    {section:brand,title:'Dashboard name',revision:0,values:{name:'Nexus RADIUS'}}];
+  const schema={[quota]:{fields:{level:{type:'integer'}}},[brand]:{fields:{name:{type:'string',max:64}}}};
+  const {main,render,alerts}=fixture(t,{preferences:(path,method,body)=>{
+    if(method==='GET')return {sections,schema};
+    writes.push({path,method,body});
+    return {...sections.find(s=>path.endsWith('/'+s.section)),values:body.values,revision:body.revision+1};
+  }});
+  document.documentElement={dataset:{}};
+  await render('/settings/preferences?tab='+quota);
+  assert.deepEqual(main.all('option').map(n=>n.textContent),['Base quota (default)','FUP 1','FUP 2','FUP 7']);
+  for(const value of ['2','0']){
+    main.all('select')[0].value=value;
+    main.all('form')[0].requestSubmit();await setImmediate();
+    assert.equal(String(main.all('select')[0].value),value);
+  }
+  main.button('Dashboard name').click();await setImmediate();
+  assert.equal(main.all('input')[0].value,'Nexus RADIUS');
+  main.all('input')[0].value='Fiber & City';
+  main.all('form')[0].requestSubmit();await setImmediate();
+  assert.equal(document.title,'Fiber & City · Network operations');
+  assert.equal(document.documentElement.dataset.dashboardName,'Fiber & City');
+  assert.deepEqual(writes,[[quota,3,{level:2}],[quota,4,{level:0}],[brand,0,{name:'Fiber & City'}]].map(
+    ([slug,revision,values])=>({path:'/reference/settings/preferences/'+slug,method:'PATCH',body:{revision,values}})));
+  assert.equal(alerts.length,3);
+});
+
+test('The Users percentage refreshes for a changed FUP level even if usage never changes',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {ordinary}=directoryPresence();
+  const row={...ordinary,used_bytes:9000000000,quota_bytes:6000000000,bypass_bytes:0};
+  const target={display_fup_level:2,display_quota_bytes:12000000000};
+  let display=target;
+  const {main,render}=fixture(t,{userData:()=>({items:[{...row}]}),quotaData:()=>quotaFrame([{...row,...display}])});
+  await render('/users');
+  const cells=()=>main.all('tbody')[0].children[0].textContent;
+  assert.match(cells(),/75%/);assert.match(cells(),/FUP 2/);
+  display={...target,display_quota_bytes:null};
+  t.mock.timers.tick(20000);await setImmediate();
+  assert.match(cells(),/150%/);assert.match(cells(),/FUP 2 → Base/);
+  display={};
+  t.mock.timers.tick(20000);await setImmediate();
+  assert.match(cells(),/150%/);assert.doesNotMatch(cells(),/FUP 2/);
 });
 
 test('Used Bytes refreshes without rates, respects a reset, shows missing NetFlow and stops when hidden',async t=>{

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {createReferenceShell, REFERENCE_NAVIGATION} from '../public/reference-layout.js';
+import {applyDashboardName,createReferenceShell,pulseBrand,REFERENCE_NAVIGATION} from '../public/reference-layout.js';
 
 // Exercise Pulse navigation with a small DOM, including focus and bubbling.
 class Element {
@@ -48,12 +48,13 @@ class Element {
   querySelector(s){return this.querySelectorAll(s)[0];}
 }
 
-function shell(t,options={}) {
+function shell(t,options={},dashboardName) {
   const doc=Object.assign(new Element('document'),{
     documentElement:new Element('html'),createElement:tag=>new Element(tag),
     createElementNS:(_,tag)=>new Element(tag),createTextNode:String
   });
   const win=Object.assign(new Element('window'),{matchMedia:()=>Object.assign(new Element('media'),{matches:false})});
+  if(dashboardName!==undefined)doc.documentElement.dataset.dashboardName=dashboardName;
   const previous=new Map();
   const visited=[];
   let view;
@@ -72,6 +73,53 @@ function shell(t,options={}) {
 }
 const link=(root,path)=>root.querySelectorAll('a').find(a=>a.href==='#ref'+path);
 const groups=REFERENCE_NAVIGATION.flatMap(s=>s.items.filter(item=>item.children));
+
+test('Pulse uses the server dashboard name as text for login, navigation and the version label',t=>{
+  const name='Fiber <b>Networks</b> & شركتي';
+  const {sidebar}=shell(t,{version:'v1.2.3'},name);
+  const brand=sidebar.querySelector('.rf-brand'),label=brand.querySelector('.rf-brand-name');
+  const [,login]=pulseBrand();
+  assert.equal(document.title,name+' · Network operations');
+  assert.equal(brand['aria-label'],name+' dashboard');
+  assert.equal(sidebar.querySelector('.rf-version-label').textContent,name+' v1.2.3');
+  for(const node of [label,login]){
+    assert.deepEqual(node.children,[name]);
+    assert.equal(node.title,name);
+    assert.equal(node.dir,'auto');
+    assert.ok(node.classList.contains('is-custom'));
+  }
+});
+
+test('saving and resetting the dashboard name updates existing and future labels without rebuilding the shell',t=>{
+  const {sidebar,view}=shell(t,{version:'v1.2.3'});
+  const brand=sidebar.querySelector('.rf-brand'),footer=sidebar.querySelector('.rf-version-label');
+  const login=new Element('div');
+  login.append(...pulseBrand());document.append(login);
+  const labels=document.querySelectorAll('.rf-brand-name');
+  assert.equal(labels.length,2);
+  assert.equal(footer.textContent,'Nexus v1.2.3');
+  assert.equal(brand['aria-label'],'Nexus RADIUS dashboard');
+  const name='N'.repeat(64);
+  applyDashboardName(name);
+  view.changePage('/services');
+  assert.equal(sidebar.querySelector('.rf-brand'),brand);
+  assert.equal(document.documentElement.dataset.dashboardName,name);
+  assert.equal(document.title,name+' · Network operations');
+  assert.equal(brand['aria-label'],name+' dashboard');
+  assert.equal(footer.textContent,name+' v1.2.3');
+  assert.equal(footer.querySelector('bdi').title,name);
+  for(const label of labels)assert.equal(label.textContent,name);
+  assert.equal(pulseBrand()[1].textContent,name);
+  applyDashboardName('Nexus RADIUS');
+  assert.equal(document.title,'Nexus RADIUS · Network operations');
+  assert.equal(footer.textContent,'Nexus v1.2.3');
+  assert.equal(brand['aria-label'],'Nexus RADIUS dashboard');
+  for(const label of labels){
+    assert.equal(label.children[0],'Nexus');
+    assert.equal(label.children[1].textContent,'RADIUS');
+    assert.ok(!label.classList.contains('is-custom'));
+  }
+});
 
 test('Pulse brand controls, menu text and chart colors have contrast in both modes',()=>{
   const css=readFileSync(new URL('../public/pulse.css',import.meta.url),'utf8');

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {quotaAmounts,quotaDetails,quotaSeries,quotaSize} from '../public/quota-candles.js';
+import {quotaAmounts,quotaDetails,quotaGaugeDetails,quotaSeries,quotaSize} from '../public/quota-candles.js';
 import {applyQuotaUsage,validateQuotaSnapshot} from '../public/online-traffic.js';
 
 const sample={chargeable_bytes:580,bypass_bytes:350,free_time_bytes:300,network_bypass_bytes:50};
@@ -17,6 +17,59 @@ test('horizontal daily gauge counts only billed traffic, preserves excess and ha
   assert.equal(quotaDetails({...data,limit:0}).label,'∞');
   assert.equal(quotaDetails({...data,limit:null}).pct,null);
   assert.equal(quotaSize(6e9),'6 GB');
+});
+
+test('fixed FUP targets only change the directory gauge denominator and label',()=>{
+  const data={used:580,limit:1000,free:350,time:300,bypass:50};
+  const base=quotaGaugeDetails(data);
+  assert.equal(base.target,'');
+  assert.equal(base.heading,'Daily quota');
+  assert.equal(base.summary,'58% of 1 KB base quota');
+  const row={...data,display_fup_level:2,display_quota_bytes:2000};
+  const gauge=quotaGaugeDetails(row);
+  assert.equal(gauge.limit,2000);
+  assert.equal(gauge.label,'29%');
+  assert.equal(gauge.target,'FUP 2');
+  assert.equal(gauge.heading,'FUP 2 target');
+  assert.match(gauge.summary,/FUP 2 target · 29% of 2 KB/);
+  assert.deepEqual(gauge.entries,base.entries);
+  assert.equal(row.limit,1000);
+  assert.equal(quotaDetails(row).label,'58%');
+  assert.equal(quotaGaugeDetails({...row,used:2400}).label,'120%');
+  const fallback=quotaGaugeDetails({...row,display_quota_bytes:null});
+  assert.equal(fallback.target,'FUP 2 → Base');
+  assert.match(fallback.heading,/FUP 2 unavailable.*Base quota/);
+  assert.match(fallback.summary,/FUP 2 unavailable.*58%/);
+  assert.equal(fallback.limit,1000);
+  assert.equal(quotaGaugeDetails({...row,display_quota_bytes:null,limit:0}).label,'∞');
+});
+
+test('live snapshots refresh level-only changes, missing thresholds and a return to base',()=>{
+  const row={id:'sub',used_bytes:580,bypass_bytes:350,quota_bytes:1000,free_time_bytes:300,network_bypass_bytes:50};
+  const frame={day:'2026-12-18',observed_at:'2026-12-18T00:00:00Z',total:1,complete:true,truncated:false};
+  const rows=[{...row}];
+  const apply=fields=>{
+    const {items}=validateQuotaSnapshot({...frame,items:[{...row,...fields}]});
+    return applyQuotaUsage(rows,new Map([[row.id,items[0]]]));
+  };
+  const first={display_fup_level:1,display_quota_bytes:1000};
+  assert.equal(apply(first),true);
+  assert.equal(apply(first),false);
+  assert.equal(apply({...first,display_fup_level:1000}),true);
+  assert.equal(rows[0].display_fup_level,1000);
+  assert.equal(apply({display_fup_level:1000,display_quota_bytes:2000}),true);
+  assert.equal(rows[0].quota_bytes,1000);
+  assert.equal(apply({display_fup_level:1000,display_quota_bytes:null}),true);
+  assert.equal(rows[0].display_quota_bytes,null);
+  assert.equal(apply({}),true);
+  assert.deepEqual(rows,[row]);
+  assert.equal(apply({}),false);
+  for(const fields of [
+    {display_fup_level:2},{display_quota_bytes:1000},
+    ...[null,'2',0,1.5,1001].map(display_fup_level=>({...first,display_fup_level})),
+    ...[-1,0,0.1,'2000',Number.MAX_SAFE_INTEGER+1].map(display_quota_bytes=>({...first,display_quota_bytes}))
+  ])assert.throws(()=>apply(fields),/Invalid quota item/);
+  assert.deepEqual(rows,[row]);
 });
 
 test('legacy exclusions, unknown monthly totals and partially split buckets are never double counted',()=>{
