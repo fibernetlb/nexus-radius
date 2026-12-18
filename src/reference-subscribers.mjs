@@ -129,7 +129,13 @@ export function createReferenceSubscribers(ctx) {
   function groupAmounts(rows){const totals=new Map();for(const row of rows)totals.set(row.currency,(totals.get(row.currency)??0)+row.amount_cents);return[...totals].sort(([a],[b])=>a.localeCompare(b)).map(([currency,amount_cents])=>({currency,amount_cents}));}
   function walletSummary(kind,ownerId){return all(`SELECT a.currency,COALESCE(SUM(e.amount_cents),0) balance_cents FROM reference_wallet_accounts a LEFT JOIN reference_wallet_entries e ON e.account_id=a.id WHERE a.owner_kind=? AND a.owner_id=? GROUP BY a.id ORDER BY a.currency`,kind,ownerId);}
   const capabilities={password_read:false,document_content_upload:false,portal_authentication:false,arbitrary_radius_attributes:false,mac_binding:false,ping:false,manual_fup_reset:false,manual_monthly_reset:false,refund:false,custom_first_expiry:false,discount:false,monthly_anchor:false,external_money_delivery:false,hourly_usage_history:false,live_traffic_stream:false,authentication_reply_history:false,own_price:true};
-  const api={referenceInvoicePrice:ownPrice,referenceAccessAllowed(sub){const p=profile(sub.id);return!p.archived_at&&!p.settings.line_cancelled;}};
+  const api={referenceInvoicePrice:ownPrice,referenceAccessAllowed(sub,
+    row=get('SELECT archived_at,settings_json FROM reference_subscriber_profiles WHERE subscriber_id=?',sub.id)){
+    // A missing joined profile has null fields. Keep the profile parser's
+    // truthiness and errors without cloning all defaults for every session.
+    const settings=row?.settings_json==null?null:JSON.parse(row.settings_json);
+    return !row?.archived_at&&!settings?.line_cancelled;
+  }};
   const retail=createRetailInvoices({db,get,all,run,service,fail,audit,iso,randomId,scopedSub,operation,keys,text,integer});
   api.issueRetailInvoice=retail.issue;
   api.retailTerms=(sub,plan,terms)=>retailEnabled(service,sub.reseller_id)

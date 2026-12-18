@@ -344,8 +344,65 @@ export function createServicePolicies(context) {
       }
     };
   }
+  const readRules = () => all('SELECT * FROM bandwidth_rules WHERE deleted_at IS NULL ORDER BY position,id').map(parseRule);
+  const forPlan = (rule, p) => rule.enabled && (!rule.plan_ids.length || rule.plan_ids.includes(p.id));
+  // Scope this snapshot to a single synchronous reconciliation transaction.
+  // Nothing here survives into the next accounting event, worker notification
+  // or periodic sweep. In particular, usage and credits are never memoized.
+  function reconciliationBatch(time = now()) {
+    const plans = new WeakMap(), days = new Map(), schedules = new Map();
+    let resetZone, rules;
+    function dateAt(z) {
+      if (!days.has(z)) days.set(z, policyDay(time, z));
+      return days.get(z);
+    }
+    function active(rule) {
+      if (!schedules.has(rule)) schedules.set(rule, scheduleActive(rule, time));
+      return schedules.get(rule);
+    }
+    function snapshot(p) {
+      if (plans.has(p)) return plans.get(p);
+      const settings = getExtras(p.id, p).settings;
+      const zone = context.dailyResetTimezone ? (resetZone ??= context.dailyResetTimezone()) : dailyZone(p);
+      const day = dateAt(zone);
+      const month = settings.monthly_fup.enabled ? dateAt(planZone(p)).slice(0, 7) : undefined;
+      const byReseller = new Map(), rates = new Map();
+      let applicable, scoped;
+      function rulesFor(resellerId) {
+        if (!applicable) {
+          rules ??= readRules();
+          applicable = rules.filter(rule => forPlan(rule, p));
+          scoped = applicable.some(rule => rule.excluded_reseller_ids.length);
+        }
+        const key = scoped ? resellerId : null;
+        if (!byReseller.has(key)) {
+          byReseller.set(key, applicable.filter(rule => !rule.excluded_reseller_ids.includes(resellerId) && active(rule)));
+        }
+        return byReseller.get(key);
+      }
+      // Reuse a wire encoding only for an identical NAS profile and FUP
+      // stage. Select the stage again for every user's credit-adjusted total.
+      function rate(used, profile) {
+        if (!rates.has(profile)) rates.set(profile, new Map());
+        const stages = rates.get(profile);
+        const stage = p.service_settings ? selectImportedStage(p.service_settings, used) : null;
+        const key = stage ?? (p.daily_quota_bytes > 0 && used >= p.daily_quota_bytes);
+        if (!stages.has(key)) {
+          stages.set(key, { base: buildRatePolicy(p, used, profile), stage, daily: new Map(), monthly: new Map() });
+        }
+        return stages.get(key);
+      }
+      const state = { settings, zone, day, month, rate, rulesFor };
+      plans.set(p, state);
+      return state;
+    }
+    return {
+      day: p => snapshot(p).day,
+      effectivePolicy: input => api.effectivePolicy({ ...input, now: time }, snapshot(input.plan))
+    };
+  }
   const api = {
-    createFlowWrites,
+    createFlowWrites, reconciliationBatch,
     listCounters(actor) { check(actor); return all('SELECT * FROM service_counters WHERE deleted_at IS NULL ORDER BY created_at,id').map(parseCounter); },
     createCounter(actor, data) {
       check(actor, true); const name = text(data.name, 'Counter name'), nets = subnets(data.subnets), action = data.action ?? 'statistics'; if (!['statistics', 'bypass'].includes(action)) fail('Counter action must be statistics or bypass');
@@ -440,12 +497,17 @@ export function createServicePolicies(context) {
     refillQuote(actor, subscriberId, data) { const sub = scopedSub(actor, subscriberId), p = plan(sub.plan_id), settings = getExtras(p.id).settings, refill = settings.refills.find(r => r.id === data.refill_id && r.enabled); if (!refill) fail('Enabled refill package not found', 404); if (sub.status !== 'active' || !sub.valid_until || Date.parse(sub.valid_until) <= now()) fail('A refill requires active paid service', 409); const quota = refill.quota_mb * quotaBytesPerMb(); if (!Number.isSafeInteger(quota)) fail('The refill quota cannot be represented exactly with the current quota unit'); return { kind: 'refill', resource_id: refill.id, plan_id: p.id, plan_name: `${p.name} · ${refill.name}`, amount_cents: refill.price_cents, currency: billingCurrency(), cycle_days: 0, resource_snapshot: { refill_id: refill.id, plan_id: p.id, quota_bytes: quota } }; },
     completeRefill(invoice, sub) { const existing = get('SELECT day,quota_bytes,subscriber_id FROM policy_refill_credits WHERE invoice_id=?', invoice.id); if (existing) { if (existing.subscriber_id !== sub.id) fail('Refill invoice belongs to another subscriber', 409); return { day: existing.day, quota_bytes: existing.quota_bytes }; } const snapshot = invoice.resource_snapshot ?? JSON.parse(invoice.resource_snapshot_json || '{}'), p = plan(sub.plan_id); if (invoice.kind !== 'refill' || snapshot.plan_id !== p.id || invoice.subscriber_id !== sub.id) fail('Refill invoice no longer matches this subscriber service', 409); if (sub.status !== 'active' || !sub.valid_until || Date.parse(sub.valid_until) <= now()) fail('A refill requires active paid service', 409); const quota = numeric(snapshot.quota_bytes, 'Refill quota', 1), day = policyDay(now(), dailyZone(p)); const before = api.getRefillCredits(sub.id, day, p.id); safeSum(before, quota, 'Refill credits'); run('INSERT OR IGNORE INTO policy_refill_credits VALUES(?,?,?,?,?,?)', invoice.id, sub.id, p.id, day, quota, iso()); return { day, quota_bytes: quota }; },
     onAccounting(input) {
-      const sub = get('SELECT * FROM subscribers WHERE id=?', input.subscriber_id); if (!sub) fail('Accounting subscriber not found', 404);
+      const sub = get('SELECT id,plan_id FROM subscribers WHERE id=?', input.subscriber_id); if (!sub) fail('Accounting subscriber not found', 404);
       const sessionId = text(input.session_id, 'Accounting policy session', 256), seconds = numeric(input.session_time, 'Accounting elapsed seconds', 0, 315360000), event = typeof input.event_at === 'number' ? input.event_at : Date.parse(input.event_at);
       if (!Number.isFinite(event)) fail('Accounting event time is invalid');
-      const old = get('SELECT * FROM policy_accounting_time WHERE subscriber_id=? AND session_id=?', sub.id, sessionId);
+      const old = get('SELECT last_seconds,last_event FROM policy_accounting_time WHERE subscriber_id=? AND session_id=?', sub.id, sessionId);
       if (old && (seconds < old.last_seconds || event < Date.parse(old.last_event))) return;
-      const delta = seconds - (old?.last_seconds ?? 0), p = plan(sub.plan_id), z = dailyZone(p);
+      const stamp = iso(event);
+      if (old && seconds === old.last_seconds && stamp === old.last_event) return;
+      // The service uses the global reset zone. Do not read and parse a
+      // complete shaping profile just to split accounting time at midnight.
+      const delta = seconds - (old?.last_seconds ?? 0);
+      const z = context.dailyResetTimezone ? context.dailyResetTimezone() : dailyZone(plan(sub.plan_id));
       // The core accepts accounting from the last 48h. Retain at most that
       // history plus today's boundary when a first interim has huge uptime.
       let cursor = Math.max(event - delta * 1000, event - 3 * 86400000);
@@ -456,48 +518,62 @@ export function createServicePolicies(context) {
         if (amount) run('INSERT INTO policy_daily_time VALUES(?,?,?) ON CONFLICT(subscriber_id,day) DO UPDATE SET used_seconds=excluded.used_seconds', sub.id, day, safeSum(used, amount, 'Daily online time'));
         cursor = end;
       }
-      run('INSERT INTO policy_accounting_time VALUES(?,?,?,?) ON CONFLICT(subscriber_id,session_id) DO UPDATE SET last_seconds=excluded.last_seconds,last_event=excluded.last_event', sub.id, sessionId, seconds, iso(event));
+      run('INSERT INTO policy_accounting_time VALUES(?,?,?,?) ON CONFLICT(subscriber_id,session_id) DO UPDATE SET last_seconds=excluded.last_seconds,last_event=excluded.last_event', sub.id, sessionId, seconds, stamp);
     },
-    authorizeLimits({ sub, plan: p, now: time = now() }, settings = getExtras(p.id, p).settings) {
+    authorizeLimits({ sub, plan: p, now: time = now() }, settings = getExtras(p.id, p).settings, snapshot) {
       const quota = settings.time_quota; if (quota.mode !== 'static' || !quota.daily_minutes) return { allowed: true };
-      const day = policyDay(time, dailyZone(p)); let used = get('SELECT used_seconds FROM policy_daily_time WHERE subscriber_id=? AND day=?', sub.id, day)?.used_seconds ?? 0;
+      const zone = snapshot?.zone ?? dailyZone(p), day = snapshot?.day ?? policyDay(time, zone); let used = get('SELECT used_seconds FROM policy_daily_time WHERE subscriber_id=? AND day=?', sub.id, day)?.used_seconds ?? 0;
       for (const session of all(`SELECT last_event FROM sessions WHERE subscriber_id=? AND ended_at IS NULL AND ${context.activeNasSession?.('sessions')??'1=1'} AND last_seen>?`, sub.id, iso(time - 180000))) {
         const since = Date.parse(session.last_event); if (since > time) continue;
         // Count the unreported portion only in the current policy day.
-        let start = since; if (policyDay(since, dailyZone(p)) !== day) { let low = since, high = time; while (high - low > 1000) { const mid = Math.floor((low + high) / 2); if (policyDay(mid, dailyZone(p)) === day) high = mid; else low = mid; } start = high; }
+        let start = since; if (policyDay(since, zone) !== day) { let low = since, high = time; while (high - low > 1000) { const mid = Math.floor((low + high) / 2); if (policyDay(mid, zone) === day) high = mid; else low = mid; } start = high; }
         used += Math.max(0, Math.floor((time - start) / 1000));
       }
       const remaining = Math.max(0, Math.floor(quota.daily_minutes * 60 - used)); return { allowed: remaining > 0, session_timeout: remaining, used_seconds: used };
     },
-    monthlyFupActive({ sub, plan: p, now: time = now() }, settings = getExtras(p.id, p).settings) {
+    monthlyFupActive({ sub, plan: p, now: time = now() }, settings = getExtras(p.id, p).settings, snapshot) {
       const quota = settings.monthly_fup;
       if (!quota.enabled) return false;
-      const month = policyDay(time, planZone(p)).slice(0, 7);
+      const month = snapshot?.month ?? policyDay(time, planZone(p)).slice(0, 7);
       const measured = get('SELECT chargeable_bytes FROM policy_monthly_usage WHERE subscriber_id=? AND month=?', sub.id, month)?.chargeable_bytes ?? 0;
       const used=context.monthlyChargeable?.(sub.id,month,p.id,measured)??measured;
       return used >= quota.threshold_gb * 1000000000;
     },
-    effectivePolicy({ sub, plan: p, used_bytes, policy, rate_profile, now: time = now() }) {
-      const settings = getExtras(p.id, p).settings;
-      if (!api.authorizeLimits({ sub, plan: p, now: time }, settings).allowed) return 'disconnect';
-      const day = policyDay(time, dailyZone(p)), credit = api.getRefillCredits(sub.id, day, p.id), effectiveUsed = Math.max(0, used_bytes - credit);
-      let result = credit ? buildRatePolicy(p, effectiveUsed, rate_profile) : policy ?? buildRatePolicy(p, effectiveUsed, rate_profile);
-      let stage = p.service_settings ? clone(selectImportedStage(p.service_settings, effectiveUsed)) : null;
-      if (api.monthlyFupActive({ sub, plan: p, now: time }, settings)) {
-        if (p.service_settings) { stage = clone(settings.monthly_fup.profile); result = serializeStage(stage); }
-        else { const m = settings.monthly_fup.profile; result = buildRatePolicy({ ...p, daily_quota_bytes: 0, down_kbps: m.download_kbps, up_kbps: m.upload_kbps, international_kbps: m.international_kbps }, 0, rate_profile); }
-      }
-      const rules = all('SELECT * FROM bandwidth_rules WHERE deleted_at IS NULL ORDER BY position,id').map(parseRule).filter(rule => rule.enabled && (!rule.plan_ids.length || rule.plan_ids.includes(p.id)) && !rule.excluded_reseller_ids.includes(sub.reseller_id) && scheduleActive(rule, time));
-      for (const rule of rules) {
-        const level = stage?.level ?? (p.daily_quota_bytes > 0 && effectiveUsed >= p.daily_quota_bytes ? 1 : 0), override = rule.overrides.find(o => o.plan_id === p.id && o.level === level) || {};
-        if (stage) { stage = scaleImported(stage, rule, override); result = serializeStage(stage); }
-        else {
-          const fields = basePolicyFields(result), [down, up] = fields.rate.split('/').map(Number), ratio = (override.percent ?? rule.percent) / 100;
-          const change = (old, fixed, max = 100000000) => Math.max(rate_profile === 'dashboard-split' ? 64 : 1, Math.min(max, Math.round(rule.mode === 'percent' ? old * ratio : fixed)));
-          const d = change(down, override.download_kbps ?? rule.download_kbps, rate_profile === 'dashboard-split' ? 1000000 : 100000000), u = rule.download_only ? up : change(up, override.upload_kbps ?? rule.upload_kbps);
-          result = rate_profile === 'dashboard-split' ? `split:${d}/${u}/${change(fields.international_kbps ?? down, override.download_kbps ?? rule.download_kbps, 1000000)}` : `rate:${d}/${u}`;
-          if (rule.custom_attributes.length) fail('Typed Cisco bandwidth overrides require a grouped imported service');
+    effectivePolicy({ sub, plan: p, used_bytes, policy, rate_profile, now: time = now() }, snapshot) {
+      // Reconciliation has always validated the raw stage before applying
+      // credits or limits. Keep that check even when credits change the tier.
+      const raw = snapshot?.rate(used_bytes, rate_profile);
+      const settings = snapshot?.settings ?? getExtras(p.id, p).settings;
+      if (!api.authorizeLimits({ sub, plan: p, now: time }, settings, snapshot).allowed) return 'disconnect';
+      const day = snapshot?.day ?? policyDay(time, dailyZone(p)), credit = api.getRefillCredits(sub.id, day, p.id), effectiveUsed = Math.max(0, used_bytes - credit);
+      const selected = credit ? snapshot?.rate(effectiveUsed, rate_profile) : raw;
+      const monthly = api.monthlyFupActive({ sub, plan: p, now: time }, settings, snapshot);
+      const rules = snapshot ? snapshot.rulesFor(sub.reseller_id) :
+        readRules().filter(rule => forPlan(rule, p) && !rule.excluded_reseller_ids.includes(sub.reseller_id) && scheduleActive(rule, time));
+      // The ordered rule list identifies the applicable reseller exclusions.
+      // Counter-specific attributes are applied per subscriber after this step.
+      const cache = selected && (monthly ? selected.monthly : selected.daily);
+      let result = cache?.get(rules);
+      if (result === undefined) {
+        result = selected?.base ?? (credit ? null : policy) ?? buildRatePolicy(p, effectiveUsed, rate_profile);
+        // scaleImported makes a private copy only when a rule changes a stage.
+        let stage = selected ? selected.stage : p.service_settings ? selectImportedStage(p.service_settings, effectiveUsed) : null;
+        if (monthly) {
+          if (p.service_settings) { stage = settings.monthly_fup.profile; result = serializeStage(stage); }
+          else { const m = settings.monthly_fup.profile; result = buildRatePolicy({ ...p, daily_quota_bytes: 0, down_kbps: m.download_kbps, up_kbps: m.upload_kbps, international_kbps: m.international_kbps }, 0, rate_profile); }
         }
+        for (const rule of rules) {
+          const level = stage?.level ?? (p.daily_quota_bytes > 0 && effectiveUsed >= p.daily_quota_bytes ? 1 : 0), override = rule.overrides.find(o => o.plan_id === p.id && o.level === level) || {};
+          if (stage) { stage = scaleImported(stage, rule, override); result = serializeStage(stage); }
+          else {
+            const fields = basePolicyFields(result), [down, up] = fields.rate.split('/').map(Number), ratio = (override.percent ?? rule.percent) / 100;
+            const change = (old, fixed, max = 100000000) => Math.max(rate_profile === 'dashboard-split' ? 64 : 1, Math.min(max, Math.round(rule.mode === 'percent' ? old * ratio : fixed)));
+            const d = change(down, override.download_kbps ?? rule.download_kbps, rate_profile === 'dashboard-split' ? 1000000 : 100000000), u = rule.download_only ? up : change(up, override.upload_kbps ?? rule.upload_kbps);
+            result = rate_profile === 'dashboard-split' ? `split:${d}/${u}/${change(fields.international_kbps ?? down, override.download_kbps ?? rule.download_kbps, 1000000)}` : `rate:${d}/${u}`;
+            if (rule.custom_attributes.length) fail('Typed Cisco bandwidth overrides require a grouped imported service');
+          }
+        }
+        cache?.set(rules, result);
       }
       let address;
       for (const counter of settings.daily_counters) if (counter.override_address_list) { const usage = get('SELECT download_bytes,upload_bytes FROM service_counter_usage WHERE counter_id=? AND subscriber_id=? AND day=?', counter.counter_id, sub.id, day); if (usage && usage.download_bytes + usage.upload_bytes >= counter.threshold_mb * (p.service_settings?.quota?.bytes_per_mb || 1000000)) address = counter.address_list; }

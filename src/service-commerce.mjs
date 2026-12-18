@@ -69,6 +69,18 @@ export function createServiceCommerce({ db, check, audit, subscriber, plan, invo
   function priceRow(id) { const row = get('SELECT * FROM static_prices WHERE id=? AND deleted_at IS NULL', id); if (!row) fail(404, 'Static IP rental price not found'); return row; }
   function inventory(id) { const row = get('SELECT * FROM static_ips WHERE id=? AND deleted_at IS NULL', id); if (!row) fail(404, 'Static IP not found'); return row; }
   const leaseForIp = id => get('SELECT * FROM static_ip_leases WHERE static_ip_id=? AND released_at IS NULL', id);
+  // Only the statements survive a sweep. An absent lease in a joined policy
+  // read is explicit null, while a standalone call still reads current data.
+  let leaseBySubscriber, expiredAll, expiredTargets;
+  function policyLease(subscriberId) {
+    leaseBySubscriber ??= db.prepare(`SELECT i.ip,l.valid_until
+      FROM static_ip_leases l JOIN static_ips i ON i.id=l.static_ip_id
+      WHERE l.subscriber_id=? AND l.released_at IS NULL`);
+    return leaseBySubscriber.get(subscriberId);
+  }
+  const expiredSQL = `SELECT l.id,l.static_ip_id,l.subscriber_id,l.price_id,l.valid_until,l.auto_renew,i.ip
+    FROM static_ip_leases l JOIN static_ips i ON i.id=l.static_ip_id
+    WHERE l.released_at IS NULL AND (l.valid_until IS NULL OR l.valid_until<=?)`;
   function scopedLease(actor, item) {
     check(actor); const lease = leaseForIp(item.id);
     if (actor.role !== 'admin' && (!lease || !get('SELECT id FROM subscribers WHERE id=? AND reseller_id=?', lease.subscriber_id, actor.reseller_id))) fail(404, 'Static IP not found');
@@ -260,13 +272,13 @@ export function createServiceCommerce({ db, check, audit, subscriber, plan, invo
       const address = api.activeLeaseAddress(sub.id, now);
       return address ? { ...sub, static_ip: address, framed_pool: null } : sub;
     },
-    sessionMustReconnect(sub, session) {
-      const lease = get('SELECT l.*,i.ip FROM static_ip_leases l JOIN static_ips i ON i.id=l.static_ip_id WHERE l.subscriber_id=? AND l.released_at IS NULL', sub.id);
+    sessionMustReconnect(sub, session, lease = policyLease(sub.id)) {
       return !!lease && (Date.parse(lease.valid_until) > Date.now() ? !!session.framed_ip && session.framed_ip !== lease.ip : session.framed_ip === lease.ip);
     },
     reconcile(targets = null) {
-      const scope = targets ? ' AND l.subscriber_id IN (SELECT value FROM json_each(?))' : '';
-      const expired = all('SELECT l.*,i.ip FROM static_ip_leases l JOIN static_ips i ON i.id=l.static_ip_id WHERE l.released_at IS NULL AND (l.valid_until IS NULL OR l.valid_until<=?)' + scope, iso(), ...(targets ? [JSON.stringify(targets)] : []));
+      const expired = targets
+        ? (expiredTargets ??= db.prepare(expiredSQL + ' AND l.subscriber_id IN (SELECT value FROM json_each(?))')).all(iso(), JSON.stringify(targets))
+        : (expiredAll ??= db.prepare(expiredSQL)).all(iso());
       if (!expired.length) return;
       tx(() => { for (const lease of expired) {
         clearLeaseAddress(lease, { ip: lease.ip });
