@@ -878,16 +878,17 @@ function openOnlineTorch(row){
       return api('/reference'+path,options);
     },
     isActive:()=>dialog.open&&state.actor===actor,
-    onChange:({live,busy,error,result:value,status:label})=>{
+    onChange:({live,busy,error,result:value,status:label,rates})=>{
       run.disabled=busy&&!live;
       run.textContent=live?'Stop Torch':'Run Torch';
       if(!current()){result.replaceChildren();run.disabled=true;status.textContent='The user changed or went offline. Reopen Torch from Online Users.';return;}
       status.textContent=error||label;
+      if(rates)status.textContent+=' · Download '+formatTrafficRate(rates.download_bps)+' · Upload '+formatTrafficRate(rates.upload_bps);
       if(value)status.textContent+=' · '+value.target+' · '+date(value.at,'seconds')+' · '+value.packets+' packets in '+value.sample_seconds.toLocaleString(undefined,{maximumFractionDigits:3})+' s'+(value.limited?' · sample limit reached':'');
       if(value&&value===shown)return;
       shown=value;result.replaceChildren();
       if(!value)return;
-      if(!value.flows.length){result.append(e('p',{},'No traffic observed during this sample.'));return;}
+      if(!value.flows.length){result.append(e('p',{},'No flows in this sample.'));return;}
       const headers=['Source','Destination','Protocol','Ports (src / dst)','Upload','Download','Packets'];
       result.append(e('div',{class:'table-wrap',role:'region',tabindex:0,'aria-label':'Sampled traffic flows'},
         e('table',{class:'data-table'},
