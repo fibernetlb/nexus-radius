@@ -6,6 +6,7 @@ import { createReferenceDiagnostics, normalizePingTarget, parsePingResult, runFi
 
 const good = '3 packets transmitted, 3 received, 0% packet loss, time 2003ms\nrtt min/avg/max/mdev = 1.200/2.300/3.400/0.500 ms\n';
 const lost = '3 packets transmitted, 0 received, +3 errors, 100% packet loss, time 2034ms\n';
+const single = '1 packets transmitted, 1 received, 0% packet loss, time 0ms\nrtt min/avg/max/mdev = 2.230/2.230/2.230/0.000 ms\n';
 function fixture(t,runner=async()=>({code:0,stdout:good,stderr:''})) {
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec(`PRAGMA foreign_keys=ON;
     CREATE TABLE resellers(id TEXT PRIMARY KEY,status TEXT NOT NULL);INSERT INTO resellers VALUES('r1','active'),('r2','active');
@@ -48,6 +49,79 @@ test('fixed runner builds only numeric Linux ping arguments, without a shell or 
 
 test('fixed runner reports platform/executable/spawn failures truthfully',async()=>{
   await assert.rejects(runFixedPing('198.18.0.1',{platform:'win32'}),{status:503});await assert.rejects(runFixedPing('198.18.0.1',{platform:'linux',executableCheck:async()=>false}),{status:503});const h=spawnHarness(),promise=runFixedPing('198.18.0.1',h.options);await Promise.resolve();h.child.emit('error',Error('EACCES'));await assert.rejects(promise,{status:503});
+});
+
+test('live RADIUS Ping keeps the fixed numeric target and sends one echo per sample',async()=>{
+  const h=spawnHarness(),pending=runFixedPing('198.18.0.20',{...h.options,live:true});
+  await Promise.resolve();
+  assert.deepEqual(h.calls[0][1],['-n','-c','1','-W','1','-w','5','198.18.0.20']);
+  assert.equal(h.calls[0][2].shell,false);
+  h.child.stdout.emit('data',Buffer.from(single));
+  h.child.emit('close',0,null);
+  assert.equal((await pending).stdout,single);
+});
+
+test('live RADIUS Ping repeats only for the same successful session and respects early arrivals',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const f=fixture(t,async()=>({code:0,stdout:single}));
+  const start={live:true},first=(await f.ping(f.owner,'s1',start)).data;
+  assert.deepEqual(first.packets,{transmitted:1,received:1,loss_percent:0});
+  assert.equal(first.raw,'');assert.equal(first.source,'radius');assert.equal(first.rtt_ms.avg,2.23);
+  assert.equal(f.calls[0].options.live,true);
+  const body={live:true,expected_session_id:first.session_id,expected_source:first.source};
+  f.clock.now+=890;
+  await assert.rejects(f.ping(f.owner,'s1',body),{status:429});
+  f.clock.now+=90;
+  const pending=f.ping(f.owner,'s1',body);
+  assert.equal(f.calls.length,1);
+  await assert.rejects(f.ping(f.owner,'s1',body),{status:429});
+  f.clock.now+=20;t.mock.timers.tick(20);
+  assert.equal((await pending).data.target,first.target);
+  f.clock.now+=1000;
+  await assert.rejects(f.ping(f.owner,'s1',{}),{status:429});
+  await assert.rejects(f.ping(f.owner,'s1',start),{status:429});
+  f.run("UPDATE sessions SET framed_ip='198.18.0.22' WHERE id='fresh'");
+  await assert.rejects(f.ping(f.owner,'s1',body),{status:409});
+  assert.equal(f.calls.length,2);
+});
+
+test('live RADIUS Ping rejects caller targets, unpaired guards and changed sessions before a probe',async t=>{
+  const f=fixture(t),repeat={live:true,expected_session_id:'fresh',expected_source:'radius'};
+  for(const body of [{live:0},{live:'true'},{live:true,host:'198.18.0.1'},{live:true,count:1},
+    {live:true,expected_session_id:'fresh'},{live:true,expected_source:'radius'},{...repeat,expected_session_id:'../other'},
+    {...repeat,expected_source:'other'},{...repeat,ip:'198.18.0.99'}])
+    await assert.rejects(f.ping(f.owner,'s1',body),{status:400});
+  await assert.rejects(f.api.handle({actor:f.admin,method:'POST',path:'/users/s1/actions/ping',body:{live:true},query:{target:'x'}}),{status:400});
+  await assert.rejects(f.ping(f.owner,'s1',{...repeat,expected_source:'nas_api'}),{status:409});
+  await assert.rejects(f.ping(f.owner,'s1',{...repeat,expected_session_id:'other'}),{status:409});
+  await assert.rejects(f.ping(f.reader,'s1',repeat),{status:403});
+  await assert.rejects(f.ping(f.other,'s1',repeat),{status:404});
+  assert.equal(f.calls.length,0);
+});
+
+test('live RADIUS Ping rechecks the operator, target and freshness after awaiting a result',async t=>{
+  for(const [status,alter] of [
+    [401,f=>f.run("UPDATE operators SET status='suspended' WHERE id='o1'")],
+    [404,f=>f.run("UPDATE subscribers SET reseller_id='r2' WHERE id='s1'")],
+    [409,f=>f.run("UPDATE sessions SET ended_at=last_seen WHERE id='fresh'")],
+    [409,f=>f.run("UPDATE sessions SET framed_ip='198.18.0.90' WHERE id='fresh'")],
+    [409,f=>{f.clock.now+=180000;}]]){
+    const f=fixture(t,async()=>{alter(f);return {code:0,stdout:single};});
+    await assert.rejects(f.ping(f.owner,'s1',{live:true}),{status});
+    assert.equal(f.calls.length,1);
+  }
+});
+
+test('a measured lost echo can repeat while an incomplete RADIUS sample never grants fast repeats',async t=>{
+  const f=fixture(t,async()=>f.calls.length===1?{code:1,stdout:'1 packets transmitted, 0 received, 100% packet loss'}:{code:null,timed_out:true});
+  const first=(await f.ping(f.admin,'s1',{live:true})).data;
+  assert.equal(first.reachable,false);assert.equal(first.completed,true);
+  const body={live:true,expected_session_id:first.session_id,expected_source:first.source};
+  f.clock.now+=1000;
+  const unknown=(await f.ping(f.admin,'s1',body)).data;
+  assert.equal(unknown.completed,false);assert.equal(unknown.reachable,null);
+  f.clock.now+=1000;
+  await assert.rejects(f.ping(f.admin,'s1',body),{status:429});
 });
 
 test('fixed runner kills on its six-second timeout, external cancellation and combined output limit',async()=>{
