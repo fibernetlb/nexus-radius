@@ -1,8 +1,6 @@
 import {referenceElement as el,referenceIcon as icon,referenceButton as button,referenceDialog as dialog} from './reference-layout.js';
 import {csvCell} from './reference-csv.js';
-import {createAdminCells} from './admin-cells.js';
 
-const portField={type:'number',required:true,min:1,max:65535,step:1};
 const expiredPoolHelp='The NAS must already have a pool named expired and routing rules that restrict its traffic. Enter its IPv4 subnet. Nexus sends Framed-Pool = expired on eligible sign-ins. Leave blank to disable.';
 function parseExpiredPool(raw){
  const value=raw.trim();
@@ -13,19 +11,6 @@ function parseExpiredPool(raw){
  }
  return value;
 }
-const inlineFields={
- name:{name:'name',label:'NAS name',required:true},
- ip:{name:'ip',label:'NAS address',required:true},
- type:{name:'type',label:'NAS type',type:'select',options:[{value:'',label:'Not set'},{value:'mikrotik',label:'Mikrotik'},{value:'linux',label:'Linux'}],parse:value=>value||null},
- api_user:{name:'api_user',label:'API user'},
- api_port:{name:'api_port',label:'API port',...portField},
- coa_port:{name:'coa_port',label:'CoA port',...portField},
- counters_enabled:{name:'counters_enabled',label:'Counters enabled',type:'checkbox'},
- ping_via_api:{name:'ping_via_api',label:'Ping through API',type:'checkbox'},
- exporter_ip:{name:'exporter_ip',label:'Flow exporter source IP',required:true},
- expired_pool_cidr:{name:'expired_pool_cidr',label:'Expired subscriber subnet',help:expiredPoolHelp,maxlength:48,parse:parseExpiredPool},
- rate_profile:{name:'rate_profile',label:'Shaper profile',type:'select',required:true,options:[{value:'filter-id',label:'Filter-Id'},{value:'dashboard-split',label:'Dashboard split'}]}
-};
 
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const HASH=/^[0-9a-f]{64}$/;
@@ -86,7 +71,7 @@ export function createReferenceNases({api,actor={},toast}={}){
   const listen=(target,event,callback)=>{target.addEventListener(event,callback);listeners.push(()=>target.removeEventListener(event,callback));};
   const hideSecrets=()=>{for(const secret of secrets)secret.hide();};
   const closeMenu=()=>{if(currentMenu){currentMenu.menu.hidden=true;currentMenu.trigger.setAttribute('aria-expanded','false');currentMenu=null;}};
-  const local={dispose(){disposed=true;clearTimeout(pollTimer);for(const timer of timers)clearTimeout(timer);timers.clear();hideSecrets();secrets.clear();for(const remove of listeners)remove();closeMenu();if(modal){modal.close();modal.remove();modal=null;}}};view=local;
+  const local={dispose(){disposed=true;clearTimeout(pollTimer);for(const timer of timers)clearTimeout(timer);timers.clear();hideSecrets();secrets.clear();for(const remove of listeners)remove();closeMenu();if(modal){modal.close();modal?.remove();modal=null;}}};view=local;
   listen(window,'blur',hideSecrets);
   listen(document,'visibilitychange',()=>{if(document.hidden)hideSecrets();});
   listen(document,'click',event=>{if(currentMenu&&!currentMenu.host.contains(event.target))closeMenu();});
@@ -115,25 +100,8 @@ export function createReferenceNases({api,actor={},toast}={}){
   const reload=action('Refresh',()=>void load(),{variant:'quiet',icon:'refresh','aria-label':'Refresh NAS records'});
   const download=action('Download',()=>downloadCsv(),{variant:'quiet',icon:'download','aria-label':'Download NAS list',className:'rf-nas-download',disabled:true});
   const add=action('Add NAS',()=>openEditor(null),{variant:'primary',nasIcon:'plus',className:'rf-nas-add',disabled:true});
-  // Keep credential rotation in the existing dialog. Apply the saved client
-  // configuration once per batch, including when only some rows succeeded.
-  let syncRequired=false,resetCells=false;
-  const makeCells=()=>createAdminCells({actor,toast,refresh(){resetCells=true;return load();},
-   async save(row,patch){
-    const result=await request('/nases/'+encodeURIComponent(row.id),{method:'PATCH',body:{...patch,revision:row.revision,metadata_revision:row.metadata_revision}});
-    syncRequired ||= result.sync_required;
-    Object.assign(row,result.nas);
-   },
-   async afterSave(){
-    const apply=syncRequired;syncRequired=false;
-    if(!active())return;
-    if(apply)await applySettings(false,true);else await refreshStatus();
-   }
-  });
-  let admin=makeCells();
-  const adminBar=el('div',{},admin.bar());
   pageRoot.append(el('div',{class:'rf-page-heading rf-nas-heading'},el('h1',{},'NASES'),el('div',{class:'rf-heading-actions'},reload,download,add)),cards,syncLine,
-   el('section',{class:'rf-nas-workarea','aria-label':'NAS list'},el('div',{class:'rf-nas-toolbar'},searchWrap),adminBar,loadError,el('div',{class:'rf-nas-table-scroll',tabindex:0,'aria-label':'NAS table, scroll horizontally for all columns'},table),footer,tableState));
+   el('section',{class:'rf-nas-workarea','aria-label':'NAS list'},el('div',{class:'rf-nas-toolbar'},searchWrap),loadError,el('div',{class:'rf-nas-table-scroll',tabindex:0,'aria-label':'NAS table, scroll horizontally for all columns'},table),footer,tableState));
   replace(main,pageRoot);main.setAttribute('aria-busy','true');
   listen(window,'resize',closeMenu);listen(window,'scroll',closeMenu);listen(table.parentElement,'scroll',closeMenu);
 
@@ -225,20 +193,19 @@ export function createReferenceNases({api,actor={},toast}={}){
    const maxOnline=Math.max(1,...rows.map(row=>Number(row.online_sessions)||0));
    replace(body,...filtered.slice((page-1)*pageSize,page*pageSize).map(row=>{
     const online=Number(row.online_sessions)||0,type=row.type==='mikrotik'?'Mikrotik':row.type==='linux'?'Linux':'Not set';
-    const cell=(key,display)=>admin.cell(row,inlineFields[key],display);
     return el('tr',{},el('td',{class:'rf-nas-col-id',title:'NAS identifier: '+row.id},el('span',{},'#'+String(row.id).slice(0,8))),
-     el('td',{class:'rf-nas-col-name'},el('strong',{},cell('name',row.name)),el('span',{class:'rf-nas-address'},cell('ip',row.ip))),
-     el('td',{},cell('type',el('span',{class:'rf-nas-type rf-nas-type--'+(row.type||'unknown')},row.type?icon(row.type==='linux'?'cpu':'router'):null,type))),
+     el('td',{class:'rf-nas-col-name'},el('strong',{},row.name),el('span',{class:'rf-nas-address'},row.ip)),
+     el('td',{},el('span',{class:'rf-nas-type rf-nas-type--'+(row.type||'unknown')},row.type?icon(row.type==='linux'?'cpu':'router'):null,type)),
      el('td',{class:'rf-nas-online',title:'Last accounting: '+date(row.last_accounting_at)},el('strong',{},number(online)),el('span',{class:'rf-nas-online-track','aria-hidden':'true'},el('span',{style:{width:(online/maxOnline*100)+'%'}}))),
      el('td',{},mask(row,'secret')),
-     el('td',{class:'rf-nas-api'},el('div',{class:'rf-nas-api-user'},el('strong',{},cell('api_user',row.api_user||'Not configured')),el('span',{},':',cell('api_port',row.api_port))),mask(row,'api_password')),
-     el('td',{},cell('coa_port',row.coa_port)),
+     el('td',{class:'rf-nas-api'},el('div',{class:'rf-nas-api-user'},el('strong',{},row.api_user||'Not configured'),el('span',{},':',row.api_port)),mask(row,'api_password')),
+     el('td',{},row.coa_port),
      el('td',{},el('span',{class:'rf-nas-accounting',title:'NetFlow collector accepts v5, v7, v9 and IPFIX.'},'NetFlow')),
-     el('td',{},cell('counters_enabled',el('span',{class:'rf-nas-counter '+(row.counters_enabled?'is-on':'is-off')},row.counters_enabled?icon('check'):null,row.counters_enabled?'On':'Off'))),
-     el('td',{},cell('exporter_ip',row.exporter_ip)),
-     el('td',{},cell('rate_profile',row.rate_profile==='dashboard-split'?'Dashboard split':'Filter-Id')),
-     el('td',{},data.capabilities?.ping_via_api===true?cell('ping_via_api',row.ping_via_api?'On':'Off'):el('span',{class:'rf-nas-muted'},'Unavailable')),
-     el('td',{},cell('expired_pool_cidr',row.expired_pool_cidr||'Disabled')),
+     el('td',{},el('span',{class:'rf-nas-counter '+(row.counters_enabled?'is-on':'is-off')},row.counters_enabled?icon('check'):null,row.counters_enabled?'On':'Off')),
+     el('td',{},row.exporter_ip),
+     el('td',{},row.rate_profile==='dashboard-split'?'Dashboard split':'Filter-Id'),
+     el('td',{},data.capabilities?.ping_via_api===true?(row.ping_via_api?'On':'Off'):el('span',{class:'rf-nas-muted'},'Unavailable')),
+     el('td',{},row.expired_pool_cidr||'Disabled'),
      el('td',{class:'rf-nas-col-actions'},rowActions(row)));
    }));
    if(!filtered.length)body.append(el('tr',{},el('td',{colspan:columns.length,class:'rf-nas-empty'},el('strong',{},rows.length?'No matching NAS records':'No NAS records yet'),el('span',{},rows.length?'Try another name or NAS address.':'Add the router or server that sends RADIUS requests.'))));
@@ -247,7 +214,6 @@ export function createReferenceNases({api,actor={},toast}={}){
   async function load(){
    if(!active()||loading)return;loading=true;reload.disabled=true;main.setAttribute('aria-busy','true');
    try{const response=await request('/nases');if(!active())return;if(!response||!Array.isArray(response.items)||!response.summary)throw Error();
-    if(resetCells){admin=makeCells();replace(adminBar,admin.bar());resetCells=false;}
     data=response;rows=response.items;loadError.hidden=true;drawCards();drawTable();add.disabled=false;}
    catch{if(active()){replace(loadError,el('p',{},'NAS records could not be loaded. Check your connection and refresh the list.'),action('Try again',()=>void load(),{variant:'quiet',icon:'refresh'}));loadError.hidden=false;}}
    finally{loading=false;if(active()){reload.disabled=false;main.removeAttribute('aria-busy');}}
@@ -297,8 +263,8 @@ export function createReferenceNases({api,actor={},toast}={}){
    const counters=switchField('counters_enabled','Counters enabled',row?.counters_enabled!==false,'Off excludes new traffic from quota and pauses service counters. Daily, queue and hourly measurements continue.');
    const canPing=data.capabilities?.ping_via_api===true;
    const ping=switchField('ping_via_api','Ping through API',row?.ping_via_api===true,canPing?'Use the configured restricted NAS API for supported subscriber ping diagnostics.':'Install the restricted NAS API connector to enable this option.',!canPing);
-   const expiredPool=field('expired_pool_cidr',inlineFields.expired_pool_cidr.label,{
-    value:row?.expired_pool_cidr??'',maxlength:inlineFields.expired_pool_cidr.maxlength,placeholder:'192.0.2.0/24',wide:true
+   const expiredPool=field('expired_pool_cidr','Expired subscriber subnet',{
+    value:row?.expired_pool_cidr??'',maxlength:48,placeholder:'192.0.2.0/24',wide:true
    },expiredPoolHelp);
    const advanced=el('details',{class:'rf-nas-advanced rf-nas-field--wide'},el('summary',{},'RADIUS compatibility'));
    const exporter=field('exporter_ip','Flow exporter source IP',{value:row?.exporter_ip||'',maxlength:45,placeholder:'Same as NAS address'},'The source address of flow packets. Each exporter must map to one NAS.');
