@@ -21,14 +21,20 @@ import {createRadiusLogs} from './radius-logs.js';
 import {showPppoeClients} from './pppoe-clients.js';
 import {createOnlineUsersPoller,createTrafficWatch,trafficRateView,onlineTrafficStateLabel,createTrafficCellBindings,retainTrafficRows,sameTrafficDirectory,localOnlineRow,ONLINE_TRAFFIC_HELP} from './online-traffic.js';
 import {createLiveTrafficSettings} from './live-traffic-settings.js';
-import {canRunUserDiagnostics,canShowOnlineTorch,pingSourceHelp} from './user-diagnostics.js';
+import {canRunUserDiagnostics,canShowOnlineTorch} from './user-diagnostics.js';
+import {openPingPanel} from './ping-panel.js';
 import {openTorchPanel} from './torch-panel.js';
 
 const items = value => Array.isArray(value) ? value : value?.items || [];
 const replace=(node,...children)=>Element.prototype.replaceChildren.call(node,...children.flat().filter(value=>value!==null&&value!==undefined&&value!==false));
 const human = key => key.replace(/_/g,' ').replace(/\b\w/g,c=>c.toUpperCase()).replace(/\b(?:fup|ip|nas|dns|cdn|api|cpe|iptv)\b/gi,c=>c.toUpperCase());
 const shown = value => value == null || value === '' ? '—' : typeof value === 'boolean' ? value?'Yes':'No' : typeof value === 'object' ? Object.entries(value).map(([k,v])=>`${human(k)}: ${shown(v)}`).join(' · ') : String(value);
-const money = (cents,currency='USD') => cents == null?'—':new Intl.NumberFormat(undefined,{style:'currency',currency}).format(cents/100);
+const moneyFormats=new Map();
+const money=(cents,currency='USD')=>{
+  if(cents==null)return '—';
+  if(!moneyFormats.has(currency))moneyFormats.set(currency,new Intl.NumberFormat(undefined,{style:'currency',currency}));
+  return moneyFormats.get(currency).format(cents/100);
+};
 // One timer per visible view. Recompute from elapsed time after a paused
 // tab instead of incrementing a counter or refetching the dashboard.
 function everySecond(paint,active){
@@ -371,8 +377,8 @@ export function createReferencePages(ctx) {
         liveKey:u=>JSON.stringify([u.id,u.username,canShowOnlineTorch(actor,u)]),
         render:u=>el('div',{class:'rf-row-actions'},
           button('Actions',()=>selection&&selected.length>1&&selected.includes(u.id)?selection.show():userActions(u),{variant:'quiet','aria-label':'Actions for '+u.username}),
-          !archived&&canShowOnlineTorch(actor,u)?button('Torch',()=>torchPanel(u),
-            {variant:'quiet','aria-label':'Torch for '+u.username,title:'Open Torch for '+u.username}):null)});
+          !archived&&canShowOnlineTorch(actor,u)?button('Ping',()=>pingPanel(u),
+            {variant:'quiet','aria-label':'Ping for '+u.username,title:'Live ping for '+u.username}):null)});
       const showQuota=!archived&&chosen.has('used_bytes');
       currentTable=recordTable(tableRows(),visible,{search:'Search users',liveRows:showQuota||ratesAt>=0||!!stopClock||status==='online',selectable:!actor.read_only,selectOnRowClick:!!selection,selectMatching:!!selection,onSelectionChange:selectionChanged,caption:'Subscribers'});
       if(watch)watch.controls.hidden=ratesAt<0;
@@ -451,7 +457,9 @@ export function createReferencePages(ctx) {
         button('Next',()=>navigate(url(page+1)),{disabled:page*result.page_size>=result.total,variant:'quiet'})));
   }
   async function userDetail(main,id,requestedTab) {
+    const pageGeneration=generation;
     const response=await request('/users/'+encodeURIComponent(id)),u=localOnlineRow(response.user),data={...response,user:u};
+    if(pageGeneration!==generation||!main.isConnected)return;
     const host=el('div',{class:'rf-user-tab-content'});let ticket=0,stopUserView=null,profileEditor=null;
     stopView=()=>{ticket++;stopUserView?.();};
     const show=async name=>{stopUserView?.();stopUserView=null;userTabs.set(id,name);const turn=++ticket;replace(host,message('Loading…'));try{let node;
@@ -547,8 +555,10 @@ export function createReferencePages(ctx) {
     const node=panel('Logs',tabs([{label:'Activity',value:'activity'},{label:'RADIUS replies',value:'radius'}],show,{label:'Log type'}),host);show('activity');return node;
   }
   async function userActions(row) {
+    const pageGeneration=generation;
     try {
       const data=await request('/users/'+encodeURIComponent(row.id)),user=data.user,base='/users/'+encodeURIComponent(user.id),entries=[];let d;
+      if(pageGeneration!==generation)return;
       const add=(label,fn,{disabled=false,reason=''}={})=>entries.push(button(label,()=>{d.close();Promise.resolve().then(fn).catch(error=>toast(error.message,true));},{variant:'quiet',disabled,title:reason||undefined}));
       const tab=name=>navigate('/users/edit/'+encodeURIComponent(user.id)+'?tab='+name);
       const quickTorch=canShowOnlineTorch(actor,row);
@@ -584,7 +594,7 @@ export function createReferencePages(ctx) {
         add('Add On',()=>navigate('/addons/users?subscriber_id='+encodeURIComponent(user.id)));add('Rent Static',()=>navigate('/services/static-ip'));
         add('Stop Connection',async()=>{await request(base,{method:'PATCH',body:{revision:data.revision,status:'suspended'}});refresh();});
         add(user.archived_at?'Restore':'Delete',()=>user.archived_at?request(base+'/restore',{method:'POST',body:{revision:data.revision}}).then(refresh):modalEditor('Archive user',[text('reason','Reason',{required:true,help:'Billing history is kept. Restore the user from Archived Users.'})],{save:values=>request(base+'/archive',{method:'POST',body:{...values,revision:data.revision}}),afterSave:()=>navigate('/users/archived')}));
-        if(canRunUserDiagnostics(actor)){add('Ping',()=>pingPanel(base,user));if(!quickTorch)add('Torch',()=>torchPanel(user));}
+        if(canRunUserDiagnostics(actor)){add('Ping',()=>pingPanel(user));if(!quickTorch)add('Torch',()=>torchPanel(user));}
         add('Punish',async()=>{const plans=await api('/plans');modalEditor('Restrict user speed',[select('profile_plan_id','Rate template',plans.map(p=>option(p.id,p.name)),{required:true,help:'Uses the selected service’s compatible rate profile. Billing, address assignment and measured usage are preserved.'}),text('reason','Reason',{required:true,type:'textarea',props:{minlength:3}})],{key:base+'/punish',save:values=>request(base+'/actions/punish',{method:'POST',body:{...values,request_id:crypto.randomUUID()}})});},{disabled:actor.role!=='admin',reason:'An administrator must select a compatible rate template.'});
         add('Unpunish',()=>modalEditor('Restore normal speed',[text('reason','Reason',{required:true,type:'textarea',props:{minlength:3}})],{key:base+'/unpunish',save:values=>request(base+'/actions/unpunish',{method:'POST',body:{...values,request_id:crypto.randomUUID()}})}),{disabled:actor.role!=='admin'||!data.punishment?.active,reason:data.punishment?.active?'Administrator access required.':'This user has no active speed restriction.'});
         add('Refund',()=>refundPanel(user,data),{disabled:actor.role!=='admin',reason:'Only an administrator can record a refund.'});
@@ -612,11 +622,7 @@ export function createReferencePages(ctx) {
       d=dialog('Confirm '+action,review,{actions:[button('Cancel',()=>d.close()),apply],onClose:()=>{d.remove();if(!settled)reject(Error('Purchase cancelled.'));}});d.addEventListener('cancel',event=>{if(inFlight)event.preventDefault();});document.body.append(d);d.showModal();
     });
   }
-  function pingPanel(base,user) {
-    const host=el('div',{},message('Probing the user’s current connection from the configured diagnostic source…'));let d;
-    d=dialog('Ping '+user.username,host,{actions:[button('Close',()=>d.close())],onClose:()=>d.remove()});document.body.append(d);d.showModal();
-    request(base+'/actions/ping',{method:'POST',body:{}}).then(value=>{if(!host.isConnected)return;replace(host,message(value.reachable===true?'Replies received':value.reachable===false?'No replies received':'Reachability could not be determined'),message(pingSourceHelp(value)),details({target:value.target,observed_at:value.observed_at,packets:value.packets,rtt_ms:value.rtt_ms}),value.source!=='nas_api'&&value.raw?el('pre',{class:'rf-probe-output'},value.raw):null);}).catch(error=>{if(host.isConnected)replace(host,message(error.message,'error'));});
-  }
+  function pingPanel(user) { openPingPanel({actor,user,request}); }
   function torchPanel(user) { openTorchPanel({actor,user,request}); }
   function refundPanel(user,data) {
     const paid=items(data.tabs.invoices).filter(i=>i.status==='paid'&&i.amount_cents>0),base='/users/'+encodeURIComponent(user.id);
@@ -690,11 +696,10 @@ export function createReferencePages(ctx) {
     },afterSave:result=>{if(result.batch_quote_token)preview.batch_quote_token=result.batch_quote_token;replace(previewHost,panel('Preview',!update?message('Review every wallet charge below. Apply debits the assigned resellers’ wallets and creates the entire batch in one transaction.'):null,details(result),button(update?'Apply changes':'Confirm charges & add users',async e=>{await withBusy(e.currentTarget,async()=>{const result=await request('/users/bulk',{method:'POST',body:{...preview,dry_run:false,request_id:crypto.randomUUID()}});toast('Batch applied');replace(previewHost,panel('Result',details(result)));});},{variant:'primary'})));}}),previewHost);
   }
   async function report(main,path,title,query) {
-    const [plans,resellers]=await Promise.all([api('/plans').catch(()=>[]),actor.role==='admin'?api('/resellers'):[]]);
-    const fields=[text('from','Start date',{type:'date'}),text('to','End date',{type:'date'}),select('reseller_id','Reseller',[emptyOption('All resellers'),...resellers.map(r=>option(r.id,r.name))]),select('service_id','Service',[emptyOption('All services'),...plans.map(p=>option(p.id,p.name))]),...(path==='/reports/ip-audit'?[text('ip','IP address')]:[]),...(path==='/reports/heavy-users'?[number('above_percent','Above %')]:[])];
     const counterReport=path==='/users/counter-statistics';
+    const [plans,resellers,counters]=await Promise.all([api('/plans').catch(()=>[]),actor.role==='admin'?api('/resellers'):[],counterReport?api('/counters').catch(()=>[]):[]]);
+    const fields=[text('from','Start date',{type:'date'}),text('to','End date',{type:'date'}),select('reseller_id','Reseller',[emptyOption('All resellers'),...resellers.map(r=>option(r.id,r.name))]),select('service_id','Service',[emptyOption('All services'),...plans.map(p=>option(p.id,p.name))]),...(path==='/reports/ip-audit'?[text('ip','IP address')]:[]),...(path==='/reports/heavy-users'?[number('above_percent','Above %')]:[])];
     if(counterReport){
-      const counters=await api('/counters').catch(()=>[]);
       fields.push(select('period','Period',[option('daily','Daily'),option('monthly','Monthly')]));
       if(Array.isArray(counters)&&counters.length)fields.push(select('counter_id','Counter',[emptyOption('All counters'),...counters.map(c=>option(c.id,c.name))]));
     }

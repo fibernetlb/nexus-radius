@@ -18,7 +18,12 @@ export function validateTorchResult(value,subscriberId){
 export const TORCH_MAX_SECONDS=60;
 const validInterval=n=>Number.isInteger(n)&&n>=1&&n<=TORCH_MAX_SECONDS;
 const BUSY_RETRY_MS=5000;
-function diagnosticError(status){
+function diagnosticError(status,ping){
+ if(ping){
+  if(status===409)return 'The connection changed or is no longer verified. Check the subscriber and start Ping again.';
+  if(status===429)return 'The diagnostic service is busy. Try again in a few seconds.';
+  if(![401,403,404].includes(status))return 'The ping result could not be confirmed. Check the configured source and try again.';
+ }
  switch(status){
   case 409:return 'No verified live NAS session is available. Check the user’s connection and NAS API, then run a new sample.';
   case 401:case 403:case 404:return 'Your account cannot run this diagnostic.';
@@ -26,18 +31,36 @@ function diagnosticError(status){
   default:return 'The traffic sample could not be confirmed. Check the NAS API and start Torch again.';
  }
 }
-export function createTorchController({request,subscriberId,operatorId,onChange=()=>{},isActive=()=>true,allowed=true,
+export function validatePingResult(value,subscriberId){
+ if(!value||!['nas_api','radius'].includes(value.source)||value.subscriber_id!==subscriberId||!address(value.target)||
+    typeof value.observed_at!=='string'||!Number.isFinite(Date.parse(value.observed_at))||
+    ![true,false,null].includes(value.reachable)||typeof value.completed!=='boolean'||typeof value.timed_out!=='boolean'||
+    typeof value.output_truncated!=='boolean')throw Error('Invalid ping sample');
+ const p=value.packets,rtt=value.rtt_ms?.avg??null;
+ if(p!=null&&(p.transmitted!==1||![0,1].includes(p.received)||p.loss_percent!==(1-p.received)*100||
+    value.reachable!==(p.received===1)))throw Error('Invalid packet count');
+ if(value.completed&&!p||rtt!=null&&(!rate(rtt)||rtt>60000||p?.received!==1))throw Error('Invalid latency');
+ const measured=value.completed&&!value.output_truncated&&!value.timed_out;
+ return {source:value.source,target:value.target,at:value.observed_at,
+  delay:measured?rtt:null,received:measured?p.received:null,
+  outcome:!measured?(value.timed_out?'Timed out':'Incomplete'):p.received?'Reply':'No reply',
+  ttl:measured&&p.received&&Number.isInteger(value.ttl)&&value.ttl>0&&value.ttl<=255?value.ttl:null};
+}
+export const createTorchController=options=>createDiagnostic('torch',options);
+export const createPingController=options=>createDiagnostic('ping',options);
+function createDiagnostic(action,{request,subscriberId,operatorId,onChange=()=>{},isActive=()=>true,allowed=true,
  page=globalThis.document,view=globalThis.window}={}){
  if(typeof request!=='function'||typeof subscriberId!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(subscriberId))throw new TypeError('Choose a subscriber diagnostic');
  let live=false,busy=false,result=null,error='',status='',disposed=false,turn=0;
  let timer=null,session=null,retrying=false,startedAt=0,intervalSeconds=1;
- const preference=operatorId?'nexus.torch.interval.'+operatorId:null;
+ const ping=action==='ping';
+ const preference=operatorId?'nexus.'+action+'.interval.'+operatorId:null;
  try{
   const saved=preference&&Number(view?.localStorage?.getItem(preference));
   if(validInterval(saved))intervalSeconds=saved;
  }catch{} // Storage may be unavailable in a private browser.
  const active=()=>!disposed&&isActive();
- const state=()=>({live,busy,result,error,status,intervalSeconds});
+ const state=()=>({live,busy,result,error,status,intervalSeconds,retrying});
  const emit=()=>{if(active())onChange(state());};
  const onHide=()=>{if(page?.hidden)stop();};
  function cancel(){
@@ -71,12 +94,13 @@ export function createTorchController({request,subscriberId,operatorId,onChange=
   busy=true;startedAt=Date.now();status=live?'Live · Sampling…':'Sampling…';emit();
   try{
    const body=session?{expected_session_id:session}:{};
-   const raw=await request('/users/'+encodeURIComponent(subscriberId)+'/actions/torch',{method:'POST',body,timeoutMs:12000});
+   if(ping){body.live=true;if(session)body.expected_source=result.source;}
+   const raw=await request('/users/'+encodeURIComponent(subscriberId)+'/actions/'+action,{method:'POST',body,timeoutMs:ping?15000:12000});
    if(disposed||ticket!==turn)return;
-   const value=validateTorchResult(raw,subscriberId);
+   const value=ping?validatePingResult(raw,subscriberId):validateTorchResult(raw,subscriberId);
    if(live){
     if(typeof raw.session_id!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(raw.session_id))throw Error('Missing session');
-    if(session&&(raw.session_id!==session||value.target!==result.target))
+    if(session&&(raw.session_id!==session||value.target!==result.target||value.source!==result.source))
      throw Object.assign(Error('Session changed'),{status:409});
     if(result&&Date.parse(value.at)<=Date.parse(result.at))throw Error('Outdated sample');
     session=raw.session_id;
@@ -87,7 +111,7 @@ export function createTorchController({request,subscriberId,operatorId,onChange=
    if(live&&failure?.status===429&&!retrying){
     retrying=true;
    }else{
-    cancel();result=null;status='Stopped';error=diagnosticError(failure?.status);
+    cancel();result=null;status='Stopped';error=diagnosticError(failure?.status,ping);
    }
   }finally{
    busy=false;

@@ -214,7 +214,8 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   const listen = (target, event, fn) => { target.addEventListener(event, fn); handlers.push(() => target.removeEventListener(event, fn)); };
   let currentRoute = routePath(route), drawerOpen = false, previousFocus, collapsed = false, destroyed = false;
   let currentTheme = theme || document.documentElement.dataset.referenceTheme || 'light';
-  const main = el('main', { id: 'reference-main', class: 'rf-main', tabindex: '-1' });
+  const newPage=()=>el('main', { id: 'reference-main', class: 'rf-main', tabindex: '-1' });
+  let main = newPage();
   const content = el('div', { class: 'rf-content' }, main);
   const brand = el('a', { class: 'rf-brand', href: '#ref/overview', 'aria-label': 'Nexus RADIUS dashboard' }, ...pulseBrand());
   const jump = referenceButton('Find a page', openJump, { icon: 'search', className: 'rf-jump', 'aria-label': 'Find a page' });
@@ -291,8 +292,10 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
       link.classList.toggle('is-active',selected);
       if(selected)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');
       if(selected)window.requestAnimationFrame?.(()=>{
-        if(link.isConnected&&!mobile.matches&&link.offsetTop+link.offsetHeight>nav.clientHeight)
-          nav.scrollTop=link.offsetTop-nav.clientHeight/2;
+        if(!link.isConnected||mobile.matches||!link.classList.contains('is-active'))return;
+        const item=link.getBoundingClientRect(),viewport=nav.getBoundingClientRect();
+        if(item.top<viewport.top||item.bottom>viewport.bottom)
+          nav.scrollTop+=item.top-viewport.top-(viewport.height-item.height)/2;
       });
     }
     breadcrumb.replaceChildren(el('a', { href: '#ref/overview', onclick: e => go('/', e) }, 'Dashboard'));
@@ -322,7 +325,13 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   listen(mobile, 'change', changeViewport);
   const tick = () => { const now = new Date(); clock.dateTime = now.toISOString(); clock.textContent = now.toLocaleString(undefined, { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }); }; tick(); const timer = setInterval(tick, 30000);
   setRoute(currentRoute); setTheme(currentTheme); changeViewport();
-  return { element, main, setRoute, setTheme, setWallet(value) { walletBlock.hidden = value == null; walletValue.textContent = value == null ? '—' : String(value); }, destroy() { destroyed = true; clearInterval(timer); handlers.forEach(fn => fn()); closeDrawer(); jumpDialog?.close(); jumpDialog?.remove(); element.remove(); } };
+  function changePage(route){
+    // Async responses for the previous page must only be able to paint a detached root.
+    closeDrawer();jumpDialog?.close();jumpDialog?.remove();jumpDialog=null;
+    main=newPage();content.replaceChildren(main);content.scrollTop=0;
+    setRoute(route);
+  }
+  return { element, get main(){return main;}, changePage, setRoute, setTheme, setWallet(value) { walletBlock.hidden = value == null; walletValue.textContent = value == null ? '—' : String(value); }, destroy() { destroyed = true; clearInterval(timer); handlers.forEach(fn => fn()); closeDrawer(); jumpDialog?.close(); jumpDialog?.remove(); element.remove(); } };
 }
 
 export function referenceTabs(items, onChange, options = {}) {
@@ -410,6 +419,7 @@ export function referenceDialog(title, content, options = {}) {
   return dialog;
 }
 
+const compareNatural=new Intl.Collator(undefined,{numeric:true}).compare;
 export function referenceTable({ columns = [], rows = [], search = false, pagination = true, pageSize = 15, pageSizes = [5, 10, 15, 30, 50, 100, 500], emptyText = 'No records found.', rowKey = row => row.id, liveRows = false, selectable = false, selectOnRowClick = false, selectMatching = false, onSelectionChange, onRowClick, className = '', caption } = {}) {
   let source = [...rows], query = '', filters = {}, sortKey = null, ascending = true, page = 1; const selected = new Set();
   const rowSelection = selectable && selectOnRowClick;
@@ -430,9 +440,9 @@ export function referenceTable({ columns = [], rows = [], search = false, pagina
   const sortHeaders = new Map();
   columns.forEach(column => {
     const th = el('th', { scope: 'col', ...(column.width ? { style: { width: column.width } } : {}), ...(column.sortable === false ? {} : { 'aria-sort': 'none' }) });
-    if (column.sortable === false) th.append(column.label || ''); else { const button = el('button', { type: 'button', class: 'rf-sort-button', onclick: () => { ascending = sortKey === column.key ? !ascending : true; sortKey = column.key; page = 1; render(); } }, column.label, referenceIcon('down')); th.append(button); sortHeaders.set(column.key, th); }
+    if (column.sortable === false) th.append(column.label || ''); else { const button = el('button', { type: 'button', class: 'rf-sort-button', onclick: () => { ascending = sortKey === column.key ? !ascending : true; sortKey = column.key; page = 1; renderFromTop(); } }, column.label, referenceIcon('down')); th.append(button); sortHeaders.set(column.key, th); }
     headerRow.append(th);
-    filterRow.append(el('th', {}, column.filter === false ? null : el('input', { class: 'rf-input rf-column-search', type: 'search', 'aria-label': `Filter ${column.label}`, placeholder: column.filterPlaceholder || '...', oninput: e => { filters[column.key] = e.target.value.toLocaleLowerCase(); page = 1; render(); } })));
+    filterRow.append(el('th', {}, column.filter === false ? null : el('input', { class: 'rf-input rf-column-search', type: 'search', 'aria-label': `Filter ${column.label}`, placeholder: column.filterPlaceholder || '...', oninput: e => { filters[column.key] = e.target.value.toLocaleLowerCase(); page = 1; renderFromTop(); } })));
   });
   thead.append(headerRow); if (columns.some(column => column.filter === true)) thead.append(filterRow);
   table.append(thead, tbody);
@@ -449,11 +459,26 @@ export function referenceTable({ columns = [], rows = [], search = false, pagina
   }
   if (search || matchingButton) {
     const field = search ? el('div', { class: 'rf-search-field' }, referenceIcon('search'),
-      el('input', { type: 'search', class: 'rf-input', placeholder: typeof search === 'string' ? search : 'Search records', 'aria-label': typeof search === 'string' ? search : 'Search records', oninput: e => { query = e.target.value.trim().toLocaleLowerCase(); page = 1; render(); } })) : null;
+      el('input', { type: 'search', class: 'rf-input', placeholder: typeof search === 'string' ? search : 'Search records', 'aria-label': typeof search === 'string' ? search : 'Search records', oninput: e => { query = e.target.value.trim().toLocaleLowerCase(); page = 1; renderFromTop(); } })) : null;
     wrapper.append(el('div', { class: 'rf-table-toolbar', style: matchingButton ? { flexWrap: 'wrap' } : null }, field, matchingNote, matchingButton));
   }
-  wrapper.append(el('div', { class: 'rf-table-scroll', tabindex: '0', role: 'region', 'aria-label': caption || 'Records' }, table), el('div', { class: 'rf-table-footer' }, state, pager));
-  function filteredRows() { const output = source.filter(row => (!query || columns.some(column => filterValue(row, column).includes(query))) && columns.every(column => !filters[column.key] || filterValue(row, column).includes(filters[column.key]))); if (sortKey) { const column = columns.find(c => c.key === sortKey); output.sort((a, b) => { const av = value(a, column), bv = value(b, column); return (column.compare ? column.compare(a, b) : typeof av === 'number' && typeof bv === 'number' ? av - bv : String(av ?? '').localeCompare(String(bv ?? ''), undefined, { numeric: true })) * (ascending ? 1 : -1); }); } return output; }
+  const viewport=el('div', { class: 'rf-table-scroll', tabindex: '0', role: 'region', 'aria-label': caption || 'Records' }, table);
+  wrapper.append(viewport, el('div', { class: 'rf-table-footer' }, state, pager));
+  // Only explicit changes to the result set reset the vertical position.
+  function renderFromTop(){ viewport.scrollTop=0; render(); }
+  function filteredRows() {
+    const activeFilters=columns.filter(column=>filters[column.key]);
+    const output=query||activeFilters.length?source.filter(row=>
+      (!query||columns.some(column=>filterValue(row,column).includes(query)))&&
+      activeFilters.every(column=>filterValue(row,column).includes(filters[column.key]))):source;
+    if(!sortKey)return output;
+    const column=columns.find(c=>c.key===sortKey),direction=ascending?1:-1;
+    // Extract once per row rather than reformatting every pair during the sort.
+    if(column.compare)return (output===source?source.slice():output).sort((a,b)=>direction*column.compare(a,b));
+    return output.map(row=>({row,v:value(row,column)}))
+      .sort(({v:a},{v:b})=>direction*(typeof a==='number'&&typeof b==='number'?a-b:compareNatural(a??'',b??'')))
+      .map(entry=>entry.row);
+  }
   function visibleRows() { const filtered = filteredRows(); return pagination ? filtered.slice((page - 1) * pageSize, page * pageSize) : filtered; }
   // Keep the current page's live controls and keyboard focus through selection changes.
   let mounted = new Map();
@@ -565,7 +590,7 @@ export function referenceTable({ columns = [], rows = [], search = false, pagina
       }
       return;
     }
-    pager.replaceChildren(); if (pagination) { const size = el('select', { 'aria-label': 'Rows per page', class: 'rf-page-size', onchange: e => { pageSize = Number(e.target.value); page = 1; render(); } }, ...[...new Set([...pageSizes, pageSize])].sort((a,b)=>a-b).map(n => el('option', { value: n }, n))); size.value = String(pageSize); pager.append(el('label', {}, 'Rows per page:', size), referenceButton('Previous', () => { page--; render(); }, { icon: 'chevron', className: 'rf-page-previous', 'aria-label': 'Previous page', disabled: page === 1 }), el('span', { class: 'rf-page-number' }, `${page} / ${pages}`), referenceButton('Next', () => { page++; render(); }, { icon: 'chevron', 'aria-label': 'Next page', disabled: page === pages })); }
+    pager.replaceChildren(); if (pagination) { const size = el('select', { 'aria-label': 'Rows per page', class: 'rf-page-size', onchange: e => { pageSize = Number(e.target.value); page = 1; renderFromTop(); } }, ...[...new Set([...pageSizes, pageSize])].sort((a,b)=>a-b).map(n => el('option', { value: n }, n))); size.value = String(pageSize); pager.append(el('label', {}, 'Rows per page:', size), referenceButton('Previous', () => { page--; renderFromTop(); }, { icon: 'chevron', className: 'rf-page-previous', 'aria-label': 'Previous page', disabled: page === 1 }), el('span', { class: 'rf-page-number' }, `${page} / ${pages}`), referenceButton('Next', () => { page++; renderFromTop(); }, { icon: 'chevron', 'aria-label': 'Next page', disabled: page === pages })); }
   }
   wrapper.setRows = next => {
     source = [...next];
