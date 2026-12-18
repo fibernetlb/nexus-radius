@@ -709,6 +709,66 @@ test('the compact subscriber toolbar keeps filters, row selection, downloads and
   assert.deepEqual(routes,['/users?status=offline&line_type=fiber']);
 });
 
+test('Users keeps chosen columns, restores admin details and moves Live with the first visible rate',async t=>{
+  const {ordinary}=directoryPresence();
+  const local=new Map(),old=Object.getOwnPropertyDescriptor(globalThis,'window');
+  Object.defineProperty(globalThis,'window',{configurable:true,value:{localStorage:{
+    getItem:key=>local.get(key)??null,setItem:(key,value)=>local.set(key,value),removeItem:key=>local.delete(key)
+  }}});
+  t.after(()=>old?Object.defineProperty(globalThis,'window',old):delete globalThis.window);
+  const {main,render,calls}=fixture(t,{userData:path=>({items:[{...ordinary,revision:1,name:'Example',
+    ...(path.endsWith('/export')?{email:'demo@example.test'}:{})}]})});
+  const headers=()=>main.all('thead')[0].children[0].children;
+  const names=()=>headers().map(h=>h.textContent);
+  const choice=label=>main.querySelector('.rf-column-options-list').all('label').find(c=>c.textContent===label).all('input')[0];
+  const toggle=async(label,on)=>{const c=choice(label);c.checked=on;await c.emit('change');await setImmediate();};
+  const details=()=>calls.filter(c=>c.path==='/reference/users/export').length;
+  await render('/users');
+  const original=names();
+  assert.equal(details(),0);
+  main.button('Columns').click();
+  assert.equal(choice('User').disabled,true);
+  assert.equal(choice('Actions').disabled,true);
+  await toggle('Mobile',false);
+  await toggle('Email',true);
+  assert.equal(details(),1);
+  const move=key=>main.all('button').find(b=>b['aria-label']==='Move '+key).click();
+  const table=main.all('table')[0];
+  const selected=main.all('input').find(input=>input['aria-label']==='Select synthetic-user');
+  selected.checked=true;selected.emit('change');
+  move('User right');
+  assert.deepEqual(names().slice(1,3),['Customer','User']);
+  const actions=headers().find(h=>h.textContent==='Actions');
+  actions.emit('dragstart');
+  headers().find(h=>h.textContent==='Customer').emit('drop');
+  assert.equal(main.all('table')[0],table);
+  assert.equal(selected.checked,true);
+  assert.deepEqual(names().slice(1,4),['Actions','Customer','User']);
+  const expected=names();
+  assert.equal(expected.includes('Mobile'),false);
+  assert.ok(![...local.values()].join('').includes('demo@example.test'));
+  await render('/users');
+  assert.deepEqual(names(),expected);
+  assert.equal(details(),2);
+  assert.equal(main.all('tbody')[0].children[0].children[names().indexOf('Email')].textContent,'demo@example.test');
+  assert.equal(choice('Email').checked,true);
+  assert.equal(choice('Mobile').checked,false);
+  await render('/users?status=online');
+  main.button('Columns').click();
+  move('Download left');
+  assert.deepEqual(names().slice(5,10),['Reseller','Live','Download','Online','Upload']);
+  await render('/users?status=online');
+  assert.deepEqual(names().slice(5,10),['Reseller','Live','Download','Online','Upload']);
+  await render('/users');
+  assert.deepEqual(names(),expected);
+  main.button('Columns').click();
+  main.button('Reset layout').click();
+  assert.deepEqual(names(),original);
+  await render('/users');
+  assert.deepEqual(names(),original);
+  assert.equal(details(),3);
+});
+
 function pingReading(sequence,source='nas_api',latency=10,changes={}){
   const ok=latency!==null;
   return {subscriber_id:'session1',session_id:'connection1',source,target:'192.0.2.17',address_family:'IPv4',
@@ -729,6 +789,66 @@ async function subscriberActions(main,body,user){
   assert.ok(menu?.open&&menu.textContent.includes(user.username));
   return menu;
 }
+
+function actionArtwork(grid){
+  const icons=new Map();
+  for(const control of grid.all('button')){
+    const label=control.textContent,icon=control.firstElementChild;
+    assert.equal(control.all('svg').length,1,label);
+    assert.equal(icon.tag,'svg',label);
+    assert.equal(icon['aria-hidden'],'true');
+    assert.equal(icon.focusable,'false');
+    assert.equal(icon.stroke,'currentColor');
+    assert.equal(control.all('span')[0].textContent,label);
+    const path=icon.querySelector('path').d;
+    assert.match(path,/^M[0-9]/);
+    icons.set(label,path);
+  }
+  assert.equal(new Set(icons.values()).size,grid.all('button').length);
+  return icons;
+}
+
+for(const role of ['admin','reseller']){
+  test('Users Actions keeps distinct, decorative icons and scoped shared controls for '+role,async t=>{
+    const {ordinary,frame}=directoryPresence(),other={...ordinary,id:'session4',username:'another-user'};
+    const {main,body,render}=fixture(t,{actor:{role},userData:()=>frame(ordinary,other)});
+    await render('/users?status=online');
+    const single=await subscriberActions(main,body,ordinary);
+    const icons=actionArtwork(single.querySelector('.rf-action-grid'));
+    for(const name of ['Edit','Wallet','Ping','Torch','Change Service','Delete'])assert.ok(icons.has(name));
+    assert.equal(Boolean(single.button('Reset FUP').disabled),role!=='admin');
+    assert.ok(single.button('Cancel Refill').disabled);
+    single.close();
+    for(const user of [ordinary,other]){
+      const select=main.all('input').find(input=>input['aria-label']==='Select '+user.username);
+      select.checked=true;select.emit('change');
+    }
+    main.querySelector('.us-selection').button('Actions').click();
+    const shared=body.querySelector('dialog');
+    const group=actionArtwork(shared.querySelector('.us-menu'));
+    assert.deepEqual([...group.keys()],['Activate','Suspend','Disconnect','Reset MAC',
+      ...(role==='admin'?['Reset daily FUP','Reset monthly FUP','Add days']:[]),'Change Bulk']);
+    assert.equal(group.get('Reset MAC'),icons.get('Reset Mac'));
+    if(role==='admin')assert.equal(group.get('Reset daily FUP'),icons.get('Reset FUP'));
+    shared.button('Activate').click();
+    assert.ok(shared.button('Confirm activate'));
+    shared.button('Back').click();
+    assert.deepEqual(actionArtwork(shared.querySelector('.us-menu')),group);
+    shared.close();
+  });
+}
+
+test('priced quota resets and Restore retain their action artwork',async t=>{
+  const user={id:'sub1',username:'archived-user',status:'suspended',archived_at:'2030-01-01T00:00:00Z'};
+  const {main,body,render}=fixture(t,{userData:()=>({items:[user]}),profileData:()=>({user,tabs:{refills:[]},
+    controls:{daily_reset_charge:{amount_cents:150,currency:'USD',can_reset:true}}})});
+  await render('/users/archived');
+  const menu=await subscriberActions(main,body,user);
+  const icons=actionArtwork(menu.querySelector('.rf-action-grid'));
+  assert.ok(icons.has('Restore'));
+  assert.ok([...icons.keys()].some(label=>label.startsWith('Reset FUP · ')&&label.includes('1.50')));
+  menu.close();
+});
 
 async function diagnosticThroughActions(main,body,user,name,beforeStart=()=>{}){
   const menu=await subscriberActions(main,body,user);
