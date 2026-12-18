@@ -408,6 +408,64 @@ function directoryPresence(){
   return {ordinary,pppoe,stale,frame};
 }
 
+function usernameSignals(link){
+  return link.all('span').filter(node=>node.classList.contains('rf-user-signal')).map(node=>{
+    assert.equal(node.textContent,'');
+    return node.className.split(' ').filter(name=>name.startsWith('is-')).join(' ');
+  });
+}
+
+test('Users keeps online independent of the account bar and preserves username links and provisioning warnings',async t=>{
+  const {ordinary}=directoryPresence();
+  const cases=[
+    [{},[]],
+    [{online:true},['is-online']],
+    [{inactive:true,expiring_soon:true},['is-inactive']],
+    [{expiring_soon:true},['is-expiring']],
+    [{online:true,expiring_soon:true},['is-online','is-expiring']],
+    [{online:true,inactive:true},['is-online','is-inactive']],
+    [{online:true,inactive:true,expired:true},['is-online','is-expired']],
+    [{expired:true,provisioning_required:true},['is-expired']]
+  ];
+  const items=cases.map(([flags],i)=>({...ordinary,id:'session'+i,username:'customer-'+i,
+    online:false,inactive:false,expired:false,expiring_soon:false,...flags}));
+  const {main,render,calls}=fixture(t,{userData:()=>({items})});
+  await render('/users');
+  const rows=main.all('tbody')[0].children;
+  for(const [i,user] of items.entries()){
+    const link=rows[i].all('a').find(a=>a.textContent===user.username);
+    assert.equal(link.href,'#ref/users/edit/'+user.id+'?tab=info');
+    assert.deepEqual(usernameSignals(link),cases[i][1],user.username);
+    if(user.online&&user.expired)assert.match(link.title,/Online · Expired/);
+    assert.equal(rows[i].textContent.includes('PPP password needed'),!!user.provisioning_required);
+  }
+  assert.deepEqual(calls.map(c=>c.path),['/reference/users/directory','/reference/users/quota-usage']);
+});
+
+test('Users refreshes the username bar from live presence without reloading the row or clearing selection',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {ordinary,frame}=directoryPresence();
+  const user={...ordinary,inactive:true,expired:true,expiring_soon:false};
+  let online=true;
+  const {main,render,calls}=fixture(t,{userData:path=>path.endsWith('/online-traffic')&&!online?frame():frame(user)});
+  await render('/users');
+  const columns=main.querySelector('.rf-column-options-list');
+  const rate=columns.all('label').find(n=>n.textContent==='Download').all('input')[0];
+  rate.checked=true;await rate.emit('change');await setImmediate();
+  const row=main.all('tbody')[0].children[0];
+  const selected=row.all('input').find(input=>input['aria-label']==='Select synthetic-user');
+  selected.checked=true;selected.emit('change');
+  const signals=()=>usernameSignals(row.all('a').find(a=>a.textContent===ordinary.username));
+  assert.deepEqual(signals(),['is-online','is-expired']);
+  online=false;t.mock.timers.tick(5000);await setImmediate();
+  assert.deepEqual(signals(),['is-expired']);
+  online=true;t.mock.timers.tick(5000);await setImmediate();
+  assert.deepEqual(signals(),['is-online','is-expired']);
+  assert.equal(main.all('tbody')[0].children[0],row);
+  assert.ok(row.all('input').includes(selected)&&selected.checked);
+  assert.equal(calls.filter(c=>c.path.endsWith('/directory')).length,1);
+});
+
 test('Used Bytes updates in place and retains measured NetFlow usage through watch and rate changes',async t=>{
   const {ordinary,frame}=directoryPresence(),quota=Promise.withResolvers();
   const initial={...ordinary,used_bytes:1200};
