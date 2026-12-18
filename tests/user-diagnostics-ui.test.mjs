@@ -5,7 +5,7 @@ const sample=extra=>({source:'nas_api',subscriber_id:'synthetic-user',session_id
 test('active diagnostics allow normal administrators and resellers but exclude read-only accounts',()=>{
  for(const role of['admin','reseller']){assert.equal(canRunUserDiagnostics({role}),true);assert.equal(canRunUserDiagnostics({role,read_only:true}),false);}assert.equal(canRunUserDiagnostics({role:'other'}),false);assert.match(pingSourceHelp({source:'nas_api'}),/NAS API/);assert.match(pingSourceHelp({}),/RADIUS server/);
 });
-test('opening Torch sends no request; explicit runs send one empty scoped POST and cannot overlap',async()=>{
+test('constructing a controller is inert and a one-shot run sends one scoped POST without overlap',async()=>{
  const calls=[];let finish;const controller=createTorchController({subscriberId:'synthetic-user',request:async(path,options)=>{calls.push({path,options});return new Promise(resolve=>{finish=resolve;});}});assert.equal(calls.length,0);const running=controller.run();await controller.run();assert.equal(calls.length,1);assert.equal(controller.state.busy,true);assert.deepEqual(calls[0],{path:'/users/synthetic-user/actions/torch',options:{method:'POST',body:{},timeoutMs:12000}});finish(sample());await running;assert.equal(controller.state.busy,false);assert.equal(controller.state.result.flows[0].download_bps,0);
 });
 test('Torch only returns bounded known fields and rejects a different subscriber or malformed values',()=>{
