@@ -33,6 +33,13 @@ def sources():
  rows[12]['local']=[{'sid':'aabb00112233','username':'synthetic-user'}]
  return {'instances':rows}
 
+def owner_sources():
+ value=dict(sources(),schema=2)
+ for item in value['instances']:item['radius']=[]
+ value['instances'][0]['radius']=[{'sid':'route1','username':'subscriber','ip':'100.64.1.5','owner':'192.0.2.10'}]
+ value['instances'][1]['radius']=[{'sid':'route1','username':'subscriber','ip':'2001:db8::5','owner':'2001:db8::10'}]
+ return value
+
 class Flag:
  def __init__(self,enabled=True):self.enabled=enabled;self.writes=[]
  def read(self):return self.enabled
@@ -138,6 +145,52 @@ class Tests(unittest.TestCase):
   total=sources();markers=[{'sid':str(i),'username':'synthetic'} for i in range(5000)]
   total['instances'][3]['local']=markers;total['instances'][8]['local']=markers
   with self.assertRaises(c.CollectorError):c.source_inventory(total)
+
+ def test_schema_two_owners_pass_through_only_on_the_existing_sources_endpoint(self):
+  value,remote=self.collector();value.poll_once()
+  inventory=owner_sources()
+  # Distinct PPPoE instances may reuse SIDs. A conflicting local marker
+  # must reach the directory, which can compare both with the live session.
+  inventory['instances'][1]['local']=[{'sid':'route1','username':'subscriber'}]
+  original=copy.deepcopy(inventory)
+  with patch.object(remote,'request',return_value=inventory) as request:
+   self.assertEqual(value.sources(),original)
+   request.assert_called_once_with('GET','/nexus-api/v1/sources',CREDS,diagnostic=True)
+  self.assertIsNone(value.demand)
+  value.snapshot();value.poll_once()
+  counter=value.snapshot()['items'][0]
+  self.assertNotIn('radius',counter)
+  self.assertNotIn('owner',counter)
+
+ def test_schema_two_rejects_missing_extra_mixed_or_malformed_source_fields(self):
+  invalid=[dict(owner_sources(),schema=v) for v in [None,False,1,2.0,'2',3]]
+  invalid.extend([dict(sources(),schema=2),dict(owner_sources(),extra=1),{'instances':owner_sources()['instances']}])
+  for key in ['radius','local','target','instance','local_known']:
+   data=owner_sources();data['instances'][-1].pop(key);invalid.append(data)
+  for key in ['sid','username','ip','owner']:
+   data=owner_sources();data['instances'][0]['radius'][0].pop(key);invalid.append(data)
+  for key,bad in [('sid','a|b'),('sid',''),('sid','s'*129),('username',''),('username','a\n'),('username','é'*127),('username',None),('extra',1)]:
+   data=owner_sources();data['instances'][0]['radius'][0][key]=bad;invalid.append(data)
+  for bad in [None,False,[],{},'example.test','192.0.2.1:1812','fe80::1%eth0','2001:0db8::1','::','0.0.0.0','255.255.255.255','224.0.0.1','ff02::1','::ffff:c000:201']:
+   for field in ['ip','owner']:
+    data=owner_sources();data['instances'][0]['radius'][0][field]=bad;invalid.append(data)
+  for bad in [None,False,{},[None]]:
+   data=owner_sources();data['instances'][0]['radius']=bad;invalid.append(data)
+  data=owner_sources();entries=data['instances'][0]['radius']
+  entries.append(dict(entries[0],username='another',owner='192.0.2.11'));invalid.append(data)
+  for i,item in enumerate(invalid):
+   with self.subTest(case=i),self.assertRaises(c.CollectorError):c.source_inventory(item)
+
+ def test_schema_two_combines_local_and_radius_limits_and_bounds_each_instance(self):
+  data=owner_sources();rows=data['instances']
+  route=rows[0]['radius'][0]
+  rows[0]['radius']=[dict(route,sid=str(i)) for i in range(5000)]
+  rows[1]['radius']=[];rows[12]['local']=[{'sid':str(i),'username':'synthetic'} for i in range(5000)]
+  self.assertIs(c.source_inventory(data),data)
+  rows[2]['radius']=[route]
+  with self.assertRaises(c.CollectorError):c.source_inventory(data)
+  rows[12]['local']=[];rows[0]['radius'].append(route)
+  with self.assertRaises(c.CollectorError):c.source_inventory(data)
 
  def test_source_reads_require_current_enabled_monitoring_and_recent_contact(self):
   value,remote=self.collector()
