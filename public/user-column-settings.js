@@ -1,7 +1,7 @@
 const required = new Set(['username', 'actions']);
 
 // Place the supplied keys in their existing slots. Hidden columns stay put
-// during a drag, and new columns retain their natural positions on restore.
+// during a move, and new columns retain their natural positions on restore.
 function reorder(order, keys) {
   const movable = new Set(keys);
   let next = 0;
@@ -35,8 +35,14 @@ export function createUserColumns({actor, archived, online, definitions, default
     try {
       const saved = JSON.parse(store()?.getItem(scope) ?? 'null');
       if (Array.isArray(saved?.order) && Array.isArray(saved.visible)) {
-        const known = new Set(saved.order.filter(key => columns.has(key)));
-        const selected = new Set(saved.visible.filter(key => columns.has(key)));
+        // Collapse older IP and MAC choices into the first visible address
+        // position. Retain an explicitly hidden pair across refreshes.
+        const address = key => columns.has('ip_mac') && (key==='framed_ip'||key==='mac_address');
+        const visibleAddress = saved.visible.some(address);
+        const migrate = key => address(key)?'ip_mac':key;
+        const prior = saved.order.filter(key=>!address(key)||!visibleAddress||saved.visible.includes(key));
+        const known = new Set(prior.map(migrate).filter(key => columns.has(key)));
+        const selected = new Set(saved.visible.map(migrate).filter(key => columns.has(key)));
         if (known.size && selected.size) {
           order = reorder(natural, [...known]);
           for (const key of initial) if (!known.has(key)) selected.add(key);

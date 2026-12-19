@@ -410,22 +410,29 @@ function directoryPresence(){
 }
 
 function usernameSignals(link){
-  return link.all('span').filter(node=>node.classList.contains('rf-user-signal')).map(node=>{
-    assert.equal(node.textContent,'');
+  assert.equal(link.all('span').length,0,'the username itself contains no status box');
+  const captions=link.nextElementSibling;
+  assert.ok(captions.classList.contains('rf-user-signals'));
+  const signals=captions.all('span').filter(node=>node.classList.contains('rf-user-signal'));
+  assert.equal(signals.map(node=>node.textContent).join(' · '),link['aria-description']);
+  return signals.map(node=>{
+    assert.ok(node.textContent);
     return node.className.split(' ').filter(name=>name.startsWith('is-')).join(' ');
   });
 }
 
-test('Users keeps online independent of the account bar and preserves username links and provisioning warnings',async t=>{
+test('Users shows one or two colored status labels below the profile link and retains provisioning warnings',async t=>{
   const {ordinary}=directoryPresence();
   const cases=[
-    [{},[]],
+    [{},['is-offline']],
     [{online:true},['is-online']],
     [{inactive:true,expiring_soon:true},['is-inactive']],
     [{expiring_soon:true},['is-expiring']],
     [{online:true,expiring_soon:true},['is-online','is-expiring']],
     [{online:true,inactive:true},['is-online','is-inactive']],
     [{online:true,inactive:true,expired:true},['is-online','is-expired']],
+    [{online:true,expiring_soon:true,abuse:true},['is-online','is-abuse']],
+    [{abuse:true},['is-offline','is-abuse']],
     [{expired:true,provisioning_required:true},['is-expired']]
   ];
   const items=cases.map(([flags],i)=>({...ordinary,id:'session'+i,username:'customer-'+i,
@@ -438,12 +445,13 @@ test('Users keeps online independent of the account bar and preserves username l
     assert.equal(link.href,'#ref/users/edit/'+user.id+'?tab=info');
     assert.deepEqual(usernameSignals(link),cases[i][1],user.username);
     if(user.online&&user.expired)assert.match(link.title,/Online · Expired/);
+    if(user.abuse)assert.match(link.title,/ · Abuse$/);
     assert.equal(rows[i].textContent.includes('PPP password needed'),!!user.provisioning_required);
   }
   assert.deepEqual(calls.map(c=>c.path),['/reference/users/directory','/reference/users/quota-usage']);
 });
 
-test('Users refreshes the username bar from live presence without reloading the row or clearing selection',async t=>{
+test('Users refreshes username statuses from live presence without reloading the row or clearing selection',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const {ordinary,frame}=directoryPresence();
   const user={...ordinary,inactive:true,expired:true,expiring_soon:false};
@@ -777,6 +785,27 @@ test('the compact subscriber toolbar keeps filters, row selection, downloads and
   assert.deepEqual(routes,['/users?status=offline&line_type=fiber']);
 });
 
+test('Users combines both network identifiers in one searchable column and handles missing addresses',async t=>{
+  const {ordinary,frame}=directoryPresence();
+  const first={...ordinary,framed_ip:'192.0.2.6',mac_address:'00:01:12:AA:BB:CF'};
+  const second={...ordinary,id:'session2',username:'next-user',framed_ip:null,mac_address:'00:01:12:AA:BB:CD'};
+  const {main,render}=fixture(t,{userData:()=>frame(first,second)});
+  await render('/users');
+  const labels=main.all('thead')[0].children[0].children.map(th=>th.textContent);
+  assert.deepEqual(labels.filter(label=>/IP|MAC/i.test(label)),['IP / MAC']);
+  const addresses=()=>main.all('tbody')[0].children.map(row=>row.children[labels.indexOf('IP / MAC')].all('span').slice(1).map(el=>el.textContent));
+  assert.deepEqual(addresses(),[[first.framed_ip,first.mac_address],['—',second.mac_address]]);
+  const field=label=>main.all('input').find(i=>i['aria-label']===label);
+  const filter=field('Filter IP / MAC'),search=field('Search users');
+  filter.value='bb:cd';filter.emit('input');
+  assert.deepEqual(addresses(),[['—',second.mac_address]]);
+  filter.value='192.0.2.6';filter.emit('input');
+  assert.deepEqual(addresses(),[[first.framed_ip,first.mac_address]]);
+  filter.value='';filter.emit('input');
+  search.value='12:aa:bb:cf';search.emit('input');
+  assert.deepEqual(addresses(),[[first.framed_ip,first.mac_address]]);
+});
+
 test('Users keeps chosen columns, restores admin details and moves Live with the first visible rate',async t=>{
   const {ordinary}=directoryPresence();
   const local=new Map(),old=Object.getOwnPropertyDescriptor(globalThis,'window');
@@ -807,11 +836,15 @@ test('Users keeps chosen columns, restores admin details and moves Live with the
   move('User right');
   assert.deepEqual(names().slice(1,3),['Customer','User']);
   const actions=headers().find(h=>h.textContent==='Actions');
+  assert.ok(headers().every(h=>!h.draggable&&!h.events.dragstart&&!h.events.drop));
+  assert.doesNotMatch(main.textContent,/Drag table headings/);
+  const arranged=names();
   actions.emit('dragstart');
   headers().find(h=>h.textContent==='Customer').emit('drop');
+  assert.deepEqual(names(),arranged);
   assert.equal(main.all('table')[0],table);
   assert.equal(selected.checked,true);
-  assert.deepEqual(names().slice(1,4),['Actions','Customer','User']);
+  assert.deepEqual(names().slice(1,4),['Customer','User','Service']);
   const expected=names();
   assert.equal(expected.includes('Mobile'),false);
   assert.ok(![...local.values()].join('').includes('demo@example.test'));

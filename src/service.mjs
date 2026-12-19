@@ -4,6 +4,7 @@ import { createFlowIngest } from './flow-ingest.mjs';
 import { hashPassword, verifyPassword, secretBox, randomId, tokenHash, normalizeOperatorLogin } from './security.mjs';
 import { normalizeIp, canonicalCidr, matchesCidr } from './ip.mjs';
 import { expiredPoolCIDR } from './expired-pool.mjs';
+import { abuseBatch, capAbusePolicy } from './abuse-policy.mjs';
 import { validateRateProfile, buildRatePolicy, policyFields as basePolicyFields, rateAttributes } from './rate-profile.mjs';
 import { normalizeCatalogue, editImportedService, selectImportedStage } from './imported-service.mjs';
 import { snapshotBillingTerms, extendServiceTerm, serviceInvoiceAmount, staleServiceCycle } from './billing-term.mjs';
@@ -39,6 +40,7 @@ import { createReferenceRadiusLogs } from './reference-radius-logs.mjs';
 import { validRadiusUsername,decodeRadiusUsernameHex,normalizeRadiusMac } from './radius-identity.mjs';
 import {dirname,resolve} from 'node:path';
 import {createReferenceLiveTraffic} from './reference-live-traffic.mjs';
+import {createLbAbuse} from './lb-abuse.mjs';
 
 const iso = (value = Date.now()) => new Date(value).toISOString();
 const fail = (status, message, radius_code) => { throw Object.assign(new Error(message), { status,...(radius_code?{radius_code}:{}) }); };
@@ -282,7 +284,10 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     const inputs = {sub,plan:p,used_bytes:u.chargeable_bytes,rate_profile:rateProfile,now};
     const effective = batch ? batch.effectivePolicy(inputs) :
       policies.effectivePolicy({...inputs,policy:buildRatePolicy(p,u.chargeable_bytes,rateProfile)});
-    return referencePunishment?referencePunishment.apply({sub,policy:effective,rate_profile:rateProfile}):effective;
+    const restricted = referencePunishment ? referencePunishment.apply({sub,policy:effective,rate_profile:rateProfile}) : effective;
+    if (restricted === 'disconnect' || expiry <= now) return restricted;
+    if (batch) return batch.abuseCeiling?.(restricted, sub, p) ?? restricted;
+    return capAbusePolicy(restricted, abuse.policyBatch(now)?.(sub,p));
   }
   const sessionPolicy = (sub, session, lookup, nas, now, batch) => {
     if (!nas || session.force_disconnect) return 'disconnect';
@@ -410,6 +415,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     if (!error.field) error.field = /revision/i.test(error.message) ? 'edit_revision' : error.status === 404 ? 'id' : data?.service_settings !== undefined ? 'service_settings' : undefined;
     return error;
   }
+  const abuse=createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,reconcile:ids=>service.reconcile(ids)});
   const recovery=createAccountingRecovery({db,get,all,run,iso,randomId,activeNasSession});
   // Only admissions managed by this RADIUS instance are eligible. Observed
   // accounting sessions still require a separate explicit disconnect action.
@@ -453,6 +459,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       iso(now - 180000), ...(targets ? [JSON.stringify(targets)] : []));
     if (!active.length) return;
     const batch = policies.reconciliationBatch(now);
+    batch.abuseCeiling = abuseBatch(abuse.policyBatch(now));
     for (const session of active) {
       if (!nasByID.has(session.nas_id)) {
         nasByID.set(session.nas_id, {rate_profile:session.rate_profile,expiredPool:expiredPoolCIDR(get,session.nas_id)});
@@ -1035,6 +1042,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     ingestFlowBatches(batches) { return flowIngest.ingest(batches); },
     reconcile(targets = null) {
       if (targets && !targets.length) return;
+      if(!targets)abuse.evaluate();
       // All sessions of an affected subscriber share daily usage and credits.
       // Other subscribers are checked by the periodic sweep, including those
       // who have no traffic at midnight or at expiry.
@@ -1049,6 +1057,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     async reconcilePeriodic(shouldStop = () => false) {
       if (shouldStop()) return false;
       commerce.reconcile();
+      abuse.evaluate();
       tx(() => sweepQueue(true));
       // Keep only identities across yields. Each chunk reads current settings,
       // current sessions and current queue entries in its own transaction.
@@ -1158,6 +1167,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   service.authorizeApi=(actor,method,path)=>referenceAccess.authorize({actor,method,path});
   service.referenceRequest=request=>{
     request={...request,actor:service.authorizeApi(request.actor,request.method,'/api/reference'+request.path)};
+    if(request.path==='/load-balance/abuse'||request.path.startsWith('/load-balance/abuse/'))return abuse.handle(request);
     if(request.method==='GET'&&/^\/operations\/[a-f0-9-]{36}$/.test(request.path)){
       const requestId=request.path.split('/').at(-1),row=get('SELECT action,result_json,created_at FROM reference_operations WHERE operator_id=? AND request_id=?',request.actor.id,requestId)||get('SELECT action,result_json,created_at FROM reference_user_control_operations WHERE operator_id=? AND request_id=?',request.actor.id,requestId)||get("SELECT 'cancel-refill' action,result_json,created_at FROM reference_refill_cancellations WHERE operator_id=? AND request_id=?",request.actor.id,requestId)||get('SELECT action,result_json,created_at FROM reference_refund_operations WHERE operator_id=? AND request_id=?',request.actor.id,requestId)||get('SELECT action,result_json,created_at FROM reference_punishment_operations WHERE operator_id=? AND request_id=?',request.actor.id,requestId);
       if(row){const result=JSON.parse(row.result_json),summary=Object.fromEntries(['id','subscriber_id','invoice_id','transfer_id','amount_cents','currency','balance_cents','status','posted_at','valid_until'].filter(key=>Object.hasOwn(result,key)).map(key=>[key,result[key]]));return {data:{found:true,state:'completed',action:row.action,created_at:row.created_at,summary}};}
@@ -1172,6 +1182,10 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       result.data.controls=controls;Object.assign(result.data.user,values);Object.assign(result.data.tabs.info,values);delete result.data.tabs.info.unsupported.mac_binding;result.data.tabs.documents=referenceDocuments.decorateMetadata(result.data.tabs.documents);result.data.punishment=referencePunishment.getState(request.actor,result.data.user.id);
       Object.assign(result.data.capabilities,{mac_binding:true,document_content_upload:true,manual_fup_reset:request.actor.role==='admin',manual_monthly_reset:request.actor.role==='admin',hourly_usage_history:true,accounting_interval_graph:true,live_traffic_stream:false,authentication_reply_history:true});
       Object.assign(result.data.tabs.logs,{authentication_reply_history_supported:true,authentication_replies_url:`/api/reference/users/${result.data.user.id}/logs/authentication-replies`});
+    }
+    if(result&&request.method==='GET'&&request.path==='/users/directory'&&request.actor.role==='admin'&&!request.actor.read_only){
+      const flagged=abuse.activeIds();
+      if(flagged.size)for(const row of result.data.items)if(flagged.has(row.id))row.abuse=true;
     }
     if(result&&request.method==='GET'&&/^\/users\/[^/]+\/info$/.test(request.path)){
       const controls=referenceUserControls.getUserControlState(request.actor,result.data.id);Object.assign(result.data,{mac_binding_active:controls.mac_binding_active,mac_address:controls.mac_address||result.data.mac_address});if(result.data.unsupported)delete result.data.unsupported.mac_binding;

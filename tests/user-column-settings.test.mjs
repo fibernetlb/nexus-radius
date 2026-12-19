@@ -57,6 +57,28 @@ test('operator, permission, delegated view and list contexts are isolated and on
   assert.equal(rows.size,8);
 });
 
+test('IP / MAC follows the first visible legacy address column and respects hidden choices',()=>{
+  const {open,rows}=fixture();
+  const legacy=['username','framed_ip','name','mac_address','actions'];
+  const fresh=['username','name','ip_mac','actions'];
+  const options={definitions:fresh.map(key=>({key})),defaults:fresh};
+  open().setVisible('name',false);
+  const [scope]=rows.keys();
+  for(const [visible,expected] of [
+    [[],['username','name','actions']],
+    [['framed_ip'],['username','ip_mac','name','actions']],
+    [['mac_address'],['username','name','ip_mac','actions']],
+    [['framed_ip','mac_address'],['username','ip_mac','name','actions']]
+  ]){
+    rows.set(scope,JSON.stringify({order:legacy,visible:['username','name',...visible,'actions']}));
+    const model=open(options);
+    assert.deepEqual(keys(model),expected);
+    model.setVisible('name',false);
+    assert.doesNotMatch(rows.get(scope),/mac_address|framed_ip/);
+    assert.deepEqual(keys(open(options)),expected.filter(k=>k!=='name'));
+  }
+});
+
 test('saved data is constrained to current definitions and mandatory columns cannot be hidden',()=>{
   const {open,rows}=fixture(),model=open();
   for(const key of ['username','actions','unknown','live','selection'])assert.equal(model.setVisible(key,false),false);

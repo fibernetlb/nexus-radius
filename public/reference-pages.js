@@ -1,6 +1,7 @@
 import {logoPicker} from './dashboard-logo.js';
 import { applyDashboardName, formatUptime, referenceElement as el, referenceButton as button, referenceHeading as heading, referencePanel as panel, referenceTable as table, referenceTabs as tabs, referenceForm as form, referenceDialog as dialog } from './reference-layout.js';
 import {subscriberEditor} from './subscriber-editor.js';
+import {showLbAbuse} from './lb-abuse.js';
 import {quotaGauge,quotaCandles,quotaAmounts,quotaHint} from './quota-candles.js';
 import {currentUptime,createQuotaPoller,quotaFeedWarning} from './online-traffic.js';
 import {resellerEditor} from './reseller-editor.js';
@@ -268,7 +269,7 @@ export function createReferencePages(ctx) {
     const matchesStatus=u=>status==='online'?u.online:status==='offline'?!u.online:true;
     // Older responses may still include admin-only PPPoE matches.
     const directoryRows=data=>items(data).filter(u=>fullAdmin||u.presence_source!=='pppoe_only')
-      .map(localOnlineRow).filter(matchesStatus);
+      .map(u=>({...localOnlineRow(u),abuse:u.abuse===true})).filter(matchesStatus);
     const onlineLabel=u=>u.online?'Online':'Offline';
     const resellerLabel=u=>u.reseller_username||u.reseller_name||'—';
     const onlineColumn={key:'online',label:'Online',filter:true,liveKey:onlineLabel,
@@ -293,7 +294,12 @@ export function createReferencePages(ctx) {
       }};
     usernames=createUsernameColumn({observedAt:data.observed_at,readOnly:actor.read_only,archived,
       refresh:()=>{if(active())currentTable.setRows(tableRows());}});
-    const definitions=[usernames.column,{key:'name',label:'Customer',filter:true},{key:'mobile',label:'Mobile',filter:true},{key:'plan_name',label:'Service',filter:true},{key:'reseller_username',label:'Reseller',filter:true,value:resellerLabel},onlineColumn,{key:'valid_until',label:'Expiry date',filter:true,render:u=>date(u.valid_until)},'status',usageColumn,'monthly_recorded_bytes','price_cents','framed_ip','mac_address','last_activity',
+    const addressColumn={key:'ip_mac',label:'IP / MAC',filter:true,
+      value:u=>[u.framed_ip,u.mac_address].filter(Boolean).join(' '),
+      render:u=>el('span',{class:'rf-user-address'},
+        el('span',{title:'IP address'},u.framed_ip||'—'),
+        el('span',{title:'MAC address'},u.mac_address||'—'))};
+    const definitions=[usernames.column,{key:'name',label:'Customer',filter:true},{key:'mobile',label:'Mobile',filter:true},{key:'plan_name',label:'Service',filter:true},{key:'reseller_username',label:'Reseller',filter:true,value:resellerLabel},onlineColumn,{key:'valid_until',label:'Expiry date',filter:true,render:u=>date(u.valid_until)},'status',usageColumn,'monthly_recorded_bytes','price_cents',addressColumn,'last_activity',
       {key:'uptime_seconds',label:'Uptime',filter:true,liveRate:true,value:u=>currentUptime(u),
         render:renderClock,searchValue:u=>formatUptime(currentUptime(u))},
       'created_at','address','building','switch_name','device','line_type','line_id','note'].map(c=>typeof c==='string'?{key:c,label:human(c.replace(/_cents$/,'')),filter:true,render:(u,v)=>/_bytes$/.test(c)?bytes(v):/_cents$/.test(c)?money(v,settings.billing_currency):/(_at|last_activity)$/.test(c)?date(v):shown(v)}:c);
@@ -304,7 +310,7 @@ export function createReferencePages(ctx) {
       liveKey:u=>JSON.stringify([u.id,u.username,canShowOnlineTorch(actor,u)]),
       render:u=>el('div',{class:'rf-row-actions'},
         button('Actions',()=>selection&&selected.length>1&&selected.includes(u.id)?selection.show():userActions(u),{variant:'quiet','aria-label':'Actions for '+u.username}))});
-    const defaults=['username','name','mobile','plan_name','reseller_username','online','valid_until','status','used_bytes','actions'];
+    const defaults=['username','name','mobile','plan_name','reseller_username','online','valid_until','status','used_bytes','ip_mac','actions'];
     if(status==='online')defaults.push('download_bps','upload_bps');
     const layout=createUserColumns({actor,archived,online:status==='online',definitions,defaults,
       onError:()=>toast('Browser storage is unavailable. This column layout will last until you leave the page.',true)});
@@ -380,8 +386,9 @@ export function createReferencePages(ctx) {
         reloadRows:async()=>directoryRows(await request(endpoint,{timeoutMs:3000})),onRows:next=>{
         next=next.filter(matchesStatus);
         const stable=sameTrafficDirectory(rows,next)&&rows.every((row,i)=>row.username===next[i].username&&
-          row.valid_until===next[i].valid_until&&row.status===next[i].status&&row.inactive===next[i].inactive&&
-          row.expired===next[i].expired&&row.expiring_soon===next[i].expiring_soon&&row.provisioning_required===next[i].provisioning_required&&
+          row.valid_until===next[i].valid_until&&row.status===next[i].status&&row.inactive===next[i].inactive&&row.abuse===next[i].abuse&&
+          row.framed_ip===next[i].framed_ip&&row.mac_address===next[i].mac_address&&
+          row.expired===next[i].expired&&row.expiring_soon===next[i].expiring_soon&&row.abuse===next[i].abuse&&row.provisioning_required===next[i].provisioning_required&&
           resellerLabel(row)===resellerLabel(next[i])&&(row.traffic?.status==='restricted')===(next[i].traffic?.status==='restricted'));
         rows=retainTrafficRows(rows,next);
         if(!stable||(ratesVisible||stopClock)&&currentTable.hasLiveQuery()){
@@ -397,7 +404,7 @@ export function createReferencePages(ctx) {
       },isActive:active,eligible,onlineOnly:status==='online'});
     };
     function orderedColumns(){
-      const visible=layout.visible().map(column=>({...column,movable:true}));
+      const visible=layout.visible();
       const ratesAt=visible.findIndex(c=>c.key==='download_bps'||c.key==='upload_bps');
       // The Live checkbox travels with the first visible rate, separate from row selection.
       if(ratesAt>=0)visible.splice(ratesAt,0,{key:'live',label:'Live',width:'1%',align:'center',sortable:false,filter:false,liveKey:u=>JSON.stringify([u.username,u.online,u.traffic?.status==='restricted']),render:u=>watch.checkbox(u)});
@@ -420,7 +427,7 @@ export function createReferencePages(ctx) {
       stopClock=!archived&&chosen.has('uptime_seconds')?everySecond(paintClocks,active):null;
       const {visible,ratesAt}=orderedColumns();
       const showQuota=!archived&&chosen.has('used_bytes');
-      currentTable=recordTable(tableRows(),visible,{search:'Search users',toolbarHost,liveRows:showQuota||ratesAt>=0||!!stopClock||status==='online',selectable:!actor.read_only,selectOnRowClick:!!selection,selectMatching:!!selection,onSelectionChange:selectionChanged,onColumnMove:picker.move,caption:'Subscribers'});
+      currentTable=recordTable(tableRows(),visible,{search:'Search users',toolbarHost,liveRows:showQuota||ratesAt>=0||!!stopClock||status==='online',selectable:!actor.read_only,selectOnRowClick:!!selection,selectMatching:!!selection,onSelectionChange:selectionChanged,caption:'Subscribers'});
       if(watch)watch.controls.hidden=ratesAt<0;
       if(selected.length)currentTable.setSelected(selected);
       replace(host,currentTable);syncLive(ratesAt>=0);syncQuota(showQuota);
@@ -884,7 +891,7 @@ export function createReferencePages(ctx) {
 
     if(path==='/settings/services') {stopView=renderReferenceSystemControls(main,{api,actor,toast,navigate});return;}
     if(path==='/account'||path==='/account/password')return accountPage(main,path.endsWith('/password'));
-    if(path==='/load-balance/list-reports'){const data=await request('/load-balance/list-reports');replace(main,heading('LB Detection'),panel('Reports',message(data.reason),recordTable(items(data),['id','created_at','status','threshold','created_by','nas_ids'])));return;}
+    if(path==='/load-balance/list-reports')return showLbAbuse({main,actor,request,toast});
     if(path.startsWith('/settings/'))return systemPage(main,path);
     replace(main,heading('Page not found'),message('Choose a page from the navigation.'),button('Open dashboard',()=>navigate('/'),{variant:'primary'}));
   }

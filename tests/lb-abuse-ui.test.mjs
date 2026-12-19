@@ -1,0 +1,153 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {setImmediate} from 'node:timers/promises';
+import {showLbAbuse} from '../public/lb-abuse.js';
+
+// Exercise the real table, form, dialog and tab controls with a synthetic API.
+class Element {
+  constructor(tag){this.tag=tag;this.children=[];this.events={};this.style={};this.value='';}
+  append(...nodes){for(const n of nodes){if(n instanceof Element)n.parent=this;this.children.push(n);}}
+  get options(){return this.children;}
+  replaceChildren(...nodes){this.children=[];this.append(...nodes);}
+  remove(){this.parent.children=this.parent.children.filter(n=>n!==this);}
+  get textContent(){return this.children.map(c=>c.textContent??c).join('');}
+  set textContent(value){this.replaceChildren(value);}
+  setAttribute(key,value){this[key]=key==='hidden'||String(value);}
+  addEventListener(key,fn){this.events[key]=fn;}
+  emit(key){return this.events[key]?.({target:this,currentTarget:this,preventDefault(){}});}
+  reportValidity(){return true;}
+  showModal(){this.open=true;}
+  close(){this.open=false;this.emit('close');}
+  *tree(){yield this;for(const n of this.children)if(n instanceof Element)yield* n.tree();}
+  find(tag,label){return [...this.tree()].find(n=>n.tag===tag&&(!label||n.textContent===label));}
+}
+
+const base='/load-balance/abuse';
+const settings={revision:4,enabled:false,threshold_percent:150,consecutive_days:5,fup_level:1,available_levels:[1,3],peak_start:'',peak_end:'',download_kbps:null,timezone:'Asia/Beirut'};
+const user={id:'a/b',subscriber_id:'one',username:'active.one',detected_at:'2031-01-06T05:00:00Z',valid_until:'2031-02-05T10:00:00Z',
+  status:'active',threshold_percent:150,consecutive_days:5,fup_level:2,first_day:'2031-01-01',last_day:'2031-01-05',peak_active:false};
+async function fixture(t,{actor={role:'admin'},handle}={}){
+  const document={createElement:t=>new Element(t),createElementNS:(_,t)=>new Element(t),createTextNode:String};
+  for(const [name,value] of Object.entries({document,Node:Element})){
+    const old=Object.getOwnPropertyDescriptor(globalThis,name);
+    Object.defineProperty(globalThis,name,{configurable:true,value});
+    t.after(()=>old?Object.defineProperty(globalThis,name,old):delete globalThis[name]);
+  }
+  const main=new Element('main'),calls=[],notices=[];
+  const data={settings:{...settings},items:[{...user},{...user,id:'b',status:'expired',username:'expired.one'}]};
+  const request=async(path,options={})=>{
+    calls.push([path,options]);
+    if(handle)return handle(path,options,data);
+    assert.equal(path,base);return data;
+  };
+  await showLbAbuse({main,actor,request,toast:message=>notices.push(message)});
+  return {main,calls,notices,click:label=>main.find('button',label).emit('click')};
+}
+
+test('LB Detection does not query or expose abuse cases to resellers or read-only accounts',async t=>{
+  for(const actor of [{role:'reseller'},{role:'admin',read_only:true},{role:'admin',admin_view:{id:1}}]){
+    const {main,calls}=await fixture(t,{actor});
+    assert.equal(calls.length,0);
+    assert.match(main.textContent,/Only full administrators/);
+    assert.equal(main.find('button'),undefined);
+  }
+});
+
+test('The Settings tab submits a typed, revision-checked overnight rule and refreshes once',async t=>{
+  const saving=Promise.withResolvers();
+  const {main,click,calls,notices}=await fixture(t,{handle:async(path,{body},data)=>{
+    if(path===base)return data;
+    await saving.promise;data.settings={...settings,...body,revision:5};return {ok:true};
+  }});
+  assert.match(main.textContent,/peak limits are off/);
+  click('Settings');
+  const form=main.find('form'),input=name=>form.controls.get(name);
+  assert.equal(input('enabled').checked,false);
+  assert.equal(input('download_kbps').required,false);
+  assert.deepEqual(input('fup_level').children.map(o=>o.textContent),['FUP 1','FUP 3']);
+  input('fup_level').value='3';
+  input('enabled').checked=true;input('enabled').emit('change');
+  assert.ok(input('download_kbps').required&&input('peak_start').required&&input('peak_end').required);
+  input('peak_start').value='20:00';input('peak_end').value='01:59';
+  input('threshold_percent').value='175';input('consecutive_days').value='7';input('download_kbps').value='4096';
+  form.emit('input');form.emit('submit');form.emit('submit');
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[1],[base+'/settings',{method:'POST',body:{revision:4,enabled:true,fup_level:3,threshold_percent:175,consecutive_days:7,
+    peak_start:'20:00',peak_end:'01:59',download_kbps:4096}}]);
+  assert.equal(main.find('button','Save settings').disabled,true);
+  saving.resolve();await setImmediate();
+  click('Abuse cases');
+  assert.match(main.textContent,/175% of daily FUP 3 for 7 days/);
+  assert.match(main.textContent,/20:00 to 01:59/);
+  assert.equal(calls.length,3);
+  assert.equal(notices.length,1);
+});
+
+test('A selected case loads daily usage on demand and its reset cannot affect the expired case',async t=>{
+  const {main,click,calls}=await fixture(t,{handle:(path,options,data)=>{
+    if(path===base)return data;
+    if(path.endsWith('/days'))return {items:[{day:'2031-01-02',used_bytes:9e9,quota_bytes:6e9,percent:150}]};
+    data.items[0].status='reset';return {ok:true};
+  }});
+  assert.equal(calls.length,1);
+  assert.match(main.textContent,/active.one/);
+  assert.doesNotMatch(main.textContent,/expired.one/);
+  click('Daily usage');await setImmediate();
+  assert.deepEqual(calls[1],[base+'/a%2Fb/days',{}]);
+  const popup=main.find('dialog');
+  assert.equal(popup.open,true);
+  assert.match(popup.textContent,/FUP 2/);
+  assert.match(popup.textContent,/2031-01-029 GB6 GB150%/);
+  popup.close();
+  await click('Reset abuse');
+  assert.deepEqual(calls[2],[base+'/a%2Fb/reset',{method:'POST',body:{}}]);
+  assert.equal(calls.length,4);
+  assert.match(main.textContent,/No matching abuse cases/);
+  const picker=main.find('select');picker.value='all';picker.emit('change');
+  assert.match(main.textContent,/active.oneReset/);
+  assert.match(main.textContent,/expired.oneExpired/);
+  assert.equal(main.find('button','Reset abuse'),undefined);
+});
+
+test('Failed reset keeps the case and shows a recoverable error',async t=>{
+  const {main,click,calls,notices}=await fixture(t,{handle:(path,options,data)=>{
+    if(path===base)return data;throw Error('Refresh to review this case.');
+  }});
+  await click('Reset abuse');
+  assert.equal(calls.length,2);assert.equal(notices.length,0);
+  assert.match(main.textContent,/Refresh to review this case/);
+  assert.equal(main.find('button','Reset abuse').disabled,false);
+  assert.match(main.textContent,/active.one/);
+});
+
+test('A removed FUP level remains visible and cannot be enabled by accident',async t=>{
+  const {main,calls,click}=await fixture(t,{handle:(path,options,data)=>{
+    data.settings.fup_level=4;
+    return data;
+  }});
+  click('Settings');
+  const form=main.find('form'),level=form.controls.get('fup_level');
+  assert.equal(level.value,'4');
+  assert.deepEqual(level.children.map(o=>o.textContent),['FUP 1','FUP 3','FUP 4 · No matching plan']);
+  form.controls.get('enabled').checked=true;
+  form.emit('submit');
+  assert.match(main.textContent,/Select a FUP level available/);
+  assert.equal(calls.length,1);
+  form.controls.get('enabled').checked=false;
+  form.emit('submit');await setImmediate();
+  assert.deepEqual(calls[1],[base+'/settings',{method:'POST',body:{revision:4,enabled:false,fup_level:4,
+    threshold_percent:150,consecutive_days:5,peak_start:'',peak_end:'',download_kbps:null}}]);
+});
+
+test('Viewing updated cases preserves a settings draft until an explicit reload',async t=>{
+  const {main,click}=await fixture(t);
+  click('Settings');
+  const form=main.find('form'),threshold=form.controls.get('threshold_percent');
+  threshold.value='190';form.emit('input');
+  click('Abuse cases');
+  await click('Refresh');
+  click('Settings');
+  assert.equal(threshold.value,'190');
+  await click('Reload saved');
+  assert.equal(Number(threshold.value),150);
+});

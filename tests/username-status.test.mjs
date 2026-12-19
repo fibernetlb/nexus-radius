@@ -7,13 +7,16 @@ const iso=ms=>new Date(ms).toISOString();
 
 test('validity colors respect the seven-day boundary and do not infer inactivity from offline',()=>{
   const row={status:'active',online:false,valid_until:iso(server+week)};
-  assert.deepEqual(usernameStatus(row,server-1).states,[]);
+  assert.deepEqual(usernameStatus(row,server-1).states,['offline']);
   assert.deepEqual(usernameStatus(row,server).states,['expiring']);
   assert.deepEqual(usernameStatus({...row,inactive:true},server).states,['inactive']);
   assert.deepEqual(usernameStatus({...row,online:true},server).states,['online','expiring']);
   assert.deepEqual(usernameStatus({...row,online:true,inactive:true},server+week).states,['online','expired']);
   assert.deepEqual(usernameStatus({...row,valid_until:null},server).states,['expired']);
   assert.deepEqual(usernameStatus({...row,status:'suspended'},server).states,['inactive']);
+  assert.deepEqual(usernameStatus({...row,online:true,abuse:true},server).states,['online','abuse']);
+  assert.deepEqual(usernameStatus({...row,abuse:true},server-1).states,['offline','abuse']);
+  assert.deepEqual(usernameStatus({...row,abuse:false},server).states,['expiring']);
 });
 
 test('one local timer follows the server clock through warning and expiry and stops on navigation',t=>{

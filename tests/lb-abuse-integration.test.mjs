@@ -1,0 +1,207 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomBytes,randomUUID} from 'node:crypto';
+import {createService} from '../src/service.mjs';
+
+const path='/load-balance/abuse';
+const defaults={revision:0,enabled:true,threshold_percent:150,consecutive_days:5,fup_level:1,
+  peak_start:'22:00',peak_end:'02:00',download_kbps:512};
+
+function fixture(t,timezone='UTC'){
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2030-03-08T12:00:00Z')});
+  const at=value=>t.mock.timers.setTime(Date.parse(value));
+  const password=randomUUID(),adminEmail='lb-operator@example.test';
+  const service=createService({dbPath:':memory:',timezone,encryptionKey:randomBytes(32).toString('hex'),adminEmail,adminPassword:password});
+  t.after(()=>service.close());
+  const admin=service.login(adminEmail,password).actor;
+  const request=(url,body,actor=admin)=>service.referenceRequest({
+    method:body===undefined?'GET':'POST',path:url,actor,query:{},body:body??{}
+  }).data;
+  const save=(changes={},actor)=>request(path+'/settings',{...defaults,...changes},actor);
+  const report=()=>request(path);
+  const plan=service.createPlan(admin,{name:'Daily allowance',price_cents:1100,currency:'USD',cycle_days:30,
+    daily_quota_bytes:1000000,down_kbps:8000,up_kbps:2000,fup_down_kbps:1500,fup_up_kbps:800});
+  function customer(username){
+    const row=service.createSubscriber(admin,{name:username,username,plan_id:plan.id,password:randomUUID()});
+    const [invoice]=service.listInvoices(admin,Date.now(),row.id);
+    service.recordPayment(admin,invoice.id,{amount_cents:invoice.amount_cents,reference:randomUUID()});
+    return service.listSubscribers(admin,Date.now(),row.id)[0];
+  }
+  const put=service.db.prepare('INSERT INTO daily_usage(subscriber_id,day,chargeable_bytes,bypass_bytes) VALUES(?,?,?,?)');
+  const usage=(user,day,used=1500000,bypass=0)=>put.run(user.id,day,used,bypass);
+  const tick=async stamp=>{
+    if(stamp)at(stamp);
+    await service.reconcilePeriodic();
+  };
+  const directory=user=>request('/users/directory').items.find(row=>row.id===user.id);
+  return {service,admin,request,report,save,customer,at,usage,tick,directory};
+}
+
+test('LB uses consecutive local dates across DST, counting only chargeable bytes at the exact percentage',async t=>{
+  const f=fixture(t,'America/New_York');
+  const match=f.customer('match'),gap=f.customer('missing-day'),low=f.customer('below-threshold');
+  const initial=f.report().settings;
+  assert.equal(initial.enabled,false);
+  assert.equal(initial.revision,0);
+  assert.equal(initial.fup_level,1);
+  assert.ok(initial.available_levels.includes(1));
+  assert.equal(initial.timezone,'America/New_York');
+  f.save();
+  // Each observation is at 23:30 local. March 10 is a 23-hour civil day.
+  const days=['2030-03-08','2030-03-09','2030-03-10','2030-03-11','2030-03-12'];
+  const amounts=[1500000,1510000,1520000,1530000,1500000];
+  for(const [i,day] of days.entries()){
+    f.at(day+'T23:30:00'+(i<2?'-05:00':'-04:00'));
+    f.usage(match,day,amounts[i],10000000);
+    if(i!==2)f.usage(gap,day);
+    f.usage(low,day,i===2?1499999:1500000,9000000);
+    await f.tick();
+    if(i<4)assert.equal(f.report().items.length,0);
+  }
+  await f.tick();
+  const cases=f.report().items;
+  assert.equal(cases.length,1,'a repeated pass must not open another case');
+  const [entry]=cases;
+  assert.deepEqual([entry.subscriber_id,entry.username,entry.first_day,entry.last_day,entry.status,entry.peak_active],
+    [match.id,match.username,days[0],days[4],'active',true]);
+  const details=f.request(path+'/'+entry.id+'/days').items;
+  assert.deepEqual(details.map(d=>[d.day,d.used_bytes,d.quota_bytes,d.percent]).sort(([a],[b])=>a.localeCompare(b)),
+    days.map((day,i)=>[day,amounts[i],1000000,amounts[i]/10000]));
+  assert.equal(f.directory(match).abuse,true);
+  assert.notEqual(f.directory(gap).abuse,true);
+  assert.notEqual(f.directory(low).abuse,true);
+});
+
+test('LB excludes earlier usage, honors a manual reset for the entire day and requires a new full streak',async t=>{
+  const f=fixture(t),line=f.customer('fresh-streak');
+  for(const day of ['2030-03-08','2030-03-09']){
+    f.at(day+'T17:00:00Z');
+    f.usage(line,day);
+    await f.tick();
+  }
+  f.at('2030-03-10T06:00:00Z');
+  f.save({consecutive_days:2});
+  const observe=async day=>{
+    f.at(day+'T22:15:00Z');
+    f.usage(line,day);
+    await f.tick();
+  };
+  await observe('2030-03-10');
+  assert.equal(f.report().items.length,0);
+  await observe('2030-03-11');
+  const [entry]=f.report().items;
+  assert.equal(entry.first_day,'2030-03-10');
+  assert.equal(f.directory(line).abuse,true);
+  f.request(path+'/'+entry.id+'/reset',{});
+  assert.notEqual(f.directory(line).abuse,true);
+  await f.tick('2030-03-11T23:55:00Z');
+  assert.deepEqual(f.report().items.map(item=>item.status),['reset']);
+  await observe('2030-03-12');
+  assert.deepEqual(f.report().items.map(item=>item.status),['reset']);
+  await observe('2030-03-13');
+  const cases=f.report().items;
+  assert.equal(cases.length,2);
+  assert.equal(cases.find(item=>item.id===entry.id).status,'reset');
+  const fresh=cases.find(item=>item.status==='active');
+  assert.notEqual(fresh.id,entry.id);
+  assert.deepEqual([fresh.first_day,fresh.last_day],['2030-03-12','2030-03-13']);
+  assert.equal(f.directory(line).abuse,true);
+});
+
+test('LB enforces inclusive overnight peak minutes repeatedly, preserves normal FUP outside peak and ends at expiry',async t=>{
+  const f=fixture(t),line=f.customer('night-rate');
+  const nas=f.service.createNas(f.admin,{name:'Synthetic NAS',ip:'192.0.2.1',exporter_ip:'192.0.2.1',
+    secret:randomUUID(),rate_profile:'filter-id'});
+  const rate=()=>f.service.authorize({'NAS-IP-Address':nas.ip,'User-Name':line.username})['reply:Filter-Id'].value[0];
+  f.save({consecutive_days:1});
+  f.usage(line,'2030-03-08');
+  for(const [instant,peak,expected] of [
+    ['2030-03-08T21:59:59Z',false,'1500/800'],
+    ['2030-03-08T22:00:00Z',true,'512/800'],
+    ['2030-03-09T02:00:59Z',true,'512/2000'],
+    ['2030-03-09T02:01:00Z',false,'8000/2000'],
+    ['2030-03-09T22:00:00Z',true,'512/2000']
+  ]){
+    await f.tick(instant);
+    const [entry]=f.report().items;
+    assert.equal(entry.status,'active');
+    assert.equal(entry.peak_active,peak,instant);
+    assert.equal(rate(),expected,instant);
+  }
+  const [entry]=f.report().items;
+  const history=()=>f.request(path+'/'+entry.id+'/days').items;
+  const day=()=>history().find(item=>item.day==='2030-03-09');
+  assert.equal(day().used_bytes,0,'include a quiet day while the case remains active');
+  f.usage(line,'2030-03-09',250000,7000000);
+  await f.tick('2030-03-09T22:30:00Z');
+  assert.equal(history().length,2);
+  assert.deepEqual([day().used_bytes,day().percent],[250000,25]);
+  await f.tick(line.valid_until);
+  const [closed]=f.report().items;
+  assert.equal(closed.status,'expired');
+  assert.equal(closed.peak_active,false);
+  assert.notEqual(f.directory(line).abuse,true);
+  assert.throws(rate,{status:403});
+  assert.equal(day().used_bytes,250000,'keep the last chargeable measurement when closing the case');
+  assert.throws(()=>f.request(path+'/'+closed.id+'/reset',{}),{status:409});
+});
+
+test('LB excludes bytes already present on activation day and keeps their quota unchanged',async t=>{
+  const f=fixture(t),user=f.customer('activation'),day='2030-03-08';
+  f.usage(user,day,9000000,450000);
+  f.save({consecutive_days:1});
+  const add=f.service.db.prepare('UPDATE daily_usage SET chargeable_bytes=chargeable_bytes+? WHERE subscriber_id=? AND day=?');
+  add.run(1499999,user.id,day);await f.tick();
+  assert.equal(f.report().items.length,0);
+  add.run(1,user.id,day);await f.tick();
+  const [row]=f.report().items;
+  const usage=()=>f.request(path+'/'+row.id+'/days').items[0];
+  assert.equal(usage().used_bytes,1500000);
+  add.run(240000,user.id,day);
+  f.request(path+'/'+row.id+'/reset',{});
+  assert.equal(usage().used_bytes,1740000);
+  assert.equal(f.service.db.prepare('SELECT chargeable_bytes FROM daily_usage WHERE subscriber_id=?').get(user.id).chargeable_bytes,10740000);
+});
+
+test('LB uses its own FUP level and excludes a plan without it, regardless of the Users gauge',async t=>{
+  const f=fixture(t),staged=f.customer('staged');
+  const plan=f.service.createPlan(f.admin,{name:'Basic',price_cents:1000,currency:'USD',cycle_days:30,
+    daily_quota_bytes:1000000,down_kbps:8000,up_kbps:2000,fup_down_kbps:1500,fup_up_kbps:800});
+  const native=f.customer('native');
+  f.service.db.prepare('UPDATE subscribers SET plan_id=? WHERE id=?').run(plan.id,native.id);
+  const levels=[{level:1,threshold_bytes:1000000},{level:2,threshold_bytes:2000000}];
+  f.service.db.prepare('UPDATE plans SET service_settings_json=? WHERE id=?')
+    .run(JSON.stringify({daily_fup:levels}),staged.plan_id);
+  assert.deepEqual(f.report().settings.available_levels,[1,2]);
+  f.save({consecutive_days:1,fup_level:2});
+  f.usage(staged,'2030-03-08',2999999);f.usage(native,'2030-03-08',9999999);
+  await f.tick();assert.equal(f.report().items.length,0);
+  f.service.db.prepare('UPDATE daily_usage SET chargeable_bytes=3000000 WHERE subscriber_id=?').run(staged.id);
+  await f.tick();
+  const rows=f.report().items;
+  assert.equal(rows.length,1);assert.equal(rows[0].subscriber_id,staged.id);
+  assert.equal(rows[0].fup_level,2);
+  assert.equal(f.request(path+'/'+rows[0].id+'/days').items[0].quota_bytes,2000000);
+});
+
+test('LB rejects invalid rules, stale edits and reseller access to settings, statistics and reset',async t=>{
+  const f=fixture(t),line=f.customer('protected-line'),password=randomUUID();
+  const partner=f.service.createReseller(f.admin,{name:'Partner',email:'partner@example.test',password});
+  const reseller=f.service.login(partner.email,password).actor;
+  for(const invalid of [
+    {enabled:'true'},{threshold_percent:0},{consecutive_days:0},{consecutive_days:1.5},{fup_level:-1},{fup_level:2},
+    {peak_start:'24:01'},{peak_end:'03:60'},{download_kbps:0},{download_kbps:100.5}
+  ])assert.throws(()=>f.save(invalid),{status:400});
+  assert.equal(f.report().settings.revision,0);
+  assert.throws(()=>f.request(path,undefined,reseller),{status:403});
+  assert.throws(()=>f.save({},reseller),{status:403});
+  f.save({consecutive_days:1});
+  assert.throws(()=>f.save(),{status:409});
+  f.usage(line,'2030-03-08');
+  await f.tick();
+  const [entry]=f.report().items;
+  const url=path+'/'+entry.id;
+  assert.throws(()=>f.request(url+'/days',undefined,reseller),{status:403});
+  assert.throws(()=>f.request(url+'/reset',{},reseller),{status:403});
+  assert.equal(f.report().items[0].status,'active');
+});

@@ -64,10 +64,6 @@ html[data-dashboard-style=reference] .rf-user-controls .rf-column-options-list{d
 .rf-column-step .rf-icon{width:14px;height:14px}
 .rf-column-step.is-left .rf-icon{transform:rotate(180deg)}
 .rf-column-available{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:2px 14px;border-top:1px solid var(--rf-line);padding-top:8px}
-.rf-user-list .rf-movable-column,.rf-user-list .rf-movable-column .rf-sort-button{cursor:grab;user-select:none}
-.rf-user-list th.rf-movable-column.is-column-dragging{opacity:.52;cursor:grabbing}
-.rf-user-list th.rf-movable-column.is-column-before{box-shadow:inset 3px 0 var(--pl-brand,var(--rf-purple))}
-.rf-user-list th.rf-movable-column.is-column-after{box-shadow:inset -3px 0 var(--pl-brand,var(--rf-purple))}
 @media(pointer:coarse){.rf-column-chip .rf-column-step{width:36px;height:36px}}
 @container (max-width:1060px){
   .rf-user-tools{gap:6px;padding-inline:6px}
@@ -83,32 +79,25 @@ html[data-dashboard-style=reference] .rf-user-list .rf-table tbody .rf-row-actio
 html[data-dashboard-style=reference] .rf-user-list .rf-table tbody input[type=checkbox]{display:block;margin-inline:auto;min-height:0}
 html[data-dashboard-style=reference] .rf-user-list .rf-table tbody .rf-status{line-height:18px;padding-block:1px}
 
-/* One fitted box per username. Keep the split behind the text, with no center border. */
+/* Separate the profile link from the compact state labels below it. */
+.rf-user-identity,.rf-user-address{display:flex;flex-direction:column;align-items:flex-start;white-space:nowrap;line-height:17px}
+.rf-user-address{font-variant-numeric:tabular-nums}
+.rf-user-address>span:last-child{font-size:11px;line-height:14px;color:var(--rf-muted)}
 html[data-dashboard-style=reference] .rf-shell .rf-user-list .rf-table a.rf-user-login{
- display:inline-block;position:relative;isolation:isolate;vertical-align:middle;
- box-sizing:border-box;max-width:100%;overflow:hidden;text-overflow:ellipsis;
- white-space:nowrap;line-height:18px;padding:3px 7px;border-radius:5px;
- color:#000;font-weight:600;text-decoration:none
+ max-width:100%;overflow:hidden;text-overflow:ellipsis;
+ color:#000;font-weight:650;background:none;text-decoration:none
 }
 html[data-dashboard-style=reference] .rf-user-list .rf-table a.rf-user-login:focus-visible{outline-offset:1px}
-html[data-reference-theme=dark] .rf-shell .rf-user-list .rf-table a.rf-user-login{background:#fff}
-.rf-user-signals{display:flex;position:absolute;inset:0;z-index:-1;border-radius:inherit;pointer-events:none}
-.rf-user-signal{
- flex:1 1 0;border:2px solid var(--signal);background:#fff;
- background:color-mix(in srgb,var(--signal) 20%,white)
-}
-.rf-user-signal:first-child{border-start-start-radius:inherit;border-end-start-radius:inherit}
-.rf-user-signal:last-child{border-start-end-radius:inherit;border-end-end-radius:inherit}
-.rf-user-signal:not(:last-child){border-inline-end:0}
-.rf-user-signal:not(:first-child){border-inline-start:0}
-.rf-user-signal.is-online{--signal:#0d9960}
-.rf-user-signal.is-inactive{--signal:#8a909b}
-.rf-user-signal.is-expired{--signal:#dc3346}
-.rf-user-signal.is-expiring{--signal:#efbb09}
-html[data-reference-theme=dark] .rf-user-signal.is-online{--signal:#3ed890}
-html[data-reference-theme=dark] .rf-user-signal.is-inactive{--signal:#a2a7b0}
-html[data-reference-theme=dark] .rf-user-signal.is-expired{--signal:#ff6272}
-html[data-reference-theme=dark] .rf-user-signal.is-expiring{--signal:#ffda48}
+html[data-reference-theme=dark] .rf-shell .rf-user-list .rf-table a.rf-user-login{color:var(--rf-text)}
+.rf-user-signals{display:flex;align-items:center;gap:9px;font-size:11px;line-height:14px;font-weight:600}
+.rf-user-signal{display:inline-flex;align-items:center;gap:4px;color:var(--rf-muted)}
+.rf-user-signal::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.rf-user-signal.is-online{color:var(--rf-green)}
+.rf-user-signal.is-offline::before{background:transparent;box-shadow:inset 0 0 0 1px currentColor}
+.rf-user-signal.is-expired,.rf-user-signal.is-abuse{color:var(--rf-danger)}
+.rf-user-signal.is-abuse{font-weight:750}
+.rf-user-signal.is-expiring{color:var(--rf-orange)}
+.rf-user-signal.is-expiring::before{background:#efbb09}
 
 /* Keep the icon column aligned when long action names wrap. */
 html :is(.rf-action-grid,.us-menu) .rf-button.us-action{justify-content:flex-start;text-align:start;gap:9px;white-space:normal;overflow-wrap:anywhere}

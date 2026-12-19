@@ -11,7 +11,7 @@ export function userColumnPicker({definitions,layout,onVisibility,onOrder}){
   },{variant:'quiet'});
   const element=el('div',{id:'rf-user-column-choices',class:'rf-column-options-list',role:'group','aria-label':'Columns'},
     el('div',{class:'rf-column-guide'},el('strong',{},'Column order'),
-      el('span',{},'Drag table headings or use the arrows. Saved in this browser.'),reset),
+      el('span',{},'Use the arrows to move columns. Saved in this browser.'),reset),
     selected,hidden);
 
   function move(from,to){
@@ -64,5 +64,5 @@ export function userColumnPicker({definitions,layout,onVisibility,onOrder}){
     if(focused&&element.contains?.(focused)&&focused!==document.activeElement)focused.focus?.({preventScroll:true});
   }
   paint();
-  return {element,move};
+  return {element};
 }

@@ -31,7 +31,8 @@ async function legacy(t){
  const nonNasSchema=definitions(s.db,true),links=foreignKeys(s.db);
  // A pre-v25 database must acquire recovery and usage detail tables on upgrade.
  // The fixture's two completed native sessions must not create recovery facts.
- for(const table of ['accounting_admissions','accounting_recovery','daily_usage_split','monthly_usage_split','hourly_usage_split']){
+ for(const table of ['accounting_admissions','accounting_recovery','daily_usage_split','monthly_usage_split','hourly_usage_split',
+   'lb_abuse_days','lb_abuse_cases','lb_abuse_baseline','lb_abuse_settings']){
   assert.equal(s.db.prepare(`SELECT COUNT(*) n FROM ${table}`).get().n,0);
   s.db.exec(`DROP TABLE ${table}`);
  }
@@ -45,9 +46,10 @@ async function legacy(t){
 
 test('NAS rebuild through schema 25 preserves linked history and restores all non-NAS definitions',async t=>{
  const f=await legacy(t),d=f.track(openDatabase(f.file));
- assert.equal(d.prepare('PRAGMA user_version').get().user_version,25);assert.equal(d.prepare('PRAGMA foreign_keys').get().foreign_keys,1);assert.deepEqual(d.prepare('PRAGMA foreign_key_check').all(),[]);assert.equal(tables(d).length,79);
+ assert.equal(d.prepare('PRAGMA user_version').get().user_version,25);assert.equal(d.prepare('PRAGMA foreign_keys').get().foreign_keys,1);assert.deepEqual(d.prepare('PRAGMA foreign_key_check').all(),[]);assert.equal(tables(d).length,83);
  assert.deepEqual(definitions(d,true),f.nonNasSchema);assert.deepEqual(foreignKeys(d),f.links);
  const after=records(d);
+ for(const key of ['lb_abuse_days','lb_abuse_cases','lb_abuse_baseline','lb_abuse_settings'])assert.deepEqual(after[key],[]);
  assert.deepEqual(after.flow_address_revisions,[]);
  assert.deepEqual(after.accounting_admissions,[]);assert.deepEqual(after.accounting_recovery,[]);
  assert.deepEqual(after.daily_usage_split,[]);assert.deepEqual(after.monthly_usage_split,[]);assert.deepEqual(after.hourly_usage_split,[]);
