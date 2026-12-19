@@ -715,9 +715,16 @@ export function createReferencePages(ctx) {
     let dead=false,graph,entries=[];
     replace(main,panel('Graph',input,matches),out);
     function pick(user){
-      graph?.dispose();graph=speedHistoryPanel(user.id);
-      replace(out,el('h2',{},user.username+' · '+user.name),graph.node);
-      input.value=user.username;replace(matches);graph.start();
+      const slot=el('div',{class:'sg-selected'});
+      const show=key=>{
+        graph?.dispose();
+        graph=speedHistoryPanel(user.id,key);
+        replace(slot,graph.node);
+        graph.start();
+      };
+      const nav=tabs(['Daily','Weekly','Monthly','Yearly'].map(label=>({label,value:label.toLowerCase()})),show,{label:'Traffic history period'});
+      replace(out,el('h2',{},user.username+' · '+user.name),nav,slot);
+      input.value=user.username;replace(matches);show('daily');
     }
     function find(){
       const words=input.value.toLowerCase().trim().split(/\s+/);

@@ -5,7 +5,7 @@
   --qc-sub:var(--rf-muted,var(--muted,#606065));
   --qc-bg:var(--rf-surface,var(--surface,#fff));
   --qc-line:var(--rf-line,var(--line,#dedee1));
-  --qc-accent:var(--pl-chart-primary,#ed6009);
+  --qc-accent:var(--pl-brand,#ff791c);
   --qc-track:var(--pl-track,var(--rf-line,#e8eaef));
   font-variant-numeric:tabular-nums;
 }
@@ -24,8 +24,6 @@ html body a.qc-link {
 .qc-meter{grid-column:1 / -1;grid-row:2;position:relative;display:block;width:100%;height:6px;
   background:var(--qc-track);border-radius:3px;overflow:hidden}
 .qc-meter i{display:block;height:100%;background:var(--qc-accent);border-radius:inherit}
-.qc-meter.is-near i{background:#e98108}
-.qc-meter.is-full i{background:#d64747}
 .qc-link:focus-visible,.qc-chart button:focus-visible{outline:2px solid var(--qc-accent);outline-offset:1px}
 .qc-hint{cursor:help}
 .qc-hint:hover{background:var(--rf-hover,#fff6ee);border-radius:3px}

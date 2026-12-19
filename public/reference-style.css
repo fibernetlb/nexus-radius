@@ -712,3 +712,7 @@ html[data-dashboard-style="reference"] .sg-card .rf-chart-narrow{display:none}
  html[data-dashboard-style="reference"] .sg-card .rf-chart-wide{display:none}
  html[data-dashboard-style="reference"] .sg-card .rf-chart-narrow{display:block}
 }
+
+.sg-selected,.sg-selected .sg-grid,.sg-selected .rf-responsive-chart{width:100%;min-width:0;box-sizing:border-box}
+.sg-selected .sg-grid{grid-template-columns:minmax(0,1fr)}
+.sg-matches:empty{display:none}
