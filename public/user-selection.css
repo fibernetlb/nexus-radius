@@ -82,7 +82,7 @@ html[data-dashboard-style=reference] .rf-user-list .rf-table tbody .rf-status{li
 /* Separate the profile link from the compact state labels below it. */
 .rf-user-identity,.rf-user-address{display:flex;flex-direction:column;align-items:flex-start;white-space:nowrap;line-height:17px}
 .rf-user-address{font-variant-numeric:tabular-nums}
-.rf-user-address>span:last-child{font-size:11px;line-height:14px;color:var(--rf-muted)}
+.rf-user-address .rf-user-address-open{font-size:inherit}
 html[data-dashboard-style=reference] .rf-shell .rf-user-list .rf-table a.rf-user-login{
  max-width:100%;overflow:hidden;text-overflow:ellipsis;
  color:#000;font-weight:650;background:none;text-decoration:none
@@ -128,8 +128,8 @@ html :is(.rf-action-grid,.us-menu) .us-action>.us-action-icon{
 /* Keep row values readable while making their requested popups discoverable. */
 .rf-uptime-open,.rf-user-address-open{appearance:none;border:0;background:transparent;color:inherit;padding:0;text-align:start;font:inherit;cursor:pointer}
 .rf-user-address-open{display:flex;flex-direction:column;align-items:flex-start;white-space:nowrap;line-height:17px}
-.rf-user-address>span[title="IP address"],.rf-user-address-open>span[title="IP address"]{order:0}
-.rf-user-address>span[title="MAC address"],.rf-user-address-open>span[title="MAC address"]{order:1}
+.rf-user-address>span[title="IP address"],.rf-user-address-open>span[title="IP address"]{order:0;font-size:inherit}
+.rf-user-address>span[title="MAC address"],.rf-user-address-open>span[title="MAC address"]{order:1;font-size:.85em;line-height:1.3;color:var(--rf-muted)}
 .rf-uptime-open:hover,.rf-user-address-open:hover{color:var(--rf-purple-ink,var(--accent-dark));background:var(--rf-hover,var(--accent-hover));border-radius:4px;box-shadow:0 0 0 3px var(--rf-hover,var(--accent-hover))}
 .rf-uptime-open:focus-visible,.rf-user-address-open:focus-visible{outline:2px solid var(--rf-purple,var(--focus));outline-offset:3px}
 .rf-dialog--wide{width:min(1120px,calc(100vw - 32px));max-width:1120px;max-height:calc(100dvh - 32px);overflow:auto}
