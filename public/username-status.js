@@ -18,7 +18,7 @@ export function usernameStatus(row,now){
   return {states,next};
 }
 
-export function createUsernameColumn({observedAt,readOnly,archived,refresh}){
+export function createUsernameColumn({observedAt,readOnly,archived,refresh,onOpen}){
   // Use one local timer for the nearest visible expiry or seven-day boundary.
   // Changes to membership continue to come from the existing directory feed.
   const stamp=Date.parse(observedAt);
@@ -50,7 +50,8 @@ export function createUsernameColumn({observedAt,readOnly,archived,refresh}){
       const captions=el('span',{class:'rf-user-signals','aria-hidden':'true'},
         ...states.map(s=>el('span',{class:'rf-user-signal is-'+s},labels[s])));
       const link=el('a',{href:'#ref/users/edit/'+encodeURIComponent(row.id)+(readOnly||archived?'':'?tab=info'),
-        class:'rf-user-login',title:description,'aria-description':description},row.username);
+        class:'rf-user-login',title:description,'aria-description':description,
+        onclick:event=>{if(typeof onOpen==='function'){event?.preventDefault?.();event?.stopPropagation?.();onOpen(row);}}},row.username);
       return el('span',{class:'rf-user-identity'},link,captions,
         row.provisioning_required&&!archived?el('span',{class:'rf-status is-warning'},'PPP password needed'):null);
     }

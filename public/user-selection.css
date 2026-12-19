@@ -93,11 +93,14 @@ html[data-reference-theme=dark] .rf-shell .rf-user-list .rf-table a.rf-user-logi
 .rf-user-signal{display:inline-flex;align-items:center;gap:4px;color:var(--rf-muted)}
 .rf-user-signal::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
 .rf-user-signal.is-online{color:var(--rf-green)}
+.rf-user-signal.is-offline,.rf-user-signal.is-inactive{color:#768191}
 .rf-user-signal.is-offline::before{background:transparent;box-shadow:inset 0 0 0 1px currentColor}
 .rf-user-signal.is-expired,.rf-user-signal.is-abuse{color:var(--rf-danger)}
 .rf-user-signal.is-abuse{font-weight:750}
-.rf-user-signal.is-expiring{color:var(--rf-orange)}
-.rf-user-signal.is-expiring::before{background:#efbb09}
+.rf-user-signal.is-expiring{color:#9a7100}
+.rf-user-signal.is-expiring::before{background:currentColor}
+html[data-reference-theme=dark] .rf-user-signal.is-offline,html[data-reference-theme=dark] .rf-user-signal.is-inactive{color:#a5acb8}
+html[data-reference-theme=dark] .rf-user-signal.is-expiring{color:#f1c94c}
 
 /* Keep the icon column aligned when long action names wrap. */
 html :is(.rf-action-grid,.us-menu) .rf-button.us-action{justify-content:flex-start;text-align:start;gap:9px;white-space:normal;overflow-wrap:anywhere}
@@ -120,3 +123,8 @@ html :is(.rf-action-grid,.us-menu) .us-action>.us-action-icon{
  box-sizing:border-box;flex:0 0 26px;width:26px;height:26px;padding:4px;border-radius:7px;pointer-events:none;
  color:var(--us-ink);background:color-mix(in srgb,currentColor 10%,transparent)
 }
+/* Keep row values readable while making their requested popups discoverable. */
+.rf-uptime-open,.rf-user-address-open{appearance:none;border:0;background:transparent;color:inherit;padding:0;text-align:start;font:inherit;cursor:pointer}
+.rf-uptime-open:hover,.rf-user-address-open:hover{color:var(--rf-purple-ink,var(--accent-dark));background:var(--rf-hover,var(--accent-hover));border-radius:4px;box-shadow:0 0 0 3px var(--rf-hover,var(--accent-hover))}
+.rf-uptime-open:focus-visible,.rf-user-address-open:focus-visible{outline:2px solid var(--rf-purple,var(--focus));outline-offset:3px}
+.rf-dialog--wide{width:min(1120px,calc(100vw - 32px));max-width:1120px;max-height:calc(100dvh - 32px);overflow:auto}

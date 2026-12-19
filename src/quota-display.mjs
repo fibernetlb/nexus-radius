@@ -40,6 +40,21 @@ export function availableFupLevels(db){
   return [...levels].sort((a,b)=>a-b);
 }
 
+export function availableFupLevelsByPlan(db){
+  if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='plans'").get())return new Map();
+  const columns=new Set(db.prepare('SELECT * FROM plans LIMIT 0').columns().map(c=>c.name));
+  if(!columns.has('id')||!columns.has('daily_quota_bytes'))return new Map();
+  const query=columns.has('service_settings_json')
+    ?'SELECT id,daily_quota_bytes,service_settings_json FROM plans'
+    :'SELECT id,daily_quota_bytes FROM plans';
+  const result=new Map();
+  for(const plan of db.prepare(query).iterate()){
+    result.set(plan.id,stages(plan.daily_quota_bytes,planSettings(plan.service_settings_json))
+      .map(stage=>stage.level).sort((a,b)=>a-b));
+  }
+  return result;
+}
+
 // Reuse the directory's timezone pass. Polls with the default display need
 // no additional plan scan. Keep every plan's private settings on the server.
 export function quotaDisplay(db,visitPlan,level=configuredLevel(db)){

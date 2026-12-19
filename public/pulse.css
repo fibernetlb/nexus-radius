@@ -222,6 +222,7 @@ html[data-pulse] .pl-shell a.pl-section-tab{
  white-space:nowrap;min-height:42px;padding:0 10px;
  font-size:12px;font-weight:600;line-height:18px;color:var(--rf-muted);text-decoration:none
 }
+html[data-pulse] .pl-shell button.pl-section-tab{display:flex;align-items:center;justify-content:center;flex:0 0 auto;position:relative;min-height:42px;padding:0 10px;border:0;border-radius:0;background:transparent;color:var(--rf-muted);font-size:12px;font-weight:600;line-height:18px;white-space:nowrap;cursor:pointer}
 html[data-pulse] .pl-shell .pl-section-tab:hover{background:var(--rf-hover);color:var(--rf-text)}
 html[data-pulse] .pl-shell .pl-section-tab[aria-current]{
  color:var(--rf-purple-ink);font-weight:750;background:var(--rf-hover)
@@ -506,6 +507,7 @@ html[data-pulse] .pl-dashboard :is(.pl-issue,.pl-feed,.pl-balance):hover{backgro
  html[data-pulse] .pl-shell .pl-users-tabs a.pl-section-tab{
   min-height:32px;border-radius:6px;gap:6px;font-weight:600;color:var(--rf-text)
  }
+ html[data-pulse] .pl-shell .pl-users-tabs button.pl-section-tab{min-height:32px;border-radius:6px;gap:6px;font-weight:600;color:var(--rf-text)}
  html[data-pulse] .pl-shell .pl-users-tabs a.pl-section-tab:hover{color:var(--rf-purple-ink);background:var(--rf-purple-soft)}
  html[data-pulse] .pl-shell .pl-users-tabs a.pl-section-tab[aria-current]{
   background:var(--pl-brand);color:var(--pl-on-brand);font-weight:700
@@ -517,10 +519,12 @@ html[data-pulse] .pl-dashboard :is(.pl-issue,.pl-feed,.pl-balance):hover{backgro
  @container (max-width:1370px){
   html[data-pulse] .pl-shell .pl-users-tabs .pl-tab-track{padding-inline:5px;gap:1px}
   html[data-pulse] .pl-shell .pl-users-tabs a.pl-section-tab{padding-inline:8px}
+  html[data-pulse] .pl-shell .pl-users-tabs button.pl-section-tab{padding-inline:8px}
   html[data-pulse] .pl-users-tabs .pl-section-tab .rf-icon{display:none}
  }
  @media(max-width:760px){
   html[data-pulse] .pl-shell .pl-users-tabs a.pl-section-tab{min-height:40px}
+  html[data-pulse] .pl-shell .pl-users-tabs button.pl-section-tab{min-height:40px}
  }
 }
 /* Search and matching selection share the existing single-line subscriber toolbar. */
@@ -546,3 +550,8 @@ html[data-pulse] .pl-shell .rf-user-search .rf-button{padding-inline:5px}
   background:var(--rf-canvas);box-shadow:0 6px var(--rf-canvas);
  }
 }
+/* Keep alternating table rows legible in the Pulse light and dark palettes. */
+html[data-pulse] .pl-shell .rf-main table tbody>tr:nth-child(odd)>td{background-color:var(--rf-surface)}
+html[data-pulse] .pl-shell .rf-main table tbody>tr:nth-child(even)>td{background-color:color-mix(in srgb,var(--rf-surface) 76%,var(--rf-canvas))}
+html[data-pulse] .pl-shell .rf-main table tbody>tr:hover>td{background-color:var(--rf-hover)}
+html[data-pulse] .pl-shell .rf-main table tbody>tr.is-selected>td{background-color:var(--rf-purple-soft)}

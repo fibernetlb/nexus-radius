@@ -2,7 +2,7 @@ import {logoPicker} from './dashboard-logo.js';
 import { applyDashboardName, formatUptime, referenceElement as el, referenceButton as button, referenceHeading as heading, referencePanel as panel, referenceTable as table, referenceTabs as tabs, referenceForm as form, referenceDialog as dialog } from './reference-layout.js';
 import {subscriberEditor} from './subscriber-editor.js';
 import {showLbAbuse} from './lb-abuse.js';
-import {quotaGauge,quotaCandles,quotaAmounts,quotaHint} from './quota-candles.js';
+import {quotaGauge,quotaCandles,quotaAmounts,quotaHint,quotaHistoryPeriod} from './quota-candles.js';
 import {currentUptime,createQuotaPoller,quotaFeedWarning} from './online-traffic.js';
 import {resellerEditor} from './reseller-editor.js';
 import {personalCopy} from './personal-copy.js';
@@ -113,6 +113,91 @@ export function createReferencePages(ctx) {
   }
   function recordTable(rows,columns,options={}) {
     return table({rows,columns:recordColumns(columns),search:'Search records',caption:options.caption||'Records',...options});
+  }
+  function usageHistoryContent(content,history,key){
+    let rows,period,chartPeriod;
+    if(key==='hourly'){rows=history;period='hour_utc';chartPeriod='hourly';}
+    else ({rows,tablePeriod:period,chartPeriod}=quotaHistoryPeriod(history,key));
+    const readings=rows.map(row=>({...row,...quotaAmounts(row)}));
+    const measures=[['total','Total'],['free','Free'],['charged','Counted'],['bypass','Bypass'],
+      ...(readings.some(row=>row.legacy)?[['legacy','Earlier free + bypass']]:[]),
+      ['download_bytes','Download'],['upload_bytes','Upload'],['chargeable_download_bytes','Counted down'],
+      ['chargeable_upload_bytes','Counted up'],['bypass_download_bytes','Excluded down'],['bypass_upload_bytes','Excluded up']];
+    const columns=[period,...measures.map(([name,label])=>({key:name,label,filter:true,render:(row,value)=>name==='total'
+      ?quotaHint(el('span',{},formatUsage(value)),row,row[period])
+      :el('span',{title:value==null?'No separate measurement':Number(value).toLocaleString()+' bytes'},formatUsage(value))}))];
+    replace(content,quotaCandles(rows,chartPeriod),recordTable(readings,columns,{caption:human(key)+' usage',emptyText:'No measurements recorded for this period.'}));
+  }
+  function userUsageDialog(row){
+    const content=el('div',{},message('Loading quota history…'));
+    const popup=dialog('Usage graph · '+row.username,content,{className:'rf-dialog--wide',onClose:()=>popup.remove()});
+    document.body.append(popup);popup.showModal();
+    request('/users/'+encodeURIComponent(row.id)).then(data=>{
+      if(!popup.open)return;
+      const history=data.tabs?.quota;
+      if(!history)throw Error('Quota history is unavailable for this user.');
+      const body=el('div'),view=el('div');
+      const nav=tabs(['Daily','Weekly','Monthly','Yearly'].map(label=>({label,value:label.toLowerCase()})),key=>usageHistoryContent(view,history,key),{label:'Usage graph period'});
+      body.append(nav,view);content.replaceChildren(body);usageHistoryContent(view,history,'daily');
+    }).catch(error=>{if(popup.open)content.replaceChildren(message(error.message,'error'));});
+  }
+  function userConnectionDialog(row){
+    const content=el('div',{},message('Loading connection history…'));
+    const popup=dialog('Connection history · '+row.username,content,{className:'rf-dialog--wide',onClose:()=>popup.remove()});
+    document.body.append(popup);popup.showModal();
+    const profile=request('/users/'+encodeURIComponent(row.id));
+    const replies=request('/users/'+encodeURIComponent(row.id)+'/logs/authentication-replies?page=1&page_size=100');
+    Promise.allSettled([profile,replies]).then(([profileResult,repliesResult])=>{
+      if(!popup.open)return;
+      if(profileResult.status==='rejected'){content.replaceChildren(message(profileResult.reason.message||'Connection history is unavailable.','error'));return;}
+      const data=profileResult.value,sessions=data.tabs?.live_graph?.sessions||[];
+      const sessionRows=sessions.map(item=>({...item,duration:formatUptime(Number(item.session_time)),
+        download_bytes:item.output_bytes,upload_bytes:item.input_bytes}));
+      const sessionsTable=recordTable(sessionRows,[
+        {key:'started_at',label:'Started',render:item=>date(item.started_at)},
+        {key:'ended_at',label:'Ended',render:item=>date(item.ended_at)},
+        {key:'last_seen',label:'Last seen',render:item=>date(item.last_seen)},
+        'nas_name','nas_ip','framed_ip','duration',
+        {key:'download_bytes',label:'Download',render:item=>formatUsage(item.download_bytes)},
+        {key:'upload_bytes',label:'Upload',render:item=>formatUsage(item.upload_bytes)}
+      ],{caption:'Recorded PPP sessions',emptyText:'No local PPP sessions were recorded.'});
+      let authSection;
+      if(repliesResult.status==='fulfilled'){
+        const result=repliesResult.value;
+        authSection=el('section',{},el('h3',{class:'rf-form-section'},'RADIUS login replies'),
+          message('Actual replies observed by this RADIUS server. Retention is limited to 30 days and 1,000 events per subscriber.'),
+          recordTable(result.items||[],[
+            {key:'event_at',label:'Reply time',render:item=>date(item.event_at)},
+            {key:'reply_code',label:'Result',render:item=>item.reply_code==='Access-Accept'?'Accepted':item.reply_code==='Access-Reject'?'Rejected':shown(item.reply_code)},
+            'nas_name','nas_ip','username'
+          ],{caption:'RADIUS authentication replies',emptyText:'No local RADIUS login replies were recorded.'}));
+      }else authSection=message('RADIUS login replies are unavailable for this account. Session records are shown below.');
+      content.replaceChildren(details({username:data.user?.username,service:data.user?.plan_name,ip_address:row.framed_ip,mac_address:row.mac_address}),
+        el('section',{},el('h3',{class:'rf-form-section'},'PPP sessions'),sessionsTable),authSection);
+    });
+  }
+  function userProfileDialog(row){
+    const content=el('div',{},message('Loading subscriber…'));
+    const popup=dialog('Subscriber · '+row.username,content,{className:'rf-dialog--wide',onClose:()=>popup.remove()});
+    document.body.append(popup);popup.showModal();
+    request('/users/'+encodeURIComponent(row.id)).then(async data=>{
+      if(!popup.open)return;
+      if(row.archived_at||actor.read_only){content.replaceChildren(panel('Subscriber',details(data.tabs?.info||data.user)));return;}
+      const formView=await subscriberEditor({api,data,actor,currency:settings.billing_currency,
+        onChangeService:()=>{popup.close();changeService(data.user);},
+        onCancel:()=>popup.close(),onActions:()=>{popup.close();userActions(data.user);},
+        onSaved:()=>{popup.close();toast('Subscriber updated.');refresh();}});
+      if(popup.open)content.replaceChildren(formView);
+    }).catch(error=>{if(popup.open)content.replaceChildren(message(error.message||'Unable to load subscriber.','error'));});
+  }
+  function deviceWebInterface(row){
+    if(!row.online||typeof row.framed_ip!=='string')return;
+    const ip=row.framed_ip.trim();
+    let host;
+    if(/^(?:\d{1,3}\.){3}\d{1,3}$/.test(ip)&&ip.split('.').every(part=>Number(part)<=255))host=ip;
+    else if(ip.includes(':')&&/^[0-9a-f:]+$/i.test(ip))host='['+ip+']';
+    if(!host){toast('This online user does not have a valid IP address to open.',true);return;}
+    window.open('http://'+host+'/','_blank','noopener,noreferrer');
   }
   function details(value,usageHint=null) {
     if(value&&Array.isArray(value.items))return el('div',{},value.help||value.basis?message(value.help||value.basis):null,details(value.items));
@@ -242,9 +327,11 @@ export function createReferencePages(ctx) {
       }
     }
     function renderClock(row){
-      const node=el('span',{style:{fontVariantNumeric:'tabular-nums',whiteSpace:'nowrap'}},formatUptime(currentUptime(row)));
-      clocks.set(node,row);
-      return node;
+      const value=el('span',{style:{fontVariantNumeric:'tabular-nums',whiteSpace:'nowrap'}},formatUptime(currentUptime(row)));
+      clocks.set(value,row);
+      return el('button',{type:'button',class:'rf-uptime-open',title:'Open this subscriber’s connection history',
+        'aria-label':'Connection history for '+row.username+', uptime '+formatUptime(currentUptime(row)),
+        onclick:event=>{event?.stopPropagation?.();userConnectionDialog(row);}},value);
     }
     let quotaPoll=null,quotaById=new Map(),usernames;
     stopView=()=>{disposed=true;usernames?.stop();quotaPoll?.stop();quotaById.clear();stopClock?.();clocks.clear();live?.stop();live=null;watch?.destroy();rateCells.clear();};
@@ -288,17 +375,23 @@ export function createReferencePages(ctx) {
       },
       render:(row,value)=>{
         const q=quotaById.get(row.id),target=q??row;
-        return quotaGauge({id:row.id,used:value,free:q?.bypass_bytes,limit:allowance(row),
+        const gauge=quotaGauge({id:row.id,used:value,free:q?.bypass_bytes,limit:allowance(row),
           display_fup_level:target.display_fup_level,display_quota_bytes:target.display_quota_bytes,
           time:q?.free_time_bytes,bypass:q?.network_bypass_bytes});
+        gauge.addEventListener('click',event=>{event?.preventDefault?.();event?.stopPropagation?.();userUsageDialog(row);});
+        return gauge;
       }};
     usernames=createUsernameColumn({observedAt:data.observed_at,readOnly:actor.read_only,archived,
-      refresh:()=>{if(active())currentTable.setRows(tableRows());}});
+      refresh:()=>{if(active())currentTable.setRows(tableRows());},onOpen:userProfileDialog});
     const addressColumn={key:'ip_mac',label:'IP / MAC',filter:true,
       value:u=>[u.framed_ip,u.mac_address].filter(Boolean).join(' '),
-      render:u=>el('span',{class:'rf-user-address'},
-        el('span',{title:'IP address'},u.framed_ip||'—'),
-        el('span',{title:'MAC address'},u.mac_address||'—'))};
+      render:u=>{
+        const values=[el('span',{title:'IP address'},u.framed_ip||'—'),el('span',{title:'MAC address'},u.mac_address||'—')];
+        return u.online&&u.framed_ip
+      ?el('span',{class:'rf-user-address'},el('button',{type:'button',class:'rf-user-address-open',title:'Open the online user IP in a new tab',
+            'aria-label':'Open web interface at '+u.framed_ip+' in a new tab',onclick:event=>{event?.stopPropagation?.();deviceWebInterface(u);}},...values))
+          :el('span',{class:'rf-user-address'},...values);
+      }};
     const definitions=[usernames.column,{key:'name',label:'Customer',filter:true},{key:'mobile',label:'Mobile',filter:true},{key:'plan_name',label:'Service',filter:true},{key:'reseller_username',label:'Reseller',filter:true,value:resellerLabel},onlineColumn,{key:'valid_until',label:'Expiry date',filter:true,render:u=>date(u.valid_until)},'status',usageColumn,'monthly_recorded_bytes','price_cents',addressColumn,'last_activity',
       {key:'uptime_seconds',label:'Uptime',filter:true,liveRate:true,value:u=>currentUptime(u),
         render:renderClock,searchValue:u=>formatUptime(currentUptime(u))},
@@ -309,7 +402,7 @@ export function createReferencePages(ctx) {
     definitions.push({key:'actions',label:'Actions',sortable:false,filter:false,
       liveKey:u=>JSON.stringify([u.id,u.username,canShowOnlineTorch(actor,u)]),
       render:u=>el('div',{class:'rf-row-actions'},
-        button('Actions',()=>selection&&selected.length>1&&selected.includes(u.id)?selection.show():userActions(u),{variant:'quiet','aria-label':'Actions for '+u.username}))});
+        button('Actions',event=>{event?.stopPropagation?.();selection&&selected.length>1&&selected.includes(u.id)?selection.show():userActions(u);},{variant:'quiet','aria-label':'Actions for '+u.username}))});
     const defaults=['username','name','mobile','plan_name','reseller_username','online','valid_until','status','used_bytes','ip_mac','actions'];
     if(status==='online')defaults.push('download_bps','upload_bps');
     const layout=createUserColumns({actor,archived,online:status==='online',definitions,defaults,
@@ -543,29 +636,20 @@ export function createReferencePages(ctx) {
         const showQuota=async key=>{
           const sequence=++quotaTurn;
           try{
-            let rows=value[key], period=key==='daily'?'day':'month';
+            let history=value;
             if(key==='hourly'){
               replace(content,message('Loading hourly measurements…'));
               const result=await request(`/users/${encodeURIComponent(id)}/quota/hourly`);
-              rows=result.items;period='hour_utc';
+              history=result.items;
             }else if(turn>1||sequence>1){
               replace(content,message('Loading usage…'));
-              const result=await request(`/users/${encodeURIComponent(id)}/quota`);
-              rows=result[key];
+              history=await request(`/users/${encodeURIComponent(id)}/quota`);
             }
             if(sequence!==quotaTurn||turn!==ticket)return;
-            const readings=rows.map(row=>({...row,...quotaAmounts(row)}));
-            const measures=[['total','Total'],['free','Free'],['charged','Counted'],['bypass','Bypass'],
-              ...(readings.some(row=>row.legacy)?[['legacy','Earlier free + bypass']]:[]),
-              ['download_bytes','Download'],['upload_bytes','Upload'],['chargeable_download_bytes','Counted down'],
-              ['chargeable_upload_bytes','Counted up'],['bypass_download_bytes','Excluded down'],['bypass_upload_bytes','Excluded up']];
-            const columns=[period,...measures.map(([key,label])=>({key,label,filter:true,render:(row,v)=>key==='total'
-              ?quotaHint(el('span',{},formatUsage(v)),row,row[period])
-              :el('span',{title:v==null?'No separate measurement':Number(v).toLocaleString()+' bytes'},formatUsage(v))}))];
-            replace(content,quotaCandles(rows,key),recordTable(readings,columns,{caption:key==='hourly'?'Hourly usage (UTC)':human(key)+' usage',emptyText:'No measurements recorded for this period.'}));
+            usageHistoryContent(content,history,key);
           }catch(error){if(sequence===quotaTurn&&turn===ticket)replace(content,message(error.message,'error'));}
         };
-        node=panel('Quota',tabs(['Daily','Monthly','Hourly'].map(label=>({label,value:label.toLowerCase()})),showQuota,{label:'Usage period'}),content);showQuota('daily');
+        node=panel('Quota',tabs(['Daily','Weekly','Monthly','Yearly','Hourly'].map(label=>({label,value:label.toLowerCase()})),showQuota,{label:'Usage period'}),content);showQuota('daily');
       }else if(name==='live_graph'){const graph=liveGraphPanel(id);node=graph.node;if(turn===ticket){stopUserView=graph.dispose;graph.start();}}
       else {const value=data.tabs?.[name]??await request(`/users/${encodeURIComponent(id)}/${name}`);node=panel(human(name),details(value));}
       if(turn===ticket&&host.isConnected)replace(host,node);

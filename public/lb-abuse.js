@@ -1,5 +1,5 @@
-import {referenceElement as el, referenceHeading as heading, referenceButton as button,
-  referenceTabs as tabs, referencePanel as panel, referenceTable as table,
+import {referenceElement as el, referenceIcon, referenceHeading as heading, referenceButton as button,
+  referencePanel as panel, referenceTable as table,
   referenceForm as form, referenceDialog as dialog} from './reference-layout.js';
 
 const endpoint='/load-balance/abuse';
@@ -42,7 +42,7 @@ function settingsForm(submit){
   const integer=(name,label,min,max)=>({name,label,type:'number',min,max,step:1,required:true});
   const save=button('Save settings',null,{type:'submit',variant:'primary'});
   const zone=el('span',{class:'rf-field-help'});
-  let levels=[];
+  let levels=[],serviceRows=[];
   const fields=[
     {type:'checkbox',name:'enabled',label:'Enable abuse detection and peak limits',
       help:'Only counted traffic after activation qualifies. Turning this off suspends peak limits.'},
@@ -64,10 +64,63 @@ function settingsForm(submit){
       error.hidden=false;
       return;
     }
+    const services={};
+    for(const row of serviceRows){
+      if(!row.custom.checked)continue;
+      if(!row.service.available_levels.length){
+        error.textContent='No daily FUP level is configured for '+row.service.name+'. Add a level to that service or use the global rule.';
+        error.hidden=false;row.custom.focus();return;
+      }
+      services[row.service.id]={fup_level:Number(row.level.value),threshold_percent:Number(row.threshold.value),
+        consecutive_days:Number(row.days.value),peak_start:row.start.value,peak_end:row.end.value,download_kbps:Number(row.speed.value)};
+    }
     error.hidden=true;
-    return submit({...values,fup_level:level});
+    return submit({...values,fup_level:level,...(serviceRows.length?{services}:{})});
   }});
   node.append(error);
+  const serviceSection=el('section',{class:'lb-service-limits'},
+    el('div',{class:'lb-service-limits-heading'},el('div',{},el('h3',{},'Service-specific limits'),el('p',{},'Turn on a custom rule for a service. Otherwise it inherits the global settings above.'))));
+  const serviceScroll=el('div',{class:'lb-service-scroll'}),serviceTable=el('table',{class:'rf-table lb-service-table'}),serviceBody=el('tbody');
+  serviceTable.append(el('thead',{},el('tr',{},...['Service','Custom rule','Daily FUP','Threshold %','Consecutive days','Peak start','Peak end','Download cap (Kbit/s)'].map(label=>el('th',{scope:'col'},label)))),serviceBody);
+  serviceScroll.append(serviceTable);serviceSection.append(serviceScroll);node.append(serviceSection);
+  const input=(type,props={})=>el('input',{type,class:'rf-input lb-service-input',...props});
+  const updateRow=row=>{
+    const custom=row.custom.checked;
+    for(const field of [row.level,row.threshold,row.days,row.start,row.end,row.speed]){
+      field.disabled=!custom;field.required=custom;
+    }
+  };
+  function services(settings){
+    serviceRows=[];serviceBody.replaceChildren();
+    const configured=settings.services||{},catalog=settings.service_catalog||[];
+    for(const service of catalog){
+      const saved=configured[service.id],levelsForService=service.available_levels||[];
+      const level=el('select',{class:'rf-input lb-service-input lb-service-level',required:false},
+        ...(levelsForService.length?levelsForService.map(value=>el('option',{value},'FUP '+value)):[el('option',{value:''},'No FUP levels configured')]));
+      const custom=input('checkbox',{'aria-label':'Use custom limits for '+service.name});
+      const threshold=input('number',{min:1,max:10000,step:1,'aria-label':'Threshold percent for '+service.name});
+      const days=input('number',{min:1,max:365,step:1,'aria-label':'Consecutive days for '+service.name});
+      const start=input('time',{step:60,'aria-label':'Peak start for '+service.name});
+      const end=input('time',{step:60,'aria-label':'Peak end for '+service.name});
+      const speed=input('number',{min:64,max:1000000,step:1,'aria-label':'Download cap for '+service.name});
+      const row={service,custom,level,threshold,days,start,end,speed};
+      const fallback=settings;
+      level.value=String(saved?.fup_level??(levelsForService.includes(fallback.fup_level)?fallback.fup_level:levelsForService[0]??''));
+      threshold.value=String(saved?.threshold_percent??fallback.threshold_percent??150);
+      days.value=String(saved?.consecutive_days??fallback.consecutive_days??5);
+      start.value=saved?.peak_start??fallback.peak_start??'';end.value=saved?.peak_end??fallback.peak_end??'';
+      speed.value=String(saved?.download_kbps??fallback.download_kbps??'');
+      custom.checked=Boolean(saved);
+      custom.addEventListener('change',()=>updateRow(row));
+      serviceRows.push(row);
+      serviceBody.append(el('tr',{},
+        el('td',{class:'lb-service-name'},service.name),
+        el('td',{class:'lb-service-toggle'},custom),
+        el('td',{},level),el('td',{},threshold),el('td',{},days),el('td',{},start),el('td',{},end),el('td',{},speed)));
+      updateRow(row);
+    }
+    if(!catalog.length)serviceBody.append(el('tr',{},el('td',{colspan:'8',class:'lb-service-empty'},'No services are available.')));
+  }
   function required(){
     const enabled=node.controls.get('enabled').checked;
     for(const key of ['peak_start','peak_end','download_kbps'])node.controls.get(key).required=enabled;
@@ -83,6 +136,7 @@ function settingsForm(submit){
       node.controls.get('fup_level').replaceChildren(...choices.map(value=>
         el('option',{value},'FUP '+value+(levels.includes(value)?'':' · No matching plan'))));
       node.setValues({...settings,fup_level:String(selected)});
+      services(settings);
       error.hidden=true;
       zone.textContent='Time zone · '+settings.timezone;
       required();
@@ -90,8 +144,26 @@ function settingsForm(submit){
     lock(busy){
       save.disabled=busy;
       for(const input of node.controls.values())input.disabled=busy;
+      for(const row of serviceRows){row.custom.disabled=busy;updateRow(row);if(busy)for(const field of [row.level,row.threshold,row.days,row.start,row.end,row.speed])field.disabled=true;}
     }
   };
+}
+
+function lbTabs(onChange){
+  const entries=[['cases','Abuse cases','users'],['settings','Settings','settings']];
+  const track=el('div',{class:'pl-tab-track'}),bar=el('nav',{class:'pl-section-tabs pl-users-tabs rf-lb-tabs',role:'tablist','aria-label':'LB Detection'});
+  bar.append(track);
+  const links=[];
+  function select(value,notify=true){
+    links.forEach(([key,link])=>{if(key===value){link.setAttribute('aria-current','page');link.setAttribute('aria-selected','true');link.tabIndex=0;}else{link.removeAttribute?.('aria-current');link.setAttribute('aria-selected','false');link.tabIndex=-1;}});
+    if(notify)onChange(value);
+  }
+  for(const [value,label,icon] of entries){
+    const link=el('button',{type:'button',class:'pl-section-tab',role:'tab','aria-selected':'false',tabindex:'-1',onclick:()=>select(value)},referenceIcon(icon),label);
+    link.addEventListener('keydown',event=>{if(!['ArrowRight','ArrowLeft','Home','End'].includes(event.key))return;event.preventDefault();const index=links.findIndex(item=>item[1]===link),next=event.key==='Home'?0:event.key==='End'?links.length-1:(index+(event.key==='ArrowLeft'?-1:1)+links.length)%links.length;links[next]?.[1].focus();links[next]?.[1].click();});
+    links.push([value,link]);track.append(link);
+  }
+  select('cases',false);return{bar,select};
 }
 
 export async function showLbAbuse({main,actor,request,toast}){
@@ -115,6 +187,7 @@ export async function showLbAbuse({main,actor,request,toast}){
   editor.node.addEventListener('input',()=>{dirty=true;});
   const list=table({caption:'Abuse cases',search:'Search abuse cases',emptyText:'No matching abuse cases.',columns:[
     {key:'username',label:'User',render:r=>el('strong',{},r.username)},
+    {key:'service_name',label:'Service',render:r=>r.service_name||''},
     {key:'status',label:'Status',value:r=>statusNames[r.status],
       render:(r,label)=>el('span',{class:'rf-status'+(r.status==='active'?' is-warning':'')},label)},
     {key:'fup_level',label:'FUP level',render:r=>'FUP '+r.fup_level},
@@ -134,8 +207,9 @@ export async function showLbAbuse({main,actor,request,toast}){
   function paint(replaceDraft=false){
     const s=data.settings;
     fmt=new Intl.DateTimeFormat(undefined,{timeZone:s.timezone,dateStyle:'medium',timeStyle:'short',hourCycle:'h23'});
+    const customCount=Object.keys(s.services||{}).length;
     summary.textContent=s.enabled
-      ? percent(s.threshold_percent)+' of daily FUP '+s.fup_level+' for '+duration(s.consecutive_days)+' · '+s.download_kbps.toLocaleString()+' Kbit/s from '+s.peak_start+' to '+s.peak_end+' · '+s.timezone
+      ? percent(s.threshold_percent)+' of daily FUP '+s.fup_level+' for '+duration(s.consecutive_days)+' · '+s.download_kbps.toLocaleString()+' Kbit/s from '+s.peak_start+' to '+s.peak_end+' · '+s.timezone+(customCount?' · '+customCount+' service overrides':'')
       : 'Detection and peak limits are off. Configure the rule in Settings.';
     if(replaceDraft||!dirty){dirty=false;revision=s.revision;editor.set(s);}
     updateRows();
@@ -168,8 +242,7 @@ export async function showLbAbuse({main,actor,request,toast}){
   const settings=panel({title:'Daily FUP rule',actions:[restore]},editor.node,
     el('p',{class:'rf-message',style:{marginTop:'12px'}},'Only counted traffic qualifies. Peak hours can cross midnight. The limit repeats until expiry or reset. After a reset, a new streak can start tomorrow.'));
   settings.hidden=true;
-  const nav=tabs([{value:'cases',label:'Abuse cases',icon:'users'},{value:'settings',label:'Settings',icon:'settings'}],
-    key=>{cases.hidden=refresh.hidden=key!=='cases';settings.hidden=key!=='settings';},{label:'LB Detection'});
-  main.replaceChildren(heading('LB Detection',[refresh]),nav,error,cases,settings);
+  const nav=lbTabs(key=>{cases.hidden=refresh.hidden=key!=='cases';settings.hidden=key!=='settings';});
+  main.replaceChildren(heading('LB Detection',[refresh]),nav.bar,error,cases,settings);
   paint();
 }

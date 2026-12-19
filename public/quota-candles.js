@@ -2,10 +2,10 @@ import {referenceElement as el} from './reference-layout.js';
 
 const valid=n=>Number.isSafeInteger(n)&&n>=0;
 const exact=n=>valid(n)?n.toLocaleString()+' bytes':'Unavailable';
-const stamp=(date,key)=>date.toISOString().slice(0,key==='monthly'?7:key==='daily'?10:13);
+const stamp=(date,key)=>date.toISOString().slice(0,key==='yearly'?4:key==='monthly'?7:key==='daily'?10:13);
 const dateLabel=(value,options)=>new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',...options}).format(value);
-const units={daily:'day',monthly:'month',hourly:'hour_utc'};
-const pageSize={daily:14,monthly:12,hourly:24};
+const units={daily:'day',weekly:'day',monthly:'month',yearly:'year',hourly:'hour_utc'};
+const pageSize={daily:14,weekly:12,monthly:12,yearly:10,hourly:24};
 const number=new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format;
 export function quotaSize(n){
   if(!valid(n))return '—';
@@ -22,6 +22,45 @@ export function quotaAmounts({chargeable_bytes:charged,bypass_bytes:excluded,fre
   const unknown=excluded===0?0:null;
   return {total,charged:valid(charged)?charged:null,free:hasSplit?free:unknown,bypass:hasSplit?bypass:unknown,
     legacy:valid(excluded)?excluded-(hasSplit?free+bypass:0):null};
+}
+
+const historyFields=['chargeable_bytes','bypass_bytes','free_time_bytes','network_bypass_bytes','download_bytes','upload_bytes',
+  'chargeable_download_bytes','chargeable_upload_bytes','bypass_download_bytes','bypass_upload_bytes'];
+function rollup(rows,period){
+  const groups=new Map();
+  for(const row of rows){
+    let key;
+    if(period==='weekly'){
+      if(typeof row.day!=='string'||!/^\d{4}-\d\d-\d\d$/.test(row.day))continue;
+      const at=Date.parse(row.day+'T00:00:00Z');if(!Number.isFinite(at))continue;
+      const start=at-((new Date(at).getUTCDay()+6)%7)*86400000;
+      key=new Date(start).toISOString().slice(0,10);
+    }else{
+      if(typeof row.month!=='string'||!/^\d{4}-\d\d$/.test(row.month))continue;
+      key=row.month.slice(0,4);
+    }
+    let group=groups.get(key);
+    if(!group){group={...(period==='weekly'?{week:key,day:key}:{year:key,month:key+'-01'}),_count:0};groups.set(key,group);}
+    group._count++;
+    for(const field of historyFields){
+      if(!Object.hasOwn(row,field))continue;
+      if(!Object.hasOwn(group,field))group[field]=Number.isSafeInteger(row[field])&&row[field]>=0?row[field]:null;
+      else if(group[field]!==null){
+        const next=row[field];group[field]=Number.isSafeInteger(next)&&next>=0&&Number.isSafeInteger(group[field]+next)?group[field]+next:null;
+      }
+    }
+  }
+  return [...groups.values()].map(({_count,...row})=>row).sort((a,b)=>{
+    const left=period==='weekly'?a.week:a.year,right=period==='weekly'?b.week:b.year;
+    return right.localeCompare(left);
+  });
+}
+export function quotaHistoryPeriod(history,period){
+  if(period==='daily')return{rows:history.daily??[],tablePeriod:'day',chartPeriod:'daily'};
+  if(period==='weekly')return{rows:rollup(history.daily??[],'weekly'),tablePeriod:'week',chartPeriod:'daily'};
+  if(period==='monthly')return{rows:history.monthly??[],tablePeriod:'month',chartPeriod:'monthly'};
+  if(period==='yearly')return{rows:rollup(history.monthly??[],'yearly').map(({month,...row})=>row),tablePeriod:'year',chartPeriod:'yearly'};
+  throw new TypeError('Invalid quota history period');
 }
 
 // A refill or a reset can change FUP independently of the base allowance.
@@ -130,17 +169,20 @@ function attachBreakdown(link,heading,entries,subtitle,label,activate){
 function periodDate(key,value){
   if(typeof value!=='string')return;
   if(key==='hourly'&&!/^\d{4}-\d\d-\d\dT\d\d:00:00(?:\.000)?Z$/.test(value))return;
-  const d=new Date(value+(key==='monthly'?'-01T00:00:00Z':key==='daily'?'T00:00:00Z':''));
+  if(key==='yearly'&&!/^\d{4}$/.test(value))return;
+  const d=new Date(value+(key==='yearly'?'-01-01T00:00:00Z':key==='monthly'?'-01T00:00:00Z':key==='daily'||key==='weekly'?'T00:00:00Z':''));
   if(!Number.isFinite(+d)||stamp(d,key)!==value.slice(0,stamp(d,key).length))return;
   return d;
 }
 function shift(d,key,offset){
   const next=new Date(d);
-  if(key==='monthly')next.setUTCMonth(next.getUTCMonth()+offset);
+  if(key==='yearly')next.setUTCFullYear(next.getUTCFullYear()+offset);
+  else if(key==='monthly')next.setUTCMonth(next.getUTCMonth()+offset);
   else next.setUTCHours(next.getUTCHours()+offset*(key==='daily'?24:1));
   return next;
 }
 function name(d,key,short=false){
+  if(key==='yearly')return dateLabel(d,{year:'numeric'});
   if(key==='monthly')return dateLabel(d,{month:'short',...(short?{}:{year:'numeric'})});
   const day=dateLabel(d,{day:'numeric',month:'short',...(short?{}:{year:'numeric'})});
   if(key!=='hourly')return day;

@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {availableFupLevels,quotaDisplay} from './quota-display.mjs';
+import {availableFupLevels,availableFupLevelsByPlan,quotaDisplay} from './quota-display.mjs';
 
 // These tables are local policy evidence. Nothing here writes usage,
 // changes subscriptions or replaces the ordinary FUP / billing state.
@@ -27,14 +27,25 @@ CREATE INDEX IF NOT EXISTS lb_abuse_evidence ON lb_abuse_days(case_id,day);
 
 const root='/load-balance/abuse';
 const clock=/^([01]\d|2[0-3]):[0-5]\d$/;
-const fields=['revision','enabled','fup_level','threshold_percent','consecutive_days','peak_start','peak_end','download_kbps'];
+const fields=['revision','enabled','fup_level','threshold_percent','consecutive_days','peak_start','peak_end','download_kbps','services'];
 const shift=(day,delta)=>new Date(Date.parse(day+'T00:00:00Z')+delta*86400000).toISOString().slice(0,10);
 const iso=ms=>new Date(ms).toISOString();
 const thresholdMet=(used,quota,percent)=>quota>0&&used>0&&BigInt(used)*100n>=BigInt(quota)*BigInt(percent);
-const defaults={enabled:false,fup_level:1,threshold_percent:150,consecutive_days:5,download_kbps:null,peak_start:'',peak_end:''};
+const defaults={enabled:false,fup_level:1,threshold_percent:150,consecutive_days:5,download_kbps:null,peak_start:'',peak_end:'',services:{}};
 
 export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,reconcile}){
   const read=db.prepare('SELECT * FROM lb_abuse_settings WHERE id=1');
+  function serviceCatalog(){
+    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='plans'").get())return [];
+    const levels=availableFupLevelsByPlan(db);
+    return db.prepare('SELECT id,name FROM plans ORDER BY name COLLATE NOCASE,id').all()
+      .map(row=>({...row,available_levels:levels.get(row.id)??[]}));
+  }
+  function decodeRule(row){
+    if(!row)return {...defaults};
+    const value=JSON.parse(row.rule);
+    return {...defaults,...value,services:value.services&&typeof value.services==='object'&&!Array.isArray(value.services)?value.services:{}};
+  }
   const active=db.prepare("SELECT valid_until FROM lb_abuse_cases WHERE subscriber_id=? AND status='active'");
   const current=db.prepare(`SELECT c.*,s.valid_until AS current_expiry,s.username,s.plan_id
     FROM lb_abuse_cases c JOIN subscribers s ON s.id=c.subscriber_id WHERE c.status='active'`);
@@ -54,10 +65,14 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
   function policyBatch(now){
     const record=read.get();
     if(!record)return null;
-    const rule=JSON.parse(record.rule);
-    if(!peak(rule,now))return null;
-    const cap={download_kbps:rule.download_kbps};
-    return sub=>Date.parse(sub.valid_until)>now&&Date.parse(active.get(sub.id)?.valid_until)>now?cap:null;
+    const rule=decodeRule(record);
+    if(!rule.enabled)return null;
+    return (sub,plan)=>{
+      const selected=rule.services?.[plan?.id]?{...rule,...rule.services[plan.id]}:rule;
+      const caseExpiry=active.get(sub.id)?.valid_until;
+      if(!peak(selected,now)||Date.parse(sub.valid_until)<=now||!caseExpiry||Date.parse(caseExpiry)<=now)return null;
+      return {download_kbps:selected.download_kbps};
+    };
   }
   function activeIds(){
     const now=Date.now();
@@ -65,7 +80,7 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
   }
   function settings(){
     const row=read.get();
-    const rule=row?JSON.parse(row.rule):{...defaults};
+    const rule=decodeRule(row);
     if(!row){
       const initial=db.prepare("SELECT payload_json FROM reference_settings WHERE section='expiry'").get();
       const times=initial?JSON.parse(initial.payload_json):{};
@@ -73,7 +88,7 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
         rule.peak_start=times.peak_from;rule.peak_end=times.peak_till;
       }
     }
-    return {...rule,revision:row?.revision??0,available_levels:availableFupLevels(db),timezone:dailyResetTimezone()};
+    return {...rule,revision:row?.revision??0,available_levels:availableFupLevels(db),service_catalog:serviceCatalog(),timezone:dailyResetTimezone()};
   }
   function save(actor,body){
     const old=read.get(),revision=old?.revision??0;
@@ -88,8 +103,24 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
     if((enabled||download_kbps!==null)&&!range(download_kbps,64,1000000))fail(400,'Use 64 to 1,000,000 Kbit/s');
     if(typeof peak_start!=='string'||typeof peak_end!=='string'||
        ((enabled||peak_start||peak_end)&&(!clock.test(peak_start)||!clock.test(peak_end))))fail(400,'Enter both peak times as HH:MM');
-    const rule={enabled,threshold_percent,consecutive_days,fup_level,download_kbps,peak_start,peak_end};
-    const before=old&&JSON.parse(old.rule);
+    const before=old&&decodeRule(old);
+    const supplied=body.services??before?.services??{};
+    if(!supplied||typeof supplied!=='object'||Array.isArray(supplied))fail(400,'Service limits must be a service map');
+    const catalog=new Map(serviceCatalog().map(service=>[service.id,service]));
+    const services={};
+    for(const [id,config] of Object.entries(supplied)){
+      const service=catalog.get(id);
+      if(!service)fail(400,'A service limit references a service that no longer exists');
+      const allowed=['fup_level','threshold_percent','consecutive_days','peak_start','peak_end','download_kbps'];
+      if(!config||typeof config!=='object'||Array.isArray(config)||Object.keys(config).some(key=>!allowed.includes(key)))fail(400,'Invalid custom limits for '+service.name);
+      if(!range(config.fup_level,1,1000)||!service.available_levels.includes(config.fup_level))fail(400,'Choose a daily FUP level configured on '+service.name);
+      if(!range(config.threshold_percent,1,10000)||!range(config.consecutive_days,1,365))fail(400,'Choose a valid threshold and consecutive day count for '+service.name);
+      if(!clock.test(config.peak_start)||!clock.test(config.peak_end))fail(400,'Enter peak times as HH:MM for '+service.name);
+      if(!range(config.download_kbps,64,1000000))fail(400,'Use 64 to 1,000,000 Kbit/s for '+service.name);
+      services[id]={fup_level:config.fup_level,threshold_percent:config.threshold_percent,consecutive_days:config.consecutive_days,
+        peak_start:config.peak_start,peak_end:config.peak_end,download_kbps:config.download_kbps};
+    }
+    const rule={enabled,threshold_percent,consecutive_days,fup_level,download_kbps,peak_start,peak_end,services};
     const start=today(Date.now());
     // Starting part way through a day must never classify traffic from before
     // activation. Snapshot only this local day, using the usage primary key.
@@ -99,7 +130,11 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
         SELECT s.id,u.day,u.chargeable_bytes FROM subscribers s CROSS JOIN daily_usage u
         ON u.subscriber_id=s.id AND u.day=? WHERE u.chargeable_bytes>0`).run(start);
     }
-    const restart=!before||['enabled','threshold_percent','consecutive_days','fup_level'].some(k=>rule[k]!==before[k]);
+    const detectionProfile=value=>JSON.stringify({enabled:value.enabled,threshold_percent:value.threshold_percent,
+      consecutive_days:value.consecutive_days,fup_level:value.fup_level,
+      services:Object.fromEntries(Object.entries(value.services??{}).sort(([a],[b])=>a.localeCompare(b))
+        .map(([id,config])=>[id,{fup_level:config.fup_level,threshold_percent:config.threshold_percent,consecutive_days:config.consecutive_days}]))});
+    const restart=!before||detectionProfile(rule)!==detectionProfile(before);
     db.prepare(`INSERT INTO lb_abuse_settings VALUES(1,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,since_day=excluded.since_day,
       generation=excluded.generation,rule=excluded.rule`).run(revision+1,restart?start:old.since_day,
@@ -137,24 +172,25 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
     AND u.chargeable_bytes-h.offset_bytes>h.used_bytes`);
   function detect(day,record,rule,now,getLimit){
     if(day<record.since_day)return;
-    const first=shift(day,1-rule.consecutive_days);
     for(const s of samples.all(day,record.generation,iso(now))){
-      const quota=getLimit(s.plan_id);
-      if(!thresholdMet(s.used,quota,rule.threshold_percent))continue;
+      const selected=rule.services?.[s.plan_id]??rule;
+      const quota=getLimit(selected.fup_level)(s.plan_id);
+      if(!thresholdMet(s.used,quota,selected.threshold_percent))continue;
       observe.run(s.id,day,record.generation,quota,s.used,s.baseline,null);
-      if(first<record.since_day||streak.get(s.id,first,day,record.generation).n!==rule.consecutive_days)continue;
+      const first=shift(day,1-selected.consecutive_days);
+      if(first<record.since_day||streak.get(s.id,first,day,record.generation).n!==selected.consecutive_days)continue;
       const id=randomUUID();
-      insertCase.run(id,s.id,iso(now),s.valid_until,first,day,rule.fup_level,rule.threshold_percent,rule.consecutive_days);
+      insertCase.run(id,s.id,iso(now),s.valid_until,first,day,selected.fup_level,selected.threshold_percent,selected.consecutive_days);
       attach.run(id,s.id,first,day,record.generation);
       refresh.run(id);
-      audit(null,'LB abuse detected',s.id+' · FUP '+rule.fup_level+' · '+rule.threshold_percent+'% · '+first+' to '+day);
+      audit(null,'LB abuse detected',s.id+' · FUP '+selected.fup_level+' · '+selected.threshold_percent+'% · '+first+' to '+day);
     }
   }
   let previousDay;
   function evaluate(){
     const record=read.get();
     if(!record)return;
-    const rule=JSON.parse(record.rule);
+    const rule=decodeRule(record);
     const now=Date.now(),day=today(now),rollover=previousDay!==day;
     const limits=new Map();
     const getLimit=level=>{
@@ -167,9 +203,8 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
         db.prepare('DELETE FROM lb_abuse_days WHERE case_id IS NULL AND day<?').run(shift(day,-365));
       }
       if(rule.enabled){
-        const quota=getLimit(rule.fup_level);
-        if(rollover)detect(shift(day,-1),record,rule,now,quota);
-        detect(day,record,rule,now,quota);
+        if(rollover)detect(shift(day,-1),record,rule,now,getLimit);
+        detect(day,record,rule,now,getLimit);
       }
       for(const row of current.all()){
         if(!isOpen(row,now)){
@@ -187,12 +222,14 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
     previousDay=day;
   }
   function reports(){
-    const config=settings(),now=Date.now(),inPeak=peak(config,now);
-    const items=db.prepare(`SELECT c.*,s.username,s.valid_until AS current_expiry
-      FROM lb_abuse_cases c JOIN subscribers s ON s.id=c.subscriber_id ORDER BY c.detected_at DESC,c.id`).all().map(row=>{
+    const config=settings(),now=Date.now();
+    const items=db.prepare(`SELECT c.*,s.username,s.plan_id,p.name AS service_name,s.valid_until AS current_expiry
+      FROM lb_abuse_cases c JOIN subscribers s ON s.id=c.subscriber_id JOIN plans p ON p.id=s.plan_id
+      ORDER BY c.detected_at DESC,c.id`).all().map(row=>{
       const {current_expiry,...data}=row;
       if(data.status==='active'&&!isOpen(row,now))data.status='expired';
-      return {...data,peak_active:data.status==='active'&&inPeak};
+      const selected=config.services?.[row.plan_id]?{...config,...config.services[row.plan_id]}:config;
+      return {...data,peak_active:data.status==='active'&&peak(selected,now)};
     });
     return {settings:config,items};
   }
