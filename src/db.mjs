@@ -21,7 +21,7 @@ import { REFERENCE_DOCUMENTS_SCHEMA } from './reference-documents.mjs';
 import { REFERENCE_REFILL_CANCEL_SCHEMA } from './reference-refill-cancel.mjs';
 import { REFERENCE_REFUNDS_SCHEMA } from './reference-refunds.mjs';
 import { REFERENCE_PUNISHMENT_SCHEMA } from './reference-punishment.mjs';
-import { REFERENCE_TELEMETRY_SCHEMA } from './reference-telemetry.mjs';
+import { REFERENCE_TELEMETRY_SCHEMA, REFERENCE_SPEED_HISTORY_SCHEMA } from './reference-telemetry.mjs';
 import { REFERENCE_AUTH_LOG_SCHEMA } from './reference-auth-log.mjs';
 import { migrateRecovery } from './accounting-recovery.mjs';
 import { LB_ABUSE_SCHEMA } from './lb-abuse.mjs';
@@ -78,7 +78,7 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
   db.exec('PRAGMA trusted_schema=OFF');
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;');
   const version = db.prepare('PRAGMA user_version').get().user_version;
-  if (version > 25) { db.close(); throw new Error('Database schema is newer than this application'); }
+  if (version > 26) { db.close(); throw new Error('Database schema is newer than this application'); }
   if (version === 0) db.exec(`BEGIN IMMEDIATE;
     CREATE TABLE resellers(id TEXT PRIMARY KEY,name TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'active',created_at TEXT NOT NULL);
     CREATE TABLE operators(id TEXT PRIMARY KEY,role TEXT NOT NULL CHECK(role IN ('admin','reseller')),reseller_id TEXT REFERENCES resellers(id),email TEXT NOT NULL UNIQUE COLLATE NOCASE,name TEXT NOT NULL,password_hash TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'active',created_at TEXT NOT NULL);
@@ -200,6 +200,11 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
         db.exec('PRAGMA user_version=25');
       });
     }catch(error){db.close();throw error;}
+  }
+  if(version<=25){
+    try {
+      db.exec(`BEGIN IMMEDIATE; ${REFERENCE_SPEED_HISTORY_SCHEMA} PRAGMA user_version=26; COMMIT;`);
+    } catch(error) { if(db.isTransaction)db.exec('ROLLBACK');db.close();throw error; }
   }
   // Earlier buckets only identify the combined exemption. Keep those totals
   // authoritative and record the reason only for newly observed bytes.

@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {availableFupLevels,availableFupLevelsByPlan,quotaDisplay} from './quota-display.mjs';
+import {IMPORTED_SERVICE_GROUPS} from './imported-service.mjs';
 
 // These tables are local policy evidence. Nothing here writes usage,
 // changes subscriptions or replaces the ordinary FUP / billing state.
@@ -38,8 +39,22 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
   function serviceCatalog(){
     if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='plans'").get())return [];
     const levels=availableFupLevelsByPlan(db);
-    return db.prepare('SELECT id,name FROM plans ORDER BY name COLLATE NOCASE,id').all()
-      .map(row=>({...row,available_levels:levels.get(row.id)??[]}));
+    return db.prepare('SELECT id,name,service_settings_json FROM plans ORDER BY name COLLATE NOCASE,id').all()
+      .map(row=>{
+        let settings=null;
+        try{settings=row.service_settings_json?JSON.parse(row.service_settings_json):null;}catch{}
+        const present=new Set();
+        for(const attribute of settings?.base?.custom??[]){
+          if(attribute?.name!=='Cisco-AVPair'||typeof attribute.value!=='string')continue;
+          const [family,...entries]=attribute.value.split(';');
+          if(family!=='QOS')continue;
+          for(const entry of entries){const at=entry.indexOf('=');if(at>0)present.add(entry.slice(0,at));}
+        }
+        const traffic_groups=IMPORTED_SERVICE_GROUPS
+          .filter(([name,id])=>present.has(name)||present.has(String(id)))
+          .map(([name,id])=>({id:String(id),name}));
+        return {id:row.id,name:row.name,available_levels:levels.get(row.id)??[],traffic_groups};
+      });
   }
   function decodeRule(row){
     if(!row)return {...defaults};
@@ -71,7 +86,8 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
       const selected=rule.services?.[plan?.id]?{...rule,...rule.services[plan.id]}:rule;
       const caseExpiry=active.get(sub.id)?.valid_until;
       if(!peak(selected,now)||Date.parse(sub.valid_until)<=now||!caseExpiry||Date.parse(caseExpiry)<=now)return null;
-      return {download_kbps:selected.download_kbps};
+      return {download_kbps:selected.download_kbps,
+        ...(selected.group_download_kbps?{group_download_kbps:selected.group_download_kbps}:{})};
     };
   }
   function activeIds(){
@@ -111,14 +127,27 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
     for(const [id,config] of Object.entries(supplied)){
       const service=catalog.get(id);
       if(!service)fail(400,'A service limit references a service that no longer exists');
-      const allowed=['fup_level','threshold_percent','consecutive_days','peak_start','peak_end','download_kbps'];
+      const allowed=['fup_level','threshold_percent','consecutive_days','peak_start','peak_end','download_kbps','group_download_kbps'];
       if(!config||typeof config!=='object'||Array.isArray(config)||Object.keys(config).some(key=>!allowed.includes(key)))fail(400,'Invalid custom limits for '+service.name);
       if(!range(config.fup_level,1,1000)||!service.available_levels.includes(config.fup_level))fail(400,'Choose a daily FUP level configured on '+service.name);
       if(!range(config.threshold_percent,1,10000)||!range(config.consecutive_days,1,365))fail(400,'Choose a valid threshold and consecutive day count for '+service.name);
       if(!clock.test(config.peak_start)||!clock.test(config.peak_end))fail(400,'Enter peak times as HH:MM for '+service.name);
       if(!range(config.download_kbps,64,1000000))fail(400,'Use 64 to 1,000,000 Kbit/s for '+service.name);
+      let group_download_kbps;
+      if(config.group_download_kbps!==undefined){
+        const suppliedGroups=config.group_download_kbps,available=service.traffic_groups??[];
+        if(!suppliedGroups||typeof suppliedGroups!=='object'||Array.isArray(suppliedGroups)||!available.length||
+           Object.keys(suppliedGroups).length!==available.length||Object.keys(suppliedGroups).some(key=>!available.some(group=>group.id===key)))
+          fail(400,'Enter one abuse speed for every available traffic group on '+service.name);
+        group_download_kbps=Object.fromEntries(available.map(group=>{
+          const value=suppliedGroups[group.id];
+          if(!range(value,64,1000000))fail(400,'Use 64 to 1,000,000 Kbit/s for '+group.name+' on '+service.name);
+          return [group.id,value];
+        }));
+      }
       services[id]={fup_level:config.fup_level,threshold_percent:config.threshold_percent,consecutive_days:config.consecutive_days,
-        peak_start:config.peak_start,peak_end:config.peak_end,download_kbps:config.download_kbps};
+        peak_start:config.peak_start,peak_end:config.peak_end,download_kbps:config.download_kbps,
+        ...(group_download_kbps?{group_download_kbps}:{})};
     }
     const rule={enabled,threshold_percent,consecutive_days,fup_level,download_kbps,peak_start,peak_end,services};
     const start=today(Date.now());

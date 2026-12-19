@@ -71,30 +71,40 @@ function settingsForm(submit){
         error.textContent='No daily FUP level is configured for '+row.service.name+'. Add a level to that service or use the global rule.';
         error.hidden=false;row.custom.focus();return;
       }
+      const group_download_kbps=Object.fromEntries([...row.groupSpeeds].map(([id,field])=>[id,Number(field.value)]));
       services[row.service.id]={fup_level:Number(row.level.value),threshold_percent:Number(row.threshold.value),
-        consecutive_days:Number(row.days.value),peak_start:row.start.value,peak_end:row.end.value,download_kbps:Number(row.speed.value)};
+        consecutive_days:Number(row.days.value),peak_start:row.start.value,peak_end:row.end.value,download_kbps:Number(row.speed.value),
+        ...(Object.keys(group_download_kbps).length?{group_download_kbps}:{})};
     }
     error.hidden=true;
     return submit({...values,fup_level:level,...(serviceRows.length?{services}:{})});
   }});
   node.append(error);
   const serviceSection=el('section',{class:'lb-service-limits'},
-    el('div',{class:'lb-service-limits-heading'},el('div',{},el('h3',{},'Service-specific limits'),el('p',{},'Turn on a custom rule for a service. Otherwise it inherits the global settings above.'))));
-  const serviceScroll=el('div',{class:'lb-service-scroll'}),serviceTable=el('table',{class:'rf-table lb-service-table'}),serviceBody=el('tbody');
-  serviceTable.append(el('thead',{},el('tr',{},...['Service','Custom rule','Daily FUP','Threshold %','Consecutive days','Peak start','Peak end','Download cap (Kbit/s)'].map(label=>el('th',{scope:'col'},label)))),serviceBody);
+    el('div',{class:'lb-service-limits-heading'},el('div',{},el('h3',{},'Service-specific limits'),el('p',{},'Turn on a custom rule for a service. Otherwise it inherits the global settings above. Set each traffic-group ceiling separately; the service-wide ceiling remains the maximum.'))));
+  const serviceScroll=el('div',{class:'lb-service-scroll'}),serviceTable=el('table',{class:'rf-table lb-service-table'}),serviceHead=el('thead'),serviceBody=el('tbody');
+  serviceTable.append(serviceHead,serviceBody);
   serviceScroll.append(serviceTable);serviceSection.append(serviceScroll);node.append(serviceSection);
   const input=(type,props={})=>el('input',{type,class:'rf-input lb-service-input',...props});
   const updateRow=row=>{
     const custom=row.custom.checked;
-    for(const field of [row.level,row.threshold,row.days,row.start,row.end,row.speed]){
+    for(const field of [row.level,row.threshold,row.days,row.start,row.end,row.speed,...row.groupSpeeds.values()]){
       field.disabled=!custom;field.required=custom;
     }
   };
   function services(settings){
     serviceRows=[];serviceBody.replaceChildren();
     const configured=settings.services||{},catalog=settings.service_catalog||[];
+    const groups=[...new Map(catalog.flatMap(service=>service.traffic_groups||[]).map(group=>[group.id,group])).values()];
+    serviceTable.classList.toggle('has-group-limits',groups.length>0);
+    serviceHead.replaceChildren(el('tr',{},...[
+      ...['Service','Custom rule','Daily FUP','Threshold %','Consecutive days','Peak start','Peak end','Download cap (Kbit/s)']
+        .map(label=>el('th',{scope:'col'},label)),
+      ...groups.map(group=>el('th',{scope:'col',title:group.name+' group abuse speed'},group.name+' (Kbit/s)'))
+    ]));
     for(const service of catalog){
       const saved=configured[service.id],levelsForService=service.available_levels||[];
+      const availableGroups=new Set((service.traffic_groups||[]).map(group=>group.id)),groupSpeeds=new Map();
       const level=el('select',{class:'rf-input lb-service-input lb-service-level',required:false},
         ...(levelsForService.length?levelsForService.map(value=>el('option',{value},'FUP '+value)):[el('option',{value:''},'No FUP levels configured')]));
       const custom=input('checkbox',{'aria-label':'Use custom limits for '+service.name});
@@ -103,23 +113,32 @@ function settingsForm(submit){
       const start=input('time',{step:60,'aria-label':'Peak start for '+service.name});
       const end=input('time',{step:60,'aria-label':'Peak end for '+service.name});
       const speed=input('number',{min:64,max:1000000,step:1,'aria-label':'Download cap for '+service.name});
-      const row={service,custom,level,threshold,days,start,end,speed};
+      const row={service,custom,level,threshold,days,start,end,speed,groupSpeeds};
       const fallback=settings;
       level.value=String(saved?.fup_level??(levelsForService.includes(fallback.fup_level)?fallback.fup_level:levelsForService[0]??''));
       threshold.value=String(saved?.threshold_percent??fallback.threshold_percent??150);
       days.value=String(saved?.consecutive_days??fallback.consecutive_days??5);
       start.value=saved?.peak_start??fallback.peak_start??'';end.value=saved?.peak_end??fallback.peak_end??'';
       speed.value=String(saved?.download_kbps??fallback.download_kbps??'');
+      const savedGroups=saved?.group_download_kbps||{};
+      for(const group of groups){
+        if(!availableGroups.has(group.id))continue;
+        const groupSpeed=input('number',{min:64,max:1000000,step:1,class:'rf-input lb-service-input lb-service-group-speed',
+          'aria-label':group.name+' abuse speed for '+service.name});
+        groupSpeed.value=String(savedGroups[group.id]??saved?.download_kbps??fallback.download_kbps??'');
+        groupSpeeds.set(group.id,groupSpeed);
+      }
       custom.checked=Boolean(saved);
       custom.addEventListener('change',()=>updateRow(row));
       serviceRows.push(row);
       serviceBody.append(el('tr',{},
         el('td',{class:'lb-service-name'},service.name),
         el('td',{class:'lb-service-toggle'},custom),
-        el('td',{},level),el('td',{},threshold),el('td',{},days),el('td',{},start),el('td',{},end),el('td',{},speed)));
+        el('td',{},level),el('td',{},threshold),el('td',{},days),el('td',{},start),el('td',{},end),el('td',{},speed),
+        ...groups.map(group=>groupSpeeds.has(group.id)?el('td',{},groupSpeeds.get(group.id)):el('td',{class:'lb-service-group-unavailable','aria-label':'Not available for this service'},'—'))));
       updateRow(row);
     }
-    if(!catalog.length)serviceBody.append(el('tr',{},el('td',{colspan:'8',class:'lb-service-empty'},'No services are available.')));
+    if(!catalog.length)serviceBody.append(el('tr',{},el('td',{colspan:String(8+groups.length),class:'lb-service-empty'},'No services are available.')));
   }
   function required(){
     const enabled=node.controls.get('enabled').checked;
@@ -144,7 +163,7 @@ function settingsForm(submit){
     lock(busy){
       save.disabled=busy;
       for(const input of node.controls.values())input.disabled=busy;
-      for(const row of serviceRows){row.custom.disabled=busy;updateRow(row);if(busy)for(const field of [row.level,row.threshold,row.days,row.start,row.end,row.speed])field.disabled=true;}
+      for(const row of serviceRows){row.custom.disabled=busy;updateRow(row);if(busy)for(const field of [row.level,row.threshold,row.days,row.start,row.end,row.speed,...row.groupSpeeds.values()])field.disabled=true;}
     }
   };
 }

@@ -89,18 +89,20 @@ html[data-dashboard-style=reference] .rf-shell .rf-user-list .rf-table a.rf-user
 }
 html[data-dashboard-style=reference] .rf-user-list .rf-table a.rf-user-login:focus-visible{outline-offset:1px}
 html[data-reference-theme=dark] .rf-shell .rf-user-list .rf-table a.rf-user-login{color:var(--rf-text)}
-.rf-user-signals{display:flex;align-items:center;gap:9px;font-size:11px;line-height:14px;font-weight:600}
-.rf-user-signal{display:inline-flex;align-items:center;gap:4px;color:var(--rf-muted)}
+.rf-user-signals{display:flex;align-items:center;gap:5px;font-size:10px;line-height:14px;font-weight:600}
+.rf-user-signal{display:inline-flex;align-items:center;gap:4px;padding:0 6px;border-radius:999px;color:var(--rf-muted);background:#eef1f5}
 .rf-user-signal::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
-.rf-user-signal.is-online{color:var(--rf-green)}
-.rf-user-signal.is-offline,.rf-user-signal.is-inactive{color:#768191}
+.rf-user-signal.is-online{color:#167447;background:#e6f6ed}
+.rf-user-signal.is-offline,.rf-user-signal.is-inactive{color:#687383;background:#eef1f5}
 .rf-user-signal.is-offline::before{background:transparent;box-shadow:inset 0 0 0 1px currentColor}
-.rf-user-signal.is-expired,.rf-user-signal.is-abuse{color:var(--rf-danger)}
+.rf-user-signal.is-expired,.rf-user-signal.is-abuse{color:#ad3342;background:#fdecef}
 .rf-user-signal.is-abuse{font-weight:750}
-.rf-user-signal.is-expiring{color:#9a7100}
+.rf-user-signal.is-expiring{color:#886400;background:#fff5d5}
 .rf-user-signal.is-expiring::before{background:currentColor}
-html[data-reference-theme=dark] .rf-user-signal.is-offline,html[data-reference-theme=dark] .rf-user-signal.is-inactive{color:#a5acb8}
-html[data-reference-theme=dark] .rf-user-signal.is-expiring{color:#f1c94c}
+html[data-reference-theme=dark] .rf-user-signal.is-online{color:#8ee0b0;background:#123c2b}
+html[data-reference-theme=dark] .rf-user-signal.is-offline,html[data-reference-theme=dark] .rf-user-signal.is-inactive{color:#bbc3cf;background:#29313d}
+html[data-reference-theme=dark] .rf-user-signal.is-expired,html[data-reference-theme=dark] .rf-user-signal.is-abuse{color:#ff9aa7;background:#45242b}
+html[data-reference-theme=dark] .rf-user-signal.is-expiring{color:#f1d16b;background:#453a1c}
 
 /* Keep the icon column aligned when long action names wrap. */
 html :is(.rf-action-grid,.us-menu) .rf-button.us-action{justify-content:flex-start;text-align:start;gap:9px;white-space:normal;overflow-wrap:anywhere}
@@ -125,6 +127,9 @@ html :is(.rf-action-grid,.us-menu) .us-action>.us-action-icon{
 }
 /* Keep row values readable while making their requested popups discoverable. */
 .rf-uptime-open,.rf-user-address-open{appearance:none;border:0;background:transparent;color:inherit;padding:0;text-align:start;font:inherit;cursor:pointer}
+.rf-user-address-open{display:flex;flex-direction:column;align-items:flex-start;white-space:nowrap;line-height:17px}
+.rf-user-address>span[title="IP address"],.rf-user-address-open>span[title="IP address"]{order:0}
+.rf-user-address>span[title="MAC address"],.rf-user-address-open>span[title="MAC address"]{order:1}
 .rf-uptime-open:hover,.rf-user-address-open:hover{color:var(--rf-purple-ink,var(--accent-dark));background:var(--rf-hover,var(--accent-hover));border-radius:4px;box-shadow:0 0 0 3px var(--rf-hover,var(--accent-hover))}
 .rf-uptime-open:focus-visible,.rf-user-address-open:focus-visible{outline:2px solid var(--rf-purple,var(--focus));outline-offset:3px}
 .rf-dialog--wide{width:min(1120px,calc(100vw - 32px));max-width:1120px;max-height:calc(100dvh - 32px);overflow:auto}

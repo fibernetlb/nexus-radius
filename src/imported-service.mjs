@@ -4,7 +4,11 @@ import { normalizeIp } from './ip.mjs';
 
 const error = message => { throw Object.assign(new Error(message), { status: 400 }); };
 const clone = value => JSON.parse(JSON.stringify(value));
-const groups = { Unlimited: 1120, Real: 1220, WhatsApp: 1320, FBCache: 1420, GGCache: 1520, Akamai: 1620, Media: 1720, Cache: 1820, Online: 1920 };
+export const IMPORTED_SERVICE_GROUPS = Object.freeze([
+  ['Unlimited',1120],['Real',1220],['WhatsApp',1320],['FBCache',1420],['GGCache',1520],
+  ['Akamai',1620],['Media',1720],['Cache',1820],['Online',1920]
+].map(Object.freeze));
+const groups = Object.fromEntries(IMPORTED_SERVICE_GROUPS);
 const shapingNames = new Set(['Mikrotik-Rate-Limit', 'Cisco-AVPair']);
 const replyNames = new Set([...shapingNames, 'Framed-Pool', 'MS-Primary-DNS-Server', 'MS-Secondary-DNS-Server', 'Mikrotik-Address-List']);
 const protectedKeys = /^(password|secret|token|access|refresh|resellers|counters|drafts|receipts)$/i;

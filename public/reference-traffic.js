@@ -20,3 +20,29 @@ export function accountingChart(series) {
   };
   const host=document.createElement('div');host.className='rf-responsive-chart';host.append(draw(800),draw(320));return host;
 }
+
+// Plot measured interval averages without filling gaps or implying a faster
+// sampling rate than the NAS actually reports.
+export function speedHistoryChart(items,period) {
+  const values=items.filter(item=>Number.isFinite(Date.parse(item.bucket_start))&&
+    [item.download_bps,item.upload_bps].some(Number.isFinite));
+  if(!values.length)return null;
+  const ns='http://www.w3.org/2000/svg',node=(tag,attrs={},label)=>{const n=document.createElementNS(ns,tag);for(const[k,v]of Object.entries(attrs))n.setAttribute(k,String(v));if(label)n.textContent=label;return n;};
+  const fmtTime=value=>new Intl.DateTimeFormat(undefined,period==='daily'?{hour:'2-digit',minute:'2-digit'}:period==='weekly'?{weekday:'short',hour:'2-digit'}:period==='monthly'?{month:'short',day:'numeric'}:{month:'short',year:'2-digit'}).format(new Date(value));
+  const draw=width=>{
+    const left=width===320?44:60,right=16,top=20,bottom=32,height=238,svg=node('svg',{viewBox:`0 0 ${width} ${height}`,role:'img','aria-label':'Historical incoming and outgoing subscriber speeds',class:'rf-speed-chart '+(width===320?'rf-chart-narrow':'rf-chart-wide')});
+    svg.append(node('title',{},'Historical inbound and outbound average speeds'));
+    const times=values.map(row=>Date.parse(row.bucket_start)),first=Math.min(...times),last=Math.max(...times),max=Math.max(1,...values.flatMap(row=>[row.download_bps||0,row.upload_bps||0]));
+    const x=time=>left+(time-first)/Math.max(1,last-first)*(width-left-right),y=rate=>height-bottom-(rate/max)*(height-top-bottom);
+    for(let i=0;i<4;i++){const rate=max*i/3,py=y(rate);svg.append(node('line',{x1:left,y1:py,x2:width-right,y2:py,class:'rf-chart-grid'}),node('text',{x:left-7,y:py+4,'text-anchor':'end',class:'rf-chart-label'},(rate/1e6).toLocaleString(undefined,{maximumFractionDigits:1})));}
+    svg.append(node('text',{x:left,y:12,class:'rf-chart-label'},'Mbps'),node('text',{x:left,y:height-7,class:'rf-chart-label'},fmtTime(first)),node('text',{x:width-right,y:height-7,'text-anchor':'end',class:'rf-chart-label'},fmtTime(last)));
+    for(const[key,label,klass]of[['download_bps','In','is-download'],['upload_bps','Out','is-upload']]){
+      let points=[],previous=null;
+      const flush=()=>{if(points.length>1)svg.append(node('polyline',{points:points.map(point=>point.xy).join(' '),class:'rf-chart-line '+klass}));for(const point of points){const circle=node('circle',{cx:point.x,cy:point.y,r:width===320?2.5:3,class:'rf-speed-point '+klass});circle.append(node('title',{},`${label} · ${fmtTime(point.time)} · ${(point.rate/1e6).toLocaleString(undefined,{maximumFractionDigits:2})} Mbps`));svg.append(circle);}points=[];};
+      for(const row of values){const time=Date.parse(row.bucket_start),rate=row[key];if(!Number.isFinite(rate)){flush();previous=null;continue;}if(previous!==null&&time-previous>row.bucket_seconds*1500){flush();}const px=x(time),py=y(rate);points.push({xy:`${px.toFixed(2)},${py.toFixed(2)}`,x:px,y:py,time,rate});previous=time;}
+      flush();
+    }
+    return svg;
+  };
+  const host=document.createElement('div');host.className='rf-responsive-chart';host.append(draw(800),draw(320));return host;
+}
