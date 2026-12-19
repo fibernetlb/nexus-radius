@@ -10,6 +10,7 @@ function seedV24(db) {
   db.exec(`
     DROP TABLE accounting_admissions;
     DROP TABLE accounting_recovery;
+    DROP TABLE reference_speed_buckets;
     PRAGMA user_version=24;
     CREATE TABLE source_identity(kind TEXT NOT NULL,source_id TEXT NOT NULL,native_id TEXT NOT NULL UNIQUE,
       source TEXT NOT NULL,details_json TEXT NOT NULL CHECK(json_valid(details_json)),PRIMARY KEY(kind,source_id)) STRICT;
@@ -40,7 +41,7 @@ function seedV24(db) {
   }
 }
 
-test('schema 24 to 25 preserves session evidence and disarms only imported open-session CoAs across restarts',t=>{
+test('schema 24 to 26 preserves session evidence and disarms only imported open-session CoAs across restarts',t=>{
   const dir=mkdtempSync(join(tmpdir(),'radius-recovery-migration-')),file=join(dir,'fixture.sqlite');
   let db;
   t.after(()=>{db?.close();rmSync(dir,{recursive:true,force:true});});
@@ -58,7 +59,7 @@ test('schema 24 to 25 preserves session evidence and disarms only imported open-
   for(const stage of ['after upgrade','after restart']){
     db.close();db=null;
     db=openDatabase(file);
-    assert.equal(version(),25);
+    assert.equal(version(),26);
     assert.deepEqual(facts(),before,stage);
     assert.deepEqual(actions(),nativeOnly,stage);
     assert.deepEqual(rows('SELECT * FROM accounting_recovery ORDER BY session_id'),

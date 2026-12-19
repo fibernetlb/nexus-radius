@@ -29,7 +29,7 @@ const history=f=>Object.fromEntries(['invoices','payments','daily_usage','policy
 
 test('Reference NAS reads are seed-free, preserve the schema and expose unknown existing types without credentials',t=>{
   const f=fixture(t),before=f.all('SELECT * FROM nas'),audits=f.get('SELECT COUNT(*) n FROM audit').n;
-  assert.equal(f.get('PRAGMA user_version').user_version,25);
+  assert.equal(f.get('PRAGMA user_version').user_version,26);
   const list=f.request('/nases').data,row=list.items[0];
   assert.deepEqual(list.summary,{nases:1,online_sessions:0,mikrotik:0,linux:0,unknown:1,counters_on:1});
   assert.equal(row.type,null);assert.equal(row.metadata_revision,0);assert.equal(row.counters_enabled,true);assert.equal(row.has_secret,true);assert.equal(row.has_api_password,false);assert.equal(row.can_delete,true);

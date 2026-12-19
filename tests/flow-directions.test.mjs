@@ -43,7 +43,7 @@ function fixture(t, dbPath = ':memory:') {
   async function reopen() {
     await service.close();
     service = createService(options);
-    assert.equal(service.db.prepare('PRAGMA user_version').get().user_version,25);
+    assert.equal(service.db.prepare('PRAGMA user_version').get().user_version,26);
   }
   return {get service(){return service;},actor,sub,plan,nas,subscribe,flow,ingest,history,upgrade,reopen};
 }

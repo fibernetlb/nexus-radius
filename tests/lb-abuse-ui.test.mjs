@@ -5,7 +5,7 @@ import {showLbAbuse} from '../public/lb-abuse.js';
 
 // Exercise the real table, form, dialog and tab controls with a synthetic API.
 class Element {
-  constructor(tag){this.tag=tag;this.children=[];this.events={};this.style={};this.value='';}
+  constructor(tag){this.tag=tag;this.children=[];this.events={};this.style={};this.value='';this.classes=new Set();this.classList={toggle:(name,force)=>{if(force??!this.classes.has(name))this.classes.add(name);else this.classes.delete(name);}};}
   append(...nodes){for(const n of nodes){if(n instanceof Element)n.parent=this;this.children.push(n);}}
   get options(){return this.children;}
   replaceChildren(...nodes){this.children=[];this.append(...nodes);}

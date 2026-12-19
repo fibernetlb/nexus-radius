@@ -251,7 +251,7 @@ test('online membership preserves reseller scope, profile eligibility types and 
  const before=contents(f.db),schema=f.get('PRAGMA user_version').user_version;const own=f.ref('/users/online-traffic',first);assert.equal(own.total,1);assert.equal(own.items[0].id,owned.id);assert.equal(own.items[0].line_type,'fiber');assert.equal(own.items[0].archived,true);assert.equal(own.complete,true);assert.equal(own.truncated,false);assert.equal(own.membership,'fresh_active_sessions');assert.equal(own.poll_min_interval_seconds,10);
  assert.deepEqual(Object.keys(own.items[0]).sort(),['archived','download_bps','id','line_type','online','traffic','upload_bps','uptime_seconds','uptime_valid_for_ms']);assert.equal(JSON.stringify(own).includes('Synthetic metadata'),false);assert.equal(JSON.stringify(own).includes(foreign.id),false);
  assert.deepEqual(f.ref('/users/online-traffic',{...first,role:'admin',reseller_id:null}).items.map(row=>row.id),[owned.id]);assert.equal(f.ref().total,3);assert.ok(f.ref().items.filter(row=>row.id!==owned.id).every(row=>row.line_type==='none'&&row.archived===false));
- f.s.listSubscribers(first);f.ref('/users/export',first);assert.deepEqual(contents(f.db),before);assert.equal(schema,25);assert.equal(f.get('PRAGMA user_version').user_version,25);
+ f.s.listSubscribers(first);f.ref('/users/export',first);assert.deepEqual(contents(f.db),before);assert.equal(schema,26);assert.equal(f.get('PRAGMA user_version').user_version,26);
 });
 
 test('watch keeps complete membership, skips sample lookups when empty and returns only selected authorized rates',t=>{

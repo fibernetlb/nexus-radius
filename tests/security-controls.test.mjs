@@ -26,7 +26,7 @@ test('database runtime policy permits bound values, nested writes and indexed JS
   if(policy.authorizer){
     assert.throws(()=>db.exec('CREATE TABLE extra_table(id INTEGER)'),/authorized|prohibited/i);
     assert.throws(()=>db.exec('PRAGMA user_version=25'),/authorized|prohibited/i);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version,25);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version,26);
   }
   assert.equal(sqlChoice('plans',['plans']),'plans');
   assert.throws(()=>sqlChoice('other',['plans']),TypeError);

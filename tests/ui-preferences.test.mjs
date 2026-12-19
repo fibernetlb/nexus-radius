@@ -56,7 +56,7 @@ test('new operators always receive Pulse and compatibility patches never seed pr
   const {service:s,actor,partners}=fixture(t),before=snapshot(s);
   const changes=()=>s.db.prepare('SELECT total_changes() n').get().n;
   const initial=changes();
-  assert.equal(s.db.prepare('PRAGMA user_version').get().user_version,25);
+  assert.equal(s.db.prepare('PRAGMA user_version').get().user_version,26);
   assert.ok(s.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='operator_preferences'").get());
   for(const who of [actor,...partners]){
     assert.deepEqual(s.getUiPreferences(who),defaults);
@@ -100,7 +100,7 @@ test('Pulse opens existing schema 25 preferences without migration and survives 
   const verify=instance=>{
     for(const who of [actor,...partners])assert.deepEqual(instance.getUiPreferences(who),defaults);
     assert.deepEqual(preferenceRows(instance),rows);
-    assert.equal(instance.db.prepare('PRAGMA user_version').get().user_version,25);
+    assert.equal(instance.db.prepare('PRAGMA user_version').get().user_version,26);
   };
   const upgraded=open(dbPath);
   assert.deepEqual(upgraded.updateUiPreferences(actor,{dashboard_style:'pulse',reference_theme:'dark'}),defaults);
@@ -158,7 +158,7 @@ test('schema8 to9 adds an empty preferences table and preserves every existing b
   const before=snapshot(s);assert.ok(business.every(name=>before[name].rows.length>0),'Every business table contains a synthetic row for preservation verification');
   removeReferenceExtensions(s.db);s.db.exec('DROP TABLE operator_preferences; PRAGMA user_version=8;');s.close();
   const migrated=createService({...options,dbPath:path});temporaryState.beforeRemoval(()=>migrated.close());
-  assert.equal(migrated.db.prepare('PRAGMA user_version').get().user_version,25);assert.deepEqual(preferenceRows(migrated),[]);assert.deepEqual(snapshot(migrated),before);
+  assert.equal(migrated.db.prepare('PRAGMA user_version').get().user_version,26);assert.deepEqual(preferenceRows(migrated),[]);assert.deepEqual(snapshot(migrated),before);
   assert.equal(migrated.listInvoices(a).find(row=>row.id===serviceInvoice.id).status,'paid');assert.equal(migrated.listSubscribers(a).find(row=>row.id===sub.id).valid_until,before.subscribers.rows[0].valid_until);
   assert.deepEqual(migrated.getUiPreferences(a),defaults);assert.deepEqual(preferenceRows(migrated),[]);
 });

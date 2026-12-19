@@ -11,6 +11,7 @@ export function removeReferenceExtensions(db) {
 
 // Restore the old aggregate-only telemetry tables for migration tests.
 export function restoreUsageSchema21(db) {
+  db.exec('DROP TABLE IF EXISTS reference_speed_buckets');
   if(db.prepare('PRAGMA table_info(service_counter_usage)').all().some(c=>c.name==='peak_quota_bytes')) {
     db.exec('ALTER TABLE service_counter_usage DROP COLUMN peak_quota_bytes');
   }

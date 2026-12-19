@@ -44,9 +44,9 @@ async function legacy(t){
  await s.close();return{file,before,schema,nonNasSchema,links,first,second,user,actor,track:connection=>{connections.push(connection);return connection;}};
 }
 
-test('NAS rebuild through schema 25 preserves linked history and restores all non-NAS definitions',async t=>{
+test('NAS rebuild through schema 26 preserves linked history and restores all non-NAS definitions',async t=>{
  const f=await legacy(t),d=f.track(openDatabase(f.file));
- assert.equal(d.prepare('PRAGMA user_version').get().user_version,25);assert.equal(d.prepare('PRAGMA foreign_keys').get().foreign_keys,1);assert.deepEqual(d.prepare('PRAGMA foreign_key_check').all(),[]);assert.equal(tables(d).length,83);
+ assert.equal(d.prepare('PRAGMA user_version').get().user_version,26);assert.equal(d.prepare('PRAGMA foreign_keys').get().foreign_keys,1);assert.deepEqual(d.prepare('PRAGMA foreign_key_check').all(),[]);assert.equal(tables(d).length,84);
  assert.deepEqual(definitions(d,true),f.nonNasSchema);assert.deepEqual(foreignKeys(d),f.links);
  const after=records(d);
  for(const key of ['lb_abuse_days','lb_abuse_cases','lb_abuse_baseline','lb_abuse_settings'])assert.deepEqual(after[key],[]);
