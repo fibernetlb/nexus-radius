@@ -60,7 +60,7 @@ function meter(value,label){
   return bar;
 }
 function services(data,actor){
-  const top=Array.isArray(data.top_services)?data.top_services.slice(0,5):[];
+  const top=Array.isArray(data.top_services)?data.top_services:[];
   const maximum=Math.max(1,...top.map(s=>known(s.users)?s.users:0));
   const table=el('table',{class:'pl-services','aria-label':'Top services by subscriber count'},
     el('thead',{},el('tr',{},['Service','Subscribers','In FUP'].map(value=>el('th',{scope:'col'},value)))),
@@ -73,7 +73,7 @@ function services(data,actor){
         el('td',{},el('div',{class:'pl-usage'},meter(known(s.users)?100*s.users/maximum:null,title),count(s.users))),
         el('td',{},count(fup)));
     })));
-  return el('section',{class:'pl-panel pl-ranking'},el('div',{class:'pl-panel-title'},el('h2',{},'Top services'),
+  return el('section',{class:'pl-panel pl-ranking'},el('div',{class:'pl-panel-title'},el('h2',{},'Subscriber services'),
     link('/services','pl-more','All services',icon('arrow'))),top.length?table:el('p',{class:'pl-empty'},'No subscribers have an assigned service yet.'));
 }
 function systemPanel(data){

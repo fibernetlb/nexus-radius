@@ -180,3 +180,11 @@ test('reseller dashboard and drilldowns contain only owned subscriber collection
   assert.equal(service.listInvoices(resellerActor).filter(invoice => invoice.paid_this_month).length, 1);
   assert.deepEqual(service.listSubscribers(resellerActor).map(row => row.id), [mine.id]);
 });
+
+test('subscriber services includes all assigned plans beyond five', t => {
+  const {service, actor, plan, subscriber}=fixture(t);
+  for(let i=0;i<7;i++)subscriber({plan_id:plan().id});
+  const summary=service.referenceRequest({actor,method:'GET',path:'/overview',query:{},body:{}}).data;
+  assert.equal(summary.top_services.length,7);
+  assert.equal(summary.top_services.reduce((sum,row)=>sum+row.users,0),7);
+});

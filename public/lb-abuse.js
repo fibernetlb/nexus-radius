@@ -94,12 +94,19 @@ function settingsForm(submit){
   };
   function services(settings){
     serviceRows=[];serviceBody.replaceChildren();
-    const configured=settings.services||{},catalog=settings.service_catalog||[];
+    const configured=settings.services||{},catalog=[...(settings.service_catalog||[])].sort((a,b)=>a.name.localeCompare(b.name,'en',{numeric:true,sensitivity:'base'}));
+    let ascending=true;
+    const sortService=el('button',{type:'button',class:'pl-more',onclick:()=>{
+      ascending=!ascending;
+      sortService.textContent=ascending?'Service ↑':'Service ↓';
+      sortService.parentElement.setAttribute('aria-sort',ascending?'ascending':'descending');
+      serviceBody.replaceChildren(...Array.from(serviceBody.children).reverse());
+    }},'Service ↑');
     const groups=[...new Map(catalog.flatMap(service=>service.traffic_groups||[]).map(group=>[group.id,group])).values()];
     serviceTable.classList.toggle('has-group-limits',groups.length>0);
     serviceHead.replaceChildren(el('tr',{},...[
       ...['Service','Custom rule','Daily FUP','Threshold %','Consecutive days','Peak start','Peak end','Download cap (Kbit/s)']
-        .map(label=>el('th',{scope:'col'},label)),
+        .map(label=>label==='Service'?el('th',{scope:'col','aria-sort':'ascending'},sortService):el('th',{scope:'col'},label)),
       ...groups.map(group=>el('th',{scope:'col',title:group.name+' group abuse speed'},group.name+' (Kbit/s)'))
     ]));
     for(const service of catalog){

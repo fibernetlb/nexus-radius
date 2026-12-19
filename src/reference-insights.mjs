@@ -96,8 +96,16 @@ export function createReferenceInsights({get,all,run,tx,check,audit,service,fail
       const month=new Date(Date.UTC(current.getUTCFullYear(),current.getUTCMonth()-i,1)).toISOString().slice(0,7);
       byMonth.set(month,{month,new:0,expired:0});
     }
+    const archived=new Set(all('SELECT subscriber_id FROM reference_subscriber_profiles WHERE archived_at IS NOT NULL').map(row=>row.subscriber_id));
+    const assigned=new Map();
     for(const u of users) {
       const key=u.plan_id;
+      if(!archived.has(u.id)){
+        if(!assigned.has(key))assigned.set(key,{id:key,name:u.plan_name,users:0,fup:0});
+        const record=assigned.get(key);
+        record.users++;
+        if(u.fup)record.fup++;
+      }
       if(!groups.has(key))groups.set(key,{id:key,name:u.plan_name,users:0,fup:0});
       const g=groups.get(key);g.users++;if(u.fup)g.fup++;
       const created=byMonth.get(clean(u.created_at).slice(0,7)),expiry=byMonth.get(clean(u.valid_until).slice(0,7));
@@ -107,7 +115,7 @@ export function createReferenceInsights({get,all,run,tx,check,audit,service,fail
     let disk=null;try{if(dbPath!==':memory:'){const stat=statfsSync(dirname(dbPath));disk=100*(1-stat.bavail/stat.blocks);}}catch{}
     return {...overview,updated_at:overview.generated_at,currency:overview.metrics.income_currency,
       growth:[...byMonth.values()],growth_basis:'Current subscriber creation and current expiry dates; earlier renewal expiry dates are not retained.',
-      top_services:[...groups.values()].sort((a,b)=>b.users-a.users).slice(0,5),
+      top_services:[...assigned.values()].sort((a,b)=>b.users-a.users||a.name.localeCompare(b.name)),
       fup:{users:overview.metrics.fup,active:overview.metrics.active,by_service:[...groups.values()].map(g=>({name:g.name,users:g.fup}))},
       server:actor.role==='admin'?{uptime_seconds:os.uptime(),cpu_percent:cpuPercent(),memory_percent:100*(1-os.freemem()/os.totalmem()),disk_percent:disk}:{}};
   }
