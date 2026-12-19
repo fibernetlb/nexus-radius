@@ -137,7 +137,7 @@ export function createReferencePages(ctx) {
       const history=data.tabs?.quota;
       if(!history)throw Error('Quota history is unavailable for this user.');
       const body=el('div'),view=el('div');
-      const nav=tabs(['Daily','Weekly','Monthly','Yearly'].map(label=>({label,value:label.toLowerCase()})),key=>{usageHistoryContent(view,history,key);addGraphs(view,row.id);},{label:'Usage graph period'});
+      const nav=tabs(['Daily','Weekly','Monthly','Yearly'].map(label=>({label,value:label.toLowerCase()})),key=>{usageHistoryContent(view,history,key);addGraphs(view,row.id,key);},{label:'Usage graph period'});
       body.append(nav,view);content.replaceChildren(body);usageHistoryContent(view,history,'daily');addGraphs(view,row.id);
     }).catch(error=>{if(popup.open)content.replaceChildren(message(error.message,'error'));});
   }
@@ -646,7 +646,7 @@ export function createReferencePages(ctx) {
               history=await request(`/users/${encodeURIComponent(id)}/quota`);
             }
             if(sequence!==quotaTurn||turn!==ticket)return;
-            usageHistoryContent(content,history,key);addGraphs(content,id);
+            usageHistoryContent(content,history,key);addGraphs(content,id,key);
           }catch(error){if(sequence===quotaTurn&&turn===ticket)replace(content,message(error.message,'error'));}
         };
         node=panel('Quota',tabs(['Daily','Weekly','Monthly','Yearly','Hourly'].map(label=>({label,value:label.toLowerCase()})),showQuota,{label:'Usage period'}),content);showQuota('daily');
@@ -671,15 +671,15 @@ export function createReferencePages(ctx) {
     const load=async()=>{if(disposed||busy||document.hidden)return;busy=true;try{const value=await request(`/users/${encodeURIComponent(id)}/live-graph`);if(disposed)return;const chart=accountingChart(value.series),rate=v=>v==null?'Unknown':(v/1e6).toLocaleString(undefined,{maximumFractionDigits:3})+' Mbit/s';state.textContent=value.latest_observed_at?`${value.fresh?'Latest':'Stale'} observation: ${date(value.latest_observed_at)}`:'No accounting intervals have been recorded yet.';replace(content,message(value.basis),chart?el('div',{},el('div',{class:'rf-chart-legend'},el('span',{class:'is-download'},'Download'),el('span',{class:'is-upload'},'Upload')),chart):null,recordTable(value.series,[{key:'observed_at',label:'Observed',render:r=>date(r.observed_at)},{key:'download_bps',label:'Download',render:r=>rate(r.download_bps)},{key:'upload_bps',label:'Upload',render:r=>rate(r.upload_bps)},'input_bytes','output_bytes'],{caption:'Measured accounting intervals',emptyText:'Samples will appear after new RADIUS accounting updates.'}));}catch(error){if(!disposed)state.textContent=error.message;}finally{busy=false;}};
     return{node:panel({title:'Live graph',actions:[button('Refresh',()=>load())]},state,content),start(){load();timer=setInterval(load,10000);},dispose(){disposed=true;clearInterval(timer);}};
   }
-  function speedHistoryPanel(id){
-    const content=el('div'),periods=[['Daily','daily'],['Weekly','weekly'],['Monthly','monthly'],['Yearly','yearly']];let disposed=false,sequence=0;
+  function speedHistoryPanel(id,selected){
+    const periods=[['Daily','daily'],['Weekly','weekly'],['Monthly','monthly'],['Yearly','yearly']].filter(([,key])=>!selected||key===selected);let disposed=false,sequence=0;
     const rate=value=>Number.isFinite(value)?(value/1e6).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})+' Mbps':'—';
     const stats=(label,items,key)=>{
       const measured=items.filter(row=>Number.isFinite(row[key])),latest=measured.at(-1),max=measured.length?Math.max(...measured.map(row=>row[key])):null,weight=measured.reduce((sum,row)=>sum+(Number.isFinite(row.measured_seconds)&&row.measured_seconds>0?row.measured_seconds:1),0),average=weight?measured.reduce((sum,row)=>sum+row[key]*(Number.isFinite(row.measured_seconds)&&row.measured_seconds>0?row.measured_seconds:1),0)/weight:null;
       return el('section',{class:'rf-speed-direction '+(key==='download_bps'?'is-download':'is-upload')},el('h3',{},label),el('div',{class:'rf-speed-metrics'},...[["Max",max],["Average",average],["Current",latest?.[key]??null]].map(([name,value])=>el('div',{class:'rf-speed-metric'},el('span',{},name),el('strong',{},rate(value))))));
     };
     const cards=periods.map(()=>el('div',{class:'sg-card'}));
-    const refresh=button('Refresh graphs',load);
+    const refresh=button(selected?'Refresh graph':'Refresh graphs',load);
     const node=panel({title:'Traffic history',actions:[refresh]},el('div',{class:'sg-grid'},...cards));
     async function load(){
       const turn=++sequence;
@@ -701,13 +701,13 @@ export function createReferencePages(ctx) {
     }
     return {node,start:load,dispose(){disposed=true;sequence++;}};
   }
-  function addGraphs(view,id){
+  function addGraphs(view,id,key='daily'){
+    if(key==='hourly')return;
     if(actor.read_only&&!actor.permissions?.includes('view_user_graph'))return;
-    const graphs=speedHistoryPanel(id);
-    const box=el('details',{class:'sg-expand'},el('summary',{},'Traffic history · Download and upload speeds'),graphs.node);
-    box.addEventListener('toggle',()=>{if(box.open)graphs.start();});
+    const graphs=speedHistoryPanel(id,key);
     const [candles,...rest]=view.children;
-    replace(view,candles,box,...rest);
+    replace(view,candles,graphs.node,...rest);
+    graphs.start();
   }
   function graphDirectory(main){
     const input=el('input',{class:'rf-input',type:'search',placeholder:'Search username, customer, IP, MAC, service…','aria-label':'Search subscribers'});

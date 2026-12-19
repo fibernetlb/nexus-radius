@@ -694,7 +694,7 @@ html[data-dashboard-style="reference"] .rf-nas-delete-confirm .rf-input{display:
 .sg-card small{display:block;margin-top:10px}
 .sg-matches{max-height:220px;overflow:auto;flex-direction:column;align-items:stretch;margin-top:8px}
 .sg-matches button{justify-content:flex-start;text-align:start;white-space:normal;height:auto}
-.sg-expand summary{cursor:pointer;font-weight:650;padding:12px 0}
+.sg-grid>.sg-card:only-child{grid-column:1/-1}
 html[data-dashboard-style="reference"] .sg-card .rf-speed-direction{display:flex;padding:5px 0;gap:10px;align-items:center;border:0;background:none}
 html[data-dashboard-style="reference"] .sg-card .rf-speed-direction h3{margin:0;min-width:38px;color:inherit}
 .sg-card h3:before{content:'';display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;background:#169b34}
