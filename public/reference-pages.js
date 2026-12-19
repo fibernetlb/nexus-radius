@@ -137,8 +137,8 @@ export function createReferencePages(ctx) {
       const history=data.tabs?.quota;
       if(!history)throw Error('Quota history is unavailable for this user.');
       const body=el('div'),view=el('div');
-      const nav=tabs(['Daily','Weekly','Monthly','Yearly'].map(label=>({label,value:label.toLowerCase()})),key=>usageHistoryContent(view,history,key),{label:'Usage graph period'});
-      body.append(nav,view);content.replaceChildren(body);usageHistoryContent(view,history,'daily');
+      const nav=tabs(['Daily','Weekly','Monthly','Yearly'].map(label=>({label,value:label.toLowerCase()})),key=>{usageHistoryContent(view,history,key);addGraphs(view,row.id);},{label:'Usage graph period'});
+      body.append(nav,view);content.replaceChildren(body);usageHistoryContent(view,history,'daily');addGraphs(view,row.id);
     }).catch(error=>{if(popup.open)content.replaceChildren(message(error.message,'error'));});
   }
   function userConnectionDialog(row){
@@ -646,7 +646,7 @@ export function createReferencePages(ctx) {
               history=await request(`/users/${encodeURIComponent(id)}/quota`);
             }
             if(sequence!==quotaTurn||turn!==ticket)return;
-            usageHistoryContent(content,history,key);
+            usageHistoryContent(content,history,key);addGraphs(content,id);
           }catch(error){if(sequence===quotaTurn&&turn===ticket)replace(content,message(error.message,'error'));}
         };
         node=panel('Quota',tabs(['Daily','Weekly','Monthly','Yearly','Hourly'].map(label=>({label,value:label.toLowerCase()})),showQuota,{label:'Usage period'}),content);showQuota('daily');
@@ -678,22 +678,63 @@ export function createReferencePages(ctx) {
       const measured=items.filter(row=>Number.isFinite(row[key])),latest=measured.at(-1),max=measured.length?Math.max(...measured.map(row=>row[key])):null,weight=measured.reduce((sum,row)=>sum+(Number.isFinite(row.measured_seconds)&&row.measured_seconds>0?row.measured_seconds:1),0),average=weight?measured.reduce((sum,row)=>sum+row[key]*(Number.isFinite(row.measured_seconds)&&row.measured_seconds>0?row.measured_seconds:1),0)/weight:null;
       return el('section',{class:'rf-speed-direction '+(key==='download_bps'?'is-download':'is-upload')},el('h3',{},label),el('div',{class:'rf-speed-metrics'},...[["Max",max],["Average",average],["Current",latest?.[key]??null]].map(([name,value])=>el('div',{class:'rf-speed-metric'},el('span',{},name),el('strong',{},rate(value))))));
     };
-    const show=async period=>{
-      const turn=++sequence;if(disposed)return;replace(content,message(`Loading ${period} speed history…`));
-      try{
-        const result=await request(`/users/${encodeURIComponent(id)}/speed-history?period=${period}`);if(disposed||turn!==sequence)return;
-        const items=result.items||[],chart=speedHistoryChart(items,period),rangeName=periods.find(item=>item[1]===period)?.[0]||'Daily';
-        const hours=Number(result.observed_hours||0).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}),note=`${hours} hours observed in this window. Current is the latest available bucket average${result.active_bucket_partial?'; the active bucket is partial':''}. Gaps mean no samples.`;
-        replace(content,panel(`${rangeName} Graph · ${result.resolution_label}`,
-          items.length?el('div',{class:'rf-speed-summary'},stats('In',items,'download_bps'),stats('Out',items,'upload_bps')):message('No measured accounting intervals are available in this period.'),
-          items.length?el('div',{class:'rf-chart-legend'},el('span',{class:'is-download'},'In · Download'),el('span',{class:'is-upload'},'Out · Upload')):null,
-          chart||null,
-          message(note),
-          message(result.basis)));
-      }catch(error){if(!disposed&&turn===sequence)replace(content,message(error.message,'error'));}
-    };
-    const node=el('div',{},tabs(periods.map(([label,value])=>({label,value})),show,{label:'Speed history period'}),content);
-    return{node,start(){if(!disposed)show('daily');},dispose(){disposed=true;sequence++;}};
+    const cards=periods.map(()=>el('div',{class:'sg-card'}));
+    const refresh=button('Refresh graphs',load);
+    const node=panel({title:'Traffic history',actions:[refresh]},el('div',{class:'sg-grid'},...cards));
+    async function load(){
+      const turn=++sequence;
+      refresh.disabled=true;
+      await Promise.all(periods.map(async ([label,period],i)=>{
+        const card=cards[i];
+        replace(card,message('Loading '+label.toLowerCase()+' graph…'));
+        try{
+          const data=await request('/users/'+encodeURIComponent(id)+'/speed-history?period='+period);
+          if(disposed||turn!==sequence)return;
+          const rows=data.items,chart=speedHistoryChart(rows,period,data.range);
+          replace(card,el('div',{class:'sg-title'},el('strong',{},label+' Graph'),el('span',{},data.resolution_label)),
+            chart||message('No measured speeds in this period.'),
+            stats('In',rows,'download_bps'),stats('Out',rows,'upload_bps'),
+            el('small',{},Number(data.observed_hours).toFixed(2)+' hours observed · Local time · Current is the latest measured average.'+(data.active_bucket_partial?' Last interval is partial.':'')+' Gaps indicate missing samples.'));
+        }catch(e){if(!disposed&&turn===sequence)replace(card,message(label+' · '+e.message,'error'));}
+      }));
+      if(!disposed&&turn===sequence)refresh.disabled=false;
+    }
+    return {node,start:load,dispose(){disposed=true;sequence++;}};
+  }
+  function addGraphs(view,id){
+    if(actor.read_only&&!actor.permissions?.includes('view_user_graph'))return;
+    const graphs=speedHistoryPanel(id);
+    const box=el('details',{class:'sg-expand'},el('summary',{},'Traffic history · Download and upload speeds'),graphs.node);
+    box.addEventListener('toggle',()=>{if(box.open)graphs.start();});
+    const [candles,...rest]=view.children;
+    replace(view,candles,box,...rest);
+  }
+  function graphDirectory(main){
+    const input=el('input',{class:'rf-input',type:'search',placeholder:'Search username, customer, IP, MAC, service…','aria-label':'Search subscribers'});
+    const matches=el('div',{class:'sg-matches'}),out=el('div');
+    let dead=false,graph,entries=[];
+    replace(main,panel('Graph',input,matches),out);
+    function pick(user){
+      graph?.dispose();graph=speedHistoryPanel(user.id);
+      replace(out,el('h2',{},user.username+' · '+user.name),graph.node);
+      input.value=user.username;replace(matches);graph.start();
+    }
+    function find(){
+      const words=input.value.toLowerCase().trim().split(/\s+/);
+      const results=entries.filter(e=>words.every(w=>e.text.includes(w)));
+      replace(matches,el('small',{},results.length>30?'Showing 30 of '+results.length+' · Refine your search':results.length+' matches'),
+        ...results.slice(0,30).map(({user:u})=>button([u.username,u.name,u.plan_name,u.framed_ip].filter(Boolean).join(' · '),()=>pick(u),{variant:'quiet'})));
+      return results;
+    }
+    input.addEventListener('input',find);
+    input.addEventListener('keydown',e=>{if(e.key==='Enter'){const list=find();if(list.length===1)pick(list[0].user);}});
+    replace(matches,message('Loading subscribers…'));
+    request('/users/directory?status=all&line_type=all').then(({items})=>{
+      if(dead)return;
+      entries=items.map(user=>({user,text:[user.username,user.name,user.mobile,user.plan_name,user.reseller_name,user.reseller_username,user.framed_ip,user.mac_address,user.address,user.building,user.line_type,user.switch_name,user.line_id,user.note,user.status].filter(Boolean).join(' ').toLowerCase()}));
+      find();
+    }).catch(e=>{if(!dead)replace(matches,message(e.message,'error'));});
+    return ()=>{dead=true;graph?.dispose();};
   }
   function authenticationLogPanel(id,activity) {
     const host=el('div');let turn=0;
@@ -942,6 +983,7 @@ export function createReferencePages(ctx) {
       else if(serviceRoutes[path]||/^\/services\/edit\//.test(path))await legacy(serviceRoutes[path]||'service-edit',main,/^\/services\/edit\//.test(path)?new URLSearchParams({id:decodeURIComponent(path.split('/').at(-1))}):query);
       else if(path==='/nases'){stopView=()=>nases.destroy();await nases.render(main,query);}
       else if(path==='/radius-logs'){stopView=()=>radiusLogs.destroy();await radiusLogs.render(main,query);}
+      else if(path==='/graph')stopView=graphDirectory(main);
       else if(path==='/pppoe-clients')stopView=showPppoeClients(main,{actor,request,isActive:()=>token===generation&&main.isConnected,back:ctx.onlineBack?.()??'#ref/users?status=online'});
       else if(path==='/updates')await legacy('updates',main,query);
       else if(path==='/retail-invoices')await customerInvoicesPage(main,query);

@@ -131,7 +131,7 @@ export function createReferenceAccess(ctx) {
       if (target === '/users/fup-log' && has('view_fup_log')) return current;
       if (target === '/users/counter-fup-log' && has('view_counters')) return current;
       if (target === '/users/counter-statistics' && has('view_counter_statistics')) return current;
-      if (/^\/users\/[^/]+(?:\/(?:overview|info|location|documents|quota|live-graph|invoices|wallet|counters|refills|logs))?$/.test(target) && !['add', 'bulk', 'cancel-line', 'fup-log', 'counter-fup-log', 'counter-statistics'].includes(target.split('/')[2])) return current;
+      if (/^\/users\/[^/]+(?:\/(?:overview|info|location|documents|quota|live-graph|speed-history|invoices|wallet|counters|refills|logs))?$/.test(target) && !['add', 'bulk', 'cancel-line', 'fup-log', 'counter-fup-log', 'counter-statistics'].includes(target.split('/')[2])) return current;
     }
     if (users) {
       const reportPermissions = {

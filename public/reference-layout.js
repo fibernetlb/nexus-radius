@@ -21,7 +21,7 @@ export const REFERENCE_NAVIGATION = [
   ] },
   { label: 'NETWORK', items: [
     GROUP('Services', 'layers', [['Add Service', '/services/add'], ['List Services', '/services'], ['Service Reseller', '/services/reseller'], ['Static IP', '/services/static-ip'], ['Static Price', '/services/static-price'], ['Service Distribution', '/services/distribution'], ['List Counters', '/services/counters'], ['List Adjust Bandwidth', '/services/adjust-bandwidth/list'], ['Traffic Queues', '/services/traffic-queues']]),
-    NAV('Nases', '/nases', 'network'), {...NAV('PPPoE Clients', '/pppoe-clients', 'users'),adminOnly:true}, {...NAV('RADIUS Logs', '/radius-logs', 'activity'),adminOnly:true}, GROUP('CPE Management', 'router', [['CPE Devices', '/cpe/list'], ['Firmware', '/cpe/firmware']]), NAV('LB Detection', '/load-balance/list-reports', 'activity')
+    NAV('Graph','/graph','activity'), NAV('Nases', '/nases', 'network'), {...NAV('PPPoE Clients', '/pppoe-clients', 'users'),adminOnly:true}, {...NAV('RADIUS Logs', '/radius-logs', 'activity'),adminOnly:true}, GROUP('CPE Management', 'router', [['CPE Devices', '/cpe/list'], ['Firmware', '/cpe/firmware']]), NAV('LB Detection', '/load-balance/list-reports', 'activity')
   ] },
   { label: 'ENGAGE', items: [
     GROUP('Tickets', 'ticket', [['Dashboard', '/tickets/dashboard'], ['Board', '/tickets/board']]),
@@ -94,7 +94,7 @@ export function pulseNavigation(){
   userPages.splice(1,0,NAV('Online users','/users?status=online','activity'));
   const sections=[
     {label:'',items:take('Dashboard')},
-    {label:'NETWORK',items:[{...users,children:userPages},...take('Services'),
+    {label:'NETWORK',items:[{...users,children:userPages},...take('Graph','Services'),
       {...take('Nases')[0],label:'NAS servers'},...take('PPPoE Clients','RADIUS Logs')]},
     {label:'BUSINESS',items:[NAV('Invoices','/billing','receipt'),...take('Resellers','Money','Customers','Addons')]},
     {label:'OPERATIONS',items:take('Reports','CPE Management','LB Detection','Tickets','Helpdesk','Notifications')},

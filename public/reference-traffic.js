@@ -23,7 +23,7 @@ export function accountingChart(series) {
 
 // Plot measured interval averages without filling gaps or implying a faster
 // sampling rate than the NAS actually reports.
-export function speedHistoryChart(items,period) {
+export function speedHistoryChart(items,period,range) {
   const values=items.filter(item=>Number.isFinite(Date.parse(item.bucket_start))&&
     [item.download_bps,item.upload_bps].some(Number.isFinite));
   if(!values.length)return null;
@@ -32,13 +32,20 @@ export function speedHistoryChart(items,period) {
   const draw=width=>{
     const left=width===320?44:60,right=16,top=20,bottom=32,height=238,svg=node('svg',{viewBox:`0 0 ${width} ${height}`,role:'img','aria-label':'Historical incoming and outgoing subscriber speeds',class:'rf-speed-chart '+(width===320?'rf-chart-narrow':'rf-chart-wide')});
     svg.append(node('title',{},'Historical inbound and outbound average speeds'));
-    const times=values.map(row=>Date.parse(row.bucket_start)),first=Math.min(...times),last=Math.max(...times),max=Math.max(1,...values.flatMap(row=>[row.download_bps||0,row.upload_bps||0]));
+    const times=values.map(row=>Date.parse(row.bucket_start)),first=range?Date.parse(range.from):Math.min(...times),last=range?Date.parse(range.to):Math.max(...times),max=Math.max(100000,...values.flatMap(row=>[row.download_bps||0,row.upload_bps||0]));
     const x=time=>left+(time-first)/Math.max(1,last-first)*(width-left-right),y=rate=>height-bottom-(rate/max)*(height-top-bottom);
-    for(let i=0;i<4;i++){const rate=max*i/3,py=y(rate);svg.append(node('line',{x1:left,y1:py,x2:width-right,y2:py,class:'rf-chart-grid'}),node('text',{x:left-7,y:py+4,'text-anchor':'end',class:'rf-chart-label'},(rate/1e6).toLocaleString(undefined,{maximumFractionDigits:1})));}
+    for(let i=0;i<=4;i++){const rate=max*i/4,py=y(rate);svg.append(node('line',{x1:left,y1:py,x2:width-right,y2:py,class:'rf-chart-grid'}),node('text',{x:left-7,y:py+4,'text-anchor':'end',class:'rf-chart-label'},(rate/1e6).toLocaleString(undefined,{maximumFractionDigits:3})));}
     svg.append(node('text',{x:left,y:12,class:'rf-chart-label'},'Mbps'),node('text',{x:left,y:height-7,class:'rf-chart-label'},fmtTime(first)),node('text',{x:width-right,y:height-7,'text-anchor':'end',class:'rf-chart-label'},fmtTime(last)));
+    const divisions=width===320?2:6;
+    for(let i=1;i<divisions;i++){
+      const time=first+(last-first)*i/divisions,px=x(time);
+      svg.append(node('line',{x1:px,x2:px,y1:top,y2:y(0),class:'rf-chart-grid'}),node('text',{x:px,y:height-7,'text-anchor':'middle',class:'rf-chart-label'},fmtTime(time)));
+    }
     for(const[key,label,klass]of[['download_bps','In','is-download'],['upload_bps','Out','is-upload']]){
       let points=[],previous=null;
-      const flush=()=>{if(points.length>1)svg.append(node('polyline',{points:points.map(point=>point.xy).join(' '),class:'rf-chart-line '+klass}));for(const point of points){const circle=node('circle',{cx:point.x,cy:point.y,r:width===320?2.5:3,class:'rf-speed-point '+klass});circle.append(node('title',{},`${label} · ${fmtTime(point.time)} · ${(point.rate/1e6).toLocaleString(undefined,{maximumFractionDigits:2})} Mbps`));svg.append(circle);}points=[];};
+      const flush=()=>{
+        if(points.length>1&&key==='download_bps')svg.append(node('polygon',{points:[points[0].x+','+y(0),...points.map(p=>p.xy),points.at(-1).x+','+y(0)].join(' '),fill:'#35ce43','fill-opacity':.72}));
+        if(points.length>1)svg.append(node('polyline',{points:points.map(point=>point.xy).join(' '),class:'rf-chart-line '+klass}));for(const point of points){const circle=node('circle',{cx:point.x,cy:point.y,r:points.length===1||point.time===times.at(-1)?3:1.4,class:'rf-speed-point '+klass});circle.append(node('title',{},`${label} · ${fmtTime(point.time)} · ${(point.rate/1e6).toLocaleString(undefined,{maximumFractionDigits:2})} Mbps`));svg.append(circle);}points=[];};
       for(const row of values){const time=Date.parse(row.bucket_start),rate=row[key];if(!Number.isFinite(rate)){flush();previous=null;continue;}if(previous!==null&&time-previous>row.bucket_seconds*1500){flush();}const px=x(time),py=y(rate);points.push({xy:`${px.toFixed(2)},${py.toFixed(2)}`,x:px,y:py,time,rate});previous=time;}
       flush();
     }
