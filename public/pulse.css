@@ -548,3 +548,15 @@ html[data-pulse] .pl-shell :is(.rf-nav-link,.pl-section-tab,.rf-header) .rf-icon
 html[data-pulse] .pl-shell :is(.rf-nav-link,.pl-section-tab,.rf-header) .rf-icon:is([data-symbol="layers"],[data-symbol="shield"],[data-symbol="settings"],[data-symbol="archive"],[data-symbol="briefcase"]){color:var(--nav-violet)}
 html[data-pulse] .pl-shell :is(.rf-nav-link,.pl-section-tab,.rf-header) .rf-icon:is([data-symbol="ticket"],[data-symbol="pin"],[data-symbol="bell"],[data-symbol="cancelLine"]){color:var(--nav-rose)}
 html[data-pulse] .pl-shell :is(.rf-nav-link.is-active,.pl-section-tab[aria-current],.pl-section-tab[aria-selected="true"]) .rf-icon[data-symbol]{color:var(--pl-on-brand)}
+html[data-pulse] .pl-shell:not(.rf-sidebar-collapsed) .rf-sidebar-top:has(.has-logo){
+ height:auto;flex:none;padding:12px;align-items:center
+}
+html[data-pulse] .pl-shell:not(.rf-sidebar-collapsed) .rf-brand:has(.has-logo){
+ width:100%;flex-direction:column;text-align:center;gap:7px
+}
+html[data-pulse] .pl-shell:not(.rf-sidebar-collapsed) .rf-brand .pl-mark.has-logo{
+ width:100%;height:auto;max-height:100px
+}
+html[data-pulse] .pl-shell:not(.rf-sidebar-collapsed) .rf-brand .pl-mark.has-logo>img{
+ width:100%;height:auto;max-height:100px;object-fit:contain
+}
