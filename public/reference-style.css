@@ -442,6 +442,45 @@ html[data-dashboard-style="reference"] .rf-main table tbody>tr:nth-child(odd)>td
 html[data-dashboard-style="reference"] .rf-main table tbody>tr:nth-child(even)>td{background-color:color-mix(in srgb,var(--rf-surface) 76%,var(--rf-canvas))}
 html[data-dashboard-style="reference"] .rf-main table tbody>tr:hover>td{background-color:var(--rf-hover)}
 html[data-dashboard-style="reference"] .rf-main table tbody>tr.is-selected>td{background-color:var(--rf-purple-soft)}
+/* Use the Users tab treatment throughout the Reference dashboard. */
+html[data-dashboard-style="reference"] .rf-workspace>.pl-section-tabs{
+ position:sticky;top:var(--rf-header-height,64px);z-index:20;display:flex;align-items:stretch;
+ min-width:0;max-width:100%;container-type:inline-size;margin:0 0 16px;
+ background:var(--rf-surface);border-bottom:1px solid var(--rf-line)
+}
+html[data-dashboard-style="reference"] .pl-section-tabs .pl-tab-track{
+ display:flex;flex:1 1 auto;min-width:0;overflow-x:auto;gap:3px;padding:5px 14px;
+ scrollbar-width:none;overscroll-behavior-inline:contain
+}
+html[data-dashboard-style="reference"] .pl-section-tabs .pl-tab-track::-webkit-scrollbar{display:none}
+html[data-dashboard-style="reference"] .pl-section-tabs :is(a,button).pl-section-tab{
+ display:flex;align-items:center;justify-content:center;flex:0 0 auto;gap:6px;min-height:32px;
+ padding:0 12px;border:0;border-radius:6px;background:transparent;color:var(--rf-text);
+ font:inherit;font-size:12px;font-weight:600;line-height:18px;text-decoration:none;white-space:nowrap;cursor:pointer
+}
+html[data-dashboard-style="reference"] .pl-section-tabs :is(a,button).pl-section-tab:hover{color:var(--rf-purple-ink);background:var(--rf-purple-soft)}
+html[data-dashboard-style="reference"] .pl-section-tabs :is(a,button).pl-section-tab[aria-current]{color:var(--on-accent,#fff);background:var(--rf-purple);font-weight:700}
+html[data-dashboard-style="reference"] .pl-section-tabs .pl-section-tab .rf-icon{width:15px;height:15px;flex:none}
+html[data-dashboard-style="reference"] .pl-section-tabs .pl-section-tab:not([aria-current],:hover) .rf-icon{color:var(--rf-muted)}
+html[data-dashboard-style="reference"] .pl-section-tabs .pl-tab-scroll{
+ display:grid;place-items:center;flex:0 0 32px;border:0;background:var(--rf-surface);color:var(--rf-text);padding:0;cursor:pointer
+}
+html[data-dashboard-style="reference"] .pl-section-tabs .pl-tab-scroll:first-child{border-right:1px solid var(--rf-line)}
+html[data-dashboard-style="reference"] .pl-section-tabs .pl-tab-scroll:first-child svg{transform:rotate(180deg)}
+html[data-dashboard-style="reference"] .pl-section-tabs .pl-tab-scroll:last-child{border-left:1px solid var(--rf-line)}
+html[data-dashboard-style="reference"] .pl-section-tabs .pl-tab-scroll:hover:enabled{color:var(--rf-purple-ink);background:var(--rf-hover)}
+html[data-dashboard-style="reference"] .pl-section-tabs .pl-tab-scroll:disabled{opacity:.4;cursor:default}
+html[data-dashboard-style="reference"] .pl-section-tabs :is(a,button):focus-visible{outline:2px solid var(--rf-purple);outline-offset:-3px}
+@container (max-width:1370px){
+ html[data-dashboard-style="reference"] .pl-section-tabs .pl-tab-track{padding-inline:5px;gap:1px}
+ html[data-dashboard-style="reference"] .pl-section-tabs :is(a,button).pl-section-tab{padding-inline:8px}
+ html[data-dashboard-style="reference"] .pl-section-tabs .pl-section-tab .rf-icon{display:none}
+}
+@media(max-width:760px){
+ html[data-dashboard-style="reference"] .pl-section-tabs .pl-tab-track{padding-inline:0}
+ html[data-dashboard-style="reference"] .pl-section-tabs :is(a,button).pl-section-tab{min-height:40px;padding-inline:11px}
+ html[data-dashboard-style="reference"] .pl-section-tabs .pl-tab-scroll{flex-basis:36px}
+}
 html[data-dashboard-style="reference"] .rf-main .rf-lb-tabs{position:sticky;top:var(--rf-header-height,64px);z-index:20;margin:-4px 0 18px;max-width:100%;background:var(--rf-surface);border-bottom:1px solid var(--rf-line)}
 html[data-dashboard-style="reference"] .rf-lb-tabs .pl-tab-track{display:flex;gap:3px;overflow-x:auto;padding:5px 14px;scrollbar-width:none}
 html[data-dashboard-style="reference"] .rf-lb-tabs .pl-tab-track::-webkit-scrollbar{display:none}
