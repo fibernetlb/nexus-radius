@@ -693,8 +693,8 @@ export function createReferencePages(ctx) {
           const rows=data.items,chart=speedHistoryChart(rows,period,data.range);
           replace(card,el('div',{class:'sg-title'},el('strong',{},label+' Graph'),el('span',{},data.resolution_label)),
             chart||message('No measured speeds in this period.'),
-            stats('In',rows,'download_bps'),stats('Out',rows,'upload_bps'),
-            el('small',{},Number(data.observed_hours).toFixed(2)+' hours observed · Local time · Current is the latest measured average.'+(data.active_bucket_partial?' Last interval is partial.':'')+' Gaps indicate missing samples.'));
+            stats('Download',rows,'download_bps'),stats('Upload',rows,'upload_bps'),
+            el('small',{},Number(data.observed_hours).toFixed(2)+' hours observed · Local time · Hover for interval averages. Current is the latest measured average.'+(data.active_bucket_partial?' Last interval is partial.':'')+' Gaps indicate missing samples.'));
         }catch(e){if(!disposed&&turn===sequence)replace(card,message(label+' · '+e.message,'error'));}
       }));
       if(!disposed&&turn===sequence)refresh.disabled=false;

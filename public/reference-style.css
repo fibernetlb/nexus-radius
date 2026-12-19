@@ -716,3 +716,15 @@ html[data-dashboard-style="reference"] .sg-card .rf-chart-narrow{display:none}
 .sg-selected,.sg-selected .sg-grid,.sg-selected .rf-responsive-chart{width:100%;min-width:0;box-sizing:border-box}
 .sg-selected .sg-grid{grid-template-columns:minmax(0,1fr)}
 .sg-matches:empty{display:none}
+
+.sg-title{margin-bottom:10px}
+.sg-title span{background:var(--rf-canvas);border-radius:6px;padding:4px 8px;font-weight:600}
+.sg-card .rf-chart-line{stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke;stroke-width:2px}
+.sg-card .rf-chart-grid{opacity:.6}
+html[data-dashboard-style="reference"] .sg-card .rf-speed-direction{border-top:1px solid var(--rf-line);padding:10px 4px;font-variant-numeric:tabular-nums}
+html[data-dashboard-style="reference"] .sg-card .rf-speed-direction h3{min-width:100px;font-size:13px}
+html[data-dashboard-style="reference"] .sg-card .rf-speed-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;width:100%}
+html[data-dashboard-style="reference"] .sg-card .rf-speed-metric strong{font-size:clamp(12px,1.3cqw,16px);overflow-wrap:anywhere}
+@container(max-width:540px){
+ html[data-dashboard-style="reference"] .sg-card .rf-speed-direction{flex-direction:column;align-items:flex-start}
+}
