@@ -71,7 +71,7 @@ export function referenceElement(tag, props = {}, ...children) {
 }
 const el = referenceElement;
 function svg(tag, props, ...children) { const n = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(props)) n.setAttribute(k, String(v)); children.flat().filter(x => x != null).forEach(x => n.append(x instanceof Node ? x : document.createTextNode(String(x)))); return n; }
-export function referenceIcon(name, className = '') { return svg('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', class: `rf-icon ${className}`, 'aria-hidden': 'true', focusable: 'false' }, svg('path', { d: ICONS[name] || ICONS.info })); }
+export function referenceIcon(name, className = '') { return svg('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'data-symbol':name, class: `rf-icon ${className}`, 'aria-hidden': 'true', focusable: 'false' }, svg('path', { d: ICONS[name] || ICONS.info })); }
 export function referenceButton(label, onClick, options = {}) {
   if (typeof options === 'string') options = { variant: options };
   const { icon, variant = 'secondary', className = '', ...props } = options;
