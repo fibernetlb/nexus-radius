@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { backup as sqliteBackup, DatabaseSync } from 'node:sqlite';
-import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, statSync, lstatSync, existsSync, readdirSync, renameSync, rmSync, cpSync, chmodSync, chownSync, realpathSync } from 'node:fs';
+import { openSync, readSync, closeSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, statSync, lstatSync, existsSync, readdirSync, renameSync, rmSync, cpSync, chmodSync, chownSync, realpathSync } from 'node:fs';
 import { resolve, join, dirname, basename } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseEnv } from 'node:util';
@@ -139,6 +139,62 @@ function stageRelease(entries, tag) {
     return directory;
   } catch (error) { rmSync(directory, { recursive: true, force: true }); throw error; }
 }
+// Called under the updater lock only after successful startup or by the daily check.
+export function rotateUpdateBackups(root, repository, installed, uid = 0) {
+  const safe = (path, dir=false) => {
+    const st=lstatSync(path);
+    if ((dir ? !st.isDirectory() : !st.isFile()) || st.uid!==uid || (process.platform!=='win32' && (st.mode & 0o022)) ||
+        (!dir && (!st.size || st.nlink!==1)) || realpathSync(path)!==resolve(path)) throw Error('Unsafe recovery path');
+    return st;
+  };
+  safe(root,true);
+  const copies=[];
+  for(const name of readdirSync(root)){
+    if(!/^github-update-[A-Za-z0-9]{6}$/.test(name))continue;
+    const path=join(root,name);
+    try {
+      const st=safe(path,true);
+      if((process.platform!=='win32' && st.mode&0o077) || existsSync(join(path,'public-startup-error.json')))continue;
+      const manifest=join(path,'release.json');
+      safe(manifest);
+      const meta=JSON.parse(readFileSync(manifest,'utf8'));
+      const date=Date.parse(meta.created_at);
+      if(meta.repository!==repository || !Number.isFinite(date) || !/^[a-f0-9]{64}$/.test(meta.sha256))continue;
+      copies.push({path,date,meta});
+    } catch { continue; }
+  }
+  copies.sort((a,b)=>b.date-a.date);
+  if(copies.length<=3)return 0;
+  const keep=copies.slice(0,3);
+  if(!keep.some(c=>c.path===installed))throw Error('Installed recovery path outside retention set');
+  for(const {path,meta} of keep){
+    for(const file of ['source/package.json','source/src/server.mjs','freeradius/radiusd.conf','nexus.sqlite'])safe(join(path,file));
+    if(JSON.parse(readFileSync(join(path,'source/package.json'),'utf8')).version!==meta.from)throw Error('Backup source version mismatch');
+    const file=join(path,'nexus.sqlite');
+    if(['-wal','-journal','-shm'].some(ext=>existsSync(file+ext) && (lstatSync(file+ext).isSymbolicLink() || (ext!=='-shm' && lstatSync(file+ext).size))))throw Error('Snapshot has sidecars');
+    // Sequential read ahead avoids random disk seeks during SQLite checks.
+    const fd=openSync(file,'r'),buffer=Buffer.alloc(1024*1024);
+    try{while(readSync(fd,buffer,0,buffer.length,null)>0){} }finally{closeSync(fd);}
+    const db=new DatabaseSync(file,{readOnly:true});
+    try {
+      if(db.prepare('PRAGMA quick_check(1)').get().quick_check!=='ok')throw Error('Snapshot check failed');
+      db.prepare('SELECT 1 FROM subscribers LIMIT 1').get();
+    } finally {db.close();}
+  }
+  for(const {path} of copies.slice(3)){
+    safe(path,true);
+    rmSync(path,{recursive:true});
+  }
+  return copies.length-3;
+}
+function pruneAfterSuccess(config){
+  try{
+    const installed=jsonFile(join(STATE,'installed.json'),null);
+    if(!installed?.backup || installed.health || installed.repository!==config.repository)return;
+    const removed=rotateUpdateBackups(BACKUPS,config.repository,installed.backup);
+    if(removed)console.log('Removed '+removed+' older update backups after verifying three recovery copies.');
+  }catch(error){console.error('Backup rotation stopped: '+error.message);}
+}
 async function snapshotDatabase(path, destination) {
   const db = new DatabaseSync(path, { readOnly: true });
   try { await sqliteBackup(db, destination); chmodSync(destination, 0o600); } finally { db.close(); }
@@ -268,6 +324,7 @@ async function apply(config, info) {
       restartOld: async () => { restart(); await health(env); }
     });
     try { source.discardPrevious(); } catch { console.error('The update is committed; its previous source tree also remains in /opt for administrator cleanup.'); }
+    pruneAfterSuccess(config);
     console.log(`Installed ${info.release.tag_name}. Previous source/database are retained at ${backupDirectory}.`);
   } catch (error) {
     console.error(`Update verification failed. ${backupDirectory ? `Protected recovery files: ${backupDirectory}.` : ''}`); throw error;
@@ -298,6 +355,7 @@ export async function main(args = process.argv.slice(2)) {
   catch (error) { if (error.code === 'EEXIST') throw new Error('Another updater holds the lock. If a previous process crashed, inspect /run/lock/accel-radius-update.lock before removing it.'); throw error; }
   writeFileSync(join(LOCK, 'pid'), String(process.pid) + '\n', { mode: 0o600 });
   try {
+    if(args[0]==='scheduled')pruneAfterSuccess(config);
     phase('checking');
     const info = await check(config, tag);
     if (args[0] === 'apply') await apply(config, info);
