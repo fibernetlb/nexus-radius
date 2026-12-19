@@ -24,6 +24,7 @@ import { REFERENCE_PUNISHMENT_SCHEMA } from './reference-punishment.mjs';
 import { REFERENCE_TELEMETRY_SCHEMA } from './reference-telemetry.mjs';
 import { REFERENCE_AUTH_LOG_SCHEMA } from './reference-auth-log.mjs';
 import { migrateRecovery } from './accounting-recovery.mjs';
+import { LB_ABUSE_SCHEMA } from './lb-abuse.mjs';
 
 export const HOURLY_USAGE_SPLIT_SCHEMA = `
   CREATE TABLE IF NOT EXISTS hourly_usage_split(
@@ -216,7 +217,8 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
     PRIMARY KEY(subscriber_id,month),
     FOREIGN KEY(subscriber_id,month) REFERENCES policy_monthly_usage(subscriber_id,month) ON DELETE CASCADE
   );
-  ${HOURLY_USAGE_SPLIT_SCHEMA}`);
+  ${HOURLY_USAGE_SPLIT_SCHEMA}
+  ${LB_ABUSE_SCHEMA}`);
   // Expiry and delivery queries must stay bounded as the 72h flow history
   // and the midnight policy queue grow. Both indexes are additive.
   db.exec(`CREATE INDEX IF NOT EXISTS flow_batches_received ON flow_batches(received_at);

@@ -35,6 +35,10 @@ export const REFERENCE_NAVIGATION = [
 ];
 
 const ICONS = {
+  pin:'M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 0 1 16 0ZM15 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
+  addUser:'M12 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM2 20v-1a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v1M18 7v8m-4-4h8',
+  archive:'M3 4h18v4H3zM5 8v12h14V8M10 12h4',
+  cancelLine:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM8 12h8',
   grid: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z', download: 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
   users: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M16 3a4 4 0 0 1 0 8M22 21v-2a4 4 0 0 0-3-3.87M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
   tv: 'M3 7h18v14H3zM8 3l4 4 4-4', package: 'm12 3 9 5v9l-9 5-9-5V8zM3 8l9 5 9-5M12 13v9M7.5 5.5l9 5',
@@ -112,6 +116,12 @@ function pulseSidebarItem(item,administrator){
   return start?NAV(item.label,start.path,item.icon):null;
 }
 function pulseSectionTabs(sections,administrator,listen,go){
+  const userIcons={
+    '/users':'users','/users?status=online':'activity','/users/locations':'pin',
+    '/users/add':'addUser','/users/archived':'archive','/users/cancel-line':'cancelLine',
+    '/users/add-bulk':'layers','/users/update-bulk':'refresh','/users/fup-log':'clock',
+    '/users/counter-fup-log':'receipt','/users/counter-statistics':'chart'
+  };
   const owners=new Map();
   for(const item of sections.flatMap(section=>section.items)){
     if(!item.children||item.adminOnly&&!administrator)continue;
@@ -155,13 +165,16 @@ function pulseSectionTabs(sections,administrator,listen,go){
   });
   return {bar,fit,setActive(path){
     const group=owners.get(path);
+    const users=group?.start.path==='/users';
+    bar.classList.toggle('pl-users-tabs',users);
     bar.hidden=!group;
     track.replaceChildren();
     selected=null;links=[];
     if(!group)return path;
     bar.setAttribute('aria-label',group.start.label+' pages');
     for(const child of group.ordered){
-      const link=el('a',{href:routeHref(child.path),class:'pl-section-tab',onclick:e=>go(child.path,e)},child.label);
+      const link=el('a',{href:routeHref(child.path),class:'pl-section-tab',onclick:e=>go(child.path,e)},
+        users&&userIcons[child.path]?referenceIcon(userIcons[child.path]):null,child.label);
       if(child.path===path){link.setAttribute('aria-current','page');selected=link;}
       links.push(link);track.append(link);
     }
@@ -321,12 +334,21 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   const header = el('header', { class: 'rf-header' },
     el('div', { class: 'rf-header-location' }, mobileButton, breadcrumb, jump),
     el('div', { class: 'rf-header-tools' }, clock, walletBlock, banner ? null : themeButton, account));
-  const workspace = el('div', { class: 'rf-workspace' }, banner?el('div',{class:'rv-header'},banner,header):header, sectionTabs.bar, content);
+  const topBar=banner?el('div',{class:'rv-header'},banner,header):header;
+  const workspace = el('div', { class: 'rf-workspace' }, topBar, sectionTabs.bar, content);
   const scrim = el('button', { type: 'button', class: 'rf-drawer-scrim', hidden: true, tabindex: '-1', 'aria-label': 'Close navigation', onclick: () => closeDrawer() });
   const element = el('div', { class: 'rf-shell pl-shell' }, el('a', { class: 'rf-skip-link', href: '#reference-main', onclick: e => { e.preventDefault(); main.focus(); } }, 'Skip to content'), sidebar, scrim, workspace);
   const mobile = window.matchMedia('(max-width: 900px)');
   if(typeof ResizeObserver==='function'){
-    const observer=new ResizeObserver(sectionTabs.fit);
+    // The account banner and compact header can wrap independently of the tabs.
+    const observer=new ResizeObserver(entries=>{
+      for(const entry of entries){
+        const prop=entry.target===topBar?'--pl-top-height':'--pl-tabs-height';
+        workspace.style.setProperty(prop,(entry.borderBoxSize?.[0]?.blockSize??entry.target.offsetHeight)+'px');
+      }
+      sectionTabs.fit();
+    });
+    observer.observe(topBar);
     observer.observe(sectionTabs.bar);
     handlers.push(()=>observer.disconnect());
   }
@@ -485,7 +507,7 @@ export function referenceDialog(title, content, options = {}) {
 }
 
 const compareNatural=new Intl.Collator(undefined,{numeric:true}).compare;
-export function referenceTable({ columns = [], rows = [], search = false, pagination = true, pageSize = 15, pageSizes = [5, 10, 15, 30, 50, 100, 500], emptyText = 'No records found.', rowKey = row => row.id, liveRows = false, selectable = false, selectOnRowClick = false, selectMatching = false, onSelectionChange, onRowClick, onColumnMove, className = '', caption } = {}) {
+export function referenceTable({ columns = [], rows = [], search = false, toolbarHost, pagination = true, pageSize = 15, pageSizes = [5, 10, 15, 30, 50, 100, 500], emptyText = 'No records found.', rowKey = row => row.id, liveRows = false, selectable = false, selectOnRowClick = false, selectMatching = false, onSelectionChange, onRowClick, onColumnMove, className = '', caption } = {}) {
   let source = [...rows], query = '', filters = {}, sortKey = null, ascending = true, page = 1; const selected = new Set();
   const rowSelection = selectable && selectOnRowClick;
   const wrapper = el('div', { class: `rf-table-component ${className}` }), table = el('table', { class: 'rf-table' }), tbody = el('tbody'), thead = el('thead');
@@ -584,9 +606,13 @@ export function referenceTable({ columns = [], rows = [], search = false, pagina
     matchingNote = el('span', { class: 'rf-table-status', role: 'status' });
   }
   if (search || matchingButton) {
+    // A column change replaces the table. Keep the visible search in its external toolbar.
+    const previous=toolbarHost?.querySelector('input')?.value||'';
+    query=previous.trim().toLocaleLowerCase();
     const field = search ? el('div', { class: 'rf-search-field' }, referenceIcon('search'),
-      el('input', { type: 'search', class: 'rf-input', placeholder: typeof search === 'string' ? search : 'Search records', 'aria-label': typeof search === 'string' ? search : 'Search records', oninput: e => { query = e.target.value.trim().toLocaleLowerCase(); page = 1; renderFromTop(); } })) : null;
-    wrapper.append(el('div', { class: 'rf-table-toolbar', style: matchingButton ? { flexWrap: 'wrap' } : null }, field, matchingNote, matchingButton));
+      el('input', { type: 'search', class: 'rf-input', value:previous, placeholder: typeof search === 'string' ? search : 'Search records', 'aria-label': typeof search === 'string' ? search : 'Search records', oninput: e => { query = e.target.value.trim().toLocaleLowerCase(); page = 1; renderFromTop(); } })) : null;
+    if(toolbarHost)toolbarHost.replaceChildren(...[field,matchingNote,matchingButton].filter(Boolean));
+    else wrapper.append(el('div', { class: 'rf-table-toolbar', style: matchingButton ? { flexWrap: 'wrap' } : null }, field, matchingNote, matchingButton));
   }
   const viewport=el('div', { class: 'rf-table-scroll', tabindex: '0', role: 'region', 'aria-label': caption || 'Records' }, table);
   wrapper.append(viewport, el('div', { class: 'rf-table-footer' }, state, pager));

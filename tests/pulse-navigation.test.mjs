@@ -205,6 +205,24 @@ function activeTabs(view) {
   return tabs;
 }
 const selected=root=>root.querySelectorAll('a').filter(a=>a['aria-current']==='page').map(a=>a.href);
+test('Users keeps the pinned navigation on all subscriber pages and releases it on other routes',t=>{
+  const {view}=shell(t);
+  const bar=activeTabs(view),links=bar.querySelectorAll('a');
+  assert.equal(links.length,11);
+  for(const link of links){
+    view.setRoute(link.href);
+    assert.equal(activeTabs(view),bar);
+    assert.ok(bar.classList.contains('pl-users-tabs'));
+    assert.equal(bar.querySelectorAll('a').filter(a=>a.querySelector('svg')).length,11);
+    assert.deepEqual(selected(bar),[link.href]);
+  }
+  view.setRoute('/users/edit/example');
+  assert.ok(bar.classList.contains('pl-users-tabs'));
+  view.setRoute('/services');
+  assert.equal(bar.classList.contains('pl-users-tabs'),false);
+  view.setRoute('/');
+  assert.ok(bar.hidden);
+});
 function expectedTabs(group){
   const paths=group.children.map(child=>child.path);
   if(group.label==='Users')paths.push('/users?status=online');

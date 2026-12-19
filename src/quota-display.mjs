@@ -42,8 +42,7 @@ export function availableFupLevels(db){
 
 // Reuse the directory's timezone pass. Polls with the default display need
 // no additional plan scan. Keep every plan's private settings on the server.
-export function quotaDisplay(db,visitPlan){
-  const level=configuredLevel(db);
+export function quotaDisplay(db,visitPlan,level=configuredLevel(db)){
   if(!level&&!visitPlan)return null;
   const byPlan=new Map();
   for(const plan of db.prepare('SELECT id,daily_quota_bytes,service_settings_json FROM plans').iterate()){

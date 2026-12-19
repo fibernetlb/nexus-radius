@@ -410,22 +410,29 @@ function directoryPresence(){
 }
 
 function usernameSignals(link){
-  return link.all('span').filter(node=>node.classList.contains('rf-user-signal')).map(node=>{
-    assert.equal(node.textContent,'');
+  assert.equal(link.all('span').length,0,'the username itself contains no status box');
+  const captions=link.nextElementSibling;
+  assert.ok(captions.classList.contains('rf-user-signals'));
+  const signals=captions.all('span').filter(node=>node.classList.contains('rf-user-signal'));
+  assert.equal(signals.map(node=>node.textContent).join(' · '),link['aria-description']);
+  return signals.map(node=>{
+    assert.ok(node.textContent);
     return node.className.split(' ').filter(name=>name.startsWith('is-')).join(' ');
   });
 }
 
-test('Users keeps online independent of the account bar and preserves username links and provisioning warnings',async t=>{
+test('Users shows one or two colored status labels below the profile link and retains provisioning warnings',async t=>{
   const {ordinary}=directoryPresence();
   const cases=[
-    [{},[]],
+    [{},['is-offline']],
     [{online:true},['is-online']],
     [{inactive:true,expiring_soon:true},['is-inactive']],
     [{expiring_soon:true},['is-expiring']],
     [{online:true,expiring_soon:true},['is-online','is-expiring']],
     [{online:true,inactive:true},['is-online','is-inactive']],
     [{online:true,inactive:true,expired:true},['is-online','is-expired']],
+    [{online:true,expiring_soon:true,abuse:true},['is-online','is-abuse']],
+    [{abuse:true},['is-offline','is-abuse']],
     [{expired:true,provisioning_required:true},['is-expired']]
   ];
   const items=cases.map(([flags],i)=>({...ordinary,id:'session'+i,username:'customer-'+i,
@@ -438,12 +445,13 @@ test('Users keeps online independent of the account bar and preserves username l
     assert.equal(link.href,'#ref/users/edit/'+user.id+'?tab=info');
     assert.deepEqual(usernameSignals(link),cases[i][1],user.username);
     if(user.online&&user.expired)assert.match(link.title,/Online · Expired/);
+    if(user.abuse)assert.match(link.title,/ · Abuse$/);
     assert.equal(rows[i].textContent.includes('PPP password needed'),!!user.provisioning_required);
   }
   assert.deepEqual(calls.map(c=>c.path),['/reference/users/directory','/reference/users/quota-usage']);
 });
 
-test('Users refreshes the username bar from live presence without reloading the row or clearing selection',async t=>{
+test('Users refreshes username statuses from live presence without reloading the row or clearing selection',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const {ordinary,frame}=directoryPresence();
   const user={...ordinary,inactive:true,expired:true,expiring_soon:false};
@@ -725,7 +733,14 @@ test('the compact subscriber toolbar keeps filters, row selection, downloads and
   const tools=main.querySelector('.rf-user-tools'),filters=tools.all('form')[0];
   const columns=tools.button('Columns'),selection=tools.querySelector('.us-selection');
   const download=tools.button('Download selected'),watch=tools.querySelector('.rf-user-watch');
-  assert.deepEqual(tools.children,[filters,columns,selection,download,watch]);
+  const searchHost=tools.querySelector('.rf-user-search'),search=searchHost.querySelector('input');
+  assert.deepEqual(tools.children,[searchHost,filters,columns,selection,download,watch]);
+  assert.equal(search.placeholder,'Search users');
+  assert.equal(main.querySelector('.rf-user-list').querySelector('.rf-table-toolbar'),undefined);
+  search.value='no such username';search.emit('input');
+  assert.equal(searchHost.button('Select all matching (0)').disabled,true);
+  search.value='Synthetic-User';search.emit('input');
+  assert.ok(searchHost.button('Select all matching (1)'));
   assert.deepEqual(filters.all('select').map(c=>[c.name,c.value]),[['status','online'],['line_type','fiber']]);
   assert.equal(main.querySelector('.rf-user-list').all('tbody').length,1);
   assert.equal(watch.hidden,false);
@@ -758,6 +773,8 @@ test('the compact subscriber toolbar keeps filters, row selection, downloads and
   };
   await toggle('Download',false);await toggle('Upload',false);
   assert.equal(watch.hidden,true);
+  assert.equal(searchHost.querySelector('input').value,'Synthetic-User');
+  assert.equal(main.all('input').filter(e=>e.placeholder==='Search users').length,1);
   await toggle('Download',true);
   assert.equal(main.querySelector('.rf-user-watch'),watch);
   assert.equal(watch.hidden,false);
@@ -766,6 +783,27 @@ test('the compact subscriber toolbar keeps filters, row selection, downloads and
   assert.equal(choices.hidden,true);
   filters.controls.get('status').value='offline';filters.emit('change');
   assert.deepEqual(routes,['/users?status=offline&line_type=fiber']);
+});
+
+test('Users combines both network identifiers in one searchable column and handles missing addresses',async t=>{
+  const {ordinary,frame}=directoryPresence();
+  const first={...ordinary,framed_ip:'192.0.2.6',mac_address:'00:01:12:AA:BB:CF'};
+  const second={...ordinary,id:'session2',username:'next-user',framed_ip:null,mac_address:'00:01:12:AA:BB:CD'};
+  const {main,render}=fixture(t,{userData:()=>frame(first,second)});
+  await render('/users');
+  const labels=main.all('thead')[0].children[0].children.map(th=>th.textContent);
+  assert.deepEqual(labels.filter(label=>/IP|MAC/i.test(label)),['IP / MAC']);
+  const addresses=()=>main.all('tbody')[0].children.map(row=>row.children[labels.indexOf('IP / MAC')].all('span').slice(1).map(el=>el.textContent));
+  assert.deepEqual(addresses(),[[first.framed_ip,first.mac_address],['—',second.mac_address]]);
+  const field=label=>main.all('input').find(i=>i['aria-label']===label);
+  const filter=field('Filter IP / MAC'),search=field('Search users');
+  filter.value='bb:cd';filter.emit('input');
+  assert.deepEqual(addresses(),[['—',second.mac_address]]);
+  filter.value='192.0.2.6';filter.emit('input');
+  assert.deepEqual(addresses(),[[first.framed_ip,first.mac_address]]);
+  filter.value='';filter.emit('input');
+  search.value='12:aa:bb:cf';search.emit('input');
+  assert.deepEqual(addresses(),[[first.framed_ip,first.mac_address]]);
 });
 
 test('Users keeps chosen columns, restores admin details and moves Live with the first visible rate',async t=>{
@@ -798,11 +836,15 @@ test('Users keeps chosen columns, restores admin details and moves Live with the
   move('User right');
   assert.deepEqual(names().slice(1,3),['Customer','User']);
   const actions=headers().find(h=>h.textContent==='Actions');
+  assert.ok(headers().every(h=>!h.draggable&&!h.events.dragstart&&!h.events.drop));
+  assert.doesNotMatch(main.textContent,/Drag table headings/);
+  const arranged=names();
   actions.emit('dragstart');
   headers().find(h=>h.textContent==='Customer').emit('drop');
+  assert.deepEqual(names(),arranged);
   assert.equal(main.all('table')[0],table);
   assert.equal(selected.checked,true);
-  assert.deepEqual(names().slice(1,4),['Actions','Customer','User']);
+  assert.deepEqual(names().slice(1,4),['Customer','User','Service']);
   const expected=names();
   assert.equal(expected.includes('Mobile'),false);
   assert.ok(![...local.values()].join('').includes('demo@example.test'));
@@ -1122,7 +1164,66 @@ test('Pulse Torch keeps sampled flow totals out of interface rates and preserves
   assert.deepEqual([scroll.scrollTop,scroll.scrollLeft],[27,18]);
   assert.deepEqual(totals(),['—','—']);
   assert.match(panel.textContent,/20 Mbit\/s/);
-  assert.deepEqual(destinations(),addresses(20,22,21));
+  assert.deepEqual(destinations(),addresses(20,22,21,11,12,10));
+  assert.deepEqual(body.all('tr').map(row=>row.classList.contains('is-stale')),[false,false,false,true,true,true]);
+  assert.deepEqual(body.all('tr').map(row=>row.all('td').at(-1).textContent),
+    ['Now','Now','Now','Stale · 1s','Stale · 1s','Stale · 1s']);
+  panel.close();
+  assert.equal(body.all('tr').length,0);
+});
+
+test('Torch ticks once per second without extra captures, ages out stalled flows and immediately paints fresh data',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2030-01-10T18:00:00Z')});
+  const advance=async ms=>{t.mock.timers.tick(ms);await setImmediate();};
+  const slow=Promise.withResolvers(),sample=i=>torchSample('session1','current','192.0.2.17',i);
+  let calls=0;
+  const {panel}=await openTorchInterval(t,{torch:()=>++calls===1?sample(1):slow.promise});
+  const body=panel.querySelector('tbody'),first=body.querySelector('tr');
+  const age=()=>body.querySelector('tr').all('td').at(-1).textContent;
+  assert.equal(age(),'Now');
+  await advance(999);assert.equal(age(),'Now');
+  panel.button('Last seen').click();
+  await advance(1);assert.equal(age(),'1s ago');
+  await advance(1000);assert.equal(age(),'2s ago');
+  assert.equal(first.classList.contains('is-stale'),false);
+  await advance(1000);assert.equal(age(),'Stale · 3s');
+  assert.equal(first.classList.contains('is-stale'),true);
+  assert.equal(body.querySelector('tr'),first);
+  await advance(2999);assert.equal(age(),'Stale · 5s');
+  await advance(1);assert.equal(body.all('tr').length,0);
+  assert.match(panel.textContent,/Waiting for fresh flows/);
+  assert.equal(calls,2);
+  slow.resolve(sample(2));await setImmediate();
+  assert.equal(age(),'Now');
+  assert.equal(body.querySelector('tr').all('td')[1].textContent,'198.51.100.2:443');
+  panel.close();
+  await advance(10000);
+  assert.equal(calls,2);
+  assert.equal(body.all('tr').length,0);
+});
+
+test('Torch replaces a returning flow by endpoint pair and protocol and keeps at most 100 rows',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2030-01-10T18:00:00Z')});
+  const sample=torchSample('session1','current','192.0.2.17');
+  const flow=(src_port,protocol='TCP',packets=1)=>({...sample.flows[0],src_port,protocol,packets});
+  const frames=[Array.from({length:100},(_,i)=>flow(100+i)),[flow(100,'TCP',3),flow(100,'UDP'),flow(200)],[flow(101,'TCP',4)]];
+  const {panel}=await openTorchInterval(t,{torch:()=>{
+    const flows=frames.shift();
+    return {...sample,at:new Date().toISOString(),flows,packets:flows.reduce((sum,f)=>sum+f.packets,0)};
+  }});
+  const body=panel.querySelector('tbody'),rows=()=>body.all('tr').map(r=>r.all('td').map(td=>td.textContent));
+  assert.equal(rows().length,100);
+  t.mock.timers.tick(1000);await setImmediate();
+  assert.equal(rows().length,100);
+  assert.deepEqual(rows().filter(r=>r[0]==='192.0.2.17:100').map(r=>[r[2],r[5],r[6]]),
+    [['TCP','3','Now'],['UDP','1','Now']]);
+  assert.equal(rows()[2][0],'192.0.2.17:200');
+  t.mock.timers.tick(1000);await setImmediate();
+  panel.button('Last seen').click();
+  assert.equal(rows().length,100);
+  assert.deepEqual(rows().filter(r=>r[0]==='192.0.2.17:101').map(r=>[r[5],r[6]]),[['4','Now']]);
+  assert.equal(rows()[1][6],'Stale · 1s');
+  assert.equal(rows().at(-1)[6],'Stale · 2s');
   panel.close();
 });
 
@@ -1171,10 +1272,13 @@ test('Pulse Torch refreshes interface rates while a slower flow sample is pendin
   await setImmediate();
   assert.deepEqual(points(),[2,2]);
   assert.deepEqual(totals(),['0 bit/s','5 Mbit/s']);
-  assert.match(panel.textContent,/No flows in this sample/);
+  assert.match(panel.textContent,/0 flows · 0 packets/);
   assert.doesNotMatch(panel.textContent,/No traffic in this sample/);
-  assert.equal(table.querySelector('tbody').all('tr').length,0);
+  assert.equal(table.querySelector('tbody').querySelector('tr'),originalRow);
+  assert.ok(originalRow.classList.contains('is-stale'));
+  assert.equal(originalRow.all('td').at(-1).textContent,'Stale · 2s');
   panel.button('Stop Torch').click();
+  assert.equal(table.querySelector('tbody').all('tr').length,0);
   await advance(3000);
   assert.deepEqual(totals(),['—','—']);
   assert.deepEqual(points(),[0,0]);
@@ -1230,7 +1334,7 @@ test('Pulse Torch offers Run Torch after a failed first sample and waits for a m
 });
 
 test('Actions → Torch starts sampling only the chosen user, keeping other selected rows intact',async t=>{
-  t.mock.timers.enable({apis:['setTimeout']});
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2030-01-10T18:00:00Z')});
   const advance=async()=>{t.mock.timers.tick(6000);await setImmediate();};
   const {ordinary,frame}=directoryPresence(),requests=[];
   const second={...ordinary,id:'session4',username:'second-user'};

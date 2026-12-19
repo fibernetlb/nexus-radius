@@ -4,8 +4,10 @@ import {formatTrafficRate} from './online-traffic.js';
 
 const columns=[
   ['Source','src'],['Destination','dst'],['Protocol','protocol'],
-  ['Download','download_bps'],['Upload','upload_bps'],['Packets','packets']
+  ['Download','download_bps'],['Upload','upload_bps'],['Packets','packets'],['Last seen','seen']
 ];
+const STALE_MS=3000,RETAIN_MS=6000,MAX_ROWS=100;
+const flowKey=f=>JSON.stringify([f.src,f.src_port,f.dst,f.dst_port,f.protocol]);
 const byAddress=new Intl.Collator(undefined,{numeric:true});
 const time=new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
 function endpoint(address,port){
@@ -14,40 +16,80 @@ function endpoint(address,port){
 }
 
 function flowTable(){
-  let flows=[],sort=3,order=-1;
+  let entries=[],sort=3,order=-1,timer;
   const rows=[],body=el('tbody');
   const headers=columns.map(([label],i)=>el('th',{scope:'col'},
     el('button',{type:'button',onclick:()=>{
       order=sort===i?-order:i>=3?-1:1;
-      sort=i;paint();
+      sort=i;paint(Date.now());
     }},label)));
   const table=el('table',{class:'torch-flows','aria-label':'Sampled traffic flows'},el('thead',{},el('tr',{},headers)),body);
   const empty=el('p',{class:'pl-torch-empty'});
   const scroll=el('div',{class:'pl-torch-scroll',tabindex:0,role:'region','aria-label':'Traffic flows'},table,empty);
-  function paint(){
+  function paint(now){
     headers.forEach((th,i)=>th.setAttribute('aria-sort',i!==sort?'none':order>0?'ascending':'descending'));
     const key=columns[sort][1];
-    const sorted=flows.slice().sort((a,b)=>order*(sort>=3?a[key]-b[key]:byAddress.compare(a[key],b[key])));
+    // Keep the newest sample first, even when an older flow had a higher rate.
+    const sorted=entries.slice().sort((a,b)=>Number(b.current)-Number(a.current)||
+      order*(key==='seen'?a.seen-b.seen:sort>=3?a.flow[key]-b.flow[key]:byAddress.compare(a.flow[key],b.flow[key])));
     // Keep the scroller, sort buttons and existing row slots mounted between readings.
     while(rows.length>sorted.length)rows.pop().node.remove();
-    for(const [i,flow] of sorted.entries()){
+    for(const [i,entry] of sorted.entries()){
+      const {flow}=entry;
       if(!rows[i]){
-        const cells=columns.map(()=>el('td')),node=el('tr',{},cells);
-        rows.push({cells,node});body.append(node);
+        const cells=columns.map(()=>el('td')),node=el('tr',{},cells),age=el('span',{class:'pl-flow-age'});
+        cells.at(-1).append(age);
+        rows.push({cells,node,age});body.append(node);
       }
+      rows[i].entry=entry;
       const values=[endpoint(flow.src,flow.src_port),endpoint(flow.dst,flow.dst_port),flow.protocol,
         formatTrafficRate(flow.download_bps),formatTrafficRate(flow.upload_bps),String(flow.packets)];
-      rows[i].cells.forEach((cell,c)=>{
-        if(cell.textContent!==values[c])cell.textContent=values[c];
-        if(c<2)cell.title=values[c];
+      values.forEach((text,c)=>{
+        const cell=rows[i].cells[c];
+        if(cell.textContent!==text)cell.textContent=text;
+        if(c<2)cell.title=text;
       });
     }
+    empty.hidden=sorted.length>0;
+    refreshAges(now);
   }
-  return {scroll,update(value,note){
-    flows=value?.flows??[];
-    empty.hidden=flows.length>0;
+  // The display clock never asks the NAS for data. Between samples only age
+  // labels and expired slots change. Use receipt time to avoid browser/NAS skew.
+  function refreshAges(now){
+    clearTimeout(timer);
+    if(!rows.length)return;
+    let delay=1000;
+    for(const {entry,node,age} of rows){
+      const ms=Math.max(0,now-entry.seen),seconds=Math.floor(ms/1000);
+      const stale=!entry.current||ms>=STALE_MS;
+      const label=stale?'Stale · '+(seconds||'<1')+'s':seconds?seconds+'s ago':'Now';
+      if(age.textContent!==label)age.textContent=label;
+      if(node.classList.contains('is-stale')!==stale)node.classList.toggle('is-stale',stale);
+      delay=Math.min(delay,1000-ms%1000,(stale?RETAIN_MS:STALE_MS)-ms);
+    }
+    timer=setTimeout(tick,Math.max(1,delay));
+  }
+  function tick(){
+    if(!scroll.isConnected){clear();return;}
+    const now=Date.now(),kept=entries.filter(e=>now-e.seen<RETAIN_MS);
+    if(kept.length===entries.length){refreshAges(now);return;}
+    entries=kept;
+    if(!entries.length)empty.textContent='Waiting for fresh flows.';
+    paint(now);
+  }
+  function clear(){
+    clearTimeout(timer);entries=[];rows.length=0;body.replaceChildren();empty.hidden=false;
+  }
+  return {scroll,clear,update(value,note){
     empty.textContent=note||'No flows in this sample. Interface rates are measured separately.';
-    paint();
+    if(!value){clear();return;}
+    const now=Date.now();
+    const latest=value.flows.map(flow=>({key:flowKey(flow),flow,seen:now,current:true}));
+    const present=new Set(latest.map(e=>e.key));
+    const previous=entries.filter(e=>now-e.seen<RETAIN_MS&&!present.has(e.key));
+    for(const entry of previous)entry.current=false;
+    entries=latest.concat(previous).slice(0,MAX_ROWS);
+    paint(now);
   }};
 }
 
@@ -116,8 +158,9 @@ export function openTorchPanel({actor,user,request}){
   const controls=el('div',{class:'pl-torch-controls'},el('div',{class:'pl-torch-session'},live,ip),
     el('label',{},'Refresh every',interval,'s'),run);
   const summary=el('div',{class:'pl-torch-summary'},down.node,up.node,meta);
-  host.append(controls,warning,summary,table.scroll,el('p',{class:'pl-torch-note'},TORCH_HELP));
-  d=dialog('Torch '+username,host,{className:'pl-torch-dialog',onClose:()=>{controller.destroy();d.remove();}});
+  host.append(controls,warning,summary,table.scroll,el('p',{class:'pl-torch-note'},
+    'Last seen updates every second. Stale rows show the last sampled values and disappear after 6 seconds. ',TORCH_HELP));
+  d=dialog('Torch '+username,host,{className:'pl-torch-dialog',onClose:()=>{controller.destroy();table.clear();shown=null;d.remove();}});
   document.body.append(d);
   d.showModal();
   void controller.start();
