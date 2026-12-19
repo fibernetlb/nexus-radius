@@ -160,13 +160,13 @@ html[data-pulse] .rf-dialog.pl-ping-dialog{width:min(850px,calc(100vw - 32px));h
 .login .login-form .btn.primary{color:var(--pl-on-brand);background:var(--pl-brand);border-color:var(--pl-brand)}
 .login .login-form .btn.primary:hover{background:var(--pl-brand);border-color:var(--pl-brand)}
 html[data-dashboard-style="reference"][data-pulse]{
- --pl-brand:#ff791c;--pl-on-brand:#15110e;--pl-brand-hover:var(--pl-brand);
+ --pl-brand:#ff791c;--pl-on-brand:#15110e;--pl-brand-hover:#ff791c;
  --rf-sidebar-width:224px;--rf-header-height:58px;--rf-canvas:#f6f6f5;--rf-surface:#fff;--rf-text:#171719;
  --rf-muted:#606065;--rf-line:#e3e3e2;--rf-control-line:#c6c6c8;--rf-hover:#fff6ee;
- --rf-purple:var(--pl-brand);--rf-purple-hover:var(--pl-brand);--rf-purple-soft:#ffeedf;--rf-purple-ink:var(--pl-brand);
+ --rf-purple:var(--pl-brand);--rf-purple-hover:var(--pl-brand);--rf-purple-soft:#ffeedf;--rf-purple-ink:#30251f;
  --rf-green:#067352;--rf-orange:#905111;--rf-danger:#b4253d;--rf-shadow:none;
  --rf-blue:var(--rf-purple-ink);--focus:var(--rf-purple);--tooltip:#171719;
- --pl-chart-primary:var(--pl-brand);--pl-chart-secondary:#29292c;--pl-track:#efefed;
+ --pl-chart-primary:#1764be;--pl-chart-secondary:#29292c;--pl-track:#efefed;
  --pl-blue:var(--pl-chart-primary);--pl-teal:var(--pl-chart-secondary);
  --pl-warm:#fff3dc;--pl-green:#def6ed;--pl-red:#ffedf0;
  --pl-nav:#111113;--pl-edge:#2b2b2e;--pl-link:#ededee;--pl-dim:#adadb2;
@@ -174,9 +174,9 @@ html[data-dashboard-style="reference"][data-pulse]{
 }
 html[data-dashboard-style="reference"][data-pulse][data-reference-theme="dark"]{
  --rf-canvas:#141416;--rf-surface:#1f1f21;--rf-text:#fbfaf9;--rf-line:#37373a;--rf-control-line:#59595d;
- --rf-muted:#bdbdc0;--rf-purple:var(--pl-brand);--rf-purple-hover:var(--pl-brand);--rf-purple-soft:#472c1d;--rf-purple-ink:var(--pl-brand);
+ --rf-muted:#bdbdc0;--rf-purple:var(--pl-brand);--rf-purple-hover:var(--pl-brand);--rf-purple-soft:#472c1d;--rf-purple-ink:#ff791c;
  --rf-hover:#332923;--rf-green:#67deba;--rf-orange:#fac079;--rf-danger:#ff98ac;--pl-green:#173d33;--pl-warm:#443528;--pl-red:#452933;
- --pl-chart-primary:var(--pl-brand);--pl-chart-secondary:#efeeeb;--pl-track:#373739;--pl-nav:#0a0a0b;
+ --pl-chart-primary:#ff791c;--pl-chart-secondary:#efeeeb;--pl-track:#373739;--pl-nav:#0a0a0b;
  --on-accent:var(--pl-on-brand);--tooltip:#f8f7f5
 }
 html[data-pulse] .pl-shell .rf-main .rf-nas-page,html[data-pulse] .pl-shell .rf-nas-dialog{
