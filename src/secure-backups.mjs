@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
@@ -19,8 +20,9 @@ function privateEntry(info,dir=false){
   return (dir?info.isDirectory():info.isFile()&&info.nlink===1)&&
     (typeof process.getuid!=='function'||(info.uid===process.getuid()&&(info.mode&0o077)===0));
 }
-function requireCapacity(size){
-  requireSafe(Number.isSafeInteger(size)&&size>=512&&size<=LIMIT,'Snapshot size outside the supported range (512 bytes to 1 GiB).');
+const ARCHIVE_LIMIT=0xffffffff; // NXRBK001 has a 32-bit byte length.
+function requireCapacity(size,limit=LIMIT){
+  requireSafe(Number.isSafeInteger(size)&&size>=512&&size<=limit,'Snapshot size outside the supported range.');
   requireSafe(Math.min(process.availableMemory(),freemem())>=3*size+128*MiB,'Insufficient spare memory to safely verify a snapshot.');
 }
 function privateRoot(path,create=true){
@@ -94,6 +96,49 @@ function compactSnapshot(path){
     return data;
   }finally{copy.close();}
 }
+// Build only retained tables. The attached WAL reader is read-only and is
+// detached before index construction, encryption or verification.
+function retainedSnapshot(path){
+  const copy=new DatabaseSync(':memory:',{allowExtension:false,timeout:3000});
+  try{
+    const available=Math.min(process.availableMemory(),freemem());
+    const budget=Math.min(ARCHIVE_LIMIT,Math.floor((available-128*MiB)/4));
+    requireSafe(budget>=MiB,'Insufficient spare memory for backup.');
+    copy.exec('PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=OFF; PRAGMA temp_store=MEMORY; PRAGMA main.journal_mode=OFF; PRAGMA main.secure_delete=ON');
+    const page=copy.prepare('PRAGMA main.page_size').get().page_size;
+    copy.exec('PRAGMA main.max_page_count='+Math.floor(budget/page));
+    copy.prepare('ATTACH DATABASE ? AS original').run(pathToFileURL(path).href+'?mode=ro');
+    copy.exec('BEGIN');
+    const schema=copy.prepare("SELECT type,name,sql FROM original.sqlite_schema WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY rowid").all();
+    const quote=name=>'"'+name.replaceAll('"','""')+'"';
+    const skipped=new Set(omit.filter(([,sql])=>sql.startsWith('DELETE FROM ')).map(([name])=>name));
+    const tables=schema.filter(r=>r.type==='table');
+    for(const {name,sql} of tables){
+      requireSafe(/^CREATE TABLE /i.test(sql),'Unsupported snapshot schema.');
+      copy.exec(sql);
+      if(skipped.has(name))continue;
+      const table=quote(name);
+      const columns=copy.prepare('SELECT name FROM pragma_table_xinfo(?,?) WHERE hidden=0').all(name,'original').map(r=>quote(r.name)).join(',');
+      copy.exec('INSERT INTO main.'+table+' ('+columns+') SELECT '+columns+' FROM original.'+table);
+    }
+    if(copy.prepare("SELECT 1 FROM original.sqlite_schema WHERE name='sqlite_sequence'").get()){
+      copy.exec('DELETE FROM main.sqlite_sequence; INSERT INTO main.sqlite_sequence SELECT * FROM original.sqlite_sequence');
+    }
+    for(const field of ['user_version','application_id']){
+      const value=copy.prepare('PRAGMA original.'+field).get()[field];
+      copy.exec('PRAGMA main.'+field+'='+value);
+    }
+    copy.exec('COMMIT; DETACH DATABASE original');
+    for(const [name,sql] of omit)if(!skipped.has(name)&&tables.some(t=>t.name===name))copy.exec(sql);
+    for(const kind of ['index','view','trigger']){
+      for(const row of schema)if(row.type===kind)copy.exec(row.sql);
+    }
+    copy.exec('PRAGMA foreign_keys=ON; PRAGMA query_only=ON');
+    checkCopy(copy);
+    requireCapacity(page*copy.prepare('PRAGMA page_count').get().page_count,ARCHIVE_LIMIT);
+    return copy.serialize();
+  }finally{copy.close();}
+}
 function requireStorage(root,size){
   const {bavail,bsize}=statfsSync(root);
   requireSafe(bavail*bsize>=size+512*MiB,'Insufficient disk space for a new snapshot plus the 512 MiB reserve.');
@@ -136,7 +181,7 @@ function unseal(file,key){
     readExact(fd,header);
     const size=header.readUInt32BE(16),created=Number(header.readBigUInt64BE(8));
     requireSafe(header.subarray(0,8).equals(MAGIC)&&info.size===HEADER+size+TAG&&Number.isSafeInteger(created),'Invalid snapshot header or size.');
-    requireCapacity(size);
+    requireCapacity(size,ARCHIVE_LIMIT);
     const decipher=createDecipheriv('aes-256-gcm',deriveKey(key,header),header.subarray(52));
     decipher.setAAD(header);
     const data=Buffer.allocUnsafe(size),chunk=Buffer.allocUnsafe(Math.min(size,CHUNK));
@@ -182,7 +227,7 @@ function createChecked(path,root,key,now){
   const file=join(root,'nexus-'+now+'-'+randomBytes(16).toString('hex')+'.nxb');
   const pending=file+'.part';
   try{
-    const data=compactSnapshot(path);
+    const data=retainedSnapshot(path);
     try{requireStorage(root,data.length+HEADER+TAG);seal(pending,data,key,now);}finally{data.fill(0);}
     requireSafe(recoverSnapshot(pending,key)===now,'The snapshot creation time is inconsistent.');
     renameSync(pending,file);
@@ -286,7 +331,7 @@ export function exportSnapshotSQL(path,fd,size,sha256){
 // opaque selection to the private file identity and its authenticated metadata.
 function envelope(fd,filename){
   const m=NAME.exec(filename),info=fstatSync(fd);
-  requireSafe(m&&privateEntry(info)&&info.size>=HEADER+TAG+512&&info.size<=LIMIT+HEADER+TAG);
+  requireSafe(m&&privateEntry(info)&&info.size>=HEADER+TAG+512&&info.size<=ARCHIVE_LIMIT+HEADER+TAG);
   const header=Buffer.alloc(HEADER),tag=Buffer.alloc(TAG),created=Number(m[1]);
   readExact(fd,header,0);readExact(fd,tag,info.size-TAG);
   requireSafe(header.subarray(0,8).equals(MAGIC)&&header.readBigUInt64BE(8)===BigInt(created)&&

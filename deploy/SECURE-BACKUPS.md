@@ -24,7 +24,7 @@ On a non-demo installation the RADIUS application schedules one encrypted databa
 
 ## What you can recover
 
-The backup contains a compact, standalone copy of the main SQLite database. The service reads a single committed transaction, including committed changes from the write-ahead log. It removes temporary records from the in-memory copy, runs SQLite VACUUM, then checks integrity and foreign keys. These operations leave live data and connected users alone.
+The backup contains a compact, standalone copy of the main SQLite database. The service reads a single committed transaction, including committed changes from the write-ahead log. Automatic encrypted backups copy retained records directly into a bounded in-memory database. They skip transient tables, release the read transaction before rebuilding indexes, then check integrity and foreign keys. These operations leave live data and connected users alone.
 
 The copy keeps users and their documents, resellers, administrator accounts, active MFA and recovery hashes, service plans, NAS and network settings, invoices, payments, credits, subscriptions, schedules, daily and monthly quota usage, billing history, business operations and administrator audits. Additional tables in a custom installation are preserved.
 
@@ -43,11 +43,11 @@ The application keeps the newest seven verified daily archives in the private `s
 
 **Keep the original application ENCRYPTION_KEY separately in protected storage.** Losing it makes encrypted archives and encrypted application fields unrecoverable. Preserve the matching key for each generation when keys change. Copy verified archives to a separate protected location to survive disk failure. Local retention alone cannot protect against loss of the host.
 
-This feature requires Node.js with SQLite serialization and deserialization, available in Node.js 24.16 or later in the 24.x series. The source database limit is 1 GiB. Each operation checks for at least three times the database size plus 128 MiB of available memory and requires a further 512 MiB disk reserve after writing a new archive. Allow space for seven archives and one replacement. The worker fails safely if the system cannot meet these limits. Use encrypted swap or disable swap where local policy requires it.
+This feature requires Node.js with SQLite serialization and deserialization, available in Node.js 24.16 or later in the 24.x series. Automatic encrypted backups have no 1 GiB source limit. The compact payload must be smaller than 4 GiB to fit the archive header. Creation budgets four times the compact size plus 128 MiB of available memory. Verification checks for three times the compact size plus 128 MiB and requires a further 512 MiB disk reserve after writing a new archive. Allow space for seven archives and one replacement. The worker fails safely if the system cannot meet these limits. Use encrypted swap or disable swap where local policy requires it.
 
 ## Downloadable SQLite snapshots
 
-The manual and configurable scheduled backup actions in Database Backups produce the same compact contents in native `.sqlite` format. This supports existing download and validation workflows. **These files are private and readable as SQLite.** Encrypt them before moving them off the protected system. These actions have their own schedule and retention settings. Existing files and their recorded checksums stay unchanged.
+The manual and configurable scheduled backup actions in Database Backups produce the same compact contents in native `.sqlite` format. These separate actions retain their 1 GiB source limit. This supports existing download and validation workflows. **These files are private and readable as SQLite.** Encrypt them before moving them off the protected system. These actions have their own schedule and retention settings. Existing files and their recorded checksums stay unchanged.
 
 ## Download and recover a compressed SQL export
 

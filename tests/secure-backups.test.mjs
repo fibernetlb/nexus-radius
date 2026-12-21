@@ -155,3 +155,27 @@ test('compact recovery preserves native accounts, billing, settings and quota wh
     assert.equal(bytes.includes('unconfirmed MFA'),false);
   }finally{restored.close();}
 });
+test('selective backup retains generated values, sequence high water, views and triggers without replaying them',needsSQLite,t=>{
+  const {db,run,files,key,root}=fixture(t);
+  db.exec(`
+    CREATE TABLE records(id INTEGER PRIMARY KEY AUTOINCREMENT, value INTEGER, doubled AS (value*2) STORED);
+    CREATE TABLE ledger(k TEXT PRIMARY KEY) WITHOUT ROWID;
+    CREATE VIEW report AS SELECT doubled FROM records;
+    CREATE UNIQUE INDEX idx_value ON records(value);
+    CREATE TRIGGER on_record AFTER INSERT ON records BEGIN INSERT INTO ledger VALUES(NEW.id); END;
+    INSERT INTO records(value) VALUES(3),(5);
+    DELETE FROM records WHERE id=2;
+    PRAGMA application_id=1234;
+  `);
+  run();
+  const output=join(root,'verified.sqlite');
+  recoverSnapshot(files()[0],key,output);
+  const restored=new DatabaseSync(output);
+  try{
+    assert.equal(restored.prepare('PRAGMA application_id').get().application_id,1234);
+    assert.equal(restored.prepare('SELECT doubled FROM report').get().doubled,6);
+    assert.throws(()=>restored.exec('INSERT INTO records(value) VALUES(3)'),/UNIQUE/);
+    assert.equal(restored.prepare('INSERT INTO records(value) VALUES(8)').run().lastInsertRowid,3);
+    assert.equal(restored.prepare('SELECT count(*) n FROM ledger').get().n,3);
+  }finally{restored.close();}
+});
