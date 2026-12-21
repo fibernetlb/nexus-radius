@@ -271,7 +271,7 @@ export async function showLbAbuse({main,actor,request,toast}){
     busy=true;collect.disabled=refresh.disabled=restore.disabled=true;error.hidden=true;
     editor.lock(true);
     try{
-      const {items,day,timezone,revision:version,enabled}=await request(endpoint+'/matches');
+      const {items,day,last,timezone,revision:version,enabled}=await request(endpoint+'/matches');
       let ids=[],sending=false;
       const notice=el('p',{role:'status',class:'rf-message'});
       const selectable=new Set(items.filter(r=>!r.active).map(r=>r.id));
@@ -292,16 +292,16 @@ export async function showLbAbuse({main,actor,request,toast}){
       };
       selection([]);
       const content=el('div',{},el('p',{class:'rf-message'},
-        'Matching streaks ending today or yesterday · '+timezone),
+        'Completed days through '+last+' · '+timezone),
         table({caption:'Matching subscribers',rows:items,selectable:true,selectOnRowClick:true,selectMatching:true,onSelectionChange:selection,
-          search:'Search matching users',emptyText:'No users reached the saved threshold for every required day ending today or yesterday.',columns:[
+          search:'Search matching users',emptyText:'No users reached the saved threshold for every required day ending yesterday.',columns:[
           {key:'active',label:'Case',render:r=>r.active?'Active':'New'},
           {key:'username',label:'User'},{key:'service_name',label:'Service'},
           {key:'fup_level',label:'FUP',render:r=>'FUP '+r.fup_level},
           {key:'threshold_percent',label:'Threshold',render:r=>percent(r.threshold_percent)},
           {key:'first',label:'Qualifying dates',render:r=>r.first===r.day?r.day:r.first+' – '+r.day},{key:'consecutive_days',label:'Days'},
           {key:'minimum_percent',label:'Lowest daily %',render:r=>percent(r.minimum_percent)},
-          {key:'used',label:'Counted today',render:r=>usage(r.used)}
+          {key:'used',label:'Counted yesterday',render:r=>usage(r.used)}
         ]}));
       const popup=dialog('Matching users · '+items.length,content,{className:'lb-match-results',actions:el('div',{class:'rf-row-actions'},notice,submit),onClose:()=>popup.remove()});
       main.append(popup);popup.showModal();

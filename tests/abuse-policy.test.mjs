@@ -100,7 +100,7 @@ test('All grouped catalogue stages accept minimum, typical and maximum download 
 });
 
 function fixture(t, peak_start = '00:00', peak_end = '23:59') {
-  let now = Date.parse('2030-05-12T18:29:50Z');
+  let now = Date.parse('2030-05-11T18:29:50Z');
   t.mock.method(Date, 'now', () => now);
   const adminPassword = randomUUID(), adminEmail = 'operator@example.test';
   const service = createService({ dbPath: ':memory:', timezone: 'UTC', encryptionKey: '5a'.repeat(32), adminEmail, adminPassword });
@@ -126,6 +126,8 @@ function fixture(t, peak_start = '00:00', peak_end = '23:59') {
     assert.equal(actions[0].disconnect, false);
     service.completeAction(actions[0].id, true, 'Acknowledged');
   };
+  service.db.prepare('INSERT INTO daily_usage(subscriber_id,day,chargeable_bytes,bypass_bytes) VALUES(?,?,?,?)').run(sub.id,'2030-05-11',1500000,222000);
+  now+=86400000;
   service.accounting({ ...attrs, 'Acct-Status-Type': 'Start', 'Acct-Session-Id': 'session1', 'Framed-IP-Address': '100.64.0.1' });
   check('8000/2000');
   service.db.prepare('INSERT INTO daily_usage(subscriber_id,day,chargeable_bytes,bypass_bytes) VALUES(?,?,?,?)')

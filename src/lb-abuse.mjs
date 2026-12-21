@@ -232,8 +232,7 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
         db.prepare('DELETE FROM lb_abuse_days WHERE case_id IS NULL AND day<?').run(shift(day,-365));
       }
       if(rule.enabled){
-        if(rollover)detect(shift(day,-1),record,rule,now,getLimit);
-        detect(day,record,rule,now,getLimit);
+        detect(shift(day,-1),record,rule,now,getLimit);
       }
       for(const row of current.all()){
         if(!isOpen(row,now)){
@@ -254,6 +253,7 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
   // creating enforcement records or changing the automatic detector's baseline.
   function collect(selected){
     const record=read.get(),rule=decodeRule(record),now=Date.now(),day=today(now),items=[],limits=new Map();
+    const last=shift(day,-1);
     const usage=db.prepare(`SELECT day,chargeable_bytes FROM daily_usage
       WHERE subscriber_id=? AND day BETWEEN ? AND ? ORDER BY day DESC`);
     const users=db.prepare(`SELECT s.id,s.username,s.valid_until,s.plan_id,p.name AS service_name,
@@ -262,30 +262,24 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
       LEFT JOIN reference_subscriber_profiles r ON r.subscriber_id=s.id
       WHERE s.status='active' AND s.valid_until>? AND r.archived_at IS NULL
       AND NOT coalesce(json_extract(r.settings_json,'$.line_cancelled'),0)
-      AND EXISTS(SELECT 1 FROM daily_usage u WHERE u.subscriber_id=s.id AND u.day BETWEEN ? AND ? AND u.chargeable_bytes>0)
-      ORDER BY s.username`).all(iso(now),shift(day,-1),day);
+      AND EXISTS(SELECT 1 FROM daily_usage u WHERE u.subscriber_id=s.id AND u.day=? AND u.chargeable_bytes>0)
+      ORDER BY s.username`).all(iso(now),last);
     for(const user of users){
       if(selected&&!selected.has(user.id))continue;
       const {fup_level,threshold_percent,consecutive_days}=rule.services?.[user.plan_id]??rule;
       if(!limits.has(fup_level))limits.set(fup_level,quotaDisplay(db,null,fup_level));
       const quota=limits.get(fup_level)(user.plan_id).display_quota_bytes??0;
       if(!quota)continue;
-      const rows=usage.all(user.id,shift(day,-consecutive_days),day);
-      const used=rows[0]?.day===day?rows[0].chargeable_bytes:0;
-      // Prefer completed days. Also include newly qualified users before midnight.
-      for(const last of [shift(day,-1),day]){
-        const first=shift(last,1-consecutive_days);
-        if(user.closed_day>=first)continue;
-        const window=rows.filter(r=>r.day>=first&&r.day<=last);
-        if(window.length!==consecutive_days||!window.every(r=>thresholdMet(r.chargeable_bytes,quota,threshold_percent)))continue;
-        const minimum=Math.min(...window.map(r=>r.chargeable_bytes));
-        items.push({id:user.id,username:user.username,service_name:user.service_name,
-          first,day:last,fup_level,threshold_percent,consecutive_days,used,active:!!active.get(user.id),
-          ...(selected?{quota,valid_until:user.valid_until}:{}),minimum_percent:100*minimum/quota});
-        break;
-      }
+      const first=shift(last,1-consecutive_days);
+      if(user.closed_day>=first)continue;
+      const window=usage.all(user.id,first,last);
+      if(window.length!==consecutive_days||!window.every(r=>thresholdMet(r.chargeable_bytes,quota,threshold_percent)))continue;
+      const minimum=Math.min(...window.map(r=>r.chargeable_bytes));
+      items.push({id:user.id,username:user.username,service_name:user.service_name,
+        first,day:last,fup_level,threshold_percent,consecutive_days,used:window[0].chargeable_bytes,active:!!active.get(user.id),
+        ...(selected?{quota,valid_until:user.valid_until}:{}),minimum_percent:100*minimum/quota});
     }
-    return {items,day,timezone:dailyResetTimezone(),revision:record?.revision??0,enabled:rule.enabled};
+    return {items,day,last,timezone:dailyResetTimezone(),revision:record?.revision??0,enabled:rule.enabled};
   }
   function addMatches(actor,body){
     if(!Array.isArray(body.ids)||!body.ids.length||body.ids.length>10000||
