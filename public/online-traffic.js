@@ -198,6 +198,25 @@ export function formatTrafficRate(value){
  return (value/1000**unit).toLocaleString(undefined,{maximumFractionDigits:3})+' '+['bit/s','Kbit/s','Mbit/s','Gbit/s'][unit];
 }
 
+// Keep original timestamps for tooltips. Anchor freshness to the server's
+// snapshot clock and charge the entire request duration against its lifetime.
+const localObservation=Symbol('localObservation');
+const observedTime=t=>t?.[localObservation]??Date.parse(t?.observed_at);
+export function stableNasRates(previous,items,serverAt,startedAt,now){
+ const prior=new Map(previous.map(row=>[row.id,row]));
+ return items.map(item=>{
+  const t=item.traffic;
+  if(t.source!=='nas_interface_counters')return item;
+  const age=serverAt-Date.parse(t.observed_at);
+  if(t.status==='measured'&&age>=0)return {...item,traffic:{...t,[localObservation]:startedAt-age}};
+  const old=prior.get(item.id);
+  if(t.status!=='unavailable'||t.active_sessions!==1||t.measured_sessions!==0||
+     old?.traffic?.source!==t.source||old.traffic.active_sessions!==1||
+     !trafficRateView(old,'download',{now}).available||
+     (item.uptime_seconds!=null&&old.uptime_seconds!=null&&item.uptime_seconds<old.uptime_seconds))return item;
+  return {...item,traffic:old.traffic,download_bps:old.download_bps,upload_bps:old.upload_bps};
+ });
+}
 export function trafficRateView(row,direction,{now=Date.now()}={}){
  const traffic=row?.traffic,download=direction==='download',name=download?'Download':'Upload';
  let reason='Waiting for a fresh, valid measurement.';
@@ -209,10 +228,10 @@ export function trafficRateView(row,direction,{now=Date.now()}={}){
  else if(row?.presence_source==='pppoe_only'&&traffic?.source!=='nas_interface_counters')reason='Waiting for live PPPoE counters.';
  else if(traffic?.status==='partial')reason='Not all online sessions have a fresh, valid measurement.';
  else if(traffic?.status==='measured'){
-  const rule=SOURCES[traffic.source],observed=Date.parse(traffic.observed_at),fresh=rule&&traffic.complete===true&&Number.isFinite(observed)&&now>=observed&&now-observed<rule.freshness*1000&&validRate(row.download_bps)&&validRate(row.upload_bps)&&Number.isFinite(traffic.interval_seconds_min)&&traffic.interval_seconds_min>0&&Number.isFinite(traffic.interval_seconds_max)&&traffic.interval_seconds_max>=traffic.interval_seconds_min&&traffic.interval_seconds_max<=rule.maximumInterval;
+  const rule=SOURCES[traffic.source],observed=observedTime(traffic),fresh=rule&&traffic.complete===true&&Number.isFinite(observed)&&now>=observed&&now-observed<rule.freshness*1000&&validRate(row.download_bps)&&validRate(row.upload_bps)&&Number.isFinite(traffic.interval_seconds_min)&&traffic.interval_seconds_min>0&&Number.isFinite(traffic.interval_seconds_max)&&traffic.interval_seconds_max>=traffic.interval_seconds_min&&traffic.interval_seconds_max<=rule.maximumInterval;
   if(fresh){
    const seconds=n=>n.toLocaleString(undefined,{maximumFractionDigits:3}),interval=traffic.interval_seconds_min===traffic.interval_seconds_max?seconds(traffic.interval_seconds_min):seconds(traffic.interval_seconds_min)+'–'+seconds(traffic.interval_seconds_max),value=row[download?'download_bps':'upload_bps'];
-   return{value,text:formatTrafficRate(value),title:`${name} from the subscriber’s perspective. ${traffic.source==='nas_interface_counters'?'PPP interface byte counters measured':'RADIUS accounting average'} over ${interval} ${interval==='1'?'second':'seconds'}; oldest contributing update ${new Date(observed).toLocaleString()}.`+presenceHelp(row,now),available:true};
+   return{value,text:formatTrafficRate(value),title:`${name} from the subscriber’s perspective. ${traffic.source==='nas_interface_counters'?'PPP interface byte counters measured':'RADIUS accounting average'} over ${interval} ${interval==='1'?'second':'seconds'}; oldest contributing update ${new Date(traffic.observed_at).toLocaleString()}.`+presenceHelp(row,now),available:true};
   }
   reason='The last measurement is stale or unavailable. Waiting for a fresh update.';
  }
@@ -310,7 +329,7 @@ export function createOnlineUsersPoller({watch,initialRows=[],loadTraffic,reload
  }
  function watchedObservation(row){
   const traffic=row.traffic;
-  return traffic?.source==='nas_interface_counters'&&traffic.status==='measured'&&traffic.complete&&watch?.has(row.id)?Date.parse(traffic.observed_at):NaN;
+  return traffic?.source==='nas_interface_counters'&&traffic.status==='measured'&&traffic.complete&&watch?.has(row.id)?observedTime(traffic):NaN;
  }
  function queuePresenceExpiry(){
   cancel(presenceTimer);presenceTimer=null;if(!active()||hidden())return;const at=clock();let accountingDeadline=Infinity;
@@ -355,7 +374,8 @@ export function createOnlineUsersPoller({watch,initialRows=[],loadTraffic,reload
     if(!Array.isArray(fresh))throw Error('Invalid user directory response');directory=fresh;
     }
    }
-   const merged=mergeOnlineTraffic(directory,items,{onlineOnly,now:clock()}),resolved=new Set(merged.map(row=>row.id));
+   const rates=watch&&fastPolling&&readerStatus==='live'?stableNasRates(rows,items,Date.parse(snapshot.observed_at),startedAt,clock()):items;
+   const merged=mergeOnlineTraffic(directory,rates,{onlineOnly,now:clock()}),resolved=new Set(merged.map(row=>row.id));
    if(requireCompleteMembership&&items.some(row=>!resolved.has(row.id))){if(fastPolling)pending=true;else throw Error('Online membership changed during refresh');}
    rows=watch?merged.map(watch.mask):merged;membership=next;onRows(rows,snapshot);queuePresenceExpiry();state(pending?'list_pending':'live');
   }catch{

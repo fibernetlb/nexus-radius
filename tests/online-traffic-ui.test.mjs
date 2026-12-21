@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {applyQuotaUsage,createQuotaPoller,currentUptime,quotaFeedWarning,validateQuotaSnapshot} from '../public/online-traffic.js';
-import {formatTrafficRate,trafficRateView,trafficPollDelay,unavailableOnlineTraffic,expireNasPresence,validateOnlineTrafficSnapshot,mergeOnlineTraffic,createOnlineUsersPoller,pulseSubscriberRoute,onlineTrafficStateLabel,createTrafficCellBindings,retainTrafficRows,localOnlineRow} from '../public/online-traffic.js';
+import {stableNasRates,formatTrafficRate,trafficRateView,trafficPollDelay,unavailableOnlineTraffic,expireNasPresence,validateOnlineTrafficSnapshot,mergeOnlineTraffic,createOnlineUsersPoller,pulseSubscriberRoute,onlineTrafficStateLabel,createTrafficCellBindings,retainTrafficRows,localOnlineRow} from '../public/online-traffic.js';
 
 const now=Date.parse('2026-12-16T12:00:00.000Z');
 const row=(id='one',extra={})=>({id,username:'user-'+id,online:true,line_type:'fiber',archived:false,download_bps:12e6,upload_bps:2e6,traffic:{source:'radius_accounting_interval',status:'measured',complete:true,observed_at:new Date(now-10000).toISOString(),active_sessions:1,measured_sessions:1,interval_seconds_min:60,interval_seconds_max:60,freshness_seconds:180},...extra});
@@ -358,4 +358,15 @@ test('only the fixed reader status enum is accepted and empty unavailable reader
 test('omitted reader status clears a prior status without changing one-second cadence or leaking it in a restricted header',async()=>{
  let turn=0;const states=[];const p=poll({initialRows:[],loadTraffic:async()=>({...snapshot([]),poll_min_interval_seconds:1,...(++turn===1?{reader_status:'authentication_failed'}:{})}),onState:(state,context)=>states.push({state,context})});
  await p.controller.refresh();assert.match(onlineTrafficStateLabel(states.at(-1).state,states.at(-1).context),/authentication failed/);await p.controller.refresh();assert.equal(p.scheduler.delays.at(-1),1000);assert.equal(states.at(-1).context.reader_status,undefined);assert.equal(onlineTrafficStateLabel(states.at(-1).state,states.at(-1).context),'Rates · refresh every 1 second');p.controller.stop();
+});
+
+test('watched rates survive one missing sample across clock skew without extending freshness',()=>{
+ const fresh=counterRow(),local=now-60000;
+ const [first]=stableNasRates([], [fresh],now,local,local+100);
+ const gap={...fresh,download_bps:null,upload_bps:null,traffic:{...fresh.traffic,status:'unavailable',complete:false,measured_sessions:0,observed_at:null}};
+ const get=(item,ms=1500)=>stableNasRates([first],[item],now+ms,local+ms,local+ms)[0];
+ assert.equal(trafficRateView(get(gap),'download',{now:local+2999}).value,12e6);
+ assert.equal(get(gap,3000).download_bps,null);
+ assert.equal(get({...fresh,download_bps:0}).download_bps,0);
+ for(const status of ['restricted','offline','disabled','partial'])assert.equal(get({...gap,traffic:{...gap.traffic,status}}).download_bps,null);
 });
