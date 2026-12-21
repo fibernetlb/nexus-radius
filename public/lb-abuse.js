@@ -265,7 +265,29 @@ export async function showLbAbuse({main,actor,request,toast}){
     }
   }
   const cases=panel({title:'Subscribers',actions:[picker]},summary,list);
-  const settings=panel({title:'Daily FUP rule',actions:[restore]},editor.node,
+  const collect=button('Collect matching users',async()=>{
+    if(busy)return;
+    if(dirty){error.hidden=false;error.textContent='Save or reload the rule before collecting users.';return;}
+    busy=true;collect.disabled=refresh.disabled=restore.disabled=true;error.hidden=true;
+    editor.lock(true);
+    try{
+      const {items,day,timezone}=await request(endpoint+'/matches');
+      const content=el('div',{},el('p',{class:'rf-message'},
+        'Saved thresholds applied to recorded days ending '+day+' · '+timezone+'. Includes history before activation. Preview only. No speed changes.'),
+        table({caption:'Matching subscribers',rows:items,search:'Search matching users',emptyText:'No users meet the saved rule through today.',columns:[
+          {key:'username',label:'User'},{key:'service_name',label:'Service'},
+          {key:'fup_level',label:'FUP',render:r=>'FUP '+r.fup_level},
+          {key:'threshold_percent',label:'Threshold',render:r=>percent(r.threshold_percent)},
+          {key:'first',label:'Since'},{key:'consecutive_days',label:'Days'},
+          {key:'minimum_percent',label:'Lowest daily %',render:r=>percent(r.minimum_percent)},
+          {key:'used',label:'Counted today',render:r=>usage(r.used)}
+        ]}));
+      const popup=dialog('Matching users · '+items.length,content,{onClose:()=>popup.remove()});
+      main.append(popup);popup.showModal();
+    }catch(e){error.hidden=false;error.textContent=e.message||'Unable to collect users.';}
+    finally{busy=false;collect.disabled=refresh.disabled=restore.disabled=false;editor.lock(false);}
+  });
+  const settings=panel({title:'Daily FUP rule',actions:[collect,restore]},editor.node,
     el('p',{class:'rf-message',style:{marginTop:'12px'}},'Only counted traffic qualifies. Peak hours can cross midnight. The limit repeats until expiry or reset. After a reset, a new streak can start tomorrow.'));
   settings.hidden=true;
   const nav=lbTabs(key=>{cases.hidden=refresh.hidden=key!=='cases';settings.hidden=key!=='settings';});

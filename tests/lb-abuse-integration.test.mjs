@@ -205,3 +205,15 @@ test('LB rejects invalid rules, stale edits and reseller access to settings, sta
   assert.throws(()=>f.request(url+'/reset',{},reseller),{status:403});
   assert.equal(f.report().items[0].status,'active');
 });
+
+test('manual collection previews counted consecutive days without enforcing',t=>{
+  const f=fixture(t);
+  const a=f.customer('matching'),b=f.customer('below'),c=f.customer('gap');
+  for(const u of [a,b])f.usage(u,'2030-03-07');
+  f.usage(a,'2030-03-08');f.usage(b,'2030-03-08',1499999,500000);f.usage(c,'2030-03-08');
+  f.save({consecutive_days:2});
+  const matches=()=>f.request(path+'/matches');
+  assert.deepEqual(matches().items.map(row=>row.username),['matching']);
+  assert.equal(matches().items[0].minimum_percent,150);
+  assert.equal(f.report().items.length,0);
+});
