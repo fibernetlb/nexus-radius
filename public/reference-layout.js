@@ -474,11 +474,21 @@ export function referenceForm(fields = [], options = {}) {
         el('legend',{},field.label,' ',count));
       const panes=el('div',{class:'rf-permission-panes'});
       group.append(panes);
-      const sides=['Unselected','Selected'].map(title=>{
+      const sides=['Unselected','Selected'].map((title,index)=>{
+        const search=el('input',{type:'search',class:'rf-input',placeholder:'Search '+title.toLowerCase(),'aria-label':'Search '+title.toLowerCase()+' permissions'});
+        const action=el('button',{type:'button',class:'rf-btn'});
+        search.addEventListener('input',()=>update());
+        search.addEventListener('keydown',e=>{if(e.key==='Enter')e.preventDefault();});
+        action.addEventListener('click',()=>{
+          for(const box of sides[index].visible)if(!box.disabled)box.checked=!index;
+          update();
+          group.dispatchEvent(new Event('change',{bubbles:true}));
+        });
         const head=el('th',{scope:'col'}),body=el('tbody',{});
-        panes.append(el('div',{},el('table',{'aria-label':title+' permissions'},
-          el('thead',{},el('tr',{},head)),body)));
-        return {title,head,body};
+        panes.append(el('div',{},el('div',{class:'rf-permission-tools'},search,action),
+          el('div',{class:'rf-permission-scroll'},el('table',{'aria-label':title+' permissions'},
+          el('thead',{},el('tr',{},head)),body))));
+        return {title,head,body,search,action};
       });
       const rows=[];
       const boxes=(field.options||[]).map(item=>{
@@ -488,12 +498,23 @@ export function referenceForm(fields = [], options = {}) {
       });
       const update=event=>{
         const origin=event?.target;
-        const remaining=boxes.filter(box=>box!==origin && !box.disabled && box.checked!==origin?.checked);
-        const next=remaining.find(box=>boxes.indexOf(box)>boxes.indexOf(origin)) || remaining.at(-1);
-        sides.forEach(({title,head,body},index)=>{
-          const items=rows.filter((_,i)=>Number(boxes[i].checked)===index);
-          head.textContent=title+' ('+items.length+')';
-          body.replaceChildren(...(items.length?items:[el('tr',{},el('td',{},'None'))]));
+        let next;
+        sides.forEach((side,index)=>{
+          const {title,head,body,search,action}=side;
+          const query=(search.value||'').trim().toLowerCase();
+          const members=boxes.filter(box=>Number(box.checked)===index);
+          side.visible=members.filter(box=>{
+            const item=field.options[boxes.indexOf(box)];
+            return (item.label+' '+item.value).toLowerCase().includes(query);
+          });
+          const enabled=side.visible.filter(box=>!box.disabled);
+          if(origin && Number(origin.checked)!==index)
+            next=enabled.find(box=>boxes.indexOf(box)>boxes.indexOf(origin)) || enabled.at(-1) || search;
+          action.disabled=!enabled.length;
+          action.textContent=(index?'Unselect all':'Select all')+(query?' matches':'');
+          head.textContent=title+' ('+(query?side.visible.length+' of ':'')+members.length+')';
+          const items=side.visible.map(box=>rows[boxes.indexOf(box)]);
+          body.replaceChildren(...(items.length?items:[el('tr',{},el('td',{},query?'No matches':'None'))]));
         });
         count.textContent=boxes.filter(box=>box.checked).length+' of '+boxes.length+' selected';
         if(origin)(next||origin).focus({preventScroll:true});
@@ -507,7 +528,7 @@ export function referenceForm(fields = [], options = {}) {
         }
       });
       group.value=field.value;
-      group.addEventListener('change',update);
+      group.addEventListener('change',event=>{if(boxes.includes(event.target))update(event);});
       controls.set(field.name,group);
       form.append(group);
       return;
