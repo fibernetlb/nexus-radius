@@ -1073,7 +1073,7 @@ export function createReferencePages(ctx) {
       if(['integer','number'].includes(spec.type))return number(name,label,{min:spec.min,max:spec.max,step:spec.type==='number'?'any':1});
       if(['id','id_list','permission_list'].includes(spec.type)){
         let choices=[];
-        if(spec.type==='permission_list')choices=(metadata.permission_keys||[]).map(v=>option(v,human(v)));
+        if(spec.type==='permission_list')return {name,label,type:'checklist',wide:true,options:(metadata.permission_keys||[]).map(v=>option(v,human(v)))};
         else if(name==='assignee_id')choices=[option(actor.id,actor.name||actor.email)];
         else if(lookups[name]){const endpoint=lookups[name];if(!caches.has(endpoint))caches.set(endpoint,collection(endpoint).then(items).catch(()=>[]));choices=(await caches.get(endpoint)).map(r=>option(r.id,r.username?`${r.username} · ${r.name||''}`:r.name||r.title||r.id));}
         return select(name,label,[...(spec.type==='id'?[emptyOption('Choose…')]:[]),...choices],{type:spec.type==='id'?'select':'multiselect',props:spec.type==='id'?{}:{size:Math.min(10,Math.max(3,choices.length))},wide:spec.type!=='id',...common});

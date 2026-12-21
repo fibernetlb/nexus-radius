@@ -468,6 +468,30 @@ export function referenceForm(fields = [], options = {}) {
     if (field.type === 'section') { form.append(el('h3', { class: 'rf-form-section' }, field.label)); return; }
     const id = field.id || `rf-field-${++sequence}`, type = field.type || 'text', helpId = field.help ? `${id}-help` : null;
     const props = { id, name: field.name, class: 'rf-input', required: field.required, disabled: field.disabled, readonly: field.readOnly, placeholder: field.placeholder, min: field.min, max: field.max, step: field.step, autocomplete: field.autocomplete, ...(helpId ? { 'aria-describedby': helpId } : {}), ...(field.props || {}) };
+    if (type === 'checklist') {
+      const count=el('span',{class:'rf-check-count','aria-live':'polite'});
+      const group=el('fieldset',{id,class:'rf-check-list rf-field--wide',disabled:field.disabled},
+        el('legend',{},field.label,' ',count));
+      const boxes=(field.options||[]).map(item=>{
+        const box=el('input',{type:'checkbox',value:item.value,disabled:item.disabled});
+        group.append(el('label',{},box,el('span',{},item.label)));
+        return box;
+      });
+      const update=()=>{count.textContent=boxes.filter(box=>box.checked).length+' of '+boxes.length+' selected';};
+      Object.defineProperty(group,'value',{
+        get(){return boxes.filter(box=>box.checked).map(box=>box.value);},
+        set(values){
+          const selected=new Set(Array.isArray(values)?values.map(String):[]);
+          for(const box of boxes)box.checked=selected.has(box.value);
+          update();
+        }
+      });
+      group.value=field.value;
+      group.addEventListener('change',update);
+      controls.set(field.name,group);
+      form.append(group);
+      return;
+    }
     let input;
     if (type === 'select' || type === 'multiselect') { input = el('select', { ...props, ...(type === 'multiselect' ? { multiple: true, size: field.size || Math.min(6, Math.max(3, field.options?.length || 3)) } : {}) }, ...(field.options || []).map(item => { const option = typeof item === 'object' ? item : { value: item, label: item }; return el('option', { value: option.value, disabled: option.disabled }, option.label); })); if (type === 'multiselect') { const selectedValues = new Set((Array.isArray(field.value) ? field.value : []).map(String)); [...input.options].forEach(option => option.selected = selectedValues.has(option.value)); } else input.value = field.value ?? input.options[0]?.value ?? ''; }
     else if (type === 'textarea') input = el('textarea', { ...props, rows: field.rows || 3, value: field.value ?? '' });
