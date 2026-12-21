@@ -237,3 +237,20 @@ test('manual add uses today immediately, rechecks selection and saves evidence o
   assert.equal(f.request(url,{...payload,ids:items.map(r=>r.id)}).added,1);
   assert.equal(f.report().items.length,2);
 });
+
+test('collection keeps completed streaks before today qualifies and records only matching dates',t=>{
+  const f=fixture(t),a=f.customer('yesterday'),b=f.customer('both'),gap=f.customer('missing');
+  for(const u of [a,b,gap])f.usage(u,'2030-03-06');
+  for(const u of [a,b])f.usage(u,'2030-03-07');
+  f.usage(b,'2030-03-08');f.usage(gap,'2030-03-08');
+  f.save({consecutive_days:2});
+  const url=path+'/matches';
+  const {items,revision,day}=f.request(url);
+  assert.equal(items.length,2);
+  assert.equal(items.find(r=>r.id===a.id).day,'2030-03-07');
+  assert.equal(items.find(r=>r.id===b.id).day,'2030-03-07');
+  assert.equal(f.request(url,{ids:[a.id],revision,day}).added,1);
+  const [row]=f.report().items;
+  assert.equal(row.last_day,'2030-03-07');
+  assert.deepEqual(f.request(path+'/'+row.id+'/days').items.map(r=>r.day),['2030-03-07','2030-03-06']);
+});

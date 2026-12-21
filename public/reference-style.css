@@ -728,3 +728,5 @@ html[data-dashboard-style="reference"] .sg-card .rf-speed-metric strong{font-siz
 @container(max-width:540px){
  html[data-dashboard-style="reference"] .sg-card .rf-speed-direction{flex-direction:column;align-items:flex-start}
 }
+
+html[data-dashboard-style="reference"] .rf-dialog.lb-match-results{width:min(1240px,96vw);max-width:96vw}

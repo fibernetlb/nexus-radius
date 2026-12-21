@@ -259,29 +259,31 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
     const users=db.prepare(`SELECT s.id,s.username,s.valid_until,s.plan_id,p.name AS service_name,
       (SELECT max(closed_day) FROM lb_abuse_cases WHERE subscriber_id=s.id) AS closed_day
       FROM subscribers s JOIN plans p ON p.id=s.plan_id
-      JOIN daily_usage u ON u.subscriber_id=s.id AND u.day=? AND u.chargeable_bytes>0
       LEFT JOIN reference_subscriber_profiles r ON r.subscriber_id=s.id
       WHERE s.status='active' AND s.valid_until>? AND r.archived_at IS NULL
       AND NOT coalesce(json_extract(r.settings_json,'$.line_cancelled'),0)
-      ORDER BY s.username`).all(day,iso(now));
+      AND EXISTS(SELECT 1 FROM daily_usage u WHERE u.subscriber_id=s.id AND u.day BETWEEN ? AND ? AND u.chargeable_bytes>0)
+      ORDER BY s.username`).all(iso(now),shift(day,-1),day);
     for(const user of users){
       if(selected&&!selected.has(user.id))continue;
       const {fup_level,threshold_percent,consecutive_days}=rule.services?.[user.plan_id]??rule;
-      const first=shift(day,1-consecutive_days);
-      if(user.closed_day>=first)continue;
       if(!limits.has(fup_level))limits.set(fup_level,quotaDisplay(db,null,fup_level));
       const quota=limits.get(fup_level)(user.plan_id).display_quota_bytes??0;
       if(!quota)continue;
-      let n=0,used=0,minimum=Infinity;
-      for(const row of usage.iterate(user.id,first,day)){
-        if(!thresholdMet(row.chargeable_bytes,quota,threshold_percent))break;
-        if(!n)used=row.chargeable_bytes;
-        minimum=Math.min(minimum,row.chargeable_bytes);
-        n++;
+      const rows=usage.all(user.id,shift(day,-consecutive_days),day);
+      const used=rows[0]?.day===day?rows[0].chargeable_bytes:0;
+      // Prefer completed days. Also include newly qualified users before midnight.
+      for(const last of [shift(day,-1),day]){
+        const first=shift(last,1-consecutive_days);
+        if(user.closed_day>=first)continue;
+        const window=rows.filter(r=>r.day>=first&&r.day<=last);
+        if(window.length!==consecutive_days||!window.every(r=>thresholdMet(r.chargeable_bytes,quota,threshold_percent)))continue;
+        const minimum=Math.min(...window.map(r=>r.chargeable_bytes));
+        items.push({id:user.id,username:user.username,service_name:user.service_name,
+          first,day:last,fup_level,threshold_percent,consecutive_days,used,active:!!active.get(user.id),
+          ...(selected?{quota,valid_until:user.valid_until}:{}),minimum_percent:100*minimum/quota});
+        break;
       }
-      if(n===consecutive_days)items.push({id:user.id,username:user.username,service_name:user.service_name,
-        first,day,fup_level,threshold_percent,consecutive_days,used,active:!!active.get(user.id),
-        ...(selected?{quota,valid_until:user.valid_until}:{}),minimum_percent:100*minimum/quota});
     }
     return {items,day,timezone:dailyResetTimezone(),revision:record?.revision??0,enabled:rule.enabled};
   }

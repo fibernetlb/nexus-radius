@@ -160,7 +160,7 @@ test('collect and select all matching users across pages skips active cases',asy
   }});
   await click('Settings');
   await click('Collect matching users');
-  assert.match(main.textContent,/Through today/);
+  assert.match(main.textContent,/ending today or yesterday/);
   await click('Select all matching (21)');
   await click('Add to abuse cases');
   assert.deepEqual(calls.find(([,o])=>o.method==='POST')[1].body.ids,items.slice(1).map(r=>r.id));

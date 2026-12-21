@@ -292,18 +292,18 @@ export async function showLbAbuse({main,actor,request,toast}){
       };
       selection([]);
       const content=el('div',{},el('p',{class:'rf-message'},
-        'Through today so far · '+day+' · '+timezone+' · Includes recorded days before activation. Existing cases are skipped.'),
+        'Matching streaks ending today or yesterday · '+timezone),
         table({caption:'Matching subscribers',rows:items,selectable:true,selectOnRowClick:true,selectMatching:true,onSelectionChange:selection,
-          search:'Search matching users',emptyText:'No users meet the saved rule through today.',columns:[
+          search:'Search matching users',emptyText:'No users reached the saved threshold for every required day ending today or yesterday.',columns:[
           {key:'active',label:'Case',render:r=>r.active?'Active':'New'},
           {key:'username',label:'User'},{key:'service_name',label:'Service'},
           {key:'fup_level',label:'FUP',render:r=>'FUP '+r.fup_level},
           {key:'threshold_percent',label:'Threshold',render:r=>percent(r.threshold_percent)},
-          {key:'first',label:'Since'},{key:'consecutive_days',label:'Days'},
+          {key:'first',label:'Qualifying dates',render:r=>r.first===r.day?r.day:r.first+' – '+r.day},{key:'consecutive_days',label:'Days'},
           {key:'minimum_percent',label:'Lowest daily %',render:r=>percent(r.minimum_percent)},
           {key:'used',label:'Counted today',render:r=>usage(r.used)}
         ]}));
-      const popup=dialog('Matching users · '+items.length,content,{actions:el('div',{class:'rf-row-actions'},notice,submit),onClose:()=>popup.remove()});
+      const popup=dialog('Matching users · '+items.length,content,{className:'lb-match-results',actions:el('div',{class:'rf-row-actions'},notice,submit),onClose:()=>popup.remove()});
       main.append(popup);popup.showModal();
     }catch(e){error.hidden=false;error.textContent=e.message||'Unable to collect users.';}
     finally{busy=false;collect.disabled=refresh.disabled=restore.disabled=false;editor.lock(false);}
