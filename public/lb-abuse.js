@@ -295,7 +295,6 @@ export async function showLbAbuse({main,actor,request,toast}){
         'Completed days through '+last+' · '+timezone),
         table({caption:'Matching subscribers',rows:items,selectable:true,selectOnRowClick:true,selectMatching:true,onSelectionChange:selection,
           search:'Search matching users',emptyText:'No users reached the saved threshold for every required day ending yesterday.',columns:[
-          {key:'active',label:'Case',render:r=>r.active?'Active':'New'},
           {key:'username',label:'User'},{key:'service_name',label:'Service'},
           {key:'fup_level',label:'FUP',render:r=>'FUP '+r.fup_level},
           {key:'threshold_percent',label:'Threshold',render:r=>percent(r.threshold_percent)},

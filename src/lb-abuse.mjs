@@ -262,6 +262,7 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
       LEFT JOIN reference_subscriber_profiles r ON r.subscriber_id=s.id
       WHERE s.status='active' AND s.valid_until>? AND r.archived_at IS NULL
       AND NOT coalesce(json_extract(r.settings_json,'$.line_cancelled'),0)
+      AND NOT EXISTS(SELECT 1 FROM lb_abuse_cases c WHERE c.subscriber_id=s.id AND c.status='active')
       AND EXISTS(SELECT 1 FROM daily_usage u WHERE u.subscriber_id=s.id AND u.day=? AND u.chargeable_bytes>0)
       ORDER BY s.username`).all(iso(now),last);
     for(const user of users){
@@ -276,7 +277,7 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
       if(window.length!==consecutive_days||!window.every(r=>thresholdMet(r.chargeable_bytes,quota,threshold_percent)))continue;
       const minimum=Math.min(...window.map(r=>r.chargeable_bytes));
       items.push({id:user.id,username:user.username,service_name:user.service_name,
-        first,day:last,fup_level,threshold_percent,consecutive_days,used:window[0].chargeable_bytes,active:!!active.get(user.id),
+        first,day:last,fup_level,threshold_percent,consecutive_days,used:window[0].chargeable_bytes,
         ...(selected?{quota,valid_until:user.valid_until}:{}),minimum_percent:100*minimum/quota});
     }
     return {items,day,last,timezone:dailyResetTimezone(),revision:record?.revision??0,enabled:rule.enabled};
@@ -299,7 +300,6 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
         quota_bytes=excluded.quota_bytes,used_bytes=excluded.used_bytes,offset_bytes=0,case_id=excluded.case_id
         WHERE lb_abuse_days.case_id IS NULL`);
       for(const r of matches.items){
-        if(r.active)continue;
         const id=randomUUID();
         insertCase.run(id,r.id,iso(Date.now()),r.valid_until,r.first,r.day,r.fup_level,r.threshold_percent,r.consecutive_days);
         if(evidence.run(record.generation,r.quota,id,r.id,r.first,r.day).changes!==r.consecutive_days)

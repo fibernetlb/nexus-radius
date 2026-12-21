@@ -282,3 +282,22 @@ test('Beirut midnight on Dec 22 moves the window from 19–20 to 20–21',t=>{
   assert.deepEqual(after.items.map(r=>[r.username,r.first,r.day]),[['fresh','2030-12-20','2030-12-21']]);
   assert.throws(()=>f.request(url,{ids:[old.id],day:before.day,revision:before.revision}),{status:409});
 });
+
+test('active cases stay out of collection and reset excludes the entire local reset day',t=>{
+  const f=fixture(t,'Asia/Beirut');
+  const a=f.customer('reset-window'),url=path+'/matches';
+  f.save({consecutive_days:2});
+  for(const day of ['06','07','08','09','10','11'])f.usage(a,'2030-03-'+day);
+  const {revision,day}=f.request(url);
+  assert.equal(f.request(url,{revision,day,ids:[a.id]}).added,1);
+  assert.equal(f.request(url).items.length,0);
+  f.at('2030-03-09T10:00:00Z');
+  assert.equal(f.request(url).items.length,0);
+  f.request(path+'/'+f.report().items[0].id+'/reset',{});
+  for(const date of ['09','10','11']){
+    f.at('2030-03-'+date+'T13:00:00Z');
+    assert.equal(f.request(url).items.length,0);
+  }
+  f.at('2030-03-12T00:01:00Z');
+  assert.deepEqual(f.request(url).items.map(r=>[r.first,r.day]),[['2030-03-10','2030-03-11']]);
+});
