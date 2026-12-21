@@ -562,3 +562,48 @@ html[data-pulse] .pl-shell:not(.rf-sidebar-collapsed) .rf-brand .pl-mark.has-log
 }
 
 html[data-pulse] .pl-services .pl-name{white-space:normal;overflow-wrap:anywhere}
+
+/* Compact workspaces on desktop. Keep the existing touch layout on small screens. */
+@media(min-width:761px){
+ html[data-pulse] .pl-shell{--rf-header-height:48px}
+ html[data-pulse] .pl-shell .rf-header{padding-inline:14px;gap:8px}
+ html[data-pulse] .pl-shell .rf-content{padding:10px 14px 16px}
+ html[data-pulse] .pl-shell .pl-tab-track{padding:3px 9px;gap:2px}
+ html[data-pulse] .pl-shell :is(a,button).pl-section-tab{min-height:29px;padding-inline:9px}
+ html[data-pulse] .pl-shell .rf-page-heading{margin-bottom:8px;min-height:30px;gap:8px}
+ html[data-pulse] .pl-shell .rf-main :is(.rf-page-heading,.page-heading,.svc-page-head) h1{font-size:18px;line-height:24px}
+ html[data-pulse] .pl-shell .rf-panel{padding:10px 12px}
+ html[data-pulse] .pl-shell .rf-panel-heading{margin-bottom:8px;gap:8px}
+ html[data-pulse] .pl-shell .rf-panel:has(>.rf-user-filter-form){padding:6px 8px;margin-bottom:6px}
+ html[data-pulse] .pl-shell :is(.rf-heading-actions,.rf-panel-actions){gap:6px}
+ html[data-pulse] .pl-shell .rf-form{gap:10px 14px}
+ html[data-pulse] .pl-shell .rf-field{gap:3px}
+ html[data-pulse] .pl-shell .rf-form .rf-input:not(textarea):not([multiple]):not([type=checkbox]):not([type=radio]):not([type=file]){min-height:32px;height:32px;padding-block:4px}
+ html[data-pulse] .pl-shell :is(.rf-heading-actions,.rf-panel-actions,.rf-form-actions) .rf-button{min-height:30px;padding:4px 9px}
+ html[data-pulse] .pl-shell .rf-table-footer{margin-top:7px;gap:8px}
+ html[data-pulse] .pl-shell .rf-main .rf-table th{height:30px;padding:3px 6px}
+ html[data-pulse] .pl-shell .rf-main .rf-table .rf-table-filters th{padding:0 4px 3px}
+ html[data-pulse] .pl-shell .rf-main :is(.rf-table,.data-table,.svc-table) tbody td:not(.rf-empty){padding:2px 6px;height:28px;line-height:16px}
+ html[data-pulse] .pl-shell .rf-main .rf-table .rf-row-actions .rf-button{min-height:24px;padding:2px 5px;line-height:16px}
+ html[data-pulse] .pl-shell .rf-main .rf-user-list .rf-table tbody td:not(.rf-empty){padding:1px 5px}
+ html[data-pulse] .rf-user-list :is(.rf-user-identity,.rf-user-address,.rf-user-address-open){line-height:15px}
+ html[data-pulse] .rf-user-list .rf-user-signals{line-height:12px;gap:3px}
+ html[data-pulse] .rf-user-list .rf-user-signal{padding-inline:4px;gap:3px}
+ html[data-pulse] .rf-user-list a.qc-link{padding-block:0;row-gap:2px}
+ html[data-pulse] .pl-shell .rf-user-overview,html[data-pulse] :is(.pl-dashboard,.pl-grid){gap:9px}
+ html[data-pulse] .pl-dashboard .pl-kpis{padding-block:9px}
+ html[data-pulse] .pl-dashboard .pl-kpi{padding-inline:12px}
+ html[data-pulse] .pl-dashboard .pl-panel-title{padding:9px 12px}
+ html[data-pulse] .pl-dashboard :is(.pl-attention,.pl-tools) h2{padding:10px 12px 5px}
+ html[data-pulse] .pl-dashboard .pl-issues{grid-template-rows:repeat(4,minmax(34px,1fr));padding-inline:6px}
+ html[data-pulse] .pl-dashboard .pl-issues .pl-issue{padding:3px 6px}
+ html[data-pulse] .pl-dashboard .pl-resource{padding:4px 12px;min-height:30px}
+ html[data-pulse] .pl-dashboard .pl-feed{padding:8px 12px;margin-top:5px}
+ html[data-pulse] .pl-dashboard .pl-services :is(th,td){height:26px;padding:3px 10px}
+}
+
+@media(min-width:901px){
+ html[data-pulse] .pl-shell .rf-sidebar .rf-nav-link{min-height:clamp(25px,calc((100dvh - 236px)/22),30px);padding-block:3px;margin-block:0}
+ html[data-pulse] .pl-shell .rf-sidebar .rf-nav-section-label{padding-block:5px 2px}
+ html[data-pulse] .pl-shell .rf-selection-toolbar{margin-bottom:7px;gap:6px}
+}
