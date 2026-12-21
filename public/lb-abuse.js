@@ -271,10 +271,31 @@ export async function showLbAbuse({main,actor,request,toast}){
     busy=true;collect.disabled=refresh.disabled=restore.disabled=true;error.hidden=true;
     editor.lock(true);
     try{
-      const {items,day,timezone}=await request(endpoint+'/matches');
+      const {items,day,timezone,revision:version,enabled}=await request(endpoint+'/matches');
+      let ids=[],sending=false;
+      const notice=el('p',{role:'status',class:'rf-message'});
+      const selectable=new Set(items.filter(r=>!r.active).map(r=>r.id));
+      const submit=button('Add to abuse cases',async()=>{
+        if(sending||!ids.length||!enabled)return;
+        sending=true;submit.disabled=true;
+        try{
+          const result=await request(endpoint+'/matches',{method:'POST',body:{ids,revision:version,day}});
+          popup.close();
+          toast?.(result.added+' added · '+result.skipped+' skipped');
+          picker.value='active';nav.select('cases');await reload();
+        }catch(e){notice.textContent=e.message;sending=false;submit.disabled=!ids.length;}
+      },{variant:'primary',disabled:true});
+      const selection=keys=>{
+        ids=keys.filter(id=>selectable.has(id));
+        notice.textContent=enabled?ids.length+' selected · Saved limits apply during peak hours.':'Enable and save the rule to add cases.';
+        submit.disabled=sending||!enabled||!ids.length;
+      };
+      selection([]);
       const content=el('div',{},el('p',{class:'rf-message'},
-        'Saved thresholds applied to recorded days ending '+day+' · '+timezone+'. Includes history before activation. Preview only. No speed changes.'),
-        table({caption:'Matching subscribers',rows:items,search:'Search matching users',emptyText:'No users meet the saved rule through today.',columns:[
+        'Through today so far · '+day+' · '+timezone+' · Includes recorded days before activation. Existing cases are skipped.'),
+        table({caption:'Matching subscribers',rows:items,selectable:true,selectOnRowClick:true,selectMatching:true,onSelectionChange:selection,
+          search:'Search matching users',emptyText:'No users meet the saved rule through today.',columns:[
+          {key:'active',label:'Case',render:r=>r.active?'Active':'New'},
           {key:'username',label:'User'},{key:'service_name',label:'Service'},
           {key:'fup_level',label:'FUP',render:r=>'FUP '+r.fup_level},
           {key:'threshold_percent',label:'Threshold',render:r=>percent(r.threshold_percent)},
@@ -282,7 +303,7 @@ export async function showLbAbuse({main,actor,request,toast}){
           {key:'minimum_percent',label:'Lowest daily %',render:r=>percent(r.minimum_percent)},
           {key:'used',label:'Counted today',render:r=>usage(r.used)}
         ]}));
-      const popup=dialog('Matching users · '+items.length,content,{onClose:()=>popup.remove()});
+      const popup=dialog('Matching users · '+items.length,content,{actions:el('div',{class:'rf-row-actions'},notice,submit),onClose:()=>popup.remove()});
       main.append(popup);popup.showModal();
     }catch(e){error.hidden=false;error.textContent=e.message||'Unable to collect users.';}
     finally{busy=false;collect.disabled=refresh.disabled=restore.disabled=false;editor.lock(false);}

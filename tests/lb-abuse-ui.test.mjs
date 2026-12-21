@@ -5,7 +5,7 @@ import {showLbAbuse} from '../public/lb-abuse.js';
 
 // Exercise the real table, form, dialog and tab controls with a synthetic API.
 class Element {
-  constructor(tag){this.tag=tag;this.children=[];this.events={};this.style={};this.value='';this.classes=new Set();this.classList={toggle:(name,force)=>{if(force??!this.classes.has(name))this.classes.add(name);else this.classes.delete(name);}};}
+  constructor(tag){this.tag=tag;this.children=[];this.events={};this.style={};this.value='';this.classes=new Set();this.classList={contains:name=>this.classes.has(name),toggle:(name,force)=>{if(force??!this.classes.has(name))this.classes.add(name);else this.classes.delete(name);}};}
   append(...nodes){for(const n of nodes){if(n instanceof Element)n.parent=this;this.children.push(n);}}
   get options(){return this.children;}
   replaceChildren(...nodes){this.children=[];this.append(...nodes);}
@@ -150,4 +150,18 @@ test('Viewing updated cases preserves a settings draft until an explicit reload'
   assert.equal(threshold.value,'190');
   await click('Reload saved');
   assert.equal(Number(threshold.value),150);
+});
+
+test('collect and select all matching users across pages skips active cases',async t=>{
+  const items=Array.from({length:21},(_,i)=>({...user,id:String(i),username:'match'+i,active:i===0,used:12345}));
+  const {main,click,calls}=await fixture(t,{handle:(path,options,data)=>{
+    if(path===base)return data;
+    return options.method==='POST'?{added:20,skipped:0}:{items,day:'2030-03-08',revision:1,enabled:true,timezone:'UTC'};
+  }});
+  await click('Settings');
+  await click('Collect matching users');
+  assert.match(main.textContent,/Through today/);
+  await click('Select all matching (21)');
+  await click('Add to abuse cases');
+  assert.deepEqual(calls.find(([,o])=>o.method==='POST')[1].body.ids,items.slice(1).map(r=>r.id));
 });

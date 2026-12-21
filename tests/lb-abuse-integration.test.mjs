@@ -217,3 +217,23 @@ test('manual collection previews counted consecutive days without enforcing',t=>
   assert.equal(matches().items[0].minimum_percent,150);
   assert.equal(f.report().items.length,0);
 });
+
+test('manual add uses today immediately, rechecks selection and saves evidence once',t=>{
+  const f=fixture(t),a=f.customer('selected'),b=f.customer('later');
+  for(const u of [a,b])f.usage(u,'2030-03-07');
+  f.save({consecutive_days:2});
+  const url=path+'/matches';
+  assert.equal(f.request(url).items.length,0);
+  for(const u of [a,b])f.usage(u,'2030-03-08');
+  const {items,revision,day}=f.request(url);
+  assert.equal(items.length,2);
+  const payload={ids:[a.id,a.id,'gone'],revision,day};
+  assert.throws(()=>f.request(url,{...payload,revision:0}));
+  assert.deepEqual(f.request(url,payload),{added:1,skipped:1});
+  assert.equal(f.request(url,payload).added,0);
+  const [row]=f.report().items;
+  assert.equal(row.username,'selected');
+  assert.equal(f.request(path+'/'+row.id+'/days').items.length,2);
+  assert.equal(f.request(url,{...payload,ids:items.map(r=>r.id)}).added,1);
+  assert.equal(f.report().items.length,2);
+});

@@ -252,11 +252,11 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
   }
   // Preview historical counted usage against today's saved settings without
   // creating enforcement records or changing the automatic detector's baseline.
-  function collect(){
-    const rule=decodeRule(read.get()),now=Date.now(),day=today(now),items=[],limits=new Map();
+  function collect(selected){
+    const record=read.get(),rule=decodeRule(record),now=Date.now(),day=today(now),items=[],limits=new Map();
     const usage=db.prepare(`SELECT day,chargeable_bytes FROM daily_usage
       WHERE subscriber_id=? AND day BETWEEN ? AND ? ORDER BY day DESC`);
-    const users=db.prepare(`SELECT s.id,s.username,s.plan_id,p.name AS service_name,
+    const users=db.prepare(`SELECT s.id,s.username,s.valid_until,s.plan_id,p.name AS service_name,
       (SELECT max(closed_day) FROM lb_abuse_cases WHERE subscriber_id=s.id) AS closed_day
       FROM subscribers s JOIN plans p ON p.id=s.plan_id
       JOIN daily_usage u ON u.subscriber_id=s.id AND u.day=? AND u.chargeable_bytes>0
@@ -265,6 +265,7 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
       AND NOT coalesce(json_extract(r.settings_json,'$.line_cancelled'),0)
       ORDER BY s.username`).all(day,iso(now));
     for(const user of users){
+      if(selected&&!selected.has(user.id))continue;
       const {fup_level,threshold_percent,consecutive_days}=rule.services?.[user.plan_id]??rule;
       const first=shift(day,1-consecutive_days);
       if(user.closed_day>=first)continue;
@@ -279,9 +280,41 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
         n++;
       }
       if(n===consecutive_days)items.push({id:user.id,username:user.username,service_name:user.service_name,
-        first,day,fup_level,threshold_percent,consecutive_days,used,minimum_percent:100*minimum/quota});
+        first,day,fup_level,threshold_percent,consecutive_days,used,active:!!active.get(user.id),
+        ...(selected?{quota,valid_until:user.valid_until}:{}),minimum_percent:100*minimum/quota});
     }
-    return {items,day,timezone:dailyResetTimezone(),revision:rule.revision};
+    return {items,day,timezone:dailyResetTimezone(),revision:record?.revision??0,enabled:rule.enabled};
+  }
+  function addMatches(actor,body){
+    if(!Array.isArray(body.ids)||!body.ids.length||body.ids.length>10000||
+       body.ids.some(id=>typeof id!=='string'||!id||id.length>128))fail(400,'Select 1 to 10,000 users.');
+    const selected=new Set(body.ids);
+    const added=tx(()=>{
+      const record=read.get();
+      if(!record||!decodeRule(record).enabled)fail(409,'Enable and save the Daily FUP rule first.');
+      if(body.revision!==record.revision||body.day!==today(Date.now()))fail(409,'Rule or day changed. Collect matching users again.');
+      const matches=collect(selected),ids=[];
+      if(matches.day!==body.day)fail(409,'Collect matching users again.');
+      const evidence=db.prepare(`INSERT INTO lb_abuse_days
+        (subscriber_id,day,generation,quota_bytes,used_bytes,offset_bytes,case_id)
+        SELECT subscriber_id,day,?,?,chargeable_bytes,0,? FROM daily_usage
+        WHERE subscriber_id=? AND day BETWEEN ? AND ?
+        ON CONFLICT(subscriber_id,day) DO UPDATE SET generation=excluded.generation,
+        quota_bytes=excluded.quota_bytes,used_bytes=excluded.used_bytes,offset_bytes=0,case_id=excluded.case_id
+        WHERE lb_abuse_days.case_id IS NULL`);
+      for(const r of matches.items){
+        if(r.active)continue;
+        const id=randomUUID();
+        insertCase.run(id,r.id,iso(Date.now()),r.valid_until,r.first,r.day,r.fup_level,r.threshold_percent,r.consecutive_days);
+        if(evidence.run(record.generation,r.quota,id,r.id,r.first,r.day).changes!==r.consecutive_days)
+          fail(409,'Existing history overlaps. Collect matching users again.');
+        audit(actor,'LB abuse added manually',r.id+' · '+id+' · '+r.first+' to '+r.day);
+        ids.push(r.id);
+      }
+      return ids;
+    });
+    if(added.length)reconcile(added);
+    return {added:added.length,skipped:selected.size-added.length};
   }
   function reports(){
     const config=settings(),now=Date.now();
@@ -317,6 +350,7 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
   function handle({actor,path,method,body={}}){
     if(actor?.role!=='admin'||actor.read_only||actor.admin_view)fail(403,'Full administrator access required');
     if(!body||typeof body!=='object'||Array.isArray(body))fail(400,'Expected an object');
+    if(path===root+'/matches'&&method==='POST')return {data:addMatches(actor,body)};
     if(path===root+'/matches'&&method==='GET')return {data:collect()};
     if(path===root&&method==='GET')return {data:reports()};
     const match=/^\/load-balance\/abuse\/([a-f0-9-]{36})\/(days|reset)$/.exec(path);
