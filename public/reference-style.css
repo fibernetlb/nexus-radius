@@ -735,7 +735,13 @@ html[data-pulse] .rf-check-list{grid-column:1/-1;min-width:0;margin:0;padding:0;
 html[data-pulse] .rf-check-list legend{padding:0 0 7px;font-weight:650}
 html[data-pulse] .rf-check-count{margin-inline-start:8px;color:var(--rf-muted);font-size:12px;font-weight:500}
 html[data-pulse] .rf-check-list label{display:flex;align-items:center;gap:10px;padding:6px 10px;min-height:32px;border-top:1px solid var(--rf-line);cursor:pointer}
-html[data-pulse] .rf-check-list label:nth-of-type(even){background:var(--rf-canvas)}
+html[data-pulse] .rf-permission-panes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+html[data-pulse] .rf-permission-panes>div{overflow:auto;max-height:55vh;border:1px solid var(--rf-line);border-radius:6px}
+html[data-pulse] .rf-permission-panes table{width:100%;min-width:0;table-layout:fixed;border-spacing:0}
+html[data-pulse] .rf-permission-panes th{position:sticky;top:0;background:var(--rf-canvas);text-align:left;padding:8px 10px;z-index:1}
+html[data-pulse] .rf-permission-panes td{padding:0;white-space:normal;overflow-wrap:anywhere}
+html[data-pulse] .rf-permission-panes td:not(:has(label)){padding:12px;color:var(--rf-muted);text-align:center}
+html[data-pulse] .rf-check-list tr:nth-child(even) label{background:var(--rf-canvas)}
 html[data-pulse] .rf-check-list label:has(:checked){background:var(--rf-purple-soft);font-weight:600}
 html[data-pulse] .rf-check-list label:hover{background:var(--rf-hover)}
 html[data-pulse] .rf-check-list input[type=checkbox]{width:16px;height:16px;flex:none;margin:0;accent-color:var(--pl-brand);cursor:pointer}

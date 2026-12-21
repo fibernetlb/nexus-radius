@@ -472,12 +472,32 @@ export function referenceForm(fields = [], options = {}) {
       const count=el('span',{class:'rf-check-count','aria-live':'polite'});
       const group=el('fieldset',{id,class:'rf-check-list rf-field--wide',disabled:field.disabled},
         el('legend',{},field.label,' ',count));
+      const panes=el('div',{class:'rf-permission-panes'});
+      group.append(panes);
+      const sides=['Unselected','Selected'].map(title=>{
+        const head=el('th',{scope:'col'}),body=el('tbody',{});
+        panes.append(el('div',{},el('table',{'aria-label':title+' permissions'},
+          el('thead',{},el('tr',{},head)),body)));
+        return {title,head,body};
+      });
+      const rows=[];
       const boxes=(field.options||[]).map(item=>{
         const box=el('input',{type:'checkbox',value:item.value,disabled:item.disabled});
-        group.append(el('label',{},box,el('span',{},item.label)));
+        rows.push(el('tr',{},el('td',{},el('label',{},box,el('span',{},item.label)))));
         return box;
       });
-      const update=()=>{count.textContent=boxes.filter(box=>box.checked).length+' of '+boxes.length+' selected';};
+      const update=event=>{
+        const origin=event?.target;
+        const remaining=boxes.filter(box=>box!==origin && !box.disabled && box.checked!==origin?.checked);
+        const next=remaining.find(box=>boxes.indexOf(box)>boxes.indexOf(origin)) || remaining.at(-1);
+        sides.forEach(({title,head,body},index)=>{
+          const items=rows.filter((_,i)=>Number(boxes[i].checked)===index);
+          head.textContent=title+' ('+items.length+')';
+          body.replaceChildren(...(items.length?items:[el('tr',{},el('td',{},'None'))]));
+        });
+        count.textContent=boxes.filter(box=>box.checked).length+' of '+boxes.length+' selected';
+        if(origin)(next||origin).focus({preventScroll:true});
+      };
       Object.defineProperty(group,'value',{
         get(){return boxes.filter(box=>box.checked).map(box=>box.value);},
         set(values){
