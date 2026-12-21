@@ -131,7 +131,7 @@ function stageRelease(entries, tag) {
     const tests = readdirSync(join(directory, 'tests')).filter(name => name.endsWith('.test.mjs')).sort();
     if (!tests.length) throw new Error('A release must contain its regression tests.');
     let validation = 0;
-    const validate = args => command('/usr/bin/systemd-run', sandboxArguments({ unit: `nexus-radius-validate-${process.pid}-${Date.now()}-${++validation}`, source: directory, node: NODE, args }), { cwd: directory, timeout: 195000, quiet: true });
+    const validate = args => command('/usr/bin/systemd-run', sandboxArguments({ unit: `nexus-radius-validate-${process.pid}-${Date.now()}-${++validation}`, source: directory, node: NODE, args }), { cwd: directory, timeout: 615000, quiet: true });
     validate(['scripts/check.mjs']);
     validate(['--test', ...tests.map(name => `tests/${name}`)]);
     validate(['--test', 'deploy/update/core.test.mjs']);

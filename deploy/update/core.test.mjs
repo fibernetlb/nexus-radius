@@ -304,6 +304,7 @@ test('successful source commit removes only the previous tree while retaining th
 });
 test('stage validation uses a separate DynamicUser/network namespace and masks all live application state', () => {
   const args = sandboxArguments({ unit: 'nexus-radius-validate-123-1', source: '/opt/.accel-radius-stage-abcdef', node: '/usr/local/bin/accel-radius-node', args: ['--test', 'tests/service.test.mjs'] });
+  assert.ok(args.includes('RuntimeMaxSec=600'));
   for (const property of ['DynamicUser=yes', 'PrivateNetwork=yes', 'PrivateTmp=yes', 'ProtectSystem=strict', 'NoNewPrivileges=yes', 'CapabilityBoundingSet=']) assert.ok(args.includes(property));
   const mask = args.find(value => value.startsWith('InaccessiblePaths=')); assert.match(mask, /\/etc\/accel-radius/); assert.match(mask, /\/var\/lib\/accel-radius/); assert.match(mask, /\/var\/backups\/accel-radius/);
   const unset = args.find(value => value.startsWith('UnsetEnvironment=')); for (const key of ['ADMIN_PASSWORD', 'ENCRYPTION_KEY', 'DATABASE_PATH', 'RADIUS_API_TOKEN']) assert.ok(unset.includes(key));
@@ -314,6 +315,7 @@ test('candidate sandbox reads only a bound private seed and writes its separate 
   const args = sandboxArguments({ unit: 'nexus-radius-probe-123-1', source: '/opt/.accel-radius-stage-abcdef', node: '/usr/local/bin/accel-radius-node', args: ['/usr/local/lib/accel-radius-updater/probe-release.mjs', '/opt/.accel-radius-stage-abcdef'], probeSeed: '/var/lib/nexus-radius-update-seeds/seed-Abc123', stateName: 'nexus-radius-probe-123-1' });
   assert.ok(args.includes('BindReadOnlyPaths=/var/lib/nexus-radius-update-seeds/seed-Abc123:/run/nexus-update-seed')); assert.ok(args.includes('StateDirectory=nexus-radius-probe-123-1')); assert.ok(args.includes('StateDirectoryMode=0700'));
   assert.ok(!args.some(value => /^ReadWritePaths=.*\/var\/lib\/accel-radius(?:\s|$)/.test(value)));
+  assert.ok(args.includes('RuntimeMaxSec=180'));
   assert.throws(() => sandboxArguments({ unit: 'nexus-radius-probe-123-1', source: '/opt/.accel-radius-stage-abcdef', node: '/usr/local/bin/accel-radius-node', args: [], probeSeed: '/etc', stateName: 'nexus-radius-probe-123-1' }));
 });
 test('candidate FreeRADIUS configuration rewrites only its copy to sandbox paths and identity', () => {
