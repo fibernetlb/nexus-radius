@@ -73,7 +73,12 @@ export async function showExpenses({main,request,toast}){
         {key:'paid_on',label:'Paid on / Actions',render:actions}
       ]})));
     }
+    const summary=d.results.map(r=>el('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(170px,1fr))',gap:'10px',padding:'12px'}},
+      [['Reseller income',r.income_cents],['All expenses',r.expenses_cents],['Net profit',r.profit_cents]].map(([title,value],index)=>
+        el('div',{},el('small',{},title),el('strong',{style:{display:'block',fontSize:'20px',color:index===2?(value<0?'#b42318':'#087550'):'inherit'}},money(value,r.currency))))));
     host.replaceChildren(heading('Accounting',[picker,button('Add expense',add,'primary')]),
+      panel('Monthly result · '+period,summary,el('div',{style:{padding:'0 12px 10px'}},
+        el('small',{},'Reseller payments received minus all expenses due this month, including unpaid bills. Category filters only affect the expense list and its totals.'))),
       tabs(['All',...categories],key=>{category=key;draw()},{value:category}),content);
     draw();
   }

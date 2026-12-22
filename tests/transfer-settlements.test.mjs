@@ -189,3 +189,21 @@ test('reseller-to-reseller transfers debit exactly once and preserve both wallet
   assert.deepEqual(f.entries(),before);
   assert.deepEqual(f.s.db.prepare('PRAGMA foreign_key_check').all(),[]);
 });
+
+test('company profit counts receipts by month once and includes unpaid monthly expenses',t=>{
+  const f=fixture(t),path='/company-expenses';
+  const result=month=>f.get(path,{month}).results[0];
+  f.settings(false);
+  f.transfer({payment_status:'paid'});
+  f.settings(true);
+  const row=f.transfer();
+  assert.equal(result('2031-02').income_cents,1310);
+  const partial=f.pay(row,210);
+  f.transfer({payment_status:'paid'});
+  f.post(path,{action:'add',id:randomUUID(),category:'Rent',due:'2031-02-28',monthly:true,payee:'Office',description:'',currency:'USD',cents:1500});
+  assert.deepEqual(result('2031-02'),{currency:'USD',income_cents:2830,expenses_cents:1500,profit_cents:1330,payments:3});
+  t.mock.timers.setTime(Date.parse('2031-03-01T00:00:00Z'));
+  f.pay(partial,1100);
+  assert.equal(result('2031-02').profit_cents,1330);
+  assert.deepEqual(result('2031-03'),{currency:'USD',income_cents:1100,expenses_cents:1500,profit_cents:-400,payments:1});
+});
