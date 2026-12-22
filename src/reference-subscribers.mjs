@@ -44,7 +44,7 @@ const TABS = ['overview','info','location','documents','quota','live_graph','inv
 const TRANSFER_METHODS = ['cash','western_union','whish','cheque','discount','maintenance'];
 const MAX_MONEY = 1000000000, MAX_BALANCE = 9000000000000;
 const DEFAULT_USER = { mobile:'',nationality:'',address:'',region:'',building:'',cable_tag:'',landline:'',line_type:'none',line_id:'',tenant_name:'',tenant_phone:'',note:'',switch_name:'Root',collector_name:'',device:'',mac_address:'',latitude:null,longitude:null,own_price:false,own_price_cents:null,invoice_due_days:1,line_cancelled:false };
-const DEFAULT_RESELLER = { phone:'',contact_email:'',address:'',permission_group:'reseller',credit_limit_cents:0,discount_percent:0,monthly_account:false,payment_agents:false,skip_transfer_approval:false,no_paid_freetime:false,vlans:[],nas_ips:[] };
+const DEFAULT_RESELLER = { dashboard_group_id:'',phone:'',contact_email:'',address:'',permission_group:'reseller',credit_limit_cents:0,discount_percent:0,monthly_account:false,payment_agents:false,skip_transfer_approval:false,no_paid_freetime:false,vlans:[],nas_ips:[] };
 const clone = value => structuredClone(value);
 function stable(value) { return Array.isArray(value) ? value.map(stable) : value && typeof value==='object' ? Object.fromEntries(Object.keys(value).sort().map(key=>[key,stable(value[key])])) : value; }
 const digest = value => createHash('sha256').update(JSON.stringify(stable(value))).digest('hex');
@@ -350,7 +350,13 @@ export function createReferenceSubscribers(ctx) {
   function resellerProfile(resellerId){const row=get('SELECT * FROM reference_reseller_profiles WHERE reseller_id=?',resellerId);return row?{...row,settings:{...clone(DEFAULT_RESELLER),...JSON.parse(row.settings_json)}}:{reseller_id:resellerId,parent_reseller_id:null,settings:clone(DEFAULT_RESELLER),revision:0,created_at:null,updated_at:null,deleted_at:null};}
   function primaryResellerOperator(resellerId){const linked=!!get("SELECT name FROM sqlite_master WHERE type='table' AND name='reference_operator_access'");return get(`SELECT o.* FROM operators o WHERE o.reseller_id=? AND o.role='reseller'${linked?' AND NOT EXISTS(SELECT 1 FROM reference_operator_access a WHERE a.operator_id=o.id)':''} ORDER BY o.created_at,o.id LIMIT 1`,resellerId);}
   function parentValid(resellerId,parentId){if(parentId===null||parentId==='')return null;id(parentId,'Parent reseller');if(parentId===resellerId)fail(400,'A reseller cannot own itself');let current=parentId;const seen=new Set([resellerId]);for(let depth=0;current&&depth<64;depth++){if(seen.has(current))fail(400,'Reseller ownership cannot contain a cycle');seen.add(current);const core=get('SELECT * FROM resellers WHERE id=?',current);if(!core||core.status!=='active'||resellerProfile(current).deleted_at)fail(400,'Choose an active parent reseller');current=resellerProfile(current).parent_reseller_id;if(!current)return parentId;}if(current)fail(400,'Reseller ownership exceeds64 levels');return parentId;}
-  function resellerData(data,before=DEFAULT_RESELLER){const settings={...clone(before)};for(const field of['phone','address'])if(Object.hasOwn(data,field))settings[field]=text(data[field],field,field==='address'?500:80,true);if(Object.hasOwn(data,'contact_email'))settings.contact_email=email(data.contact_email);if(Object.hasOwn(data,'permission_group'))settings.permission_group=choice(data.permission_group,['reseller','admin_reseller'],'permission group');if(Object.hasOwn(data,'credit_limit_cents')){settings.credit_limit_cents=integer(data.credit_limit_cents,'Credit limit in cents');settings.credit_limit_currency=currency();}if(Object.hasOwn(data,'discount_percent'))settings.discount_percent=discountBps(data.discount_percent)/100;
+  function resellerData(data,before=DEFAULT_RESELLER){const settings={...clone(before)};
+    if(Object.hasOwn(data,'dashboard_group_id')){
+      const group=data.dashboard_group_id;
+      if(group!==''&&(typeof group!=='string'||!get("SELECT id FROM reference_resources WHERE id=? AND kind='permission_group' AND deleted_at IS NULL",group)))fail(400,'Choose an available permission group');
+      settings.dashboard_group_id=group;
+    }
+    for(const field of['phone','address'])if(Object.hasOwn(data,field))settings[field]=text(data[field],field,field==='address'?500:80,true);if(Object.hasOwn(data,'contact_email'))settings.contact_email=email(data.contact_email);if(Object.hasOwn(data,'permission_group'))settings.permission_group=choice(data.permission_group,['reseller','admin_reseller'],'permission group');if(Object.hasOwn(data,'credit_limit_cents')){settings.credit_limit_cents=integer(data.credit_limit_cents,'Credit limit in cents');settings.credit_limit_currency=currency();}if(Object.hasOwn(data,'discount_percent'))settings.discount_percent=discountBps(data.discount_percent)/100;
     for(const field of['monthly_account','payment_agents','skip_transfer_approval','no_paid_freetime'])if(Object.hasOwn(data,field))settings[field]=boolean(data[field],field);
     // This flag used to be a saved draft. A pre-upgrade value alone must not
     // waive review until the administrator explicitly saves the new setting.
@@ -384,6 +390,7 @@ export function createReferenceSubscribers(ctx) {
     const row=resellerRow(actor,scopedReseller(actor,resellerId));
     if(actor.role==='admin'&&!actor.read_only){
       const op=primaryResellerOperator(row.id);
+      row.dashboard_groups=all("SELECT id,json_extract(payload_json,'$.name') name FROM reference_resources WHERE kind='permission_group' AND deleted_at IS NULL ORDER BY name");
       row.operator_name=op?.name??null;
       row.login_status=currentLoginStatus(op);
       row.password_configured=configuredLogin(op?.password_hash);

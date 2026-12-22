@@ -95,7 +95,7 @@ function systemPanel(data){
 function shortcuts(m,admin,actor){
   const item=(name,label,href)=>link(href,'pl-shortcut',icon(name),label,icon('arrow'));
   return el('nav',{class:'pl-shortcuts','aria-label':'Quick links'},
-    item('users','Users','/users'),
+    groupAllows(actor,'/users')&&item('users','Users','/users'),
     admin&&item('briefcase',known(m.resellers)?'Resellers ('+count(m.resellers)+')':'Resellers','/resellers/list'),
     groupAllows(actor,'/reports/heavy-users')&&item('chart','Heavy users','/reports/heavy-users'),
     admin&&item('activity','RADIUS Logs','/radius-logs'));
@@ -110,7 +110,7 @@ export function renderPulseDashboard(main,data={}, {actor={},refresh}={}){
   const time=at(data.generated_at??data.updated_at,defs.timezone);
   const intro=el('div',{class:'pl-intro'},el('div',{class:'pl-title'},el('h1',{},'Network overview'),
     time&&el('span',{class:'pl-time',title:defs.timezone},'Updated '+time)),
-    el('div',{class:'pl-actions'},update,!actor.read_only&&link('/users/add','rf-button rf-button--primary pl-add',glyph('add'),'Add user')));
+    el('div',{class:'pl-actions'},update,groupAllows(actor,'/users/add')&&link('/users/add','rf-button rf-button--primary pl-add',glyph('add'),'Add user')));
   main.replaceChildren(el('div',{class:'pl-dashboard'},intro,summary(m,defs,actor),
     el('div',{class:'pl-grid'},pulseChart(data),attention(m,defs,actor),services(data,actor),
       admin?systemPanel(data):el('section',{class:'pl-panel pl-tools'},el('h2',{},'Quick links'),shortcuts(m,false,actor))),

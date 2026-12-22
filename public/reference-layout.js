@@ -126,31 +126,43 @@ const pageGrants=new Map([
   ['/reports/plan-analysis','view_users view_service_distribution'],['/reports/ip-audit','view_users view_ip_audit'],
   ['/tickets/dashboard','view_all_tickets'],['/tickets/board','view_all_tickets']
 ]);
+const resellerPages=new Map([
+ ['/users/add','add_users'],['/users/add-bulk','admin_add_bulk'],['/users/update-bulk','change_bulk_users'],
+ ['/users/cancel-line','line_cancel_requests'],['/money/transfer','add_money'],['/money/withdraw','withdraw_money'],
+ ['/retail-invoices','view_transactions'],['/customers','manage_customers'],['/addons','edit_addons'],
+ ['/addons/users','addon_user'],['/cpe/list','list_cpe'],['/cpe/firmware','firmware_cpe'],
+ ['/load-balance/list-reports','load_balance_detection'],['/notifications','reseller_notification'],
+ ['/helpdesk/queue','view_all_tickets'],['/helpdesk/my-tickets','issue_tickets'],
+ ['/helpdesk/all','view_all_tickets'],['/helpdesk/dashboard','view_all_tickets']
+]);
+const navigationGrants=actor=>actor?.read_only?actor.permissions:actor?.navigation_permissions;
 export function groupAllows(actor,route){
-  if(!actor?.read_only)return true;
+  if(!actor?.read_only&&actor?.role!=='reseller')return true;
   const url=new URL(route,'http://nexus.local'),path=url.pathname;
   if(['/account','/account/password','/settings/two-factor-auth'].includes(path))return true;
-  if(/^\/users\/edit\/[^/]+$/.test(path))return actor.permissions?.includes('view_users')===true;
+  const permissions=navigationGrants(actor);
+  if(!Array.isArray(permissions))return false;
+  if(/^\/users\/edit\/[^/]+$/.test(path))return permissions.includes('view_users');
   const target=path==='/users'&&['online','1'].includes(url.searchParams.get('status'))?'/users?status=online':path;
-  const grants=pageGrants.get(target);
-  return !!grants&&grants.split(' ').every(key=>actor.permissions?.includes(key));
+  const grants=pageGrants.get(target)||(!actor.read_only&&resellerPages.get(target));
+  return !!grants&&grants.split(' ').every(key=>permissions.includes(key));
 }
 export function groupHome(actor){
-  if(!actor?.read_only)return '/';
-  return [...pageGrants.keys()].find(path=>groupAllows(actor,path))||'/settings/two-factor-auth';
+  if(!actor?.read_only&&actor?.role!=='reseller')return '/';
+  return [...pageGrants.keys(),...resellerPages.keys()].find(path=>groupAllows(actor,path))||'/settings/two-factor-auth';
 }
 export function groupNavigation(actor){
   const sections=pulseNavigation();
-  if(!actor?.read_only)return sections;
+  if(!actor?.read_only&&actor?.role!=='reseller')return sections;
   return sections.map(section=>({...section,items:section.items.flatMap(item=>{
     if(!item.children)return groupAllows(actor,item.path)?[item]:[];
-    const children=item.children.filter(c=>groupAllows(actor,c.path));
+    const children=item.children.filter(c=>groupAllows(actor,c.path)&&(actor.role!=='reseller'||c.path!=='/settings/two-factor-auth'));
     return children.length?[{...item,children}]:[];
   })})).filter(section=>section.items.length);
 }
 const detailGrants={'Live graph':'view_user_graph','Speed history':'view_user_graph',Quota:'view_fup',Counters:'view_counters',Logs:'view_logs',Invoices:'view_transactions',Wallet:'view_transactions',Refills:'view_transactions'};
 export function groupDetailTab(actor,label){
-  return !actor?.read_only||!detailGrants[label]||actor.permissions?.includes(detailGrants[label])===true;
+  return (!actor?.read_only&&actor?.role!=='reseller')||!detailGrants[label]||navigationGrants(actor)?.includes(detailGrants[label])===true;
 }
 function pulseSidebarItem(item,administrator){
   if(!item.children)return item;

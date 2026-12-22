@@ -339,7 +339,7 @@ test('Pulse resolves filters and edit pages, then clears stale tabs on standalon
   }
 });
 
-for(const actor of [{role:'admin',read_only:true,permissions:['list_services']},{role:'reseller'}]){
+for(const actor of [{role:'admin',read_only:true,permissions:['list_services']},{role:'reseller',navigation_permissions:['list_services']}]){
   test('Pulse hides restricted destinations for '+(actor.read_only?'read-only operators':'resellers'),t=>{
     const {view}=shell(t,{actor,route:'/services'});
     assert.ok(link(activeTabs(view),'/services'));
@@ -388,4 +388,23 @@ test('restricted accounts see only granted navigation, including section tabs an
  assert.equal(groupDetailTab(actor,'Wallet'),false);
  assert.equal(groupHome({...actor,permissions:[]}),'/settings/two-factor-auth');
  assert.equal(groupHome({...actor,permissions:['list_services']}),'/services');
+});
+
+test('Services and Money tabs and direct routes honor the effective grants',async t=>{
+ const {groupAllows,groupNavigation}=await import('../public/reference-layout.js');
+ const paths=(actor,label)=>groupNavigation(actor).flatMap(s=>s.items).find(i=>i.label===label)?.children.map(c=>c.path)??[];
+ const reseller={role:'reseller',navigation_permissions:['list_services','view_service_distribution']};
+ assert.deepEqual(groupNavigation({role:'reseller'}),[]);
+ assert.deepEqual(paths(reseller,'Services'),['/services','/services/distribution']);
+ for(const read_only of [true,false]){
+  const actor={role:'reseller',read_only,[read_only?'permissions':'navigation_permissions']:['view_service_distribution','view_transactions']};
+  assert.deepEqual(paths(actor,'Services'),['/services/distribution']);
+  assert.deepEqual(paths(actor,'Money'),read_only?['/money/pending']:['/money/pending','/retail-invoices']);
+  for(const path of ['/services','/services/add','/services/edit/x','/services/table','/services/reseller?reseller_id=x','/money/transfer','/money/withdraw',...(read_only?['/retail-invoices']:[])])
+   assert.equal(groupAllows(actor,path),false,path);
+  assert.deepEqual(paths({...actor,permissions:[],navigation_permissions:[]},'Money'),[]);
+ }
+ const {view}=shell(t,{actor:{role:'reseller',read_only:true,permissions:['view_transactions']},route:'/money/pending'});
+ assert.ok(link(activeTabs(view),'/money/pending'));
+ for(const path of ['/money/transfer','/money/withdraw','/retail-invoices'])assert.equal(link(view.element,path),undefined);
 });

@@ -551,7 +551,7 @@ export function createReferencePages(ctx) {
     // Let column choices expand below the row without widening its scroll area.
     tools.append(choices);
     const clients=status==='online'&&actor.role==='admin'&&!actor.read_only?el('a',{class:'rf-button rf-button--secondary',href:'#ref/pppoe-clients'},'All PPPoE clients'):null;
-    replace(main,heading(title,[quotaState,liveState,clients,downloadAll,!actor.read_only?button('Add User',()=>navigate('/users/add'),{variant:'primary'}):null]),archiveTabs,tools,panel('',host));renderRows();
+    replace(main,heading(title,[quotaState,liveState,clients,downloadAll,groupAllows(actor,'/users/add')?button('Add User',()=>navigate('/users/add'),{variant:'primary'}):null]),archiveTabs,tools,panel('',host));renderRows();
   }
   function customerLedger(rows, onRecorded, summary=[]) {
     const actions=r=>{

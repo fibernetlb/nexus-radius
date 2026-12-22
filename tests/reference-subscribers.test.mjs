@@ -280,3 +280,22 @@ test('new this month restricts subscriber results by date and reseller scope',t=
  assert.equal(result.total,1);
  assert.equal(result.items[0].id,fresh.user.id);
 });
+
+test('reseller dashboard groups default to empty and follow assignment and removal',t=>{
+ const f=fixture(t),who=f.partners[0],id=who.reseller_id,group=randomId();
+ assert.deepEqual(who.navigation_permissions,[]);
+ const at=new Date().toISOString();
+ f.run("INSERT INTO reference_resources VALUES(?,'permission_group',NULL,?,1,?,?,?,NULL)",group,JSON.stringify({name:'Sales',permissions:['view_users','add_users']}),f.actor.id,at,at);
+ const row=()=>f.api.getReferenceReseller(f.actor,id);
+ const set=value=>f.api.updateReferenceReseller(f.actor,id,{revision:row().revision,dashboard_group_id:value});
+ assert.ok(row().dashboard_groups.some(g=>g.id===group));
+ assert.throws(()=>set(randomId()),{status:400});
+ set(group);
+ const session=f.s.login(who.email,'ReferencePartnerPassword1!');
+ assert.deepEqual(session.actor.navigation_permissions,['view_users','add_users']);
+ assert.deepEqual(f.partners[1].navigation_permissions,[]);
+ f.run("UPDATE reference_resources SET deleted_at=? WHERE id=?",at,group);
+ assert.deepEqual(f.s.authenticate(session.token).navigation_permissions,[]);
+ set('');
+ assert.equal(row().dashboard_group_id,'');
+});

@@ -299,7 +299,7 @@ test('admin archive keeps duplicate usernames separate and never offers actions 
 });
 
 test('resellers cannot access imported snapshots by tab or direct route',async t=>{
-  const {main,render,history}=fixture(t,{actor:{role:'reseller',reseller_id:'r1'}});
+  const {main,render,history}=fixture(t,{actor:{role:'reseller',reseller_id:'r1',navigation_permissions:['view_users']}});
   await render('/users/archived');
   assert.match(main.textContent,/restorable/);
   assert.equal(main.button('Imported snapshots'),undefined);
@@ -920,7 +920,7 @@ function actionArtwork(grid){
 for(const role of ['admin','reseller']){
   test('Users Actions keeps distinct, decorative icons and scoped shared controls for '+role,async t=>{
     const {ordinary,frame}=directoryPresence(),other={...ordinary,id:'session4',username:'another-user'};
-    const {main,body,render}=fixture(t,{actor:{role},userData:()=>frame(ordinary,other)});
+    const {main,body,render}=fixture(t,{actor:{role,navigation_permissions:['view_users','view_sessions_users','view_transactions']},userData:()=>frame(ordinary,other)});
     await render('/users?status=online');
     const single=await subscriberActions(main,body,ordinary);
     const icons=actionArtwork(single.querySelector('.rf-action-grid'));
@@ -1062,7 +1062,7 @@ test('An unverified first Ping waits for manual retry and hides the transport er
 
 test('A changed session stops Ping and requires a manual restart, without showing the other session',async t=>{
   const {requests,advance,open}=await pingDirectory(t,i=>i===2
-    ?pingReading(i,'radius',18,{session_id:'other',target:'192.0.2.80'}):pingReading(i,'radius'),{role:'reseller'});
+    ?pingReading(i,'radius',18,{session_id:'other',target:'192.0.2.80'}):pingReading(i,'radius'),{role:'reseller',navigation_permissions:['view_users','view_sessions_users']});
   const panel=await open();
   await advance(1000);await advance(5000);
   assert.equal(requests.length,2);

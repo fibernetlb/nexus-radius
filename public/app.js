@@ -427,7 +427,7 @@ async function startWorkspace() {
   if(!actor||actor!==state.actor)return;
   startingActor=null;
   if(runtime){Object.assign(state.settings,runtime);runtimeActor=actor;runtimeReadAt=Date.now();}
-  if(actor.read_only&&groupHome(actor)!=='/'&&['','#overview','#ref/overview','#ref/'].includes(location.hash))
+  if((actor.read_only||actor.role==='reseller')&&groupHome(actor)!=='/'&&['','#overview','#ref/overview','#ref/'].includes(location.hash))
     history.replaceState(null,'','#ref'+groupHome(actor));
   await loadPage({runtimeReady:runtimeActor===actor});
 }

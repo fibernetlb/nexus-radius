@@ -91,6 +91,11 @@ export function resellerForm({rows,row=null,settings,passwordField}) {
       options:[{value:'active',label:'Enabled'},{value:'suspended',label:'Disabled'}],
       help:row?.password_configured===false?'Set a password before enabling this login.':'The reseller account must also be active to sign in.'}
   );
+  if(row&&Array.isArray(row.dashboard_groups)){
+    const options=[{value:'',label:'No group — hide all tabs'},...row.dashboard_groups.map(g=>({value:g.id,label:g.name}))];
+    if(row.dashboard_group_id&&!options.some(o=>o.value===row.dashboard_group_id))options.push({value:row.dashboard_group_id,label:'Unavailable group — no tabs'});
+    fields.push({name:'dashboard_group_id',type:'select',label:'Permission group',options,help:'Controls dashboard tabs only. Refresh the reseller session after changing groups.'});
+  }
   const byName = Object.fromEntries(fields.map(f=>[f.name,f]));
   byName.parent_reseller_id.options = parentOptions(rows,row);
   byName.status.label='Reseller status';
@@ -100,7 +105,7 @@ export function resellerForm({rows,row=null,settings,passwordField}) {
   return {
     values,
     fields:[
-      section('Dashboard access'),byName.login,byName.operator_name,byName.login_status,...(passwordField?[passwordField]:[]),
+      section('Dashboard access'),byName.login,byName.operator_name,byName.login_status,...(byName.dashboard_group_id?[byName.dashboard_group_id]:[]),...(passwordField?[passwordField]:[]),
       section('Contact'),byName.name,byName.phone,byName.contact_email,byName.address,
       section('Account'),byName.status,byName.parent_reseller_id,byName.permission_group,
       byName.credit_limit_cents,byName.skip_transfer_approval,

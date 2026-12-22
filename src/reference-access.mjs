@@ -84,6 +84,13 @@ export function createReferenceAccess(ctx) {
       if (operator.status !== 'active' || !['admin', 'reseller'].includes(operator.role) || operator.role === 'reseller' && (!operator.reseller_id || get('SELECT status FROM resellers WHERE id=?', operator.reseller_id)?.status !== 'active')) return invalidate(operator.id);
       // A stale projected identity never silently becomes an ordinary writer.
       if (actor.read_only === true) return invalidate(operator.id);
+      if(operator.role==='reseller'){
+        const group=get(`SELECT g.payload_json FROM reference_reseller_profiles p JOIN reference_resources g
+          ON g.id=json_extract(p.settings_json,'$.dashboard_group_id') AND g.kind='permission_group' AND g.deleted_at IS NULL
+          WHERE p.reseller_id=? AND p.deleted_at IS NULL`,operator.reseller_id);
+        const grants=group&&parse(group)?.permissions;
+        return {...fields(operator),navigation_permissions:Array.isArray(grants)&&grants.every(x=>typeof x==='string')?grants:[]};
+      }
       return fields(operator);
     }
     const state = profileState(operator, link);

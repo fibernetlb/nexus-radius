@@ -71,7 +71,7 @@ test('Pulse shows distinct currencies, real counts, service usage and actionable
 test('Pulse hides server details and administrative links when changing roles',t=>{
   const main=setup(t);
   renderPulseDashboard(main,data,{actor:admin});
-  for(const actor of [{role:'reseller'},{role:'admin',read_only:true,permissions:['view_users','view_dashboard_active']}]){
+  for(const actor of [{role:'reseller',navigation_permissions:['view_users','add_users']},{role:'admin',read_only:true,permissions:['view_users','view_dashboard_active']}]){
     renderPulseDashboard(main,data,{actor});
     assert.equal(main.links().includes('#ref/users/add'),!actor.read_only);
     assert.ok(main.links().includes('#ref/users'));
