@@ -1,3 +1,4 @@
+import {extendServiceTerm,refundedTerm} from './billing-term.mjs';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
 export const REFERENCE_REFUNDS_SCHEMA = `
@@ -78,8 +79,8 @@ export function migrateGroupRefunds(db){
 
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const MAX_MONEY=1000000000,MAX_BALANCE=9000000000000;
-const HELP='A refund receipt records an operator-confirmed outside cash return or a credit to the original paying wallet. It does not cancel service, rewind prepaid validity, or reset quota or usage.';
-const FIELDS=['invoice_id','amount_cents','confirm_amount_cents','method','reference','reason','keep_service','request_id'];
+const HELP='Service refunds shorten expiry by the refunded share of billed days. Quota history is retained. Legacy financial receipts retain their original terms.';
+const FIELDS=['invoice_id','amount_cents','confirm_amount_cents','method','reference','reason','keep_service','adjust_expiry','request_id'];
 const stable=value=>Array.isArray(value)?value.map(stable):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,stable(value[key])])):value;
 const failDefault=(status,message)=>{throw Object.assign(new Error(message),{status});};
 
@@ -102,8 +103,37 @@ export function createReferenceRefunds(ctx){
   return current;
  }
  function scopedUser(actor,subscriberId){const row=get(`SELECT id,reseller_id FROM subscribers WHERE id=?${actor.role==='admin'?'':' AND reseller_id=?'}`,identifier(subscriberId),...(actor.role==='admin'?[]:[actor.reseller_id]));if(!row)fail(404,'User not found');return row;}
- function data(body){object(body,FIELDS);identifier(body.invoice_id);if(!Number.isSafeInteger(body.amount_cents)||body.amount_cents<1||body.amount_cents>MAX_MONEY||body.confirm_amount_cents!==body.amount_cents)fail(400,'Confirm the exact positive integer refund amount in cents');if(!['manual_cash','original_wallet'].includes(body.method))fail(400,'Choose manual_cash or original_wallet');if(body.keep_service!==true)fail(400,'keep_service:true is required: this receipt does not cancel service or rewind prepaid validity');if(typeof body.request_id!=='string'||!UUID.test(body.request_id))fail(400,'Use a canonical lowercase UUID request_id');return {...body,reference:text(body.reference,'Refund reference',3,160),reason:text(body.reason,'Refund reason',3,1000,true)};}
- function publicReceipt(row){return {id:row.id,subscriber_id:row.subscriber_id,invoice_id:row.invoice_id,payment_id:row.payment_id,amount_cents:row.amount_cents,currency:row.currency,method:row.method,reference:row.reference,reason:row.reason,status:'recorded',keep_service:true,recorded_by:row.operator_id,created_at:row.created_at,wallet_entry_id:row.wallet_entry_id??null,wallet_credit_recorded:row.method==='original_wallet',cash_return_recording_only:row.method==='manual_cash',external_delivery:false,service_cancellation:false,help:HELP};}
+ function data(body){object(body,FIELDS);identifier(body.invoice_id);if(!Number.isSafeInteger(body.amount_cents)||body.amount_cents<1||body.amount_cents>MAX_MONEY||body.confirm_amount_cents!==body.amount_cents)fail(400,'Confirm the exact positive integer refund amount in cents');if(!['manual_cash','original_wallet'].includes(body.method))fail(400,'Choose manual_cash or original_wallet');if(body.adjust_expiry===true?Object.hasOwn(body,'keep_service'):body.keep_service!==true||Object.hasOwn(body,'adjust_expiry'))fail(400,'Confirm refund terms');if(typeof body.request_id!=='string'||!UUID.test(body.request_id))fail(400,'Use a canonical lowercase UUID request_id');return {...body,reference:text(body.reference,'Refund reference',3,160),reason:text(body.reason,'Refund reason',3,1000,true)};}
+ function publicReceipt(row){const change=get('SELECT before_expiry,after_expiry,days_removed FROM refund_expiry_changes WHERE receipt_id=?',row.id);return {id:row.id,subscriber_id:row.subscriber_id,invoice_id:row.invoice_id,payment_id:row.payment_id,amount_cents:row.amount_cents,currency:row.currency,method:row.method,reference:row.reference,reason:row.reason,status:'recorded',keep_service:!change,...change,recorded_by:row.operator_id,created_at:row.created_at,wallet_entry_id:row.wallet_entry_id??null,wallet_credit_recorded:row.method==='original_wallet',cash_return_recording_only:row.method==='manual_cash',external_delivery:false,service_cancellation:false,help:HELP};}
+
+ function expiryChange(invoice,returned,amount){
+  if(invoice.kind!=='service')return null;
+  const sub=get('SELECT valid_until,plan_id FROM subscribers WHERE id=?',invoice.subscriber_id);
+  const terms=invoice.billing_terms_json?JSON.parse(invoice.billing_terms_json):{unit:'day',count:invoice.cycle_days};
+  const saved=get('SELECT * FROM service_payment_periods WHERE invoice_id=?',invoice.id);
+  const prior=get('SELECT * FROM refund_expiry_changes WHERE invoice_id=? ORDER BY refunded_cents DESC LIMIT 1',invoice.id);
+  const conflict=()=>fail(409,'Cannot verify the original service period or expiry has changed. Review the latest payment before refunding.');
+  if(sub.plan_id!==invoice.plan_id||!sub.valid_until||(prior?.refunded_cents??0)!==returned)conflict();
+  if(get("SELECT 1 FROM invoices WHERE subscriber_id=? AND kind='service' AND status='paid' AND id<>? AND (paid_at>? OR (paid_at=? AND seq>?)) LIMIT 1",invoice.subscriber_id,invoice.id,invoice.paid_at,invoice.paid_at,invoice.seq))conflict();
+  // Older payments have no saved start. Only accept a verifiable period end.
+  let start=saved?.starts_at??invoice.paid_at;
+  if(!Number.isFinite(Date.parse(start)))conflict();
+  let end=saved?.ends_at??terms.period_end;
+  if(!end){
+   const expected=extendServiceTerm(start,terms);
+   const original=prior?get('SELECT before_expiry FROM refund_expiry_changes WHERE invoice_id=? ORDER BY refunded_cents LIMIT 1',invoice.id).before_expiry:sub.valid_until;
+   if(!(Math.abs(Date.parse(expected)-Date.parse(original))<=1000))conflict();
+   end=original;
+   if(terms.unit==='day')start=new Date(Date.parse(end)-terms.count*86400000).toISOString();
+  }
+  if(sub.valid_until!==(prior?prior.after_expiry:end)||!(Date.parse(end)>Date.parse(start)))conflict();
+  const total=returned+amount;
+  const next=refundedTerm(terms,start,end,invoice.amount_cents,total);
+  const past=refundedTerm(terms,start,end,invoice.amount_cents,returned);
+  const after=total===invoice.amount_cents?(saved?saved.previous_expiry:start):next.expiry;
+  if(after!==null&&!(Date.parse(after)<=Date.parse(sub.valid_until)))conflict();
+  return {before:sub.valid_until,after,days:next.removed-past.removed,total,billed_days:next.days};
+ }
  function alreadyReturned(invoice){
   const native=get('SELECT COALESCE(SUM(amount_cents),0) total FROM reference_refunds WHERE invoice_id=?',invoice.id).total;
   const outside=all('SELECT e.amount_cents,a.currency FROM reference_wallet_entries e JOIN reference_wallet_accounts a ON a.id=e.account_id WHERE e.invoice_id=? AND e.amount_cents>0 AND NOT EXISTS(SELECT 1 FROM reference_refunds r WHERE r.wallet_entry_id=e.id)',invoice.id);
@@ -148,9 +178,16 @@ export function createReferenceRefunds(ctx){
     run('UPDATE reference_wallet_accounts SET revision=revision+1 WHERE id=?',account.id);
    }
    run('INSERT INTO reference_refunds(id,subscriber_id,invoice_id,payment_id,operator_id,amount_cents,currency,method,reference,reason,status,keep_service,wallet_account_id,wallet_entry_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',receiptId,sub.id,invoice.id,payment.id,current.id,input.amount_cents,invoice.currency,input.method,input.reference,input.reason,'recorded',1,account?.id??null,entryId,created);
+   if(input.adjust_expiry){
+    const change=expiryChange(invoice,returned,input.amount_cents);
+    if(change){
+     run('INSERT INTO refund_expiry_changes VALUES(?,?,?,?,?,?)',receiptId,invoice.id,change.before,change.after,change.days,change.total);
+     if(run('UPDATE subscribers SET valid_until=? WHERE id=? AND valid_until=?',change.after,uid,change.before).changes!==1)fail(409,'Expiry changed during refund');
+    }
+   }
    ctx.commissionRefund?.({actor:current,invoice,sub,receiptId,amount_cents:input.amount_cents});
    const result=publicReceipt(get('SELECT * FROM reference_refunds WHERE id=?',receiptId));
-   audit(current,input.method==='manual_cash'?'Manual cash-return receipt recorded':'Original wallet refund recorded',`Receipt ${receiptId}; ${input.amount_cents} ${invoice.currency} cents; service history retained`,sub.reseller_id);
+   audit(current,input.method==='manual_cash'?'Manual cash-return receipt recorded':'Original wallet refund recorded',`Receipt ${receiptId}; ${input.amount_cents} ${invoice.currency} cents; expiry ${result.keep_service?'unchanged':result.after_expiry??'cleared'}`,sub.reseller_id);
    run('INSERT INTO reference_refund_operations VALUES(?,?,?,?,?,?,?,?)',current.id,input.request_id,sub.id,receiptId,'refund',hmac,JSON.stringify(result),created);
    return {data:result,status:201};
   });
@@ -164,7 +201,7 @@ export function createReferenceRefunds(ctx){
   const page=number(query.page,1,1,100000),pageSize=number(query.page_size,100,1,500),scope=where.length?' WHERE '+where.join(' AND '):'',base=' FROM reference_refunds r JOIN subscribers s ON s.id=r.subscriber_id';
   const total=get('SELECT COUNT(*) total'+base+scope,...args).total,items=all('SELECT r.*'+base+scope+' ORDER BY r.created_at DESC,r.id DESC LIMIT ? OFFSET ?',...args,pageSize,(page-1)*pageSize).map(publicReceipt);
   const totals=all('SELECT r.currency,SUM(r.amount_cents) amount_cents'+base+scope+' GROUP BY r.currency ORDER BY r.currency',...args);
-  return {items,total,page,page_size:pageSize,totals_by_currency:totals,service_kept:true,external_delivery:false,help:HELP};
+  return {items,total,page,page_size:pageSize,totals_by_currency:totals,service_kept:items.every(row=>row.keep_service),external_delivery:false,help:HELP};
  }
  function handle({actor,method,path,body={},query={}}){
   if(typeof path!=='string'||path.length>512)return undefined;const action=path.match(/^\/users\/([^/]+)\/actions\/refund$/),list=path.match(/^\/users\/([^/]+)\/refunds$/);
@@ -172,15 +209,24 @@ export function createReferenceRefunds(ctx){
   if(choices){
    if(method!=='GET')fail(405,'Use GET for refund options');
    const current=actorNow(actor,true),sub=scopedUser(current,choices[1]);
-   if(current.role!=='reseller')fail(403,'Reseller access required');
+
    const items=[];
-   for(const invoice of all("SELECT id,printf('INV-%06d',seq) AS number,amount_cents,currency FROM invoices WHERE subscriber_id=? AND status='paid' AND amount_cents>0 ORDER BY created_at DESC",sub.id)){
+   for(const invoice of all("SELECT id,printf('INV-%06d',seq) AS number,amount_cents,currency,kind FROM invoices WHERE subscriber_id=? AND status='paid' AND amount_cents>0 ORDER BY created_at DESC",sub.id)){
     const payment=get('SELECT * FROM payments WHERE invoice_id=?',invoice.id);
     if(!payment||payment.amount_cents!==invoice.amount_cents)continue;
-    const method=originalMethod(current,sub,invoice,payment);
+    const method=current.role==='admin'?'manual_cash':originalMethod(current,sub,invoice,payment);
     if(!method)continue;
     const remaining=payment.amount_cents-alreadyReturned(invoice);
-    if(remaining>0)items.push({...invoice,method,remaining});
+    if(remaining>0){
+     let billed_days=null,blocked='';
+     if(invoice.kind==='service'){
+      try{
+       const paid=get('SELECT * FROM invoices WHERE id=?',invoice.id);
+       billed_days=expiryChange(paid,payment.amount_cents-remaining,remaining).billed_days;
+      }catch(error){if(![400,409].includes(error.status))throw error;blocked=error.message;}
+     }
+     items.push({...invoice,method,remaining,billed_days,blocked});
+    }
    }
    return {data:{items}};
   }

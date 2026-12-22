@@ -103,8 +103,10 @@ export function createPlanChanges(ctx) {
     if(!invoice||invoice.payment_cents!==invoice.amount_cents||invoice.amount_cents<=0)
       fail(409,'The original paid service invoice is unavailable');
     const terms=invoice.billing_terms_json?JSON.parse(invoice.billing_terms_json):null;
+    const adjustment=get('SELECT after_expiry FROM refund_expiry_changes WHERE invoice_id=? ORDER BY refunded_cents DESC LIMIT 1',invoice.id);
+    const effectiveEnd=adjustment?adjustment.after_expiry:terms?.period_end;
     if(terms?.activation_mode!=='monthly_cycle'||terms.unit!=='month'||terms.count!==1||
-       terms.period_end!==sub.valid_until||!Number.isInteger(terms.period_days)||terms.period_days<1||
+       effectiveEnd!==sub.valid_until||!Number.isInteger(terms.period_days)||terms.period_days<1||
        !Number.isInteger(terms.cycle_days)||terms.cycle_days<28||terms.cycle_days>31||terms.period_days>terms.cycle_days)
       fail(409,'A single paid monthly cycle with a verified expiry is required');
     const debits=all(`SELECT a.id,a.currency,a.owner_kind,a.owner_id,a.revision,e.amount_cents,e.id entry_id
@@ -137,7 +139,7 @@ export function createPlanChanges(ctx) {
     if(sale.currency!==invoice.currency)fail(409,'Changing service across currencies is unsupported');
     const time=now(),cycle=service.invoiceCycleSettings();
     const next=snapshotBillingTerms(target,ctx.timezone,cycle,time);
-    if(next.activation_mode!=='monthly_cycle'||next.count!==1||next.period_end!==sub.valid_until||
+    if(next.activation_mode!=='monthly_cycle'||next.count!==1||next.period_end!==terms.period_end||
        next.cycle_days!==terms.cycle_days||next.timezone!==terms.timezone||
        next.anchor_day!==terms.anchor_day||next.expiry_time!==terms.expiry_time)
       fail(409,'The plans must share the current billing cycle. Future prepaid terms require review.');
@@ -149,12 +151,12 @@ export function createPlanChanges(ctx) {
     if(fee!==0)fail(409,'Changes with a nonzero service fee require manual review');
     // Only the local dates matter, even before noon or across a DST change.
     // The source excludes the change date from downgrade credits.
-    const days=localDaysUntil(time,terms);
+    const days=localDaysUntil(time,{...terms,period_end:sub.valid_until});
     const remaining=Math.max(0,Math.min(terms.period_days,days-(delta<0?1:0)));
     const adjustment=Math.floor((Math.abs(delta)*remaining+Math.floor(terms.cycle_days/2))/terms.cycle_days);
     const credit=delta<0&&!policies.allow_downgrade_no_refund?adjustment:0,debit=delta>0?adjustment:0;
     const prior=creditHistory(invoice,wallet);
-    if(credit>prior.available)fail(409,'The unreturned service payments cannot cover this credit');
+    if(credit>prior.available)fail(409,'Downgrade credit '+(credit/100).toFixed(2)+' '+invoice.currency+' exceeds the remaining refundable balance of '+(prior.available/100).toFixed(2)+' '+invoice.currency+'. Previously returned '+(prior.returned/100).toFixed(2)+' '+invoice.currency+'. No change was made.');
     const balance=get('SELECT COALESCE(SUM(amount_cents),0) n FROM reference_wallet_entries WHERE account_id=?',wallet.id).n;
     const after=balance+credit-debit;
     if(!Number.isSafeInteger(balance)||!Number.isSafeInteger(after)||after>MAX_BALANCE)fail(409,'The wallet balance requires review');

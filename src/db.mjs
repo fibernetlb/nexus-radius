@@ -207,6 +207,16 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
     } catch(error) { if(db.isTransaction)db.exec('ROLLBACK');db.close();throw error; }
   }
   migrateGroupRefunds(db);
+  db.exec(`CREATE TABLE IF NOT EXISTS service_payment_periods(
+    invoice_id TEXT PRIMARY KEY REFERENCES invoices(id),previous_expiry TEXT,
+    starts_at TEXT NOT NULL,ends_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS refund_expiry_changes(
+    receipt_id TEXT PRIMARY KEY REFERENCES reference_refunds(id),
+    invoice_id TEXT NOT NULL REFERENCES invoices(id),before_expiry TEXT NOT NULL,
+    after_expiry TEXT,days_removed REAL NOT NULL,refunded_cents INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS refund_expiry_invoice ON refund_expiry_changes(invoice_id,refunded_cents);`);
   // Earlier buckets only identify the combined exemption. Keep those totals
   // authoritative and record the reason only for newly observed bytes.
   db.exec(`CREATE TABLE IF NOT EXISTS daily_usage_split(

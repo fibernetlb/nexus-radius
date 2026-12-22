@@ -790,6 +790,8 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
           const base = servicePeriodBase(sub);
           const terms=fresh.billing_terms_json?JSON.parse(fresh.billing_terms_json):{unit:'day',count:fresh.cycle_days,timezone};
           validUntil=extendServiceTerm(base,terms);
+          run('INSERT INTO service_payment_periods(invoice_id,previous_expiry,starts_at,ends_at) VALUES(?,?,?,?)',
+            id,sub.valid_until??null,new Date(base).toISOString(),validUntil);
         }
         run('INSERT INTO payments VALUES(?,?,?,?,?,?)', randomId(), id, amount, reference, actor.id, iso());
         run('UPDATE invoices SET status=\'paid\',paid_at=? WHERE id=?', iso(), id);

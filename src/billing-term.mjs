@@ -98,3 +98,20 @@ export function extendServiceTerm(base, terms) {
   const target={...current,year,month,day:Math.min(current.day,maximumDay)};
   return new Date(localToInstant(target,zone)).toISOString();
 }
+
+// Reverse the cumulative amount once against the original term to avoid
+// accumulating rounding errors across installments. Daily plans use 24h days.
+export function refundedTerm(terms,start,end,paid,returned){
+  const day=86400000,zone=terms.timezone||'UTC',calendar=terms.unit==='month';
+  const base=Date.parse(start),finish=Date.parse(end);
+  if(!Number.isFinite(base)||!(finish>base)||!Number.isSafeInteger(paid)||paid<=0||
+    !Number.isSafeInteger(returned)||returned<0||returned>paid)fail('Invalid paid period.');
+  const last=calendar?wall(partsAt(finish,zone)):finish;
+  const span=terms.activation_mode==='monthly_cycle'?terms.period_days*day:
+    last-(calendar?wall(partsAt(base,zone)):base);
+  if(!Number.isSafeInteger(span)||span<=0||span>4000*day)fail('Invalid billed day count.');
+  const removed=Number((BigInt(span)*BigInt(returned)+BigInt(Math.floor(paid/2)))/BigInt(paid));
+  const target=last-removed;
+  const at=!removed?finish:calendar?localToInstant(partsAt(target,'UTC'),zone):target;
+  return {days:span/day,removed:removed/day,expiry:new Date(Math.max(base,Math.min(finish,at))).toISOString()};
+}

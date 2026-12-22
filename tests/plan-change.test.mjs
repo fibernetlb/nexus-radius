@@ -251,3 +251,17 @@ test('an assigned parent receives the exact quoted commission reversal alongside
   assert.equal(f.db.prepare("SELECT COUNT(*) n FROM reference_wallet_entries WHERE type='commission_reversal'").get().n,1);
   assert.equal(f.balance(),10000-1600+213);
 });
+
+test('downgrade quotes use the expiry shortened by a prorated wallet refund',t=>{
+ const f=fixture(t);
+ f.setting('user-policies',{allow_downgrade:true});
+ f.at('2026-12-13T14:00:00Z');
+ const before=f.quote(1300);
+ const receipt=f.ref('POST',f.path+'/actions/refund',{request_id:randomUUID(),invoice_id:f.purchase.purchase.invoice.id,
+  method:'original_wallet',amount_cents:400,confirm_amount_cents:400,reference:randomUUID(),reason:'Partial refund',adjust_expiry:true},f.admin);
+ assert.equal(receipt.days_removed,7.75);
+ const after=f.quote(1300);
+ assert.equal(after.valid_until,receipt.after_expiry);
+ assert.ok(after.remaining_days<before.remaining_days);
+ assert.ok(after.credit_cents<before.credit_cents);
+});

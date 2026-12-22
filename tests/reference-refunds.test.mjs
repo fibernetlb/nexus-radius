@@ -245,3 +245,48 @@ test('a reseller manager cannot edit a superior account or assign an unheld perm
  assert.throws(()=>f.ref('POST','/resellers',{dashboard_group_id:superior},a),{status:403});
  assert.throws(()=>f.ref('PATCH','/resellers/'+a.reseller_id,{revision:0},a),{status:403});
 });
+
+function timedRefund(f,amount){
+ const body=f.body(amount);delete body.keep_service;return {...body,adjust_expiry:true};
+}
+test('service refunds remove fractional paid days exactly once and full returns undo the term',t=>{
+ const f=fixture(t),expiry=()=>f.get('SELECT valid_until FROM subscribers WHERE id=?',f.sub.id).valid_until;
+ const end=expiry(),input=timedRefund(f,125);
+ const refund=body=>f.ref('POST','/users/'+f.sub.id+'/actions/refund',body);
+ const receipt=refund(input);
+ assert.equal(receipt.days_removed,3.75);
+ assert.equal(Date.parse(end)-Date.parse(expiry()),3.75*86400000);
+ assert.deepEqual(refund(input),receipt);
+ assert.equal(refund(timedRefund(f,375)).days_removed,11.25);
+ assert.equal(Date.parse(end)-Date.parse(expiry()),15*86400000);
+ assert.equal(refund(timedRefund(f,500)).after_expiry,null);
+ assert.equal(expiry(),null);
+});
+test('changed expiry prevents a wallet return and adjustment atomically',t=>{
+ const f=fixture(t,{payer:'subscriber'}),before=f.balance();
+ f.run('UPDATE subscribers SET valid_until=? WHERE id=?','2037-10-10T12:00:00.000Z',f.sub.id);
+ assert.throws(()=>f.refunds.recordRefund(f.admin,f.sub.id,timedRefund(f,100)),{status:409});
+ assert.equal(f.balance(),before);
+ assert.equal(f.get('SELECT COUNT(*) n FROM reference_refunds').n,0);
+});
+test('prorated invoice days preserve local time across daylight saving',async()=>{
+ const {refundedTerm}=await import('../src/billing-term.mjs');
+ const terms={unit:'month',activation_mode:'monthly_cycle',period_days:10,timezone:'America/New_York'};
+ assert.equal(refundedTerm(terms,'2026-03-02T17:00:00.000Z','2026-03-12T16:00:00.000Z',500,250).expiry,'2026-03-07T17:00:00.000Z');
+});
+
+test('dashboard offers service day price for the original payer and admin and reports adjusted expiry',t=>{
+ const f=fixture(t),path='/users/'+f.sub.id;
+ for(const legacy of [false,true]){
+  if(legacy)f.run('DELETE FROM service_payment_periods');
+  const option=f.ref('GET',path+'/refund-options').items[0];
+  assert.equal(option.billed_days,30);
+  assert.equal(option.remaining,1000);
+ }
+ const receipt=f.ref('POST',path+'/actions/refund',timedRefund(f,250));
+ const item=f.ref('GET',path+'/refunds').items[0];
+ assert.equal(item.keep_service,false);
+ assert.equal(item.after_expiry,receipt.after_expiry);
+ assert.equal(item.days_removed,7.5);
+ assert.equal(f.ref('GET',path+'/refund-options').items[0].remaining,750);
+});
