@@ -18,6 +18,9 @@ function fixture(t) {
     return s.login(row.email,password).actor;
   }
   const owner=reseller('sales');
+  const group=request(admin,'POST','/permissions/groups',{name:'Credit terms',permissions:['edit_invoice_due_days']});
+  const path='/resellers/'+owner.reseller_id;
+  request(admin,'PATCH',path,{revision:request(admin,'GET',path).revision,dashboard_group_id:group.id});
   const plan=s.createPlan(admin,{name:'Retail plan',price_cents:1300,currency:'USD',cycle_days:30,daily_quota_bytes:1000,
     down_kbps:30000,up_kbps:10000,fup_down_kbps:4000,fup_up_kbps:2000});
   s.createResellerService(admin,{reseller_id:owner.reseller_id,plan_id:plan.id,price_cents:800});

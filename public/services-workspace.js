@@ -258,12 +258,13 @@ export async function mountServicesWorkspace(host, options) {
     const render = () => {
       const query = search.value.trim().toLowerCase(), selected = catalogue.filter(p => p.name.toLowerCase().includes(query));
       resultCount.textContent = query ? `${count(selected.length)} of ${count(catalogue.length)} services` : `${count(catalogue.length)} service${catalogue.length === 1 ? '' : 's'}`;
-      const disclosures = selected.map(shapingDisclosure);
-      const catalogueTable = table('Service catalogue', ['Service', 'Speed down / up', 'Active subscribers', 'Default price', 'Projected revenue', 'Pool'], selected.map((p, index) => {
+      const showSpeed = ctx.actor?.role === 'admin' && !ctx.actor.reseller_id;
+      const disclosures = showSpeed ? selected.map(shapingDisclosure) : [];
+      const catalogueTable = table('Service catalogue', ['Service', ...(showSpeed ? ['Speed down / up'] : []), 'Active subscribers', 'Default price', 'Projected revenue', 'Pool'], selected.map((p, index) => {
         const info = distribution.get(p.id) || {}, base = p.service_settings?.base;
         return [
           ctx.admin ? el('div', { class: 'svc-actions' }, p.name, link('Details', 'service-edit', { id: p.id })) : el('span', { class: 'cell-primary' }, p.name),
-          disclosures[index].control, count(info.active), money(p.price_cents, p.currency),
+          ...(showSpeed ? [disclosures[index].control] : []), count(info.active), money(p.price_cents, p.currency),
           money(number(p.price_cents) * number(info.active), p.currency),
           base?.framed_pool || 'Not set'
         ];

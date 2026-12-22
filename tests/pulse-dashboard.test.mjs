@@ -73,6 +73,12 @@ test('Pulse hides server details and administrative links when changing roles',t
   renderPulseDashboard(main,data,{actor:admin});
   for(const actor of [{role:'reseller',navigation_permissions:['view_users','add_users']},{role:'admin',read_only:true,permissions:['view_users','view_dashboard_active']}]){
     renderPulseDashboard(main,data,{actor});
+    if(actor.role==='reseller'){
+      assert.match(main.textContent,/Network traffic/);
+      assert.doesNotMatch(main.textContent,/Growth|Network overview|Quick links|Top services|Add user|RADIUS server/);
+      assert.deepEqual(main.links(),[]);
+      continue;
+    }
     assert.equal(main.links().includes('#ref/users/add'),!actor.read_only);
     assert.ok(main.links().includes('#ref/users'));
     assert.ok(!main.links().some(path=>/^#ref\/(services\/edit|resellers|radius-logs|nases)/.test(path)));

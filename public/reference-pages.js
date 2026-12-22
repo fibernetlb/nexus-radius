@@ -82,6 +82,7 @@ const serviceRoutes = {'/services':'services','/services/add':'service-add','/se
 import { createPlanChange } from './plan-change.js';
 import { openRecharge } from './auto-recharge.js';
 import {archivedSnapshots,billingHistory,canReadHistory,historyOptions,historyKind,historySearchFields} from './billing-history.js';
+export const resellerCaption=(username,name)=>[...new Set([username,name].map(v=>String(v??'').trim()).filter(Boolean))].join(' · ')||'—';
 const resellerLabel=r=>r?.login?.trim()||r?.username?.trim()||r?.name?.trim()||'Unavailable';
 export function resellerListRows(rows,adminOnly=false){
   // Look up parents before filtering, using only accounts visible to this operator.
@@ -108,7 +109,9 @@ export function createReferencePages(ctx) {
   const refresh=()=>navigate(currentRoute,{reload:true});
   const changeService=createPlanChange({api,request,actor,toast,refresh,reviewPending,money,date,navigate,intents});
   const message=(body,tone='')=>el('p',{class:`rf-message ${tone}`,role:tone==='error'?'alert':undefined},body);
+  const visibleField=name=>actor.role!=='reseller'||!/(?:^|[_ -])ids?$/i.test(name);
   function recordColumns(columns) {
+    columns=columns.filter(c=>visibleField(typeof c==='string'?c:c.label??c.key));
     return columns.map(c=>typeof c==='string'?{key:c,label:human(c.replace(/_cents$/,'')),filter:true,render:(row,v)=>/_bytes$/.test(c)?bytes(v):/_cents$/.test(c)?money(v,row.currency||settings.billing_currency):/(_at|valid_until|expires_at)$/.test(c)?date(v):shown(v)}:c);
   }
   function recordTable(rows,columns,options={}) {
@@ -199,11 +202,15 @@ export function createReferencePages(ctx) {
     if(!host){toast('This online user does not have a valid IP address to open.',true);return;}
     window.open('http://'+host+'/','_blank','noopener,noreferrer');
   }
+  function visibleKeys(row){
+    const keys=Object.keys(row);
+    return keys.filter(visibleField);
+  }
   function details(value,usageHint=null) {
     if(value&&Array.isArray(value.items))return el('div',{},value.help||value.basis?message(value.help||value.basis):null,details(value.items));
-    if(Array.isArray(value))return value.length?recordTable(value,Object.keys(value[0]).filter(k=>!['secret','password_hash'].includes(k)).slice(0,12)):message('No records yet.');
+    if(Array.isArray(value))return value.length?recordTable(value,visibleKeys(value[0]).filter(k=>!['secret','password_hash'].includes(k)).slice(0,12)):message('No records yet.');
     if(value&&typeof value==='object'){
-      const entries=Object.entries(value).filter(([k])=>!['password_hash','secret'].includes(k)),simple=entries.filter(([,v])=>v==null||typeof v!=='object'),nested=entries.filter(([,v])=>v&&typeof v==='object');
+      const entries=Object.entries(value).filter(([k])=>visibleField(k)&&!['password_hash','secret'].includes(k)),simple=entries.filter(([,v])=>v==null||typeof v!=='object'),nested=entries.filter(([,v])=>v&&typeof v==='object');
       return el('div',{},simple.length?el('dl',{class:'rf-detail-grid'},...simple.flatMap(([k,v])=>{
         const cell=el('dd',{},/_bytes$/.test(k)?bytes(v):shown(v));
         if(k==='daily_usage'&&usageHint)quotaHint(cell,usageHint);
@@ -254,7 +261,7 @@ export function createReferencePages(ctx) {
   }
   function exportCsv(rows,name='report') {
     if(!rows.length){toast('There are no rows to download');return;}
-    const keys=Object.keys(rows[0]).filter(k=>!['password_hash','secret'].includes(k));
+    const keys=visibleKeys(rows[0]).filter(k=>!['password_hash','secret'].includes(k));
     const data=[keys.map(csvCell).join(','),...rows.map(row=>keys.map(k=>csvCell(typeof row[k]==='object'?shown(row[k]):row[k])).join(','))].join('\r\n');
     const url=URL.createObjectURL(new Blob(['\ufeff'+data],{type:'text/csv;charset=utf-8'})),a=el('a',{href:url,download:`nexus-${name}.csv`});a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
@@ -299,7 +306,7 @@ export function createReferencePages(ctx) {
   }
   async function userFields() {
     const [plans,resellers,customers]=await Promise.all([api('/plans'),actor.role==='admin'?api('/resellers'):[],collection('/customers').catch(()=>({items:[]}))]);
-    return [section('Login'),text('username','Username',{required:true,props:{maxlength:64,autocomplete:'off'}}),text('password','Password',{type:'password',revealPassword:true,props:{minlength:1},help:'Optional. PPP login stays off until a password is set.',autocomplete:'new-password'}),text('name','Full name',{required:true}),text('email','Email',{type:'email'}),section('Service'),select('plan_id','Service',plans.map(p=>option(p.id,p.name)),{required:true}),...(actor.role==='admin'?[select('reseller_id','Reseller',[emptyOption('Direct account'),...resellers.map(r=>option(r.id,r.name))])]:[]),section('Customer details'),select('customer_id','Customer',[emptyOption('No customer'),...items(customers).map(c=>option(c.id,c.name))]),text('mobile','Mobile'),text('nationality'),text('address'),text('region'),text('building'),text('cable_tag','Cable tag'),text('landline','Phone line'),select('line_type','Line type',['none','fiber','dsl'].map(x=>option(x,human(x)))),text('line_id','Line ID'),text('switch_name','Switch'),text('collector_name','Collector'),text('device'),text('mac_address','MAC address'),text('note','Notes',{type:'textarea',wide:true}),section('Tenant'),text('tenant_name','Tenant name'),text('tenant_phone','Tenant phone'),section('Billing'),check('own_price','Own price'),number('own_price_cents',`Own price (${settings.billing_currency} cents)`,{help:'Applies to future customer invoices. The reseller rate is set under Services.'}),number('discount_percent','Customer discount (%)',{min:0,max:100,step:0.01,value:0}),number('invoice_due_days','Invoice due after (days)',{max:3650,value:1}),section('Location & network'),number('latitude','Latitude',{min:-90,max:90,step:'any'}),number('longitude','Longitude',{min:-180,max:180,step:'any'}),text('framed_ip','Static IPv4'),text('framed_pool','NAS address pool')];
+    return [section('Login'),text('username','Username',{required:true,props:{maxlength:64,autocomplete:'off'}}),text('password','Password',{type:'password',revealPassword:true,props:{minlength:1},help:'Optional. PPP login stays off until a password is set.',autocomplete:'new-password'}),text('name','Full name',{required:true}),text('email','Email',{type:'email'}),section('Service'),select('plan_id','Service',plans.map(p=>option(p.id,p.name)),{required:true}),...(actor.role==='admin'?[select('reseller_id','Reseller',[emptyOption('Direct account'),...resellers.map(r=>option(r.id,r.name))])]:[]),section('Customer details'),select('customer_id','Customer',[emptyOption('No customer'),...items(customers).map(c=>option(c.id,c.name))]),text('mobile','Mobile'),text('nationality'),text('address'),text('region'),text('building'),text('cable_tag','Cable tag'),text('landline','Phone line'),select('line_type','Line type',['none','fiber','dsl'].map(x=>option(x,human(x)))),text('line_id','Line ID'),text('switch_name','Switch'),text('collector_name','Collector'),text('device'),text('mac_address','MAC address'),text('note','Notes',{type:'textarea',wide:true}),section('Tenant'),text('tenant_name','Tenant name'),text('tenant_phone','Tenant phone'),section('Billing'),check('own_price','Own price'),number('own_price_cents',`Own price (${settings.billing_currency} cents)`,{help:'Applies to future customer invoices. The reseller rate is set under Services.'}),number('discount_percent','Customer discount (%)',{min:0,max:100,step:0.01,value:0}),number('invoice_due_days','Invoice due after (days)',{disabled:!(actor.role==='admin'||actor.navigation_permissions?.includes('edit_invoice_due_days')),max:3650,value:1}),section('Location & network'),number('latitude','Latitude',{min:-90,max:90,step:'any'}),number('longitude','Longitude',{min:-180,max:180,step:'any'}),text('framed_ip','Static IPv4'),text('framed_pool','NAS address pool')];
   }
   async function userList(main,path,query) {
     const statusNames={'1':'online','3':'active','5':'stopped','6':'expiring_soon'},archived=path.endsWith('/archived'),status=archived?'archived':statusNames[query.get('status')]||query.get('status')||'all',line=query.get('line_type')||'all';
@@ -359,7 +366,7 @@ export function createReferencePages(ctx) {
     const directoryRows=data=>items(data).filter(u=>fullAdmin||u.presence_source!=='pppoe_only')
       .map(u=>({...localOnlineRow(u),abuse:u.abuse===true})).filter(matchesStatus);
     const onlineLabel=u=>u.online?'Online':'Offline';
-    const resellerLabel=u=>u.reseller_username||u.reseller_name||'—';
+    const resellerLabel=u=>resellerCaption(u.reseller_username,u.reseller_name);
     const onlineColumn={key:'online',label:'Online',filter:true,liveKey:onlineLabel,
       searchValue:onlineLabel,
       render:u=>el('span',{class:`rf-status ${u.online?'is-success':''}`,title:'Online means a current session on this RADIUS server.'},onlineLabel(u))};
@@ -671,7 +678,42 @@ export function createReferencePages(ctx) {
   }
   function liveGraphPanel(id) {
     const content=el('div'),state=el('p',{class:'rf-chart-status','aria-live':'polite'});let disposed=false,timer=null,busy=false;
-    const load=async()=>{if(disposed||busy||document.hidden)return;busy=true;try{const value=await request(`/users/${encodeURIComponent(id)}/live-graph`);if(disposed)return;const chart=accountingChart(value.series),rate=v=>v==null?'Unknown':(v/1e6).toLocaleString(undefined,{maximumFractionDigits:3})+' Mbit/s';state.textContent=value.latest_observed_at?`${value.fresh?'Latest':'Stale'} observation: ${date(value.latest_observed_at)}`:'No accounting intervals have been recorded yet.';replace(content,message(value.basis),chart?el('div',{},el('div',{class:'rf-chart-legend'},el('span',{class:'is-download'},'Download'),el('span',{class:'is-upload'},'Upload')),chart):null,recordTable(value.series,[{key:'observed_at',label:'Observed',render:r=>date(r.observed_at)},{key:'download_bps',label:'Download',render:r=>rate(r.download_bps)},{key:'upload_bps',label:'Upload',render:r=>rate(r.upload_bps)},'input_bytes','output_bytes'],{caption:'Measured accounting intervals',emptyText:'Samples will appear after new RADIUS accounting updates.'}));}catch(error){if(!disposed)state.textContent=error.message;}finally{busy=false;}};
+    const chartHost=el('div',{class:'rf-live-plot'}),readings=el('details',{},el('summary',{style:{cursor:'pointer',padding:'10px'}},'Accounting intervals'));
+    const rows=el('div');
+    readings.append(rows);
+    content.append(chartHost,readings);
+    const speed=v=>Number.isFinite(v)?(v/1e6).toLocaleString(undefined,{maximumFractionDigits:v>=1e6?1:3})+' Mbps':'—';
+    let previous;
+    async function load(){
+      if(disposed||busy||document.hidden)return;
+      busy=true;
+      try{
+        const value=await request('/users/'+encodeURIComponent(id)+'/live-graph');
+        if(disposed)return;
+        const series=value.series,latest=series.at(-1);
+        state.textContent=value.latest_observed_at?(value.fresh?'Latest sample':'Stale sample')+' · '+new Date(value.latest_observed_at).toLocaleString(undefined,{hourCycle:'h23'})+' · Checks every 10 s':'Waiting for accounting samples';
+        const key=[latest?.id,latest?.observed_at,series.length].join('/');
+        if(previous===key)return;
+        const chart=accountingChart(series);
+        const metric=(key,label,color)=>{
+          const peak=series.slice(-120).reduce((n,r)=>Number.isFinite(r[key])?Math.max(n??0,r[key]):n,null);
+          return el('div',{style:{borderLeft:'3px solid '+color,padding:'6px 12px'}},
+            el('strong',{style:{color}},label),
+            el('div',{style:{fontSize:'clamp(15px,2vw,23px)',fontWeight:'700',fontVariantNumeric:'tabular-nums'}},speed(latest?.[key])),
+            el('small',{},'Peak '+speed(peak)));
+        };
+        replace(chartHost,el('div',{style:{padding:'12px'}},
+          el('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'10px',marginBottom:'14px'}},
+            metric('download_bps','Download','#078153'),metric('upload_bps','Upload','#2563eb')),
+          chart||message('Waiting for a measured interval.'),
+          el('small',{class:'rf-chart-caption'},'Last '+Math.min(series.length,120)+' samples · Interval averages · Hover or tap for details')));
+        replace(rows,message(value.basis),recordTable(series,[{key:'observed_at',label:'Observed',render:r=>date(r.observed_at)},
+          {key:'download_bps',label:'Download',render:r=>speed(r.download_bps)},
+          {key:'upload_bps',label:'Upload',render:r=>speed(r.upload_bps)},'input_bytes','output_bytes'],
+          {caption:'Measured accounting intervals',emptyText:'Samples will appear after new RADIUS accounting updates.'}));
+        previous=key;
+      }catch(error){if(!disposed)state.textContent=error.message}finally{busy=false}
+    }
     return{node:panel({title:'Live graph',actions:[button('Refresh',()=>load())]},state,content),start(){load();timer=setInterval(load,10000);},dispose(){disposed=true;clearInterval(timer);}};
   }
   function speedHistoryPanel(id,selected){
@@ -791,7 +833,7 @@ export function createReferencePages(ctx) {
         add('Change Service',()=>changeService(user));
         add('Refill',async()=>{const extra=await api('/plans/'+encodeURIComponent(user.plan_id)+'/extras'),packages=extra.settings.refills.filter(r=>r.enabled);if(!packages.length)throw Error('This service has no enabled refill packages');modalEditor('Refill',[select('refill_id','Refill package',packages.map(p=>option(p.id,`${p.name} · ${p.quota_mb} MB · ${money(p.price_cents,p.currency)}`)),{required:true})],{save:values=>request(base+'/refills',{method:'POST',body:{...values,request_id:crypto.randomUUID()}}),afterSave:invoice=>navigate('/billing?id='+encodeURIComponent(invoice.id))});});
         add('Add Days',()=>grant('add-days','Complimentary days',true),{disabled:actor.role!=='admin'&&!actor.navigation_permissions?.includes('add_days_users')});
-        add('Add Overdue Days',()=>modalEditor('Add Overdue Days',[number('days','Additional days',{required:true,min:1,max:365}),text('current_deadline','Current invoice due after (days)',{readOnly:true,value:String(user.invoice_due_days),help:'Extends the payment deadline. Paid expiry and subscriber access remain unchanged.'})],{save:values=>{const due=Number(user.invoice_due_days||0)+values.days;if(due>365)throw Error('The total invoice due period cannot exceed365 days');return request(base,{method:'PATCH',body:{revision:data.revision,invoice_due_days:due}});}}));
+        if((actor.role==='admin'||actor.navigation_permissions?.includes('edit_invoice_due_days')))add('Add Overdue Days',()=>modalEditor('Add Overdue Days',[number('days','Additional days',{required:true,min:1,max:365}),text('current_deadline','Current invoice due after (days)',{readOnly:true,value:String(user.invoice_due_days),help:'Extends the payment deadline. Paid expiry and subscriber access remain unchanged.'})],{save:values=>{const due=Number(user.invoice_due_days||0)+values.days;if(due>365)throw Error('The total invoice due period cannot exceed365 days');return request(base,{method:'PATCH',body:{revision:data.revision,invoice_due_days:due}});}}));
         add('Rename',()=>modalEditor('Rename user',[text('username','Username',{required:true,value:user.username,help:'Wait until the user is offline. The router must use the new username at the next login.'})],{save:values=>request(base+'/actions/rename',{method:'POST',body:{...values,request_id:crypto.randomUUID()}})}),{disabled:actor.role!=='admin'&&!actor.navigation_permissions?.includes('rename_users')});
         add('Add On',()=>navigate('/addons/users?subscriber_id='+encodeURIComponent(user.id)));add('Rent Static',()=>navigate('/services/static-ip'));
         add('Stop Connection',async()=>{await request(base,{method:'PATCH',body:{revision:data.revision,status:'suspended'}});refresh();});
@@ -973,6 +1015,19 @@ export function createReferencePages(ctx) {
       fields.push(select('period','Period',[option('daily','Daily'),option('monthly','Monthly')]));
       if(Array.isArray(counters)&&counters.length)fields.push(select('counter_id','Counter',[emptyOption('All counters'),...counters.map(c=>option(c.id,c.name))]));
     }
+    const owners=new Map(resellers.map(r=>[r.id,r]));
+    const reportRow=row=>{
+      if(!row.reseller_id&&!row.reseller_username&&!row.reseller_name)return row;
+      const owner=owners.get(row.reseller_id);
+      const own=actor.role==='reseller'&&actor.reseller_id===row.reseller_id;
+      const login=row.reseller_username||owner?.email||(own?actor.reseller_username:null);
+      const name=row.reseller_name||owner?.name||(own?actor.reseller_name:null)||row.reseller;
+      if(!login&&!name)return row;
+      const copy={...row};
+      delete copy.reseller_username;
+      delete copy.reseller_name;
+      return {reseller:resellerCaption(login,name),...Object.fromEntries(Object.entries(copy).filter(([key])=>key!=='reseller'))};
+    };
     const output=el('div');let lastRows=[],reportTurn=0;
     const download=button('Download',()=>{if(!download.disabled)exportCsv(lastRows,title.toLowerCase().replace(/\W+/g,'-'));});
     const showHistory=path==='/transactions'&&canReadHistory(actor);
@@ -1017,7 +1072,7 @@ export function createReferencePages(ctx) {
       }
       const commissions=path==='/transactions'&&params.get('category')==='commissions';if(path==='/transactions')params.delete('category');if(commissions)params.set('type','comisson');const value=await collection((commissions?'/report':path)+(params.size?'?'+params:''));
       if(turn!==reportTurn)return;
-      lastRows=items(value);const cols=commissions?value.columns:counterReport?['day','username','reseller_name','counter_name','plan_name',...[['quota_bytes','Quota'],['free_quota_bytes','Free quota'],['peak_quota_bytes','Peak quota'],['download_bytes','Download'],['upload_bytes','Upload']].map(([key,label])=>({key,label,filter:true,render:(_row,v)=>formatUsage(v)}))]:lastRows.length?Object.keys(lastRows[0]).filter(k=>!['secret','resource_snapshot','billing_terms','password_hash'].includes(k)).slice(0,16):['date','user','amount'];replace(output,value?.basis?message(value.basis):null,value?.total>lastRows.length?message('Showing '+lastRows.length+' of '+value.total+' results. Narrow the filters to see a smaller range.'):null,panel('',recordTable(lastRows,cols)));};
+      lastRows=commissions?items(value):items(value).map(reportRow);const cols=commissions?value.columns:counterReport?['day','username','reseller','counter_name','plan_name',...[['quota_bytes','Quota'],['free_quota_bytes','Free quota'],['peak_quota_bytes','Peak quota'],['download_bytes','Download'],['upload_bytes','Upload']].map(([key,label])=>({key,label,filter:true,render:(_row,v)=>formatUsage(v)}))]:lastRows.length?visibleKeys(lastRows[0]).filter(k=>!['secret','resource_snapshot','billing_terms','password_hash'].includes(k)).slice(0,16):['date','user','amount'];replace(output,value?.basis?message(value.basis):null,value?.total>lastRows.length?message('Showing '+lastRows.length+' of '+value.total+' results. Narrow the filters to see a smaller range.'):null,panel('',recordTable(lastRows,cols)));};
     const filter=editor('Filters',fields,{values:Object.fromEntries(query),submitLabel:'Search',cancel:false,success:null,safeRead:true,save:load,afterSave:()=>{}});
     if(path==='/transactions')transactionFields(query.get('category'),filter.querySelector('form'));
     replace(main,heading(title,[download]),filter,output);await load(Object.fromEntries(query));
@@ -1436,7 +1491,7 @@ export function createReferencePages(ctx) {
     const help=path.startsWith('/helpdesk/'),base=help?'/helpdesk/tickets':'/tickets',writable=(actor.role==='admin'||actor.navigation_permissions?.includes(help?'manage_helpdesk':'manage_tickets'))&&!actor.read_only;
     const [data,lookup]=await Promise.all([request(path),writable?request('/lookups'):{}]);
     const rows=items(data),{resellers=[],operators=[],subscribers=[]}=lookup;
-    const names=new Map(resellers.map(r=>[r.id,r.name])),staff=new Map(operators.map(r=>[r.id,r.name]));
+    const names=new Map(resellers.map(r=>[r.id,resellerCaption(r.email||r.login||r.username,r.name)])),staff=new Map(operators.map(r=>[r.id,r.name]));
     const users=new Map(subscribers.map(r=>[r.id,r.username])),byOwner=new Map();
     if(!help)for(const user of subscribers){
       const owner=user.reseller_id??null;
@@ -1511,7 +1566,7 @@ export function createReferencePages(ctx) {
     const column=(key,label,value)=>({key,label,value,filter:true});
     const columns=[
       column('title','Title',r=>r.title),column('priority','Priority',r=>human(r.priority)),column('status','Status',r=>human(r.status)),
-      {key:'reseller_id',label:'Reseller',value:r=>names.get(r.reseller_id)??shown(r.reseller_id),filter:true},
+      {key:'reseller_id',label:'Reseller',value:r=>names.get(r.reseller_id)??(r.reseller_id&&r.reseller_id===actor.reseller_id?resellerCaption(actor.reseller_username,actor.reseller_name):'—'),filter:true},
       ...(!help&&admin?[column('subscriber_id','Subscriber',r=>users.get(r.subscriber_id)??shown(r.subscriber_id))]:[]),
       column('assignee_id','Assignee',r=>staff.get(r.assignee_id)??r.assignee_id??'Unassigned'),
       ...(admin?[{...column('description','Description',r=>r.description),render:(row,value)=>(value?.length>60?value.slice(0,60)+'…':shown(value))}]:[]),

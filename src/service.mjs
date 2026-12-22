@@ -543,7 +543,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       const matches = verifyPassword(pass, digest);
       if (!op || !matches || op.status !== 'active' || (op.reseller_id && get('SELECT status FROM resellers WHERE id=?', op.reseller_id)?.status !== 'active')) fail(401, 'Email or password is incorrect');
       referenceAuth?.verifyLogin({operator:op,code:factor.code,recovery_code:factor.recovery_code});
-      const projected=referenceAccess?referenceAccess.projectActor(op):actorFields(op);
+      const projected=referenceAccess?referenceAccess.projectActor(op,true):actorFields(op);
       if(!projected)fail(401,'This account is disabled or its access profile has changed');
       const token = randomId() + randomId();
       run('DELETE FROM login_sessions WHERE expires_at<=?', iso());
@@ -554,7 +554,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       if (typeof token !== 'string' || token.length !== 64) return null;
       const op = get('SELECT o.* FROM operators o JOIN login_sessions l ON l.operator_id=o.id WHERE l.token_hash=? AND l.expires_at>? AND o.status=\'active\'', tokenHash(token), iso());
       if (!op || (op.reseller_id && get('SELECT status FROM resellers WHERE id=?', op.reseller_id)?.status !== 'active')) return null;
-      return referenceAccess?referenceAccess.projectActor(op):actorFields(op);
+      return referenceAccess?referenceAccess.projectActor(op,true):actorFields(op);
     },
     logout(token) { if (typeof token === 'string') run('DELETE FROM login_sessions WHERE token_hash=?', tokenHash(token)); },
     listPlans(actor) { check(actor); return all('SELECT * FROM plans ORDER BY price_cents,name').map(planRow).map(p => commerce.decoratePlan(actor, p)); },

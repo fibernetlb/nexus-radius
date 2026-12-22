@@ -170,3 +170,12 @@ test('ordinary edits preserve the exact stored expiry and password status',()=>{
     assert.equal(unset.find(f=>f.name==='password').savedPassword,false);
   }
 });
+
+test('resellers need a group grant to change invoice due days',()=>{
+ const restricted=editor({invoice_due_days:6},reseller);
+ assert.equal(restricted.enabled('invoice_due_days'),false);
+ assert.equal(restricted.patch({invoice_due_days:8}).invoice_due_days,undefined);
+ const allowed=editor({invoice_due_days:6},{...reseller,navigation_permissions:['edit_invoice_due_days']});
+ assert.equal(allowed.enabled('invoice_due_days'),true);
+ assert.equal(allowed.patch({invoice_due_days:8}).invoice_due_days,8);
+});

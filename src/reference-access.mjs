@@ -75,7 +75,12 @@ export function createReferenceAccess(ctx) {
     }
     return { resource, profile, permissions: [...grants].sort(), ignored_permissions: [...ignored].sort() };
   }
-  function projectActor(actor) {
+  function ownerLabel(id){
+    return get(`SELECT r.name reseller_name,(SELECT o.email FROM operators o WHERE o.reseller_id=r.id AND o.role='reseller'
+      AND NOT EXISTS(SELECT 1 FROM reference_operator_access a WHERE a.operator_id=o.id)
+      ORDER BY o.created_at,o.id LIMIT 1) reseller_username FROM resellers r WHERE r.id=?`,id);
+  }
+  function projectActor(actor,includeOwner=false) {
     if (!actor || typeof actor.id !== 'string') return null;
     const operator = get('SELECT * FROM operators WHERE id=?', actor.id);
     if (!operator) return null;
@@ -89,13 +94,13 @@ export function createReferenceAccess(ctx) {
           ON g.id=json_extract(p.settings_json,'$.dashboard_group_id') AND g.kind='permission_group' AND g.deleted_at IS NULL
           WHERE p.reseller_id=? AND p.deleted_at IS NULL`,operator.reseller_id);
         const grants=group&&parse(group)?.permissions;
-        return {...fields(operator),navigation_permissions:Array.isArray(grants)&&grants.every(x=>typeof x==='string')?grants:[]};
+        return {...fields(operator),...(includeOwner?ownerLabel(operator.reseller_id):{}),navigation_permissions:Array.isArray(grants)&&grants.every(x=>typeof x==='string')?grants:[]};
       }
       return fields(operator);
     }
     const state = profileState(operator, link);
     if (!state) return invalidate(operator.id);
-    return { ...fields(operator), name: state.profile.name || operator.name, read_only: true,
+    return { ...fields(operator), ...(includeOwner?ownerLabel(link.reseller_id):{}), name: state.profile.name || operator.name, read_only: true,
       readonly_user_id: link.readonly_user_id, permissions: state.permissions,
       ignored_permissions: state.ignored_permissions, permission_scope: { reseller_ids: [link.reseller_id], global: false } };
   }

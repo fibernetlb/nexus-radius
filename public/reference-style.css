@@ -749,3 +749,8 @@ html[data-pulse] .rf-check-list tr:nth-child(even) label{background:var(--rf-can
 html[data-pulse] .rf-check-list label:has(:checked){background:var(--rf-purple-soft);font-weight:600}
 html[data-pulse] .rf-check-list label:hover{background:var(--rf-hover)}
 html[data-pulse] .rf-check-list input[type=checkbox]{width:16px;height:16px;flex:none;margin:0;accent-color:var(--pl-brand);cursor:pointer}
+
+html[data-dashboard-style="reference"] .rf-live-plot .rf-chart-line.is-download{stroke:#078153}
+html[data-dashboard-style="reference"] .rf-live-plot .rf-chart-line.is-upload{stroke:#2563eb}
+html[data-dashboard-style="reference"] .rf-live-plot .rf-speed-point.is-download{fill:#078153}
+html[data-dashboard-style="reference"] .rf-live-plot .rf-speed-point.is-upload{fill:#2563eb}

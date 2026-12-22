@@ -58,14 +58,14 @@ function gridStep(max){
   return Math.ceil([1,1.25,1.5,2,2.5,3,4,5,6,7.5,8,10].find(n=>n*power>=rough)*power);
 }
 
-export function pulseChart(data){
+export function pulseChart(data,{trafficOnly=false}={}){
   const section=document.createElement('section'),id='pl-chart-'+(++chartId);
   section.className='pl-panel pl-trends';
   const heading=element('h2','title'),switcher=element('div','switch'),body=element('div','body');
   heading.id=id;section.setAttribute('aria-labelledby',id);
   switcher.setAttribute('role','group');switcher.setAttribute('aria-label','Chart view');
-  section.append(element('div','head',heading,switcher),body);
-  const controls=Object.entries(modes).map(([key,mode])=>{
+  section.append(trafficOnly?element('div','head',heading):element('div','head',heading,switcher),body);
+  const controls=trafficOnly?[]:Object.entries(modes).map(([key,mode])=>{
     const button=element('button','toggle',mode.label);
     button.type='button';button.addEventListener('click',()=>show(key));switcher.append(button);
     return {key,button};

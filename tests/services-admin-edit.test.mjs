@@ -122,14 +122,15 @@ test('service lists keep the full editor, dedicated table editor and read-only s
 });
 
 for (const actor of [{ role: 'admin', read_only: true }, { role: 'reseller' }]) {
-  test(actor.role + ' without write privileges sees only catalogue information and shaping', async t => {
+  test(actor.role + ' without write privileges sees role-appropriate catalogue columns', async t => {
     const { main } = await workspace(t, 'services', {}, actor);
     assert.equal(main.querySelectorAll('.ae-cell').length, 0);
     assert.equal(main.button('Save all changes'), undefined);
     assert.equal(main.button('Add service'), undefined);
     assert.equal(main.button('Table editor'), undefined);
     assert.equal(main.button('Details'), undefined);
-    assert.equal(main.querySelectorAll('.svc-speed-toggle').length, 2);
+    assert.equal(main.querySelectorAll('.svc-speed-toggle').length, actor.role === 'admin' ? 2 : 0);
+    assert.equal(main.textContent.includes('Speed down / up'), actor.role === 'admin');
   });
   test(actor.role + ' without write privileges cannot edit counter settings', async t => {
     const { main } = await workspace(t, 'service-counters', {
@@ -293,4 +294,16 @@ test('refill and daily counter tabs each save one complete policy revision with 
   await threshold.emit('submit');
   next.daily_counters[0].threshold_mb = 2048;
   assert.deepEqual(writes[2].body, { revision: 23, settings: next });
+});
+
+test('reseller with delegated service permissions has no catalogue speed or shaping rows after search', async t => {
+  const {main}=await workspace(t,'services',{}, {role:'reseller',reseller_id:'r1',navigation_permissions:['manage_services']});
+  const search=main.querySelector('input');
+  for(const query of ['', 'Beta', 'missing']){
+    search.value=query; search.emit('input');
+    assert.doesNotMatch(main.textContent,/Speed down |25 Mbps/);
+    assert.equal(main.querySelectorAll('.svc-speed-toggle').length,0);
+    assert.equal(main.querySelectorAll('.svc-shaping-row').length,0);
+    assert.match(main.textContent,/Active subscribers/);
+  }
 });

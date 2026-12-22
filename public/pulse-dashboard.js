@@ -101,6 +101,10 @@ function shortcuts(m,admin,actor){
     admin&&item('activity','RADIUS Logs','/radius-logs'));
 }
 export function renderPulseDashboard(main,data={}, {actor={},refresh}={}){
+  if(actor.role==='reseller'){
+    main.replaceChildren(el('div',{class:'pl-dashboard'},pulseChart(data,{trafficOnly:true})));
+    return;
+  }
   const admin=actor.role==='admin'&&!actor.read_only;
   const m=data.metrics??{},defs=data.definitions??{};
   const update=button('Refresh',async()=>{

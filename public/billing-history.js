@@ -34,9 +34,9 @@ const valueText = v=>v==null||v===''||typeof v==='object'?'—':String(v);
 const currency = row=>row.currency && row.currency!=='UNKNOWN'?row.currency:'Unknown currency';
 const human = key=>key.replace(/_/g,' ').replace(/^./,c=>c.toUpperCase());
 
-function openDetails(row,kind) {
+function openDetails(row,kind,reseller) {
   const pairs = [
-    ['Date (UTC)',utc(row.occurred_at)],['Source ID',row.source_id],['Type',row.category],
+    ['Date (UTC)',utc(row.occurred_at)],...(reseller?[]:[['Source ID',row.source_id]]),['Type',row.category],
     ['Invoice',row.invoice_ref],['Transaction',row.transaction_ref],['Receipt',row.receipt_ref],
     ['Username',row.username],['Subscriber',row.subscriber_name],['Reseller',row.reseller_name],
     ['Product',row.product],['Status',row.status],['Currency',currency(row)],
@@ -47,10 +47,10 @@ function openDetails(row,kind) {
   const content=el('div',{},fields(pairs));
   // Only the historical API's sanitized scalar details are displayable.
   const extra=Object.entries(row.details||{}).filter(([key,value])=>
-    /^[a-z][a-z0-9_]{0,63}$/i.test(key) && !/secret|passw|token|credential|raw|payload|hash|key/i.test(key) &&
+    (!reseller||!/(^|_)ids?$/i.test(key)) && /^[a-z][a-z0-9_]{0,63}$/i.test(key) && !/secret|passw|token|credential|raw|payload|hash|key/i.test(key) &&
     ['string','number','boolean'].includes(typeof value) && value!=='');
   if (extra.length) content.append(el('h3',{},'Additional details'),fields(extra.map(([key,v])=>[human(key),v])));
-  const d=dialog(kind.label+' · '+valueText(row.source_id),content,{onClose:()=>d.remove()});
+  const d=dialog(reseller?kind.label:kind.label+' · '+valueText(row.source_id),content,{onClose:()=>d.remove()});
   document.body.append(d);
   d.showModal();
 }
@@ -80,9 +80,9 @@ function historyTable(label,rows,columns) {
       }))))));
 }
 
-function records(rows,kind) {
+function records(rows,kind,reseller) {
   const columns=[
-    ['Details',row=>button('View',()=>openDetails(row,kind),{variant:'quiet','aria-label':'View details for '+valueText(row.source_id)})],
+    ['Details',row=>button('View',()=>openDetails(row,kind,reseller),{variant:'quiet','aria-label':'View details for '+valueText(row.source_id)})],
     ['Date (UTC)',r=>utc(r.occurred_at)],['Reference',r=>r[kind.ref]||r.source_id],
     ['Type',r=>r.category],['Username',r=>r.username],['Subscriber',r=>r.subscriber_name],
     ['Reseller',r=>r.reseller_name],['Product',r=>r.product],['Status',r=>r.status],
@@ -151,7 +151,12 @@ export function billingHistory({actor,request,subscriberId,kind='invoices',filte
       if (page>pages) return load(pages);
       const pager=pageControls(data,pages,load,n=>{size=n;load();});
       results.replaceChildren(...totals(data.totals_by_currency||[]),pager,
-        items.length?records(items,selected):el('p',{class:'rf-message'},'No imported records match these filters.'));
+        items.length?records(items.map(row=>{
+          const own=actor.role==='reseller'&&actor.reseller_id===row.reseller_id;
+          const login=row.reseller_username||row.details?.reseller_login||(own?actor.reseller_username:null);
+          const name=row.reseller_name||(own?actor.reseller_name:null);
+          return {...row,reseller_name:[...new Set([login,name].filter(Boolean))].join(' · ')};
+        }),selected,actor.role==='reseller'):el('p',{class:'rf-message'},'No imported records match these filters.'));
     } catch(error) {
       if (current!==turn) return;
       results.replaceChildren(el('p',{class:'rf-form-error',role:'alert'},error.message),
@@ -180,7 +185,7 @@ export function billingHistory({actor,request,subscriberId,kind='invoices',filte
 export function archivedSnapshots({actor,request,search=''}) {
   if ((actor?.role!=='admin'&&!actor?.navigation_permissions?.includes('manage_billing_history')) || actor.read_only) throw Error('Only administrators can view imported user snapshots.');
   const columns=[
-    ['Source ID',r=>r.source_id],['Username',r=>r.username],['Short name',r=>r.shortname],
+    ...(actor.role==='reseller'?[]:[['Source ID',r=>r.source_id]]),['Username',r=>r.username],['Short name',r=>r.shortname],
     ['Reseller',r=>r.reseller],['Service',r=>r.service],['Mobile',r=>r.mobile],
     ['Address',r=>r.address],['Created',r=>r.date_created],['Expiry',r=>r.service_expiry],
     ['Deleted',r=>r.deleted_date],['Price',r=>r.price]

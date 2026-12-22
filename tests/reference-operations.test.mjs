@@ -158,8 +158,9 @@ test('permission and readonly records are metadata and cannot create an admin lo
  const {call,db,owner}=fixture(t);
  const group=call('POST','/permissions/groups',{name:'Support metadata',permissions:['view_users','issue_tickets']});assert.equal(group.enforcement,'metadata_only');
  const groups=call('GET','/permissions/groups');
- assert.equal(groups.permission_keys.length,219);
- assert.equal(new Set(groups.permission_keys).size,219);
+ assert.equal(groups.permission_keys.length,220);
+ assert.ok(groups.permission_keys.includes('edit_invoice_due_days'));
+ assert.equal(new Set(groups.permission_keys).size,220);
  assert.equal(groups.system_group.locked,true);
  assert.deepEqual(groups.system_group.permissions,groups.permission_keys);
  const readonly=call('POST','/readonly-users',{name:'Viewer',username:'viewer',reseller_ids:['r1'],permission_group_ids:[group.id],disabled:false});

@@ -31,17 +31,17 @@ export function createBulkProfiles({ctx,get,run,operation,profile,saveProfile,re
     return sub;
   }
 
-  function normalize(row,before){
+  function normalize(actor,row,before){
     // The ordinary editor validates the complete record. Carry over only the
     // dependencies of edited fields so unrelated legacy values stay untouched.
-    const prior={line_type:before.line_type};
+    const prior={line_type:before.line_type,invoice_due_days:before.invoice_due_days};
     if(Object.hasOwn(row,'latitude')||Object.hasOwn(row,'longitude')){
       prior.latitude=before.latitude;
       prior.longitude=before.longitude;
     }
     const input={...row};
     if(Object.hasOwn(row,'line_type'))input.line_type=text(row.line_type,'line_type');
-    const values=normalizedUser(input,prior);
+    const values=normalizedUser(actor,input,prior);
     if(values.line_type==='none'&&input.line_id?.trim())fail(400,'Choose a line type before entering a line ID');
     return values;
   }
@@ -60,7 +60,7 @@ export function createBulkProfiles({ctx,get,run,operation,profile,saveProfile,re
       if(typeof row.original_username!=='string'||!row.original_username)fail(400,'The original username is required');
       if(row.original_username!==sub.username)fail(409,'Username changed. Reload the subscriber list');
       const settings=saved?JSON.parse(saved.settings_json):{};
-      const values=normalize(row,p.settings);
+      const values=normalize(actor,row,p.settings);
       const changes=[];
       let username=sub.username,name=sub.name,source=null;
       for(const field of fields){

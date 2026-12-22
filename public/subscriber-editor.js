@@ -85,7 +85,7 @@ export function subscriberFields({user:u,actor,plans,customers,currency='USD',re
   add('own_price_cents','Price ('+currency+')',{type:'number',value:u.own_price_cents==null?'':u.own_price_cents/100,min:0,max:10000000,step:.01,disabled:!canPrice});
   add('discount_percent','Customer discount (%)',{type:'number',min:0,max:100,step:.01,value:u.discount_percent??0,disabled:!u.discount_supported,
     help:!u.discount_supported?'Requires separate customer billing.':undefined});
-  add('invoice_due_days','Invoice due after (days)',{type:'number',min:0,max:3650,step:1,required:true,value:u.invoice_due_days??1});
+  add('invoice_due_days','Invoice due after (days)',{disabled:!(actor.role==='admin'||actor.navigation_permissions?.includes('edit_invoice_due_days')),type:'number',min:0,max:3650,step:1,required:true,value:u.invoice_due_days??1});
   if(u.line_cancelled&&canCorrect(u,actor,allowCorrections))
     add('restore_line','Restore cancelled line',{type:'checkbox',value:false,help:'The account stays stopped until you activate it.'});
   group('Customer & contact');
@@ -162,7 +162,7 @@ export function subscriberPatch({user:u,actor,revision,values:v,allowCorrections
     }
   }
   if(u.discount_supported)changed('discount_percent',u.discount_percent??0);
-  changed('invoice_due_days',u.invoice_due_days??1);
+  if((actor.role==='admin'||actor.navigation_permissions?.includes('edit_invoice_due_days')))changed('invoice_due_days',u.invoice_due_days??1);
   if(adminEdit||(!actor.read_only&&actor.navigation_permissions?.includes('manage_subscriber_plans'))){
     const expected={expected_reseller_id:u.reseller_id??null,expected_valid_until:u.valid_until??null,expected_plan_id:u.plan_id};
     if(has(patch,'plan_id'))patch.profile_plan=expected;

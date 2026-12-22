@@ -40,6 +40,7 @@ test('stale/invalid metadata and late core failures roll back the complete user 
   const f=fixture(t),who=f.partners[0],created=f.user(who),invoice=f.s.listInvoices(who)[0];f.s.recordPayment(who,invoice.id,{amount_cents:invoice.amount_cents,reference:'REFERENCE-ACTIVE-PAID'});
   const other=f.s.createPlan(f.actor,{name:'Second fixture plan',price_cents:2000,currency:'USD',cycle_days:30,daily_quota_bytes:2000,down_kbps:40000,up_kbps:10000,fup_down_kbps:5000,fup_up_kbps:2000});
   const before=snapshot(f);
+  assert.throws(()=>f.api.updateUser({...who,navigation_permissions:['edit_invoice_due_days']},created.user.id,{revision:created.revision,invoice_due_days:7}),{status:403});
   assert.throws(()=>f.api.updateUser(f.actor,created.user.id,{revision:created.revision,own_price:true,own_price_cents:500,note:'Must roll back',plan_id:other.id}),{status:409});assert.deepEqual(snapshot(f),before);
   assert.throws(()=>f.api.updateUser(who,created.user.id,{revision:0,note:'Stale'}),{status:409});
   for(const patch of[{latitude:91,longitude:35},{latitude:33},{own_price:true,own_price_cents:null},{invoice_due_days:-1},{mac_address:'not-a-mac'},{reseller_id:f.partners[1].reseller_id},{valid_until:'2040-01-01'},{discount_percent:5},{secret:'injection'}])assert.throws(()=>f.api.updateUser(who,created.user.id,{revision:created.revision,...patch}),{status:400});

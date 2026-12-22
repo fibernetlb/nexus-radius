@@ -78,7 +78,8 @@ export function createReferenceSubscribers(ctx) {
   function revision(data,current){if(data.revision===undefined)fail(428,'Load this record before saving; a revision is required');if(integer(data.revision,'Revision',0,Number.MAX_SAFE_INTEGER)!==current)fail(409,'Reload this record; another edit changed it');}
   function profile(subscriberId,row=get('SELECT * FROM reference_subscriber_profiles WHERE subscriber_id=?',subscriberId)){return row?{...row,settings:{...clone(DEFAULT_USER),...JSON.parse(row.settings_json)}}:{subscriber_id:subscriberId,customer_id:null,settings:clone(DEFAULT_USER),revision:0,archived_at:null,archived_by:null,archive_previous_status:null,created_at:null,updated_at:null};}
   function event(actor,sub,type,summary,details={}){run('INSERT INTO reference_user_events VALUES(?,?,?,?,?,?,?,?)',randomId(),sub?.id??null,sub?.reseller_id??null,actor?.id??null,type,summary,JSON.stringify(details),iso());}
-  function normalizedUser(data,before=DEFAULT_USER){
+  function normalizedUser(actor,data,before=DEFAULT_USER){
+
     const result={...clone(before)};
     for(const field of USER_FIELDS.filter(field=>!['customer_id','latitude','longitude','own_price','own_price_cents','discount_percent','invoice_due_days'].includes(field)))if(Object.hasOwn(data,field))result[field]=text(data[field],field,field==='note'?2000:field==='address'?500:160,true);
     if(Object.hasOwn(data,'discount_percent'))result.discount_percent=discountBps(data.discount_percent)/100;
@@ -90,7 +91,11 @@ export function createReferenceSubscribers(ctx) {
     if(Object.hasOwn(data,'own_price'))result.own_price=boolean(data.own_price,'Own price');
     if(Object.hasOwn(data,'own_price_cents'))result.own_price_cents=data.own_price_cents===null?null:integer(data.own_price_cents,'Own price in cents');
     if(result.own_price&&result.own_price_cents===null)fail(400,'An enabled own price requires an amount in cents');
-    if(Object.hasOwn(data,'invoice_due_days'))result.invoice_due_days=integer(data.invoice_due_days,'Invoice due days',0,3650);
+    if(Object.hasOwn(data,'invoice_due_days')){
+      result.invoice_due_days=integer(data.invoice_due_days,'Invoice due days',0,3650);
+      if(result.invoice_due_days!==(before.invoice_due_days??1)&&actor.role!=='admin'&&!ctx.hasGrant?.(actor,'edit_invoice_due_days'))
+        fail(403,'Invoice due days permission required');
+    }
     return result;
   }
   function ownPricePermission(actor,data,sub,settings,before=DEFAULT_USER){
@@ -213,7 +218,7 @@ export function createReferenceSubscribers(ctx) {
   };
   const directory=createSubscriberDirectory(ctx,{actorCheck,keys,defaults:DEFAULT_USER,full:api.listUsers});
   api.createUser=(actor,data)=>{
-    actorCheck(actor);if(ctx.purchaseServiceInvoice)ctx.purchaseServiceInvoice({actor,authorize_only:true});keys(data,[...CORE_CREATE,...USER_FIELDS,'request_id','quote_token']);const settings=normalizedUser(data);
+    actorCheck(actor);if(ctx.purchaseServiceInvoice)ctx.purchaseServiceInvoice({actor,authorize_only:true});keys(data,[...CORE_CREATE,...USER_FIELDS,'request_id','quote_token']);const settings=normalizedUser(actor,data);
     const work=()=>{
       const core=service.createSubscriber(actor,Object.fromEntries(CORE_CREATE.filter(key=>Object.hasOwn(data,key)).map(key=>[key,data[key]])));
       const sub=scopedSub(actor,core.id),customerId=Object.hasOwn(data,'customer_id')?customerLink(actor,data.customer_id,sub):null;
@@ -284,7 +289,7 @@ export function createReferenceSubscribers(ctx) {
       if(typeof data.line_id==='string'&&data.line_id.trim()&&(data.line_type??p.settings.line_type)==='none')fail(400,'Choose a line type before entering a line ID');
       const assigning=profilePlan(actor,sub,data);
       const correction=corrections.prepare(actor,sub,p,data),target=correction?.target??sub;
-      const settings=normalizedUser(data,p.settings),customerId=Object.hasOwn(data,'customer_id')?customerLink(actor,data.customer_id,target):p.customer_id;
+      const settings=normalizedUser(actor,data,p.settings),customerId=Object.hasOwn(data,'customer_id')?customerLink(actor,data.customer_id,target):p.customer_id;
       ownPricePermission(actor,data,target,settings,p.settings);
       if(correction){
         const preview=corrections.review(actor,sub,p,correction,settings,customerId);

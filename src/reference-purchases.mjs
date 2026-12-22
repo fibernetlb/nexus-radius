@@ -84,6 +84,8 @@ export function createReferencePurchases(ctx){
   const retail=retailEnabled(service,owner);
   if(op.role!=='admin'&&!retail&&(body.own_price===true||body.own_price_cents!=null))fail(403,'Only an administrator may set an invoice price');
   if(body.own_price&&body.own_price_cents==null)fail(400,'An own price requires an amount in cents');
+  if(op.role==='reseller'&&body.invoice_due_days!==undefined&&body.invoice_due_days!==1&&!ctx.hasGrant?.(actor,'edit_invoice_due_days'))
+    fail(403,'Invoice due days permission required');
   if(body.invoice_due_days!==undefined&&(!Number.isInteger(body.invoice_due_days)||body.invoice_due_days<0||body.invoice_due_days>3650))fail(400,'Choose a payment period of 0 to 3650 days');
   if(body.discount_percent!==undefined&&discountBps(body.discount_percent)>0&&!retail)fail(400,'Customer discounts require a separate reseller customer invoice');
   const s=rollback(()=>{const created=service.createSubscriber(actor,{name:'Uncommitted purchase quote',username:'quote-'+randomBytes(16).toString('hex'),password:randomBytes(24).toString('base64url'),plan_id:planId,reseller_id:owner});const sub=get('SELECT * FROM subscribers WHERE id=?',created.id),invoice=get('SELECT * FROM invoices WHERE subscriber_id=? AND kind=\'service\' AND status=\'pending\'',created.id);
