@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {brokerDeadline} from './broker-deadline.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
@@ -54,16 +55,15 @@ test('NAS errors are fixed public messages and never return broker error text', 
 });
 
 test('NAS transport bounds response time and bytes without repeating a mutation', async t => {
+ const deadline=brokerDeadline(t,40);
   let scenario = 'stall';
   const b = await broker(t, (_entry, res) => {
-    if (scenario === 'stall') { res.writeHead(200); res.write('{"data":'); }
+    if (scenario === 'stall') { deadline.stall(res); res.writeHead(200); res.write('{"data":'); }
     if (scenario === 'oversized') res.end('x'.repeat(2000));
     if (scenario === 'malformed') res.end('{broken');
   });
-  const before = Date.now();
-  await assert.rejects(requestNasControl('sync', { request_id: randomUUID() }, { socketPath: b.path, timeoutMs: 40 }));
-  assert.ok(Date.now() - before < 1500);
-  for (scenario of ['oversized', 'malformed']) await assert.rejects(requestNasControl('status', undefined, { socketPath: b.path, maximumBytes: 1024 }));
+ await deadline.check(timeoutMs=>requestNasControl('sync', { request_id: randomUUID() }, { socketPath: b.path, timeoutMs }));
+   for (scenario of ['oversized', 'malformed']) await assert.rejects(requestNasControl('status', undefined, { socketPath: b.path, maximumBytes: 1024 }));
   assert.equal(b.requests.filter(entry => entry.method === 'POST').length, 1);
 });
 

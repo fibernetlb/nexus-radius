@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {brokerDeadline} from './broker-deadline.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {randomUUID} from 'node:crypto';
@@ -9,7 +10,7 @@ import {requestUpdates,validateUpdateRequest,normalizeUpdateStatus,disabledUpdat
 const state=extra=>({supported:true,repository:'fibernetlb/nexus-radius',mode:'check',current_version:'1.0.0',latest_version:'v1.2.3',last_checked:'2000-01-01T00:00:00Z',available:true,can_apply:true,job:null,error:null,...extra});
 const job=extra=>({id:randomUUID(),action:'apply',status:'running',stage:'validating',message:'Validating the release.',error:null,started_at:'2000-01-01T00:00:00Z',finished_at:null,restart_expected:true,...extra});
 const endpoint=()=>process.platform==='win32'?`\\\\.\\pipe\\nexus-update-client-${process.pid}-${randomUUID()}`:join(tmpdir(),`nx-upd-${randomUUID()}.sock`);
-const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+
 async function broker(t,handler){
  const sockets=new Set(),requests=[];const path=endpoint();
  const server=http.createServer(async(req,res)=>{let bytes='';for await(const chunk of req)bytes+=chunk;const record={method:req.method,path:req.url,headers:req.headers,body:bytes?JSON.parse(bytes):null};requests.push(record);handler(record,res,req);});
@@ -56,10 +57,10 @@ test('broker failures expose only bounded public error codes, including prototyp
 
 test('deadline covers missing headers and a stalled response body, closes the socket, and never retries',async t=>{
  for(const bodyStarted of [false,true])await t.test(bodyStarted?'body stall':'header stall',async t=>{
-  const b=await broker(t,(_request,res)=>{if(bodyStarted){res.writeHead(200,{'Content-Type':'application/json'});res.write('{"data":');}});
-  const started=Date.now();await assert.rejects(requestUpdates('check',{request_id:randomUUID()},{socketPath:b.path,timeoutMs:35}),unavailable);
-  assert.ok(Date.now()-started<1500,'The whole request must have a bounded deadline');
-  await pause(35);assert.equal(b.requests.length,1);assert.equal(b.sockets.size,0);
+ const deadline=brokerDeadline(t,35);
+  const b=await broker(t,(_request,res)=>{deadline.stall(res);if(bodyStarted){res.writeHead(200,{'Content-Type':'application/json'});res.write('{"data":');}});
+  await deadline.check(timeoutMs=>requestUpdates('check',{request_id:randomUUID()},{socketPath:b.path,timeoutMs}),unavailable);
+ assert.equal(b.requests.length,1);assert.equal(b.sockets.size,0);
  });
 });
 

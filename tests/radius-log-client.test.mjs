@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {brokerDeadline} from './broker-deadline.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
@@ -43,9 +44,10 @@ test('native reader failures return fixed public text and do not retry',async t=
 });
 
 test('hard deadline, byte cap, wrong content type and malformed JSON are bounded',async t=>{
- let scenario='stall';const b=await broker(t,res=>{if(scenario==='stall'){res.writeHead(200,{'Content-Type':'application/json'});res.write('{"data":');}if(scenario==='large'){res.writeHead(200,{'Content-Type':'application/json'});res.end('x'.repeat(3000));}if(scenario==='broken'){res.writeHead(200,{'Content-Type':'application/json'});res.end('{broken');}if(scenario==='type'){res.writeHead(200,{'Content-Type':'text/plain'});res.end(JSON.stringify({data:state()}));}});
- const start=Date.now();await assert.rejects(requestRadiusLogs({socketPath:b.path,timeoutMs:35}),RadiusLogClientError);assert.ok(Date.now()-start<1500);
- for(scenario of ['large','broken','type'])await assert.rejects(requestRadiusLogs({socketPath:b.path,maximumBytes:1024}),RadiusLogClientError);assert.equal(b.requests.length,4);
+ const deadline=brokerDeadline(t,35);
+ let scenario='stall';const b=await broker(t,res=>{if(scenario==='stall'){deadline.stall(res);res.writeHead(200,{'Content-Type':'application/json'});res.write('{"data":');}if(scenario==='large'){res.writeHead(200,{'Content-Type':'application/json'});res.end('x'.repeat(3000));}if(scenario==='broken'){res.writeHead(200,{'Content-Type':'application/json'});res.end('{broken');}if(scenario==='type'){res.writeHead(200,{'Content-Type':'text/plain'});res.end(JSON.stringify({data:state()}));}});
+ await deadline.check(timeoutMs=>requestRadiusLogs({socketPath:b.path,timeoutMs}),RadiusLogClientError);
+  for(scenario of ['large','broken','type'])await assert.rejects(requestRadiusLogs({socketPath:b.path,maximumBytes:1024}),RadiusLogClientError);assert.equal(b.requests.length,4);
 });
 
 test('transport options cannot add commands or bodies and invalid limits make no request',async t=>{

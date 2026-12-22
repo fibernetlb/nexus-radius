@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {brokerDeadline} from './broker-deadline.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
@@ -48,9 +49,10 @@ test('broker error codes map to fixed public messages without returning secret o
 });
 
 test('hard deadlines, byte limits and malformed JSON never retry a system mutation',async t=>{
- let scenario='stall';const b=await broker(t,(_entry,res)=>{if(scenario==='stall'){res.writeHead(200,{'Content-Type':'application/json'});res.write('{"data":');}if(scenario==='large')res.end('x'.repeat(3000));if(scenario==='broken')res.end('{broken');});
- const started=Date.now();await assert.rejects(requestSystemControl('run',{request_id:randomUUID(),action:'reboot',confirm:true},{socketPath:b.path,timeoutMs:40}),SystemClientError);assert.ok(Date.now()-started<1500);
- for(scenario of ['large','broken'])await assert.rejects(requestSystemControl('status',undefined,{socketPath:b.path,maximumBytes:1024}),SystemClientError);assert.equal(b.requests.filter(entry=>entry.method==='POST').length,1);
+ const deadline=brokerDeadline(t,40);
+ let scenario='stall';const b=await broker(t,(_entry,res)=>{if(scenario==='stall'){deadline.stall(res);res.writeHead(200,{'Content-Type':'application/json'});res.write('{"data":');}if(scenario==='large')res.end('x'.repeat(3000));if(scenario==='broken')res.end('{broken');});
+ await deadline.check(timeoutMs=>requestSystemControl('run',{request_id:randomUUID(),action:'reboot',confirm:true},{socketPath:b.path,timeoutMs}),SystemClientError);
+  for(scenario of ['large','broken'])await assert.rejects(requestSystemControl('status',undefined,{socketPath:b.path,maximumBytes:1024}),SystemClientError);assert.equal(b.requests.filter(entry=>entry.method==='POST').length,1);
 });
 
 test('disabled/demo state has no control and malformed or contradictory states fail closed',()=>{
