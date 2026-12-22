@@ -22,8 +22,16 @@ function annualResults(db,period,zone,currency){
     SELECT month,currency,reseller AS id,r.name AS name,sum(amount_cents) AS cents,count(*) AS payments
     FROM dated JOIN resellers r ON r.id=dated.reseller GROUP BY month,currency,reseller ORDER BY cents DESC
   `).all(from,until,from,until,...months.flatMap((m,i)=>[bounds[i+1],m]));
-  const bills=db.prepare(`SELECT currency,cents,substr(due,1,7) AS first,monthly,stop_month FROM company_bills
+  const bills=db.prepare(`SELECT category,currency,cents,substr(due,1,7) AS first,monthly,stop_month FROM company_bills
     WHERE due<=? AND (monthly=1 OR due>=?) AND (stop_month IS NULL OR stop_month>?)`).all(year+'-12-31',year+'-01-01',months[0]);
+  const byReseller=new Map(),byCategory=new Map();
+  function add(group,currency,id,name,cents,count){
+    const key=currency+'|'+id;
+    const line=group.get(key)??{currency,id,name,cents:0,count:0};
+    line.cents+=cents;
+    line.count+=count;
+    group.set(key,line);
+  }
   const annual=months.map(month=>{
     const totals=new Map();
     function entry(code){
@@ -33,15 +41,19 @@ function annualResults(db,period,zone,currency){
     entry(currency);
     for(const row of income)if(row.month===month){
       const item=entry(row.currency);
+      add(byReseller,row.currency,row.id,row.name,row.cents,row.payments);
       item.payments+=row.payments;
       item.income_cents+=row.cents;
     }
     for(const b of bills)if(b.first<=month&&(b.monthly||b.first===month)&&(!b.stop_month||month<b.stop_month))
+    {
+      add(byCategory,b.currency,b.category,b.category,b.cents,1);
       entry(b.currency).expenses_cents+=b.cents;
+    }
     for(const item of totals.values())item.profit_cents=item.income_cents-item.expenses_cents;
     return {month,results:[...totals.values()]};
   });
-  return {annual,results:annual[Number(period.slice(5))-1].results,resellers:income.filter(r=>r.month===period)};
+  return {annual,yearIncome:[...byReseller.values()],yearExpenses:[...byCategory.values()],results:annual[Number(period.slice(5))-1].results,resellers:income.filter(r=>r.month===period)};
 }
 
 const categories=['Bandwidth','Company bills','Rent','Salaries','Other expenses'];

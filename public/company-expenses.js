@@ -36,12 +36,28 @@ export async function showExpenses({main,request,toast}){
     const plots=codes.map(code=>{
       const data=d.annual.map(({month,results})=>({month,...results.find(r=>r.currency===code)}));
       const totals=annualTotals(data);
+      function breakdown(income){
+        const title=income?'Income by reseller':'Expenses by category';
+        const rows=(income?d.yearIncome:d.yearExpenses).filter(r=>r.currency===code).sort((a,b)=>b.cents-a.cents||a.name.localeCompare(b.name));
+        const total=income?totals.income_cents:totals.expenses_cents;
+        const content=el('div',{},heading(money(total,code)),
+          el('p',{},income?'Payments received during '+year+'.':'All bills due in '+year+', including unpaid and scheduled expenses.'),
+          table({rows,caption:title,search:income?'Search resellers':false,emptyText:income?'No reseller payments this year.':'No expenses this year.',
+            columns:[{key:'name',label:income?'Reseller':'Category'},
+              {key:'count',label:income?'Payments':'Bills',align:'right'},
+              {key:'cents',label:income?'Total paid':'Total expenses',align:'right',render:r=>money(r.cents,code)}]}));
+        const modal=dialog(title+' · '+year,content,{onClose:()=>modal.remove()});
+        host.append(modal);
+        modal.showModal();
+      }
       const cards=el('div',{'data-year-totals':code,role:'group','aria-label':year+' totals in '+code,
         style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,180px),1fr))',gap:'8px',marginBottom:'14px'}},
         series.map(([,key,color],index)=>{
           const value=totals[key],accent=value<0?'#b42318':color;
-          return el('div',{style:{padding:'10px 12px',background:'#f7f9fb',borderRadius:'6px',borderLeft:'3px solid '+accent}},
-            el('small',{style:{color:'#475569'}},year+' · '+['Total income','Total expenses','Net profit'][index]),
+          const interactive=index<2;
+          return el(interactive?'button':'div',{...(interactive?{type:'button','aria-haspopup':'dialog',onclick:()=>breakdown(index===0)}:{}),
+            style:{textAlign:'left',border:'none',cursor:interactive?'pointer':'default',padding:'10px 12px',background:'#f7f9fb',borderRadius:'6px',borderLeft:'3px solid '+accent}},
+            el('small',{style:{color:'#475569'}},year+' · '+['Total income','Total expenses','Net profit'][index]+(interactive?' ↗':'')),
             el('strong',{style:{display:'block',fontSize:'19px',fontVariantNumeric:'tabular-nums',overflowWrap:'anywhere',color:index===1?'#a34c08':accent}},money(value,code)));
         }));
       const values=data.flatMap(r=>series.map(([,k])=>r[k]||0));

@@ -216,3 +216,29 @@ test('company profit counts receipts by month once and includes unpaid monthly e
   assert.equal(result('2031-02').profit_cents,1330);
   assert.deepEqual(result('2031-03'),{currency:'USD',income_cents:1100,expenses_cents:1500,profit_cents:-400,payments:1});
 });
+
+test('yearly details reconcile by reseller, category, currency and year',t=>{
+  const f=fixture(t),path='/company-expenses';
+  f.settings(true);
+  const row=f.transfer();
+  const partial=f.pay(row,100);
+  f.transfer({to_reseller_id:f.b.id,payment_status:'paid'});
+  f.s.updateBillingSettings(f.admin,{revision:0,currency:'EUR',quota_bytes_per_mb:1000000});
+  f.transfer({currency:'EUR',payment_status:'paid'});
+  f.s.updateBillingSettings(f.admin,{revision:1,currency:'USD',quota_bytes_per_mb:1000000});
+  const bill={action:'add',category:'Rent',due:'2031-02-28',monthly:true,payee:'Office',description:'',currency:'USD',cents:500};
+  f.post(path,{...bill,id:randomUUID()});
+  f.post(path,{...bill,id:randomUUID(),monthly:false,category:'Bandwidth'});
+  t.mock.timers.setTime(Date.parse('2031-03-01T00:00:00Z'));
+  f.pay(partial,1210);
+  const d=f.get(path,{month:'2031-10'});
+  assert.deepEqual(d.yearIncome.filter(r=>r.currency==='USD').map(r=>[r.name,r.count,r.cents]).sort(),[['first',2,1310],['second',1,1310]]);
+  assert.deepEqual(d.yearExpenses.map(r=>[r.name,r.count,r.cents]).sort(),[['Bandwidth',1,500],['Rent',11,5500]]);
+  for(const code of ['USD','EUR']){
+    for(const [rows,key] of [[d.yearIncome,'income_cents'],[d.yearExpenses,'expenses_cents']]){
+      assert.equal(rows.filter(r=>r.currency===code).reduce((a,r)=>a+r.cents,0),
+        d.annual.reduce((a,m)=>a+(m.results.find(r=>r.currency===code)?.[key]??0),0));
+    }
+  }
+  assert.deepEqual(f.get(path,{month:'2032-01'}).yearIncome,[]);
+});
