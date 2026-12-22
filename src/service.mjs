@@ -415,7 +415,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     if (!error.field) error.field = /revision/i.test(error.message) ? 'edit_revision' : error.status === 404 ? 'id' : data?.service_settings !== undefined ? 'service_settings' : undefined;
     return error;
   }
-  const abuse=createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,reconcile:ids=>service.reconcile(ids)});
+  const abuse=createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,planDay,reconcile:ids=>service.reconcile(ids)});
   const recovery=createAccountingRecovery({db,get,all,run,iso,randomId,activeNasSession});
   // Only admissions managed by this RADIUS instance are eligible. Observed
   // accounting sessions still require a separate explicit disconnect action.
@@ -487,7 +487,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     db, close() { db.close(); },
     getBillingSettings(actor) { check(actor); return billingSettings(); },
     updateBillingSettings(actor, data) {
-      check(actor, true);
+      check(actor, !hasGrant(actor,'manage_preferences'));
       if (!data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).some(key => !['currency','quota_bytes_per_mb','daily_reset_timezone','revision'].includes(key))) fail(400, 'Supply billing currency, quota unit, daily reset timezone and revision only');
       if (data.revision === undefined) fail(428, 'Load billing settings before saving; a revision is required');
       integer(data.revision, 'Billing settings revision', 0);
@@ -602,18 +602,18 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       return {...result,plans:all('SELECT * FROM plans WHERE source_host=? ORDER BY source_id',source.host).map(planRow)};
     },
     createPlan(actor, data) {
-      check(actor, true); const values = validatePlan({ ...data, currency: billingCurrency() }), id = randomId();
+      check(actor, !hasGrant(actor,'manage_services')); const values = validatePlan({ ...data, currency: billingCurrency() }), id = randomId();
       policies.validatePlanPolicies({ ...data, id, service_settings: null });
       profileTx(() => { run('INSERT INTO plans(id,name,price_cents,currency,cycle_days,daily_quota_bytes,down_kbps,up_kbps,fup_down_kbps,fup_up_kbps,international_kbps,fup_international_kbps,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', id, ...values, iso()); audit(actor, 'Plan created', values[0]); });
       return plan(id);
     },
     updatePlan(actor, id, data) {
-      check(actor, true); const prepared = preparePlanUpdate(actor, id, data);
+      check(actor, !hasGrant(actor,'manage_services')); const prepared = preparePlanUpdate(actor, id, data);
       profileTx(() => prepared.apply());
       service.reconcile(); return plan(id);
     },
     bulkUpdatePlans(actor, data) {
-      check(actor, true);
+      check(actor, !hasGrant(actor,'manage_services'));
       if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.updates) || data.updates.length < 1 || data.updates.length > 100) throw Object.assign(new Error('Supply 1 to 100 service updates'), { status: 400, field: 'updates' });
       const seen = new Set(), updates = data.updates.map(entry => {
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw Object.assign(new Error('Every service update must be an object'), { status: 400, field: 'updates' });
@@ -820,21 +820,21 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       check(actor, true); const row = get('SELECT * FROM bypasses WHERE id=?', id); if (!row) fail(404, 'Bypass rule not found');
       tx(() => { run('DELETE FROM bypasses WHERE id=?', id); audit(actor, 'Quota bypass removed', row.cidr); }); return { id };
     },
-    listNas(actor) { check(actor, true); return all('SELECT * FROM nas WHERE deleted_at IS NULL ORDER BY name').map(nasRow); },
+    listNas(actor) { check(actor, !hasGrant(actor,'manage_nas')); return all('SELECT * FROM nas WHERE deleted_at IS NULL ORDER BY name').map(nasRow); },
     nasConfigurationRevision() { return tokenHash(JSON.stringify(all('SELECT * FROM nas WHERE deleted_at IS NULL ORDER BY id').map(nasRow).sort((a,b)=>a.id.localeCompare(b.id)).map(row=>[row.id,row.revision]))); },
     radiusClients() { return all('SELECT name,ip,exporter_ip,rate_profile,secret FROM nas WHERE deleted_at IS NULL ORDER BY name').map(n => ({ ...n, secret: box.decrypt(n.secret) })); },
     knownExporterIps() { return all('SELECT exporter_ip FROM nas WHERE deleted_at IS NULL').map(n => n.exporter_ip); },
     isExporterAllowed(address) { return flowIngest.exporterId(address)!==null; },
     flowExporterId(address) { return flowIngest.exporterId(address); },
     createNas(actor, data) {
-      check(actor, true); validateNasInput(data);
+      check(actor, !hasGrant(actor,'manage_nas')); validateNasInput(data);
       const id = randomId(), name = text(data.name, 'Name'), nasIp = ip(data.ip), exporterIp = ip(data.exporter_ip, 'Flow exporter IP'), port = integer(data.coa_port ?? 3799, 'CoA port', 1, 65535), encrypted = box.encrypt(password(data.secret, 'RADIUS secret', 8));
       const rateProfile = validateRateProfile(data.rate_profile);
       profileTx(() => { checkNasAddresses(nasIp, exporterIp); validateNasProfile(rateProfile); run('INSERT INTO nas(id,name,ip,coa_port,secret,exporter_ip,created_at,rate_profile) VALUES(?,?,?,?,?,?,?,?)', id, name, nasIp, port, encrypted, exporterIp, iso(), rateProfile); audit(actor, 'NAS registered', `${name} (${nasIp})`); });
       return nasRow(get('SELECT * FROM nas WHERE id=?', id));
     },
     updateNas(actor, id, data) {
-      check(actor, true); validateNasInput(data, { editing:true });
+      check(actor, !hasGrant(actor,'manage_nas')); validateNasInput(data, { editing:true });
       return profileTx(() => {
         const before = get('SELECT * FROM nas WHERE id=? AND deleted_at IS NULL', id); if (!before) fail(404, 'Access server not found');
         if (data.revision === undefined) fail(428, 'Reload the NAS settings before saving; a revision is required');
@@ -1103,7 +1103,12 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   for (const name of ['listCounters','createCounter','updateCounter','deleteCounter','listTrafficQueues','createTrafficQueue','updateTrafficQueue','deleteTrafficQueue','listBandwidthRules','createBandwidthRule','updateBandwidthRule','deleteBandwidthRule','getPlanExtras','updatePlanExtras','listCounterUsage','listTrafficQueueUsage']) service[name] = (...args) => { const result = policies[name](...args); if (/^(create|update|delete)/.test(name)) service.reconcile(); return result; };
   let systemMaintenanceTimer=null,maintenanceJob=null;const systemJobs=new Set();
   let referencePurchases;
-  const referenceContext={db,get,all,run,tx,check,audit,service,box,iso,randomId,fail,dbPath,timezone,activeNasSession,liveTrafficClient,nasApiChanged:()=>liveTrafficClient?.invalidate(),trafficActor:actor=>referenceAccess.projectActor(actor),operationKey:encryptionKey,version,flowCollectorPort,telemetryEnabled:true,timerInstalled:()=>systemMaintenanceTimer!==null,purchaseServiceInvoice:args=>referencePurchases.purchaseServiceInvoice(args),purchaseBulkUsers:args=>referencePurchases.bulkUsers(args)};
+  function hasGrant(actor,key){
+    if(actor?.role!=='reseller'||actor.read_only||!actor.reseller_id)return false;
+    const current=referenceAccess.projectActor(actor);
+    return current?.role==='reseller'&&!current.read_only&&current.reseller_id===actor.reseller_id&&current.navigation_permissions?.includes(key)===true;
+  }
+  const referenceContext={hasGrant,db,get,all,run,tx,check,audit,service,box,iso,randomId,fail,dbPath,timezone,activeNasSession,liveTrafficClient,nasApiChanged:()=>liveTrafficClient?.invalidate(),projectActor:actor=>referenceAccess.projectActor(actor),trafficActor:actor=>referenceAccess.projectActor(actor),operationKey:encryptionKey,version,flowCollectorPort,telemetryEnabled:true,timerInstalled:()=>systemMaintenanceTimer!==null,purchaseServiceInvoice:args=>referencePurchases.purchaseServiceInvoice(args),purchaseBulkUsers:args=>referencePurchases.bulkUsers(args)};
   referenceContext.disconnectSessions=recovery.disconnect;
   referenceContext.assertSale=commerce.assertSale;
   referenceContext.plan=plan;
@@ -1180,7 +1185,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     if(result&&request.method==='GET'&&/^\/users\/[^/]+$/.test(request.path)&&result.data.user){
       const controls=referenceUserControls.getUserControlState(request.actor,result.data.user.id),values={mac_binding_active:controls.mac_binding_active,mac_address:controls.mac_address||result.data.user.mac_address};
       result.data.controls=controls;Object.assign(result.data.user,values);Object.assign(result.data.tabs.info,values);delete result.data.tabs.info.unsupported.mac_binding;result.data.tabs.documents=referenceDocuments.decorateMetadata(result.data.tabs.documents);result.data.punishment=referencePunishment.getState(request.actor,result.data.user.id);
-      Object.assign(result.data.capabilities,{mac_binding:true,document_content_upload:true,manual_fup_reset:request.actor.role==='admin',manual_monthly_reset:request.actor.role==='admin',hourly_usage_history:true,accounting_interval_graph:true,live_traffic_stream:false,authentication_reply_history:true});
+      Object.assign(result.data.capabilities,{mac_binding:true,document_content_upload:true,manual_fup_reset:controls.actions.includes('reset-fup'),manual_monthly_reset:controls.actions.includes('reset-monthly-quota'),hourly_usage_history:true,accounting_interval_graph:true,live_traffic_stream:false,authentication_reply_history:true});
       Object.assign(result.data.tabs.logs,{authentication_reply_history_supported:true,authentication_replies_url:`/api/reference/users/${result.data.user.id}/logs/authentication-replies`});
     }
     if(result&&request.method==='GET'&&request.path==='/users/directory'&&request.actor.role==='admin'&&!request.actor.read_only){
@@ -1314,7 +1319,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     tx(()=>audit(current,'Host security '+stage,operation));
   };
   service.auditSystemMaintenance=(actor,stage,data)=>{
-    const current=referenceAccess.authorize({actor,method:'POST',path:'/api/system/run'});check(current,'admin');
+    const current=referenceAccess.authorize({actor,method:'POST',path:'/api/system/run'});check(current,!hasGrant(current,'manage_system_services'));
     if(!['requested','accepted'].includes(stage)||!data||!['restart-radius','reboot','shutdown'].includes(data.action)||typeof data.request_id!=='string'||!/^[a-f0-9-]{36}$/.test(data.request_id))fail(400,'Invalid system audit event');
     tx(()=>audit(current,'System maintenance '+stage,`${data.action}; request ${data.request_id}`));
   };

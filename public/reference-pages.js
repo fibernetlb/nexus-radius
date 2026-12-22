@@ -260,7 +260,7 @@ export function createReferencePages(ctx) {
   }
   async function resource(main,{title,path,columns,fields,description,canCreate=true,canEdit=true,canDelete=false,actions,extraFields,defaults={},data:initial}) {
     if(actor.read_only){canCreate=false;canEdit=false;canDelete=false;}
-    const data=initial||await collection(path),rows=items(data);
+    const data=initial||await collection(path),rows=data.system_group?[data.system_group,...items(data)]:items(data);
     if(fields==='schema')fields=await schemaFields(data.schema||{},data);
     const adminForm=canEdit&&actor.role==='admin'&&Array.isArray(fields);
     if(adminForm){
@@ -274,7 +274,7 @@ export function createReferencePages(ctx) {
         col.label=field.label||col.label;
         if(field.options){
           const labels=new Map(field.options.map(o=>[String(o.value??o),o.label??o]));
-          col.render=(_,v)=>(Array.isArray(v)?v:[v??'']).map(k=>labels.get(String(k))||shown(k)).join(', ')||'—';
+          col.render=(row,v)=>row.locked&&path==='/permissions/groups'?'All permissions':(Array.isArray(v)?v:[v??'']).map(k=>labels.get(String(k))||shown(k)).join(', ')||'—';
         }
         const spec=data.schema?.[field.name];
         if(spec&&!spec.nullable&&['id','datetime','integer','number'].includes(spec.type))field.required=true;
@@ -294,7 +294,7 @@ export function createReferencePages(ctx) {
         }
       });
     };
-    const actionsColumn={key:'actions',label:'Actions',sortable:false,filter:false,render:row=>el('div',{class:'rf-row-actions'},canEdit&&fields?button('Edit',()=>edit(row),{variant:'quiet'}):null,adminForm&&path==='/customers'?button('Portal login',()=>modalEditor('Customer portal',[text('portal_login','Portal login'),text('password','New portal password',{type:'password',revealPassword:true,autocomplete:'new-password',help:'Leave blank to keep the current password.'})],{key:path+'/'+row.id+'/login',changedOnly:true,values:{portal_login:row.portal_login},save:values=>request(path+'/'+encodeURIComponent(row.id),{method:'PATCH',body:{...values,revision:row.revision}})}),{variant:'quiet'}):null,actions?.(row),canDelete?button('Archive',()=>{const warning=el('div',{},message(`Archive ${row.name||row.title||title}? Existing history will be retained.`));let d;const apply=button('Archive',()=>withBusy(apply,async()=>{await request(path+'/'+encodeURIComponent(row.id),{method:'DELETE',body:{revision:row.revision}});d.close();refresh();}),{variant:'danger'});d=dialog('Archive record',warning,{actions:[button('Cancel',()=>d.close()),apply],onClose:()=>d.remove()});document.body.append(d);d.showModal();}):null)};
+    const actionsColumn={key:'actions',label:'Actions',sortable:false,filter:false,render:row=>row.locked&&path==='/permissions/groups'?el('strong',{},'Locked · All permissions'):el('div',{class:'rf-row-actions'},canEdit&&fields?button('Edit',()=>edit(row),{variant:'quiet'}):null,adminForm&&path==='/customers'?button('Portal login',()=>modalEditor('Customer portal',[text('portal_login','Portal login'),text('password','New portal password',{type:'password',revealPassword:true,autocomplete:'new-password',help:'Leave blank to keep the current password.'})],{key:path+'/'+row.id+'/login',changedOnly:true,values:{portal_login:row.portal_login},save:values=>request(path+'/'+encodeURIComponent(row.id),{method:'PATCH',body:{...values,revision:row.revision}})}),{variant:'quiet'}):null,actions?.(row),canDelete?button('Archive',()=>{const warning=el('div',{},message(`Archive ${row.name||row.title||title}? Existing history will be retained.`));let d;const apply=button('Archive',()=>withBusy(apply,async()=>{await request(path+'/'+encodeURIComponent(row.id),{method:'DELETE',body:{revision:row.revision}});d.close();refresh();}),{variant:'danger'});d=dialog('Archive record',warning,{actions:[button('Cancel',()=>d.close()),apply],onClose:()=>d.remove()});document.body.append(d);d.showModal();}):null)};
     replace(main,heading(title,[button('Download',()=>exportCsv(rows,title.toLowerCase().replace(/\W+/g,'-')),{icon:'download'}),canCreate&&fields?button(`Add ${title}`,()=>edit(),{variant:'primary'}):null]),description?message(description):null,data?.capabilities?.note?message(data.capabilities.note):null,panel('',recordTable(rows,[...columns,((canEdit&&fields)||canDelete||actions)?actionsColumn:null].filter(Boolean))));
   }
   async function userFields() {
@@ -550,7 +550,7 @@ export function createReferencePages(ctx) {
     }
     // Let column choices expand below the row without widening its scroll area.
     tools.append(choices);
-    const clients=status==='online'&&actor.role==='admin'&&!actor.read_only?el('a',{class:'rf-button rf-button--secondary',href:'#ref/pppoe-clients'},'All PPPoE clients'):null;
+    const clients=status==='online'&&(actor.role==='admin'||actor.navigation_permissions?.includes('view_pppoe_clients'))&&!actor.read_only?el('a',{class:'rf-button rf-button--secondary',href:'#ref/pppoe-clients'},'All PPPoE clients'):null;
     replace(main,heading(title,[quotaState,liveState,clients,downloadAll,groupAllows(actor,'/users/add')?button('Add User',()=>navigate('/users/add'),{variant:'primary'}):null]),archiveTabs,tools,panel('',host));renderRows();
   }
   function customerLedger(rows, onRecorded, summary=[]) {
@@ -791,21 +791,21 @@ export function createReferencePages(ctx) {
           ],{key:base+'/reset-fup',submitLabel:'Confirm reset',save:values=>request(base+'/actions/reset-fup',{method:'POST',body:{
             request_id:crypto.randomUUID(),reason:values.reason,confirm_charge:values.confirm_charge,confirm_amount_cents:fee.amount_cents,
             reseller_id:fee.reseller_id,plan_id:fee.plan_id,day:fee.day,currency:fee.currency,quote_token:fee.quote_token}})}),
-          {disabled:actor.role!=='admin'||!fee.can_reset,reason:fee.unavailable_reason||'Requires a funded reseller wallet'});
-        }else add('Reset FUP',()=>grant('reset-fup','Reset daily FUP'),{disabled:actor.role!=='admin',reason:'Administrator approval is required for complimentary quota.'});
-        add('Reset Monthly Quota',()=>grant('reset-monthly-quota','Reset monthly FUP'),{disabled:actor.role!=='admin',reason:'Administrator approval is required for complimentary quota.'});
+          {disabled:actor.role!=='admin'&&!actor.navigation_permissions?.includes('resetfup_users')||!fee.can_reset,reason:fee.unavailable_reason||'Requires a funded reseller wallet'});
+        }else add('Reset FUP',()=>grant('reset-fup','Reset daily FUP'),{disabled:actor.role!=='admin'&&!actor.navigation_permissions?.includes('resetfup_users'),reason:'Requires quota reset permission.'});
+        add('Reset Monthly Quota',()=>grant('reset-monthly-quota','Reset monthly FUP'),{disabled:actor.role!=='admin'&&!actor.navigation_permissions?.includes('reset_monthly_quota_users'),reason:'Requires quota reset permission.'});
         add('Change Service',()=>changeService(user));
         add('Refill',async()=>{const extra=await api('/plans/'+encodeURIComponent(user.plan_id)+'/extras'),packages=extra.settings.refills.filter(r=>r.enabled);if(!packages.length)throw Error('This service has no enabled refill packages');modalEditor('Refill',[select('refill_id','Refill package',packages.map(p=>option(p.id,`${p.name} · ${p.quota_mb} MB · ${money(p.price_cents,p.currency)}`)),{required:true})],{save:values=>request(base+'/refills',{method:'POST',body:{...values,request_id:crypto.randomUUID()}}),afterSave:invoice=>navigate('/billing?id='+encodeURIComponent(invoice.id))});});
-        add('Add Days',()=>grant('add-days','Complimentary days',true),{disabled:actor.role!=='admin'});
+        add('Add Days',()=>grant('add-days','Complimentary days',true),{disabled:actor.role!=='admin'&&!actor.navigation_permissions?.includes('add_days_users')});
         add('Add Overdue Days',()=>modalEditor('Add Overdue Days',[number('days','Additional days',{required:true,min:1,max:365}),text('current_deadline','Current invoice due after (days)',{readOnly:true,value:String(user.invoice_due_days),help:'Extends the payment deadline. Paid expiry and subscriber access remain unchanged.'})],{save:values=>{const due=Number(user.invoice_due_days||0)+values.days;if(due>365)throw Error('The total invoice due period cannot exceed365 days');return request(base,{method:'PATCH',body:{revision:data.revision,invoice_due_days:due}});}}));
-        add('Rename',()=>modalEditor('Rename user',[text('username','Username',{required:true,value:user.username,help:'Wait until the user is offline. The router must use the new username at the next login.'})],{save:values=>request(base+'/actions/rename',{method:'POST',body:{...values,request_id:crypto.randomUUID()}})}),{disabled:actor.role!=='admin'});
+        add('Rename',()=>modalEditor('Rename user',[text('username','Username',{required:true,value:user.username,help:'Wait until the user is offline. The router must use the new username at the next login.'})],{save:values=>request(base+'/actions/rename',{method:'POST',body:{...values,request_id:crypto.randomUUID()}})}),{disabled:actor.role!=='admin'&&!actor.navigation_permissions?.includes('rename_users')});
         add('Add On',()=>navigate('/addons/users?subscriber_id='+encodeURIComponent(user.id)));add('Rent Static',()=>navigate('/services/static-ip'));
         add('Stop Connection',async()=>{await request(base,{method:'PATCH',body:{revision:data.revision,status:'suspended'}});refresh();});
         add(user.archived_at?'Restore':'Delete',()=>user.archived_at?request(base+'/restore',{method:'POST',body:{revision:data.revision}}).then(refresh):modalEditor('Archive user',[text('reason','Reason',{required:true,help:'Billing history is kept. Restore the user from Archived Users.'})],{save:values=>request(base+'/archive',{method:'POST',body:{...values,revision:data.revision}}),afterSave:()=>navigate('/users/archived')}));
         if(!diagnosticsFirst&&canRunUserDiagnostics(actor))addDiagnostics();
-        add('Punish',async()=>{const plans=await api('/plans');modalEditor('Restrict user speed',[select('profile_plan_id','Rate template',plans.map(p=>option(p.id,p.name)),{required:true,help:'Uses the selected service’s compatible rate profile. Billing, address assignment and measured usage are preserved.'}),text('reason','Reason',{required:true,type:'textarea',props:{minlength:3}})],{key:base+'/punish',save:values=>request(base+'/actions/punish',{method:'POST',body:{...values,request_id:crypto.randomUUID()}})});},{disabled:actor.role!=='admin',reason:'An administrator must select a compatible rate template.'});
-        add('Unpunish',()=>modalEditor('Restore normal speed',[text('reason','Reason',{required:true,type:'textarea',props:{minlength:3}})],{key:base+'/unpunish',save:values=>request(base+'/actions/unpunish',{method:'POST',body:{...values,request_id:crypto.randomUUID()}})}),{disabled:actor.role!=='admin'||!data.punishment?.active,reason:data.punishment?.active?'Administrator access required.':'This user has no active speed restriction.'});
-        add('Refund',()=>refundPanel(user,data),{disabled:actor.role!=='admin',reason:'Only an administrator can record a refund.'});
+        add('Punish',async()=>{const plans=await api('/plans');modalEditor('Restrict user speed',[select('profile_plan_id','Rate template',plans.map(p=>option(p.id,p.name)),{required:true,help:'Uses the selected service’s compatible rate profile. Billing, address assignment and measured usage are preserved.'}),text('reason','Reason',{required:true,type:'textarea',props:{minlength:3}})],{key:base+'/punish',save:values=>request(base+'/actions/punish',{method:'POST',body:{...values,request_id:crypto.randomUUID()}})});},{disabled:actor.role!=='admin'&&!actor.navigation_permissions?.includes('punish_users'),reason:'Select a compatible rate template.'});
+        add('Unpunish',()=>modalEditor('Restore normal speed',[text('reason','Reason',{required:true,type:'textarea',props:{minlength:3}})],{key:base+'/unpunish',save:values=>request(base+'/actions/unpunish',{method:'POST',body:{...values,request_id:crypto.randomUUID()}})}),{disabled:actor.role!=='admin'&&!actor.navigation_permissions?.includes('punish_users')||!data.punishment?.active,reason:data.punishment?.active?'Requires Punish Users permission.':'This user has no active speed restriction.'});
+        if(actor.role==='admin'||actor.navigation_permissions?.includes('allow_refund'))add('Refund',()=>refundPanel(user,data));
         add('Cancel Refill',()=>{const pending=items(data.tabs.refills).filter(i=>i.status==='pending');modalEditor('Cancel pending refill',[select('invoice_id','Pending refill',pending.map(i=>option(i.id,`${i.number} · ${money(i.amount_cents,i.currency)}`)),{required:true,help:'Cancels an unpaid refill invoice. Paid refills and granted quota cannot be cancelled here.'})],{key:base+'/cancel-refill',submitLabel:'Cancel refill',save:values=>request(base+'/actions/cancel-refill',{method:'POST',body:{...values,request_id:crypto.randomUUID()}})});},{disabled:!items(data.tabs.refills).some(i=>i.status==='pending'),reason:'There is no pending refill invoice.'});
       }
       d=dialog(user.username,el('div',{class:'rf-action-grid'},entries),{onClose:()=>d.remove()});document.body.append(d);d.showModal();
@@ -832,11 +832,12 @@ export function createReferencePages(ctx) {
   }
   function pingPanel(user) { openPingPanel({actor,user,request}); }
   function torchPanel(user) { openTorchPanel({actor,user,request}); }
-  function refundPanel(user,data) {
-    const paid=items(data.tabs.invoices).filter(i=>i.status==='paid'&&i.amount_cents>0),base='/users/'+encodeURIComponent(user.id);
-    if(!paid.length)throw Error('This user has no paid invoice to refund.');
-    modalEditor('Choose payment to refund',[select('invoice_id','Paid invoice',paid.map(i=>option(i.id,`${i.number} · ${money(i.amount_cents,i.currency)}`)),{required:true})],{key:base+'/refund/choose',submitLabel:'Continue',success:null,save:async value=>paid.find(i=>i.id===value.invoice_id),afterSave:invoice=>{
-      modalEditor('Record refund',[text('paid_total','Original payment',{value:money(invoice.amount_cents,invoice.currency),readOnly:true,help:'The server checks earlier returns before recording this receipt.'}),number('amount_cents',`Refund amount (${invoice.currency})`,{required:true,min:1,max:invoice.amount_cents}),number('confirm_amount_cents',`Confirm amount (${invoice.currency})`,{required:true,min:1,max:invoice.amount_cents}),select('method','Return method',[option('original_wallet','Credit the original paying wallet'),option('manual_cash','Record cash already returned outside this system')]),text('reference','Unique refund reference',{required:true,props:{minlength:3,maxlength:160}}),text('reason','Reason',{required:true,type:'textarea',props:{minlength:3,maxlength:1000}}),check('keep_service','Confirm service validity and quota grants will be retained')],{key:base+'/refund/'+invoice.id,submitLabel:'Record refund',success:'Refund receipt recorded',save:values=>{delete values.paid_total;return request(base+'/actions/refund',{method:'POST',body:{...values,invoice_id:invoice.id,request_id:crypto.randomUUID()}});}});
+  async function refundPanel(user,data) {
+    const base='/users/'+encodeURIComponent(user.id);
+    const paid=actor.role==='reseller'?items(await request(base+'/refund-options')):items(data.tabs.invoices).filter(i=>i.status==='paid'&&i.amount_cents>0);
+    if(!paid.length)throw Error('No eligible paid invoice has a remaining refundable balance.');
+    modalEditor('Choose payment to refund',[select('invoice_id','Paid invoice',paid.map(i=>option(i.id,`${i.number} · ${money(i.remaining??i.amount_cents,i.currency)}`)),{required:true})],{key:base+'/refund/choose',submitLabel:'Continue',success:null,save:async value=>paid.find(i=>i.id===value.invoice_id),afterSave:invoice=>{
+      modalEditor('Record refund',[text('paid_total','Original payment',{value:money(invoice.amount_cents,invoice.currency),readOnly:true,help:'The server checks earlier returns before recording this receipt.'}),number('amount_cents',`Refund amount (${invoice.currency})`,{required:true,min:1,max:invoice.remaining??invoice.amount_cents}),number('confirm_amount_cents',`Confirm amount (${invoice.currency})`,{required:true,min:1,max:invoice.remaining??invoice.amount_cents}),select('method','Return method',[option('original_wallet','Credit the original paying wallet'),option('manual_cash','Record cash already returned outside this system')].filter(o=>actor.role==='admin'||o.value===invoice.method)),text('reference','Unique refund reference',{required:true,props:{minlength:3,maxlength:160}}),text('reason','Reason',{required:true,type:'textarea',props:{minlength:3,maxlength:1000}}),check('keep_service','Confirm service validity and quota grants will be retained')],{key:base+'/refund/'+invoice.id,submitLabel:'Record refund',success:'Refund receipt recorded',save:values=>{delete values.paid_total;return request(base+'/actions/refund',{method:'POST',body:{...values,invoice_id:invoice.id,request_id:crypto.randomUUID()}});}});
     }});
   }
   function walletPanel(user,value) {
@@ -1028,7 +1029,7 @@ export function createReferencePages(ctx) {
       '/addons/users':{title:'Addon Users',columns:['subscriber_id','addon_id','expires_at','status'],description:'Local assignments. The NAS policy integration must be configured before these records change subscriber access.'},
       '/cpe/firmware':{title:'Firmware',columns:['manufacturer','model','version','url','created_at'],description:'Firmware URL catalogue. Files are not downloaded or pushed to devices automatically.'},
       '/cpe/list':{title:'CPE Devices',columns:['name','serial_number','manufacturer','model','software_version','subscriber_id','observed_at'],description:'Recorded device observations. Remote device commands require an authenticated ACS connection.'},
-      '/permissions/groups':{title:'Permission Groups',columns:['name','created_at'],description:'Supported view permissions are enforced for activated restricted accounts within one reseller. Write permissions do not grant a restricted account edit access.'},
+      '/permissions/groups':{title:'Permission Groups',columns:['name','created_at'],description:'Administrator is permanent and includes every permission. Global settings apply to the entire server. Read-only accounts cannot make changes.'},
       '/readonly-users/list':{title:'Readonly Users',columns:['name','username','phone','disabled','login_enabled'],description:'Activate each restricted account with a password and exactly one reseller scope. Account and permission changes are checked on every request.',actions:r=>button('Activate login',()=>modalEditor('Activate restricted login',[text('password','Password',{type:'password',required:true,autocomplete:'new-password',props:{minlength:12}}),select('reseller_id','Reseller scope',(r.reseller_ids||[]).map(id=>option(id,id)),{required:true})],{save:values=>request(`/readonly-users/${r.id}/activate`,{method:'POST',body:{...values,revision:r.revision}})}),{variant:'quiet'})},
       '/settings/domains':{title:'Domains',columns:['domain','reseller_id','logo_url'],description:'Domain and reseller branding records. DNS, TLS and virtual-host routing require server configuration.'}
     };
@@ -1091,8 +1092,9 @@ export function createReferencePages(ctx) {
   async function preferencePage(main,query=new URLSearchParams()) {
     const ticket=generation;let preferenceTurn=0,disposed=false,liveSettings=null;
     stopView=()=>{disposed=true;preferenceTurn++;liveSettings?.destroy();};
-    const data=await request('/settings/preferences'),content=el('div');if(disposed||ticket!==generation)return;
-    const canManageLive=actor.role==='admin'&&!actor.read_only;
+    const liveOnly=actor.role==='reseller'&&!actor.navigation_permissions?.includes('manage_preferences');
+    const data=liveOnly?{sections:[]}:await request('/settings/preferences'),content=el('div');if(disposed||ticket!==generation)return;
+    const canManageLive=(actor.role==='admin'||actor.navigation_permissions?.includes('manage_live_traffic'))&&!actor.read_only;
     const show=async slug=>{const turn=++preferenceTurn;liveSettings?.destroy();liveSettings=null;try{
       if(slug==='live-traffic'&&canManageLive){liveSettings=createLiveTrafficSettings({actorId:actor.id,request:api,element:el,button:(label,action)=>button(label,action,{variant:'quiet'}),panel,noteClass:'rf-chart-status',isActive:()=>!disposed&&turn===preferenceTurn&&ticket===generation&&main.isConnected});replace(content,liveSettings.element);await liveSettings.load();return;}
       const row=data.sections.find(s=>s.section===slug),schema=data.schema[slug],fields=await schemaFields(schema.fields);if(turn!==preferenceTurn)return;
@@ -1142,7 +1144,7 @@ export function createReferencePages(ctx) {
         content.append(editor(slug==='currency'?'Quota units':'Daily quota reset',fields,{values:billing,key:'global-billing/'+slug,save:values=>api('/billing-settings',{method:'PATCH',body:{revision:billing.revision,currency:billing.currency,quota_bytes_per_mb:values.quota_bytes_per_mb==null?billing.quota_bytes_per_mb:Number(values.quota_bytes_per_mb),daily_reset_timezone:values.daily_reset_timezone||billing.daily_reset_timezone}})}));
       }
     }catch(error){if(turn===preferenceTurn)replace(content,message(error.message,'error'));}};
-    const initial=canManageLive&&query.get('tab')==='live-traffic'?'live-traffic':data.sections.some(x=>x.section===query.get('tab'))?query.get('tab'):'expiry';
+    const initial=canManageLive&&(liveOnly||query.get('tab')==='live-traffic')?'live-traffic':data.sections.some(x=>x.section===query.get('tab'))?query.get('tab'):'expiry';
     replace(main,heading('Preferences'),tabs([...data.sections.map(s=>({label:s.title,value:s.section})),...(canManageLive?[{label:'Live Traffic',value:'live-traffic'}]:[])],show,{label:'Preference sections',value:initial}),content);await show(initial);
   }
   async function systemPage(main,path) {

@@ -127,11 +127,16 @@ const pageGrants=new Map([
   ['/tickets/dashboard','view_all_tickets'],['/tickets/board','view_all_tickets']
 ]);
 const resellerPages=new Map([
+ ['/nases','manage_nas'],['/settings/backups','manage_backups'],['/updates','manage_updates'],
+ ['/settings/services','manage_system_services'],['/settings/network','view_network_settings'],
+ ['/settings/domains','manage_domains'],['/settings/preferences','manage_preferences'],
+ ['/radius-logs','view_radius_logs'],['/pppoe-clients','view_pppoe_clients'],
+ ['/services/add','manage_services'],['/services/table','manage_services'],
  ['/users/add','add_users'],['/users/add-bulk','admin_add_bulk'],['/users/update-bulk','change_bulk_users'],
  ['/users/cancel-line','line_cancel_requests'],['/money/transfer','add_money'],['/money/withdraw','withdraw_money'],
  ['/retail-invoices','view_transactions'],['/customers','manage_customers'],['/addons','edit_addons'],
  ['/addons/users','addon_user'],['/cpe/list','list_cpe'],['/cpe/firmware','firmware_cpe'],
- ['/load-balance/list-reports','load_balance_detection'],['/notifications','reseller_notification'],
+ ['/load-balance/list-reports','manage_lb_detection'],['/notifications','reseller_notification'],
  ['/helpdesk/queue','view_all_tickets'],['/helpdesk/my-tickets','issue_tickets'],
  ['/helpdesk/all','view_all_tickets'],['/helpdesk/dashboard','view_all_tickets']
 ]);
@@ -142,6 +147,8 @@ export function groupAllows(actor,route){
   if(['/account','/account/password','/settings/two-factor-auth'].includes(path))return true;
   const permissions=navigationGrants(actor);
   if(!Array.isArray(permissions))return false;
+  if(!actor.read_only&&permissions.includes('manage_services')&&(path==='/services'||/^\/services\/edit\/[^/]+$/.test(path)))return true;
+  if(!actor.read_only&&permissions.includes('manage_live_traffic')&&path==='/settings/preferences')return true;
   if(/^\/users\/edit\/[^/]+$/.test(path))return permissions.includes('view_users');
   const target=path==='/users'&&['online','1'].includes(url.searchParams.get('status'))?'/users?status=online':path;
   const grants=pageGrants.get(target)||(!actor.read_only&&resellerPages.get(target));
@@ -155,8 +162,9 @@ export function groupNavigation(actor){
   const sections=pulseNavigation();
   if(!actor?.read_only&&actor?.role!=='reseller')return sections;
   return sections.map(section=>({...section,items:section.items.flatMap(item=>{
-    if(!item.children)return groupAllows(actor,item.path)?[item]:[];
+    if(!item.children)return groupAllows(actor,item.path)?[{...item,adminOnly:false}]:[];
     const children=item.children.filter(c=>groupAllows(actor,c.path)&&(actor.role!=='reseller'||c.path!=='/settings/two-factor-auth'));
+    if(item.label==='Services'&&groupAllows(actor,'/services/table'))children.push(NAV('Table editor','/services/table'));
     return children.length?[{...item,children}]:[];
   })})).filter(section=>section.items.length);
 }

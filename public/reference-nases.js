@@ -56,7 +56,7 @@ function checkedStatus(value){
 
 export function createReferenceNases({api,actor={},toast}={}){
  let view=null,generation=0;
- const administrator=actor.role==='admin'&&!actor.read_only;
+ const administrator=(actor.role==='admin'||actor.navigation_permissions?.includes('manage_nas'))&&!actor.read_only;
  const request=(path,options)=>api('/reference'+path,options);
  function destroy(){++generation;view?.dispose();view=null;}
  async function render(main){
@@ -179,7 +179,7 @@ export function createReferenceNases({api,actor={},toast}={}){
     }catch{if(active()&&requestEpoch===epoch)toast?.(clipboard?'The secret could not be copied.':'The secret could not be shown.');}
     finally{if(result&&typeof result==='object')result.value='';if(active()&&requestEpoch===epoch&&value.isConnected){reveal.disabled=!available;copy.disabled=!available;}}
    }
-   return el('div',{class:'rf-nas-secret'},value,reveal,copy);
+   return el('div',{class:'rf-nas-secret'},value,...(actor.role==='admin'?[reveal,copy]:[]));
   }
   function rowActions(row){
    const menu=el('div',{class:'rf-nas-menu',role:'menu',hidden:true});

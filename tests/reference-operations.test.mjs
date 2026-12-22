@@ -157,7 +157,11 @@ test('firmware metadata rejects unsafe URLs and CPE commands require a real adap
 test('permission and readonly records are metadata and cannot create an admin login',t=>{
  const {call,db,owner}=fixture(t);
  const group=call('POST','/permissions/groups',{name:'Support metadata',permissions:['view_users','issue_tickets']});assert.equal(group.enforcement,'metadata_only');
- assert.equal(call('GET','/permissions/groups').permission_keys.length,175);
+ const groups=call('GET','/permissions/groups');
+ assert.equal(groups.permission_keys.length,187);
+ assert.equal(new Set(groups.permission_keys).size,187);
+ assert.equal(groups.system_group.locked,true);
+ assert.deepEqual(groups.system_group.permissions,groups.permission_keys);
  const readonly=call('POST','/readonly-users',{name:'Viewer',username:'viewer',reseller_ids:['r1'],permission_group_ids:[group.id],disabled:false});
  assert.equal(readonly.login_enabled,false);assert.equal(db.prepare('SELECT COUNT(*) n FROM operators').get().n,4);
  assert.throws(()=>call('POST','/readonly-users',{name:'Unsafe login',username:'unsafe',password:'password'}),{status:400});

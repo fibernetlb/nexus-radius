@@ -130,3 +130,70 @@ test('two actual SQLite connections cannot concurrently return more than the pai
  const first=worker({...base,body:f.body(700)}),second=worker({...base,body:f.body(700)});await Promise.all([first.ready,second.ready]);Atomics.store(new Int32Array(barrier),0,1);Atomics.notify(new Int32Array(barrier),0,2);const results=await Promise.all([first.result,second.result]);await Promise.all([first.exit,second.exit]);
  assert.deepEqual(results.map(result=>result.status).sort(),[201,409]);assert.equal(f.get('SELECT COUNT(*) n FROM reference_refunds').n,1);assert.equal(f.get('SELECT SUM(amount_cents) total FROM reference_refunds').total,700);assert.equal(f.balance(),700);assert.deepEqual(f.history(),history);
 });
+
+function assignGroup(f,who,permissions){
+ const group=randomId(),at=new Date().toISOString();
+ f.run("INSERT INTO reference_resources VALUES(?,'permission_group',NULL,?,1,?,?,?,NULL)",group,JSON.stringify({name:'Refunds',permissions}),f.admin.id,at,at);
+ f.run("INSERT INTO reference_reseller_profiles(reseller_id,settings_json,created_at,updated_at) VALUES(?,?,?,?) ON CONFLICT(reseller_id) DO UPDATE SET settings_json=excluded.settings_json",who.reseller_id,JSON.stringify({dashboard_group_id:group}),at,at);
+ return group;
+}
+test('group refund permission checks current scope, original payment, remaining balance and revocation',t=>{
+ const f=fixture(t,{paid:false}),[owner,other]=f.partners;
+ f.s.recordPayment(owner,f.invoice.id,{amount_cents:1000,reference:'OWN-PAYMENT'});
+ const path='/users/'+f.sub.id,post=(actor,b)=>f.ref('POST',path+'/actions/refund',b,actor);
+ assert.throws(()=>post({...owner,navigation_permissions:['allow_refund']},f.body()),{status:403});
+ const group=assignGroup(f,owner,['allow_refund']);assignGroup(f,other,['allow_refund']);
+ assert.throws(()=>post(other,f.body()),{status:404});
+ assert.throws(()=>post(owner,f.body(100,{method:'original_wallet'})),{status:403});
+ const b=f.body();post(owner,b);post(owner,b);
+ assert.equal(f.ref('GET',path+'/refund-options',{},owner).items[0].remaining,700);
+ assert.throws(()=>post(owner,f.body(701)),{status:409});
+ f.run("UPDATE reference_resources SET deleted_at=? WHERE id=?",new Date().toISOString(),group);
+ assert.throws(()=>post(owner,f.body()),{status:403});
+});
+test('reseller cannot refund admin cash or turn wallet credits into cash',t=>{
+ for(const payer of ['cash','subscriber']){
+ const f=fixture(t,{payer}),owner=f.partners[0];assignGroup(f,owner,['allow_refund']);
+ const post=method=>f.ref('POST','/users/'+f.sub.id+'/actions/refund',f.body(200,{method}),owner);
+ assert.throws(()=>post('manual_cash'),{status:403});
+ if(payer==='subscriber'){post('original_wallet');assert.equal(f.balance(),200);}
+ }
+});
+
+test('Administrator group is immutable, global feature grants are independent and revocable',async t=>{
+ const f=fixture(t),owner=f.partners[0],path='/permissions/groups';
+ const data=f.ref('GET',path);
+ assert.equal(data.system_group.name,'Administrator');
+ assert.equal(data.system_group.locked,true);
+ assert.deepEqual(data.system_group.permissions,data.permission_keys);
+ for(const method of ['DELETE','PATCH'])assert.throws(()=>f.ref(method,path+'/system-administrator',{revision:1}),{status:403});
+ assert.throws(()=>f.ref('POST',path,{name:'Administrator',permissions:[]}),{status:409});
+ const id=assignGroup(f,owner,['manage_nas','view_network_settings','rename_users','add_days_users','resetfup_users','reset_monthly_quota_users']);
+ const get=path=>f.s.referenceRequest({actor:owner,method:'GET',path,query:{}});
+ assert.ok(get('/nases').data);
+ assert.ok((await get('/settings/network')).data);
+ await assert.rejects(async()=>get('/settings/backups'),{status:403});
+ assert.throws(()=>get('/permissions/groups'),{status:403});
+ assert.throws(()=>f.s.bulkUpdatePlans(owner,{}),{status:403});
+ const rename=name=>f.ref('POST','/users/'+f.sub.id+'/actions/rename',{username:name,request_id:randomUUID()},owner);
+ rename('test-rename-granted');
+ for(const action of ['add-days','reset-fup','reset-monthly-quota']){
+  f.ref('POST','/users/'+f.sub.id+'/actions/'+action,{request_id:randomUUID(),reason:'Approved test adjustment',confirm_complimentary:true,...(action==='add-days'?{days:1}:{})},owner);
+ }
+ f.run('UPDATE reference_resources SET payload_json=? WHERE id=?',JSON.stringify({permissions:['manage_backups','manage_services']}),id);
+ assert.throws(()=>get('/nases'),{status:403});
+ assert.throws(()=>rename('test-denied'),{status:403});
+ assert.ok((await get('/settings/backups')).data);
+ assert.throws(()=>f.s.bulkUpdatePlans(owner,{}),{status:400});
+});
+
+test('global tabs use individual grants and stay hidden for read-only profiles',async()=>{
+ const {groupAllows,groupNavigation}=await import('../public/reference-layout.js');
+ for(const [path,key] of Object.entries({'/load-balance/list-reports':'manage_lb_detection','/updates':'manage_updates','/settings/backups':'manage_backups','/nases':'manage_nas','/services/table':'manage_services','/radius-logs':'view_radius_logs','/pppoe-clients':'view_pppoe_clients','/settings/services':'manage_system_services','/settings/preferences':'manage_live_traffic','/settings/network':'view_network_settings','/settings/domains':'manage_domains'})){
+  const actor={role:'reseller',navigation_permissions:[key]};
+  assert.equal(groupAllows(actor,path),true,path);
+  assert.equal(groupAllows({...actor,read_only:true,permissions:[key]},path),false,path);
+  assert.equal(groupAllows({...actor,navigation_permissions:[]},path),false,path);
+  assert.ok(groupNavigation(actor).flatMap(s=>s.items.flatMap(i=>i.children||[i])).some(i=>i.path===path&&!i.adminOnly),path);
+ }
+});

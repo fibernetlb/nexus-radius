@@ -7,7 +7,7 @@ export function createRenameGuard(ctx,get,fail) {
   const targets=new Set();
   let live;
   return (actor,sub,value)=>{
-    if(actor.role!=='admin'||actor.read_only)fail(403,'Only administrators may change a PPP username');
+    if(actor.read_only||actor.role!=='admin'&&(!ctx.hasGrant?.(actor,'rename_users')||actor.reseller_id!==sub.reseller_id))fail(403,'Rename Users permission is required');
     if(typeof value!=='string'||value.length>64||/[\u0000-\u001f\u007f]/.test(value)||!/^[A-Za-z0-9._@:-]+$/.test(value.trim()))
       fail(400,'Use 1–64 letters, digits, dot, underscore, @, colon or dash for PPP usernames');
     const username=value.trim();

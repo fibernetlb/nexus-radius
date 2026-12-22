@@ -32,7 +32,7 @@ const formattedTime=value=>time(value)?new Date(value).toLocaleString():'Not rec
 const number=value=>integer(value)?value.toLocaleString():'—';
 const label=value=>LABELS[value]||String(value||'').replace(/[_-]/g,' ').replace(/\b\w/g,c=>c.toUpperCase());
 const replace=(node,...children)=>node.replaceChildren(...children.flat(Infinity).filter(value=>value!==null&&value!==undefined&&value!==false));
-const admin=actor=>actor?.role==='admin'&&!actor.read_only;
+const admin=actor=>(actor?.role==='admin'||actor?.navigation_permissions?.includes('view_radius_logs'))&&!actor.read_only;
 let nextId=0;
 
 function safeEvent(source){

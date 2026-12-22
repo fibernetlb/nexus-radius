@@ -275,7 +275,7 @@ export function createReferenceSubscribers(ctx) {
         fail(409,'Username changed. Reload the subscriber');
       let rename=null;
       if(Object.hasOwn(data,'username')){
-        if(actor.role!=='admin')fail(403,'Only administrators may change a PPP username');
+        if(actor.read_only||actor.role!=='admin'&&(!ctx.hasGrant?.(actor,'rename_users')||actor.reseller_id!==sub.reseller_id))fail(403,'Rename Users permission is required');
         if(!Object.hasOwn(data,'original_username'))fail(400,'The original username is required');
         rename=createRenameGuard(ctx,get,fail)(actor,sub,data.username);
       }

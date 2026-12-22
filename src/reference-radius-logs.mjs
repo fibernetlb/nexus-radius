@@ -3,11 +3,11 @@ import {validRadiusUsername} from './radius-identity.mjs';
 
 const failDefault=(status,message)=>{throw Object.assign(new Error(message),{status});};
 const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value)&&[Object.prototype,null].includes(Object.getPrototypeOf(value));
-export function createReferenceRadiusLogs({db,store,fail=failDefault,now=()=>Date.now()}){
+export function createReferenceRadiusLogs({db,hasGrant,store,fail=failDefault,now=()=>Date.now()}){
  function admin(actor){
   const row=actor?.id&&db.prepare('SELECT id,role,status FROM operators WHERE id=?').get(actor.id);
   if(!row||row.status!=='active')fail(401,'Sign in to continue');
-  if(row.role!=='admin'||actor.read_only===true||db.prepare('SELECT operator_id FROM reference_operator_access WHERE operator_id=?').get(row.id))fail(403,'Administrator access is required');
+  if((row.role!=='admin'&&!hasGrant?.(actor,'view_radius_logs'))||actor.read_only===true||db.prepare('SELECT operator_id FROM reference_operator_access WHERE operator_id=?').get(row.id))fail(403,'Administrator access is required');
  }
  function integer(value,name,min,max){if(typeof value==='string'&&/^\d{1,12}$/.test(value))value=Number(value);if(!Number.isSafeInteger(value)||value<min||value>max)fail(400,`${name} is outside its supported range`);return value;}
  function date(value,end=false){

@@ -105,7 +105,7 @@ export function createPppoeDirectory({db,liveTrafficClient:client,service,fail,n
  return async(actor,query)=>{
   const check=()=>{
    const current=service.authorizeApi(actor,'GET','/api/reference/pppoe-clients');
-   if(current.role!=='admin'||current.read_only)fail(403,'Administrator access is required');
+   if((current.role!=='admin'&&!current.navigation_permissions?.includes('view_pppoe_clients'))||current.read_only)fail(403,'Administrator access is required');
   };
   check();
   if(!query||typeof query!=='object'||Array.isArray(query)||Object.keys(query).some(key=>!['watch','revision','positions'].includes(key))||

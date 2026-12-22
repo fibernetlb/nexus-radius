@@ -82,7 +82,7 @@ const changedFields = (row, values) => Object.fromEntries(Object.entries(values)
 export async function mountServicesWorkspace(host, options) {
   const actorKey = options.actor?.id || options.actor?.email || '';
   if (actorKey !== currentActor) { draftCache.clear(); currentActor = actorKey; }
-  const ctx = { ...options, admin: options.actor?.role === 'admin' && !options.actor.read_only, query: options.query instanceof URLSearchParams ? options.query : new URLSearchParams(options.query || {}) };
+  const ctx = { ...options, admin: (options.actor?.role === 'admin'||options.actor?.navigation_permissions?.includes('manage_services')) && !options.actor.read_only, query: options.query instanceof URLSearchParams ? options.query : new URLSearchParams(options.query || {}) };
   const billingCurrency = () => currency(ctx.settings.billing_currency || 'USD');
   const dailyResetTimezone = () => ctx.settings.daily_reset_timezone || ctx.settings.timezone || 'UTC';
   const date = value => formatDate(value, ctx.settings.timezone || 'UTC');

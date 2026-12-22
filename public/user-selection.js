@@ -12,7 +12,7 @@ const actions=new Map([
 ]);
 const grants=new Set(['reset-fup','reset-monthly-quota','add-days']);
 const permitted=(actor,action)=>!!actor&&!actor.read_only&&actions.has(action)&&
-  (actor.role==='admin'||actor.role==='reseller'&&!grants.has(action));
+  (actor.role==='admin'||actor.role==='reseller'&&(!grants.has(action)||actor.navigation_permissions?.includes({'add-days':'add_days_users','reset-fup':'resetfup_users','reset-monthly-quota':'reset_monthly_quota_users'}[action])));
 const endpoint=id=>'/users/'+encodeURIComponent(id);
 function validateSelection(rows){
   if(!Array.isArray(rows)||!rows.length||rows.length>10000)throw Error('Choose 1 to 10,000 users for this action.');

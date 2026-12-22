@@ -49,7 +49,7 @@ function fixture({dirtyCount=1,cleanCount=0}={}) {
   });
   let transport=async(path,options)=>reply(options),render=()=>{},reveal=()=>{};
   const context={state,document:{activeElement:null},isAdmin:()=>state.actor?.role==='admin',plural:(amount,label)=>`${amount} ${label}${amount===1?'':'s'}`,importedPlan:row=>Boolean(row.service_settings),buildMatrixPayload:buildPayload,createMatrixDraft:createDraft,$:()=>({}),toast:message=>toasts.push(message),api:async(path,options)=>{requests.push({path,options});return await transport(path,options);},renderTable:()=>{renderCount++;render();},revealServiceMatrixEntry:(entry,field)=>{revealed.push({entry,field});reveal(entry,field);}};
-  const functions=runInNewContext(`${saveSource}\n({save:saveAllServiceMatrixChanges,sync:syncServiceMatrixColumn,syncBar:syncMatrixSaveBar});`,context);
+  const functions=runInNewContext(`${appSource.match(/^function hasFeature.*$/m)[0]}\n${saveSource}\n({save:saveAllServiceMatrixChanges,sync:syncServiceMatrixColumn,syncBar:syncMatrixSaveBar});`,context);
   functions.syncBar();
   return {state,bulk,entries,requests,revealed,toasts,reply,save:functions.save,sync:functions.sync,get renderCount(){return renderCount;},setTransport:fn=>{transport=fn;},setRender:fn=>{render=fn;},setReveal:fn=>{reveal=fn;}};
 }

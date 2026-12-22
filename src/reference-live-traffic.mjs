@@ -11,7 +11,7 @@ export function createReferenceLiveTraffic(ctx){
  const all=ctx.all||((sql,...args)=>db.prepare(sql).all(...args));
  const now=ctx.now||Date.now;
  const pppoeDirectory=createPppoeDirectory(ctx);
- function admin(actor){if(actor?.role!=='admin'||actor.read_only)fail(403,'Administrator access is required');}
+ function admin(actor,key='manage_live_traffic'){if((actor?.role!=='admin'&&!ctx.hasGrant?.(actor,key))||actor.read_only)fail(403,'Administrator access is required');}
  async function status(){if(!client)return disabled();try{return await client.status();}catch(error){if(!client.snapshot().configured)return disabled();throw error;}}
  async function control(actor,body){admin(actor);if(!client)fail(503,'The NAS traffic connector is not installed');if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==1||!Object.keys(body).every(k=>['radius_enabled','nas_enabled'].includes(k))||!Object.values(body).every(v=>typeof v==='boolean'))fail(400,'Choose one monitoring switch and an enabled or disabled value');audit?.(actor,'Live traffic monitoring change requested',Object.hasOwn(body,'nas_enabled')?'NAS reader':'RADIUS collector');const result=await client.control(body);audit?.(actor,'Live traffic monitoring settings updated',`RADIUS ${result.radius_enabled?'enabled':'disabled'}; NAS ${result.nas_enabled===null?'unavailable':result.nas_enabled?'enabled':'disabled'}`);return{data:result};}
  function scopedAccounting(actor,subscriberId,at,torch){
@@ -173,7 +173,7 @@ export function createReferenceLiveTraffic(ctx){
  }
  return{handle({actor,method,path,query={},body={}}){
   if(path==='/pppoe-clients'){
-   admin(actor);
+   admin(actor,'view_pppoe_clients');
    if(method!=='GET')fail(405,'The PPPoE client list is read-only');
    if(!empty(body))fail(400,'Use an empty request body');
    return pppoeDirectory(actor,query);

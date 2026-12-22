@@ -34,7 +34,7 @@ const iso=ms=>new Date(ms).toISOString();
 const thresholdMet=(used,quota,percent)=>quota>0&&used>0&&BigInt(used)*100n>=BigInt(quota)*BigInt(percent);
 const defaults={enabled:false,fup_level:1,threshold_percent:150,consecutive_days:5,download_kbps:null,peak_start:'',peak_end:'',services:{}};
 
-export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,reconcile}){
+export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,planDay,reconcile}){
   const read=db.prepare('SELECT * FROM lb_abuse_settings WHERE id=1');
   function serviceCatalog(){
     if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='plans'").get())return [];
@@ -344,7 +344,7 @@ export function createLbAbuse({db,tx,fail,audit,dailyResetTimezone,planDay,recon
     return row.subscriber_id;
   }
   function handle({actor,path,method,body={}}){
-    if(actor?.role!=='admin'||actor.read_only||actor.admin_view)fail(403,'Full administrator access required');
+    if((actor?.role!=='admin'&&!hasGrant?.(actor,'manage_lb_detection'))||actor.read_only||actor.admin_view)fail(403,'Full administrator access required');
     if(!body||typeof body!=='object'||Array.isArray(body))fail(400,'Expected an object');
     if(path===root+'/matches'&&method==='POST')return {data:addMatches(actor,body)};
     if(path===root+'/matches'&&method==='GET')return {data:collect()};

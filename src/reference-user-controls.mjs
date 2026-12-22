@@ -19,7 +19,7 @@ CREATE TRIGGER reference_control_operations_immutable_delete BEFORE DELETE ON re
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const ACTIONS = ['bind-mac','reset-mac','rename','reset-fup','reset-monthly-quota','add-days'];
-const ADMIN_ACTIONS = new Set(['rename','reset-fup','reset-monthly-quota','add-days']);
+const CONTROL_GRANTS = new Map([['rename','rename_users'],['reset-fup','resetfup_users'],['reset-monthly-quota','reset_monthly_quota_users'],['add-days','add_days_users']]);
 const fail = (status,message) => { throw Object.assign(new Error(message),{status}); };
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value==='object'
   ? Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])) : value;
@@ -60,6 +60,7 @@ export function createReferenceUserControls(ctx) {
     const accessTable=get("SELECT name FROM sqlite_master WHERE type='table' AND name='reference_operator_access'");
     return !!(actor.read_only || accessTable&&get('SELECT operator_id FROM reference_operator_access WHERE operator_id=?',actor.id));
   }
+  const mayControl=(actor,name)=>actor?.role==='admin'||!CONTROL_GRANTS.has(name)||ctx.projectActor?.(actor)?.navigation_permissions?.includes(CONTROL_GRANTS.get(name))===true;
   function currentActor(actor,admin=false,mutation=true) {
     check(actor,admin);
     const op=actor?.id&&get('SELECT id,role,reseller_id,status FROM operators WHERE id=?',actor.id);
@@ -171,8 +172,8 @@ export function createReferenceUserControls(ctx) {
   function getUserControlState(actor,subscriberId) {
     const sub=subscriber(actor,subscriberId,false,false),p=policyPeriods(sub),binding=get('SELECT mac_address,revision,updated_at FROM reference_mac_bindings WHERE subscriber_id=?',sub.id),measuredDaily=amount(get('SELECT COALESCE(chargeable_bytes,0) n FROM daily_usage WHERE subscriber_id=? AND day=?',sub.id,p.day)?.n??0),refill=amount(get('SELECT COALESCE(SUM(quota_bytes),0) n FROM policy_refill_credits WHERE subscriber_id=? AND day=? AND plan_id=?',sub.id,p.day,sub.plan_id).n),manual=extraDailyCredit(sub.id,p.day,sub.plan_id),measuredMonthly=amount(get('SELECT COALESCE(chargeable_bytes,0) n FROM policy_monthly_usage WHERE subscriber_id=? AND month=?',sub.id,p.month)?.n??0),baseline=monthlyBaseline(sub.id,p.month,sub.plan_id);
     const readonly=isReadonly(actor),effective=Math.max(0,measuredDaily-refill-manual);
-    const charge=actor.role==='admin'&&!readonly?dailyResetCharge(actor,sub,p.day,effective,manual,refill):null;
-    return {subscriber_id:sub.id,mac_address:getMacBinding(sub.id),mac_binding_active:!!binding?.mac_address,binding_revision:binding?.revision??0,binding_updated_at:binding?.updated_at??null,...p,daily:{measured_bytes:measuredDaily,paid_refill_credit_bytes:refill,manual_credit_bytes:manual,effective_bytes:effective},monthly:{measured_bytes:measuredMonthly,manual_baseline_bytes:baseline,effective_bytes:Math.max(0,measuredMonthly-baseline)},daily_reset_charge:charge?.quote??null,actions:readonly?[]:ACTIONS.filter(action=>!ADMIN_ACTIONS.has(action)||actor.role==='admin'),complimentary_grants_require_admin:true,measured_history_preserved:true};
+    const charge=!readonly&&mayControl(actor,'reset-fup')?dailyResetCharge(actor,sub,p.day,effective,manual,refill):null;
+    return {subscriber_id:sub.id,mac_address:getMacBinding(sub.id),mac_binding_active:!!binding?.mac_address,binding_revision:binding?.revision??0,binding_updated_at:binding?.updated_at??null,...p,daily:{measured_bytes:measuredDaily,paid_refill_credit_bytes:refill,manual_credit_bytes:manual,effective_bytes:effective},monthly:{measured_bytes:measuredMonthly,manual_baseline_bytes:baseline,effective_bytes:Math.max(0,measuredMonthly-baseline)},daily_reset_charge:charge?.quote??null,actions:readonly?[]:ACTIONS.filter(action=>mayControl(actor,action)),complimentary_grants_require_admin:true,measured_history_preserved:true};
   }
   function grantReason(body,paid) {
     if (!paid && body.confirm_complimentary!==true) error(400,'Confirm that this is an intentional complimentary grant');
@@ -198,7 +199,7 @@ export function createReferenceUserControls(ctx) {
   }
   function action(actor,subscriberId,name,body) {
     if(!ACTIONS.includes(name))error(404,'User action not found');
-    const sub=subscriber(actor,subscriberId,ADMIN_ACTIONS.has(name));
+    const sub=subscriber(actor,subscriberId,!mayControl(actor,name));
     const paid=name==='reset-fup' && body?.confirm_charge===true;
     const fields={
       'bind-mac':['request_id','mac_address'], 'reset-mac':['request_id'],
@@ -212,7 +213,7 @@ export function createReferenceUserControls(ctx) {
     if(['reset-fup','reset-monthly-quota','add-days'].includes(name))reason=grantReason(body,paid);
     if(name==='add-days')days=integer(body.days,'Complimentary days',1,366);
     return operation(actor,sub,name,body,requestId=>{
-      const current=subscriber(actor,sub.id,ADMIN_ACTIONS.has(name));
+      const current=subscriber(actor,sub.id,!mayControl(actor,name));
       if(name==='bind-mac'||name==='reset-mac'){
         const previous=getMacBinding(current.id),binding=name==='bind-mac'?mac:null;
         run('INSERT INTO reference_mac_bindings VALUES(?,?,?,?,?) ON CONFLICT(subscriber_id) DO UPDATE SET mac_address=excluded.mac_address,revision=reference_mac_bindings.revision+1,updated_by=excluded.updated_by,updated_at=excluded.updated_at',current.id,binding,1,actor.id,iso());

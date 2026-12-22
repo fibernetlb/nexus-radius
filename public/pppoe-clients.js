@@ -52,7 +52,7 @@ export function startingCounters(status,elapsed){
 }
 
 export function showPppoeClients(main,{actor,request,isActive,back}){
- if(actor.role!=='admin'||actor.read_only)throw Error('Administrator access is required.');
+ if((actor.role!=='admin'&&!actor.navigation_permissions?.includes('view_pppoe_clients'))||actor.read_only)throw Error('Administrator access is required.');
  let sample;
  const clock=()=>sample?sample.observed+4000+(performance.now()-sample.expires):Date.now();
  const watch=createTrafficWatch({element:el,actorId:actor.id}),cells=createTrafficCellBindings(el,{clock});

@@ -19,7 +19,7 @@ import { REFERENCE_SYSTEM_SCHEMA } from './reference-system.mjs';
 import { REFERENCE_USER_CONTROLS_SCHEMA } from './reference-user-controls.mjs';
 import { REFERENCE_DOCUMENTS_SCHEMA } from './reference-documents.mjs';
 import { REFERENCE_REFILL_CANCEL_SCHEMA } from './reference-refill-cancel.mjs';
-import { REFERENCE_REFUNDS_SCHEMA } from './reference-refunds.mjs';
+import { migrateGroupRefunds, REFERENCE_REFUNDS_SCHEMA } from './reference-refunds.mjs';
 import { REFERENCE_PUNISHMENT_SCHEMA } from './reference-punishment.mjs';
 import { REFERENCE_TELEMETRY_SCHEMA, REFERENCE_SPEED_HISTORY_SCHEMA } from './reference-telemetry.mjs';
 import { REFERENCE_AUTH_LOG_SCHEMA } from './reference-auth-log.mjs';
@@ -206,6 +206,7 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
       db.exec(`BEGIN IMMEDIATE; ${REFERENCE_SPEED_HISTORY_SCHEMA} PRAGMA user_version=26; COMMIT;`);
     } catch(error) { if(db.isTransaction)db.exec('ROLLBACK');db.close();throw error; }
   }
+  migrateGroupRefunds(db);
   // Earlier buckets only identify the combined exemption. Keep those totals
   // authoritative and record the reason only for newly observed bytes.
   db.exec(`CREATE TABLE IF NOT EXISTS daily_usage_split(

@@ -193,7 +193,7 @@ function lbTabs(onChange){
 }
 
 export async function showLbAbuse({main,actor,request,toast}){
-  if(actor?.role!=='admin'||actor.read_only||actor.admin_view){
+  if((actor?.role!=='admin'&&!actor?.navigation_permissions?.includes('manage_lb_detection'))||actor.read_only||actor.admin_view){
     main.replaceChildren(heading('LB Detection'),el('p',{class:'rf-message'},'Only full administrators can manage abuse detection.'));
     return;
   }

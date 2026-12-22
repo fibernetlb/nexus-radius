@@ -26,7 +26,7 @@ export function createReferenceNases(ctx) {
     if(!actor||typeof actor.id!=='string')fail(401,'Sign in to continue');
     const stored=get('SELECT id,role,reseller_id,email,name,status FROM operators WHERE id=?',actor.id);
     if(!stored||stored.status!=='active')fail(401,'This account is disabled or no longer available');
-    if(stored.role!=='admin'||actor.read_only===true||get('SELECT operator_id FROM reference_operator_access WHERE operator_id=?',stored.id))fail(403,'Administrator access is required');
+    if((stored.role!=='admin'&&!ctx.hasGrant?.(stored,'manage_nas'))||actor.read_only===true||get('SELECT operator_id FROM reference_operator_access WHERE operator_id=?',stored.id))fail(403,'Administrator access is required');
     return stored;
   }
   function identifier(value) {if(typeof value!=='string'||!ID.test(value))fail(400,'Invalid access server identifier');return value;}
@@ -144,7 +144,7 @@ export function createReferenceNases(ctx) {
   function reveal(actor,id,data) {
     object(data,['field']);id=identifier(id);
     if(!['secret','api_password'].includes(data.field))fail(400,'Choose the RADIUS secret or API password');
-    return tx(()=>{actor=admin(actor);native(actor,id);const encrypted=data.field==='secret'?get('SELECT secret FROM nas WHERE id=?',id).secret:metadata(id).secrets.api_password;
+    return tx(()=>{actor=admin(actor);if(actor.role!=='admin')fail(403,'Stored NAS credentials are restricted');native(actor,id);const encrypted=data.field==='secret'?get('SELECT secret FROM nas WHERE id=?',id).secret:metadata(id).secrets.api_password;
       if(!encrypted)fail(404,'No API password is configured for this NAS');
       const value=box.decrypt(encrypted);if(typeof value!=='string'||value.length>256)fail(500,'The saved NAS credential could not be read');audit(actor,'NAS credential revealed',`${id}: ${data.field}`);return {field:data.field,value};});
   }

@@ -51,6 +51,31 @@ CREATE TRIGGER reference_refund_operations_no_update BEFORE UPDATE ON reference_
 CREATE TRIGGER reference_refund_operations_no_delete BEFORE DELETE ON reference_refund_operations BEGIN SELECT RAISE(ABORT,'Refund operation history must be retained'); END;
 `;
 
+// Keep the historical schema intact for databases upgrading through billing v23.
+export function migrateGroupRefunds(db){
+ const stored=db.prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='reference_refunds_amount_guard'").get()?.sql;
+ const original=REFERENCE_REFUNDS_SCHEMA.match(/^CREATE TRIGGER reference_refunds_amount_guard [\s\S]*? END;$/m)[0];
+ const canonical=sql=>sql?.trim().replace(/;$/,'').replace(/\s+/g,' ');
+ if(canonical(stored)!==canonical(original))return;
+ const guard=original.replace("o.role='admin'",`(o.role='admin' OR (o.role='reseller' AND EXISTS(
+    SELECT 1 FROM subscribers s JOIN resellers r ON r.id=s.reseller_id
+    JOIN reference_reseller_profiles rp ON rp.reseller_id=r.id
+    JOIN reference_resources g ON g.id=json_extract(rp.settings_json,'$.dashboard_group_id')
+    JOIN json_each(g.payload_json,'$.permissions') perm
+    WHERE s.id=i.subscriber_id AND r.id=o.reseller_id AND r.status='active'
+     AND rp.deleted_at IS NULL AND g.deleted_at IS NULL AND g.kind='permission_group' AND perm.value='allow_refund'
+     AND ((NEW.method='manual_cash' AND p.reference NOT LIKE 'wallet:%'
+       AND EXISTS(SELECT 1 FROM operators orig WHERE orig.id=p.operator_id AND orig.role='reseller' AND orig.reseller_id=r.id)
+       AND NOT EXISTS(SELECT 1 FROM reference_wallet_entries d WHERE d.invoice_id=i.id AND d.type='invoice_payment'))
+      OR (NEW.method='original_wallet' AND EXISTS(
+       SELECT 1 FROM reference_wallet_accounts w WHERE w.id=NEW.wallet_account_id AND
+        ((w.owner_kind='subscriber' AND w.owner_id=s.id) OR (w.owner_kind='reseller' AND w.owner_id=r.id)
+         OR (w.owner_kind='customer' AND EXISTS(SELECT 1 FROM reference_subscriber_profiles sp JOIN reference_customers c ON c.id=sp.customer_id
+          WHERE sp.subscriber_id=s.id AND c.id=w.owner_id AND c.reseller_id=r.id AND c.deleted_at IS NULL))))))
+   )))`);
+ db.exec('BEGIN IMMEDIATE; DROP TRIGGER reference_refunds_amount_guard; '+guard+' COMMIT;');
+}
+
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const MAX_MONEY=1000000000,MAX_BALANCE=9000000000000;
 const HELP='A refund receipt records an operator-confirmed outside cash return or a credit to the original paying wallet. It does not cancel service, rewind prepaid validity, or reset quota or usage.';
@@ -69,11 +94,11 @@ export function createReferenceRefunds(ctx){
  function identifier(value){if(typeof value!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(value))fail(400,'Invalid refund record identifier');return value;}
  function text(value,label,min,max,multiline=false){if(typeof value!=='string'||value.trim().length<min||value.length>max||(multiline?/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/:/[\u0000-\u001f\u007f]/).test(value))fail(400,`${label} must contain ${min}–${max} characters`);return value.trim();}
  function actorNow(actor,write=false){
-  check(actor,write);const current=actor?.id&&get('SELECT id,role,reseller_id,status FROM operators WHERE id=?',actor.id);
+  check(actor);const current=actor?.id&&get('SELECT id,role,reseller_id,status FROM operators WHERE id=?',actor.id);
   if(!current||current.status!=='active')fail(401,'Sign in to continue');
   if(current.role!==actor.role||current.role==='reseller'&&current.reseller_id!==actor.reseller_id)fail(403,'Stored operator scope does not match this identity');
   if(!['admin','reseller'].includes(current.role)||current.role==='reseller'&&(!current.reseller_id||get('SELECT status FROM resellers WHERE id=?',current.reseller_id)?.status!=='active'))fail(401,'Sign in to continue');
-  if(write&&(current.role!=='admin'||actor.read_only===true||get('SELECT operator_id FROM reference_operator_access WHERE operator_id=?',current.id)))fail(403,'Only an active administrator may record a refund');
+  if(write&&((current.role!=='admin'&&!ctx.projectActor?.(current)?.navigation_permissions?.includes('allow_refund'))||actor.read_only===true||get('SELECT operator_id FROM reference_operator_access WHERE operator_id=?',current.id)))fail(403,'Allow Refund permission is required');
   return current;
  }
  function scopedUser(actor,subscriberId){const row=get(`SELECT id,reseller_id FROM subscribers WHERE id=?${actor.role==='admin'?'':' AND reseller_id=?'}`,identifier(subscriberId),...(actor.role==='admin'?[]:[actor.reseller_id]));if(!row)fail(404,'User not found');return row;}
@@ -84,6 +109,19 @@ export function createReferenceRefunds(ctx){
   const outside=all('SELECT e.amount_cents,a.currency FROM reference_wallet_entries e JOIN reference_wallet_accounts a ON a.id=e.account_id WHERE e.invoice_id=? AND e.amount_cents>0 AND NOT EXISTS(SELECT 1 FROM reference_refunds r WHERE r.wallet_entry_id=e.id)',invoice.id);
   let total=native;for(const row of outside){if(row.currency!==invoice.currency||!Number.isSafeInteger(row.amount_cents)||row.amount_cents<1)fail(409,'Existing invoice-linked wallet returns require review');total+=row.amount_cents;}
   if(!Number.isSafeInteger(total)||total<0)fail(409,'Refund history requires review');return total;
+ }
+ function originalMethod(current,sub,invoice,payment){
+  const debits=all("SELECT e.amount_cents,a.owner_kind,a.owner_id,a.currency FROM reference_wallet_entries e JOIN reference_wallet_accounts a ON a.id=e.account_id WHERE e.invoice_id=? AND e.type='invoice_payment'",invoice.id);
+  if(!debits.length){
+   if(payment.reference.startsWith('wallet:'))return null;
+   return get("SELECT id FROM operators WHERE id=? AND role='reseller' AND reseller_id=?",payment.operator_id,current.reseller_id)?'manual_cash':null;
+  }
+  const [wallet]=debits;
+  if(debits.length!==1||wallet.currency!==invoice.currency||wallet.amount_cents!==-payment.amount_cents)return null;
+  const owned=wallet.owner_kind==='reseller'?wallet.owner_id===current.reseller_id:
+   wallet.owner_kind==='subscriber'?wallet.owner_id===sub.id:
+   wallet.owner_kind==='customer'&&get('SELECT c.id FROM reference_customers c JOIN reference_subscriber_profiles p ON p.customer_id=c.id WHERE p.subscriber_id=? AND c.id=? AND c.reseller_id=? AND c.deleted_at IS NULL',sub.id,wallet.owner_id,current.reseller_id);
+  return owned?'original_wallet':null;
  }
  function recordRefund(actor,subscriberId,body){
   const operator=actorNow(actor,true),input=data(body),uid=identifier(subscriberId);
@@ -96,6 +134,7 @@ export function createReferenceRefunds(ctx){
    const invoice=get('SELECT * FROM invoices WHERE id=? AND subscriber_id=?',input.invoice_id,sub.id);if(!invoice)fail(404,'Paid invoice not found for this user');
    const payment=get('SELECT * FROM payments WHERE invoice_id=?',invoice.id);
    if(invoice.status!=='paid'||!payment||!Number.isSafeInteger(payment.amount_cents)||payment.amount_cents<1||payment.amount_cents!==invoice.amount_cents||!/^[A-Z]{3}$/.test(invoice.currency))fail(409,'Refund requires a paid invoice with a consistent actual payment');
+   if(current.role==='reseller'&&originalMethod(current,sub,invoice,payment)!==input.method)fail(403,'Choose the original payment method for a payment in your reseller account');
    if(get('SELECT id FROM reference_refunds WHERE reference=? COLLATE NOCASE',input.reference))fail(409,'This human refund reference has already been recorded');
    const returned=alreadyReturned(invoice);if(returned+input.amount_cents>payment.amount_cents)fail(409,'Refund would exceed the unreturned portion of the original payment');
    const receiptId=randomId(),created=iso();let account=null,entryId=null;
@@ -129,6 +168,22 @@ export function createReferenceRefunds(ctx){
  }
  function handle({actor,method,path,body={},query={}}){
   if(typeof path!=='string'||path.length>512)return undefined;const action=path.match(/^\/users\/([^/]+)\/actions\/refund$/),list=path.match(/^\/users\/([^/]+)\/refunds$/);
+  const choices=path.match(/^\/users\/([^/]+)\/refund-options$/);
+  if(choices){
+   if(method!=='GET')fail(405,'Use GET for refund options');
+   const current=actorNow(actor,true),sub=scopedUser(current,choices[1]);
+   if(current.role!=='reseller')fail(403,'Reseller access required');
+   const items=[];
+   for(const invoice of all("SELECT id,printf('INV-%06d',seq) AS number,amount_cents,currency FROM invoices WHERE subscriber_id=? AND status='paid' AND amount_cents>0 ORDER BY created_at DESC",sub.id)){
+    const payment=get('SELECT * FROM payments WHERE invoice_id=?',invoice.id);
+    if(!payment||payment.amount_cents!==invoice.amount_cents)continue;
+    const method=originalMethod(current,sub,invoice,payment);
+    if(!method)continue;
+    const remaining=payment.amount_cents-alreadyReturned(invoice);
+    if(remaining>0)items.push({...invoice,method,remaining});
+   }
+   return {data:{items}};
+  }
   if(action){if(method!=='POST')fail(405,'Use POST to record a refund');object(query,[]);return recordRefund(actor,action[1],body);}
   if(list||path==='/reports/refunds'){if(method!=='GET')fail(405,'Use GET for refund receipts');return {data:listRefunds(actor,list?.[1]??null,query)};}
   return undefined;

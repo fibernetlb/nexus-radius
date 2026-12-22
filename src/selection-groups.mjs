@@ -9,7 +9,8 @@ const requestId=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 export function createSelectionGroups({ctx,operation,actorCheck,update,disconnect,keys,fail}){
   return function selectionGroup(actor,body){
     const action=body?.action,grant=grants.has(action);
-    actorCheck(actor,grant);
+    const key={'add-days':'add_days_users','reset-fup':'resetfup_users','reset-monthly-quota':'reset_monthly_quota_users'}[action];
+    actorCheck(actor,grant&&!ctx.hasGrant?.(actor,key));
     if(actor.read_only)fail(403,'Edit access is required');
     if(!actions.has(action))fail(400,'Choose a supported shared action');
     keys(body,['rows','action','dry_run',...(body.dry_run?[]:['request_id']),

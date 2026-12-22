@@ -177,7 +177,7 @@ const webHandler=async(req,res)=>{
       return await service.resellerViews.handle({principal,binding:tokenHash(token),header:req.headers['x-nexus-view'],
         method:req.method,path,query:url.search,read:()=>body(req,2048),answer:data=>json(res,200,{data})},async actor=>{
       actor=service.authorizeApi(actor,req.method,path);
-      const admin=()=>{if(actor.role!=='admin')throw fail(403,'Administrator access is required.');};
+      const admin=grant=>{if(actor.role!=='admin'&&(!grant||actor.read_only||!actor.navigation_permissions?.includes(grant)))throw fail(403,'Administrator access is required.');};
       if(path.startsWith('/api/security/')){
         admin();
         if(url.search)throw fail(400,'No query settings allowed.');
@@ -200,7 +200,7 @@ const webHandler=async(req,res)=>{
       if(path==='/api/auth/me' && req.method==='GET')return json(res,200,{data:actor});
       if(path==='/api/auth/logout' && req.method==='POST'){service.logout(token);res.setHeader('Set-Cookie',cookie('',true));return json(res,200,{data:{ok:true}});}
       if(['/api/system/status','/api/system/run'].includes(path)){
-        admin();const action=path.endsWith('/status')?'status':'run';
+        admin('manage_system_services');const action=path.endsWith('/status')?'status':'run';
         if(req.method!==(action==='status'?'GET':'POST'))throw fail(405,action==='status'?'Use GET for system status.':'Use POST to confirm a system action.');
         if(url.searchParams.size)throw fail(400,'System controls do not accept query settings.');
         try{
@@ -213,7 +213,7 @@ const webHandler=async(req,res)=>{
         }catch(error){if(error instanceof SystemClientError)return json(res,error.status,{error:error.message,code:error.code});throw error;}
       }
       if(path==='/api/reference/radius-logs/native'){
-        admin();if(req.method!=='GET')throw fail(405,'Use GET for recent native RADIUS logs.');
+        admin('view_radius_logs');if(req.method!=='GET')throw fail(405,'Use GET for recent native RADIUS logs.');
         if(url.searchParams.size||req.headers['transfer-encoding']||req.headers['content-length']&&req.headers['content-length']!=='0')throw fail(400,'Native RADIUS log reads do not accept settings or a body.');
         try{return json(res,200,{data:await requestRadiusLogs({...(env.NEXUS_UPDATE_SOCKET?{socketPath:env.NEXUS_UPDATE_SOCKET}:{})})});}catch(error){if(error instanceof RadiusLogClientError)return json(res,error.status,{error:error.message,code:error.code});throw error;}
       }
@@ -254,7 +254,7 @@ const webHandler=async(req,res)=>{
         throw fail(405,'Use GET or PATCH for appearance preferences.');
       }
       if(['/api/updates','/api/updates/check','/api/updates/apply'].includes(path)){
-        admin();
+        admin('manage_updates');
         const action=path==='/api/updates'?'status':path.endsWith('/check')?'check':'apply';
         if(req.method!==(action==='status'?'GET':'POST'))throw fail(405,action==='status'?'Use GET for update status.':'Use POST for this update action.');
         try{
@@ -266,7 +266,7 @@ const webHandler=async(req,res)=>{
         }catch(error){if(error instanceof UpdateClientError)return json(res,error.status,{error:error.message,code:error.code});throw error;}
       }
       if(['/api/nas/status','/api/nas/sync'].includes(path)){
-        admin();
+        admin('manage_nas');
         const action=path.endsWith('/status')?'status':'sync';
         if(req.method!==(action==='status'?'GET':'POST'))throw fail(405,action==='status'?'Use GET for NAS apply status.':'Use POST to apply NAS settings.');
         try{
@@ -288,7 +288,7 @@ const webHandler=async(req,res)=>{
         const data=service.overview(actor);if(actor.role==='admin')data.collector={...data.collector,...collector};
         return json(res,200,{data});
       }
-      if(path==='/api/plans/bulk' && req.method==='POST'){admin();return json(res,200,{data:service.bulkUpdatePlans(actor,await body(req,2097152))});}
+      if(path==='/api/plans/bulk' && req.method==='POST'){admin('manage_services');return json(res,200,{data:service.bulkUpdatePlans(actor,await body(req,2097152))});}
       if(path==='/api/services' && req.method==='GET')return json(res,200,{data:service.listPlans(actor)});
       if(path==='/api/services' && req.method==='POST')return json(res,201,{data:service.createManagedService(actor,await body(req))});
       if(path==='/api/service-distribution' && req.method==='GET')return json(res,200,{data:service.serviceDistribution(actor)});
@@ -320,11 +320,11 @@ const webHandler=async(req,res)=>{
       if(extra && req.method==='PATCH')return json(res,200,{data:service.updatePlanExtras(actor,decodeURIComponent(extra[1]),await body(req))});
       const lists={'/api/subscribers':'displaySubscribers','/api/plans':'listPlans','/api/resellers':'listResellers','/api/invoices':'listInvoices','/api/bypasses':'listBypasses','/api/sessions':'listSessions','/api/nas':'listNas'};
       if(path==='/api/subscribers'&&req.method==='GET')return await directoryJson(req,res,service.displaySubscribers(actor));
-      if(lists[path] && req.method==='GET'){if(['/api/nas','/api/resellers'].includes(path))admin();return json(res,200,{data:service[lists[path]](actor)});}
+      if(lists[path] && req.method==='GET'){if(['/api/nas','/api/resellers'].includes(path))admin(path==='/api/nas'?'manage_nas':null);return json(res,200,{data:service[lists[path]](actor)});}
       const creates={'/api/subscribers':'createSubscriber','/api/plans':'createPlan','/api/resellers':'createReseller','/api/invoices':'createInvoice','/api/bypasses':'createBypass','/api/nas':'createNas'};
       if(creates[path] && req.method==='POST')return json(res,201,{data:service[creates[path]](actor,await body(req))});
       const nasEdit=path.match(/^\/api\/nas\/([^/]+)$/);
-      if(nasEdit && req.method==='PATCH'){admin();return json(res,200,{data:service.updateNas(actor,decodeURIComponent(nasEdit[1]),await body(req))});}
+      if(nasEdit && req.method==='PATCH'){admin('manage_nas');return json(res,200,{data:service.updateNas(actor,decodeURIComponent(nasEdit[1]),await body(req))});}
       let match=path.match(/^\/api\/(subscribers|plans)\/([^/]+)$/);
       if(match && req.method==='PATCH')return json(res,200,{data:service[match[1]==='subscribers'?'updateSubscriber':'updatePlan'](actor,decodeURIComponent(match[2]),await body(req))});
       match=path.match(/^\/api\/invoices\/([^/]+)\/payments$/);

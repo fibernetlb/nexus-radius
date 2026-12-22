@@ -52,7 +52,7 @@ function statusValue(value) {
  */
 export function renderReferenceSystemControls(main, { api, actor, toast = () => {}, navigate } = {}) {
   if (!main || typeof api !== 'function') throw new TypeError('System controls require a main element and API client.');
-  const administrator = actor?.role === 'admin' && actor.read_only !== true;
+  const administrator = (actor?.role === 'admin'||actor?.navigation_permissions?.includes('manage_system_services')) && actor.read_only !== true;
   const storageKey = typeof actor?.id === 'string' && actor.id ? `nexus.reference.system.pending.${actor.id}` : null;
   let disposed = false, currentDialog = null, status = null, statusValid = false, loadError = '', pending = null, corruptTracking = false, storageError = '', posting = false, refreshing = null, timer = null, storage;
   if (administrator) {

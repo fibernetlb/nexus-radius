@@ -90,7 +90,7 @@ async function renderReferenceWorkspace({focusMain,current,runtimeReady}) {
 async function renderReferenceLegacy(page,main,query=new URLSearchParams()) {
   const turn=navigationTurn,actor=state.actor;
   state.page=page;state.query='';state.filter=query.get('filter')||'all';state.invoiceFocus=query.get('id');
-  if(pages[page]?.admin&&!isAdmin())throw Error('Administrator access is required');
+  if(pages[page]?.admin&&!hasFeature(page==='updates'?'manage_updates':['service-add','service-edit'].includes(page)?'manage_services':null))throw Error('Administrator access is required');
   if(pages[page]?.service){main.classList.add('services-content');return mountServicesWorkspace(main,{route:page,query,actor:state.actor,settings:state.settings,api,navigate:(route,params={})=>{location.hash='#ref'+referencePathForLegacy(route,new URLSearchParams(params).toString());},help,toast,loading,openBulk:()=>{location.hash='#ref/services/table';}});}
   const result=await api(page==='settings'?'/billing-settings':'/'+page);
   if(turn!==navigationTurn||state.actor!==actor||!main.isConnected)return;
@@ -251,6 +251,7 @@ function importedPlan(row) { return row?.service_settings?.schema === 1 || Boole
 function servicePeriod(row) { const term = row.billing_terms || row.service_settings?.billing; return term?.unit === 'month' ? `${count(term.count || 1)} calendar month${num(term.count || 1) === 1 ? '' : 's'}` : `${count(row.cycle_days)} days`; }
 function plural(n, text) { return `${count(n)} ${text}${num(n) === 1 ? '' : 's'}`; }
 function isAdmin() { return state.actor?.role === 'admin'; }
+function hasFeature(key){return isAdmin()||(!state.actor?.read_only&&state.actor?.navigation_permissions?.includes(key)===true);}
 function updateSecurityCount(actor,count) {
   if(!isAdmin()||state.actor!==actor)return;
   const badge=$('.security-trigger .security-count');
@@ -667,12 +668,12 @@ function stopUpdatesView() {
 function updateJobBusy(job) { return Boolean(job && ['queued', 'running'].includes(job.status)); }
 function setUpdatesText(node, value) { const text = String(value ?? ''); if (node.textContent !== text) node.textContent = text; }
 function renderUpdates(main) {
-  if (!main?.isConnected || state.page !== 'updates' || !isAdmin()) return;
+  if (!main?.isConnected || state.page !== 'updates' || !hasFeature('manage_updates')) return;
   stopUpdatesView();
   const actor = state.actor?.id;
   let disposed = false, timer, polling = false, sequence = 0, confirmationVersion = null;
   let snapshot = state.data.updates || null, errorText = state.updatesLoadError || '', reconnecting = false;
-  const active = () => !disposed && state.page === 'updates' && state.actor?.id === actor && isAdmin() && main.isConnected;
+  const active = () => !disposed && state.page === 'updates' && state.actor?.id === actor && hasFeature('manage_updates') && main.isConnected;
   const current = e('dd', { class: 'title-4' }), latest = e('dd', { class: 'title-4' }), checked = e('dd', { class: 'title-4' });
   const status = e('span', { class: 'badge', id: 'updates-status' });
   const stage = e('p', { class: 'title-4', id: 'updates-stage' });
@@ -1137,7 +1138,7 @@ function renderMatrixSaveBar() {
 }
 function renderMatrixFupCreator() {
   const bulk = serviceMatrixBulkState(), draft = bulk.fupDraft;
-  if (!isAdmin() || !draft?.open) return null;
+  if (!hasFeature('manage_services') || !draft?.open) return null;
   const plans = (state.data.plans || []).filter(importedPlan);
   const service = e('select', { class: 'control', id: 'matrix-new-fup-service', onchange: event => { draft.plan = event.target.value; } }, e('option', { value: 'all', selected: draft.plan === 'all' }, 'All grouped services'), plans.map(plan => e('option', { value: plan.id, selected: draft.plan === plan.id }, plan.name)));
   const threshold = e('input', { class: 'control', id: 'matrix-new-fup-threshold', type: 'number', required: true, min: 0.000001, max: 9000000000, step: 'any', value: draft.threshold, oninput: event => { draft.threshold = event.target.value; } });
@@ -1175,7 +1176,7 @@ function renderMatrixFupCreator() {
 }
 function renderMatrixGroupCreator() {
   const bulk = serviceMatrixBulkState(), draft = bulk.groupDraft;
-  if (!isAdmin() || !draft?.open) return null;
+  if (!hasFeature('manage_services') || !draft?.open) return null;
   const name = e('input', { class: 'control', id: 'matrix-new-group-name', required: true, maxlength: 120, value: draft.name, oninput: event => { draft.name = event.target.value; } });
   const speed = e('input', { class: 'control', id: 'matrix-new-group-speed', type: 'number', required: true, min: 0, max: 1000000, step: 1, value: draft.speed, oninput: event => { draft.speed = event.target.value; } });
   const error = e('div', { class: 'form-error', role: 'alert', hidden: !draft.error }, draft.error);
@@ -1219,7 +1220,7 @@ function syncServiceMatrixColumn(entry, origin) {
   for (const binding of entry.bindings || []) {
     const { control, read, spec } = binding;
     if (control.isConnected === false) continue;
-    control.disabled = !isAdmin() || entry.saving || serviceMatrixBulkState().saving || Boolean(spec.disabled?.());
+    control.disabled = !hasFeature('manage_services') || entry.saving || serviceMatrixBulkState().saving || Boolean(spec.disabled?.());
     if (spec.min !== undefined) control.min = typeof spec.min === 'function' ? spec.min() : spec.min;
     if (spec.max !== undefined) control.max = typeof spec.max === 'function' ? spec.max() : spec.max;
     if (control === origin || control === document.activeElement) continue;
@@ -1229,7 +1230,7 @@ function syncServiceMatrixColumn(entry, origin) {
   }
 }
 function serviceMatrixControl(entry, path, label, read, write, spec = {}) {
-  if (!isAdmin()) {
+  if (!hasFeature('manage_services')) {
     const value = read();
     const numeric = spec.type === 'number' && String(value ?? '').trim() !== '' && Number.isFinite(Number(value)) ? Number(value) : undefined;
     return e('span', { class: 'matrix-readonly', 'data-matrix-numeric': numeric }, spec.type === 'checkbox' ? value ? 'Yes' : 'No' : spec.choices ? spec.choices.find(([key]) => String(key) === String(value))?.[1] || value || 'Not set' : value === '' || value === undefined ? 'Not set' : value);
@@ -1273,7 +1274,7 @@ function revealServiceMatrixEntry(entry, field) {
 }
 async function saveAllServiceMatrixChanges() {
   const bulk = serviceMatrixBulkState();
-  if (bulk.saving || bulk.checking || bulk.reloading || !isAdmin()) return;
+  if (bulk.saving || bulk.checking || bulk.reloading || !hasFeature('manage_services')) return;
   const dirty = [...state.matrixDrafts.values()].filter(entry => entry.dirty);
   if (!dirty.length) return;
   const submitted = [];
@@ -1334,7 +1335,7 @@ async function saveAllServiceMatrixChanges() {
 }
 function revertAllServiceMatrixChanges() {
   const bulk = serviceMatrixBulkState(), dirty = [...state.matrixDrafts.values()].filter(entry => entry.dirty).length;
-  if (bulk.saving || bulk.checking || bulk.reloading || !dirty || !isAdmin()) return;
+  if (bulk.saving || bulk.checking || bulk.reloading || !dirty || !hasFeature('manage_services')) return;
   const dialog = e('dialog', { class: 'dialog' }, e('h2', { class: 'heading-5' }, 'Revert all service changes?'), e('p', {}, `Discard unsaved changes to ${plural(dirty, 'service')}, including services hidden by searches? Saved settings will stay unchanged.`));
   const close = () => { if (dialog.open) dialog.close(); dialog.remove(); }, errorNode = e('div', { class: 'form-error', role: 'alert', hidden: true });
   const discard = button('Revert all changes', async () => {
@@ -1356,7 +1357,7 @@ function revertAllServiceMatrixChanges() {
   dialog.addEventListener('cancel', () => dialog.remove()); document.body.append(dialog); dialog.showModal();
 }
 async function checkMatrixSavedRevisions() {
-  const bulk = serviceMatrixBulkState(); if (bulk.saving || bulk.checking || bulk.reloading || !isAdmin()) return;
+  const bulk = serviceMatrixBulkState(); if (bulk.saving || bulk.checking || bulk.reloading || !hasFeature('manage_services')) return;
   bulk.checking = true; syncMatrixSaveBar();
   try {
     const rows = await api('/plans'); if (state.matrixBulk !== bulk || state.actor?.id !== bulk.actor) return;
@@ -1401,7 +1402,7 @@ function renderServiceMatrix(host, rows) {
     if (priorView) { state.matrixView.groupScrollLeft ||= {}; state.matrixView.groupScrollLeft[priorView] = scroll.left; }
   }
   const active = document.activeElement, focus = active?.closest('.service-matrix') && active.hasAttribute('data-matrix-field') ? { plan: active.getAttribute('data-plan-id'), path: active.getAttribute('data-matrix-field'), start: active.selectionStart, end: active.selectionEnd } : null;
-  const globalActions = isAdmin() ? [renderMatrixSaveBar(), renderMatrixGroupCreator(), renderMatrixFupCreator()].filter(Boolean) : [];
+  const globalActions = hasFeature('manage_services') ? [renderMatrixSaveBar(), renderMatrixGroupCreator(), renderMatrixFupCreator()].filter(Boolean) : [];
   if (!rows.length) { host.replaceChildren(...globalActions, emptyState('No matching services', 'Try another search. Your other service drafts are kept.')); const result = $('#result-count', host.closest('.panel') || document); if (result) result.textContent = plural(0, 'service'); return; }
   const entries = rows.map(serviceMatrixEntry); entries.forEach(entry => { entry.bindings = []; });
   const table = e('table', { class: 'service-matrix matrix-services-rows matrix-fluid-columns', width: '100%', 'data-page': 'plans' }, e('caption', { class: 'sr-only' }, 'All service settings. Each service is a row. Use the tabs to choose setting columns, then use Save all changes to save every changed service together, including services and settings hidden by searches or tabs.'));
@@ -1413,7 +1414,7 @@ function renderServiceMatrix(host, rows) {
     entry.actionNodes = [];
     entry.reloadNode = null;
     const actions = e('div', { class: 'matrix-service-actions' });
-    if (isAdmin()) {
+    if (hasFeature('manage_services')) {
       const reload = button('Reload saved service', () => reloadServiceMatrixColumn(entry), 'small'); reload.hidden = !entry.conflict; reload.setAttribute('aria-label', `Reload saved ${entry.draft.base.name}`); entry.reloadNode = reload;
       entry.actionNodes.push(reload); actions.append(reload);
     }
@@ -1450,7 +1451,7 @@ function renderServiceMatrix(host, rows) {
   };
   const renderProfile = index => {
     const base = index === 0, profile = base ? 'Base profile' : `FUP profile ${index}`;
-    if (!base) section(profile, entry => entry.draft.imported && stageAt(entry, index) && isAdmin() ? tierButton(entry, 'Remove FUP level', () => changeTiers(entry, removeMatrixFup, index), 'small danger', 'trash') : null, 'Each service keeps its own level and threshold. Removing a level changes only the draft until Save all changes.');
+    if (!base) section(profile, entry => entry.draft.imported && stageAt(entry, index) && hasFeature('manage_services') ? tierButton(entry, 'Remove FUP level', () => changeTiers(entry, removeMatrixFup, index), 'small danger', 'trash') : null, 'Each service keeps its own level and threshold. Removing a level changes only the draft until Save all changes.');
     if (!base) {
       addRow('Daily threshold', entry => stageField(entry, index, 'threshold_mb', profile, `daily threshold (${entry.draft.imported ? 'MB' : 'GiB'})`, { type: 'number', required: true, min: entry.draft.imported ? 0.000001 : 0, max: entry.draft.imported ? 9000000000 : 100000, step: 'any' }), 'Thresholds increase with their FUP levels. A manual plan allowance of zero is unlimited.');
     }
@@ -1531,7 +1532,7 @@ function renderServiceMatrix(host, rows) {
     section(group.label, entry => {
       if (!entry.draft.imported) return absent();
       const present = entry.draft.stages.some(stage => matrixPendingGroups(stage).some(item => item.id === group.id));
-      if (!isAdmin()) return present ? badge('Pending NAS support', 'warning') : absent();
+      if (!hasFeature('manage_services')) return present ? badge('Pending NAS support', 'warning') : absent();
       return tierButton(entry, present ? 'Remove group' : 'Add group to service', () => {
         const bulk = serviceMatrixBulkState(); if (entry.saving || bulk.saving || bulk.checking || bulk.reloading) return;
         try {
@@ -1713,7 +1714,7 @@ function planTableDraft(row) {
   return entry;
 }
 function beginPlanTableEditing(focusId) {
-  if (!isAdmin()) return;
+  if (!hasFeature('manage_services')) return;
   state.planTableEditing = true; state.planEditors.clear(); $('#editor-host')?.replaceChildren();
   renderTable($('#table-content'));
   const target = focusId ? $(`.service-matrix [data-plan-id="${CSS.escape(focusId)}"] .matrix-control`) : $('.service-matrix .matrix-control');
@@ -1848,7 +1849,7 @@ function renderEditablePlans(host, rows) {
 function planAction(label, accessibleLabel, action, iconName) { const control = button(label, action, 'small', iconName); control.setAttribute('aria-label', accessibleLabel); return control; }
 function planColumns() {
   const identity = ['Plan', row => cell(e('span', { class: 'plan-name' }, row.name), servicePeriod(row))];
-  const actions = ['', row => importedPlan(row) ? rowActions(planAction('View', 'View settings', () => viewImportedPlan(row), 'sliders'), isAdmin() ? planAction('Edit', 'Edit service', () => beginPlanTableEditing(row.id), 'edit') : null) : isAdmin() ? rowActions(button('Edit', () => beginPlanTableEditing(row.id), 'small', 'edit')) : '—'];
+  const actions = ['', row => importedPlan(row) ? rowActions(planAction('View', 'View settings', () => viewImportedPlan(row), 'sliders'), hasFeature('manage_services') ? planAction('Edit', 'Edit service', () => beginPlanTableEditing(row.id), 'edit') : null) : hasFeature('manage_services') ? rowActions(button('Edit', () => beginPlanTableEditing(row.id), 'small', 'edit')) : '—'];
   if (state.planTab === 'fup') return [identity, ['Daily FUP thresholds', row => importedPlan(row) ? e('div', { class: 'tier-thresholds' }, row.service_settings.daily_fup.length ? row.service_settings.daily_fup.map(stage => e('span', { class: 'cell-primary' }, `Level ${stage.level} · ${count(stage.threshold_mb)} MB`)) : 'Unlimited') : num(row.daily_quota_bytes) ? bytes(row.daily_quota_bytes) : 'Unlimited'], ['FUP profiles', row => importedPlan(row) ? e('div', { class: 'tier-thresholds' }, row.service_settings.daily_fup.length ? row.service_settings.daily_fup.map(stage => e('span', { class: 'cell-primary' }, `Level ${stage.level} · ${rate(stage.download_kbps)} basic`)) : 'Base profile throughout') : cell(speed(row.fup_down_kbps, row.fup_up_kbps), `${rate(row.fup_international_kbps || row.fup_down_kbps)} international`)], actions];
   return [identity, ['Price', row => money(row.price_cents, row.currency)], ['Base profile', row => importedPlan(row) ? hintedCell(`${rate(row.down_kbps)} basic`, 'Traffic groups have independent limits. Upload remains unlimited in the installed split shaper.', 'Base profile') : speed(row.down_kbps, row.up_kbps)], ['International', row => hintedCell(rate(row.international_kbps || row.down_kbps), importedPlan(row) ? 'Real traffic group' : 'International rate for the dashboard split profile.', 'International speed')], actions];
 }
@@ -2079,14 +2080,14 @@ function viewImportedPlan(row, options = {}) {
   const basic = e('div', {}, e('section', { class: 'settings-section' }, helpHeading('h3', 'heading-6', 'Billing and service period', activation), definitionList([['Full-period price', money(row.price_cents, row.currency)], ['Service period', servicePeriod(row)]])), importedStage(settings.base, settings, true));
   const fup = e('section', { class: 'settings-section' }, e('h3', { class: 'heading-6' }, 'Daily FUP policy'), definitionList([['Reset timezone', dailyResetTimezone()], ['Reset time', quota.reset === 'daily' ? 'Midnight' : quota.reset], ['Threshold unit', quota.unit || 'MB'], ['Bytes per MB', quota.bytes_per_mb ? count(quota.bytes_per_mb) : '—']]), settings.daily_fup.length ? settings.daily_fup.map(stage => importedStage(stage, settings)) : e('p', { class: 'caption-2 muted' }, 'No FUP levels. The base profile applies throughout the day.'));
   const tabs = settingsTabs(`${row.name} settings`, [{ key: 'basic', label: 'Basic settings', content: basic }, { key: 'fup', label: 'FUP settings', content: fup }], { active: options.initialTab || state.planTab }); body.append(tabs.element);
-  if (isAdmin() && options.allowEdit !== false) actions.prepend(button('Edit service', () => { dialog.close(); editImportedService(row, { initialTab: tabs.active }); }, '', 'edit'));
+  if (hasFeature('manage_services') && options.allowEdit !== false) actions.prepend(button('Edit service', () => { dialog.close(); editImportedService(row, { initialTab: tabs.active }); }, '', 'edit'));
 }
 function editImportedBilling(row) {
   editImportedService(row);
 }
 const serviceGroups = [['Unlimited', 1120], ['Real', 1220], ['WhatsApp', 1320], ['FBCache', 1420], ['GGCache', 1520], ['Akamai', 1620], ['Media', 1720], ['Cache', 1820], ['Online', 1920]];
 function editImportedService(row, options = {}) {
-  if (!isAdmin() || !importedPlan(row)) return;
+  if (!hasFeature('manage_services') || !importedPlan(row)) return;
   const host = options.host || $('#editor-host'); if (!host) return;
   if (!options.embedded) state.planEditors.clear();
   const editorId = `service-editor-${++settingsTabSequence}`;

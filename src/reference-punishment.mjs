@@ -29,12 +29,13 @@ export function createReferencePunishment(ctx) {
   const fail=(status,message)=>{if(ctx.fail)return ctx.fail(status,message);throw Object.assign(new Error(message),{status});};
   function identifier(value,label='user') {if(typeof value!=='string'||!ID.test(value))fail(400,`A valid ${label} ID is required`);return value;}
   function readonly(actor) {return !!(actor.read_only||get("SELECT name FROM sqlite_master WHERE type='table' AND name='reference_operator_access'")&&get('SELECT operator_id FROM reference_operator_access WHERE operator_id=?',actor.id));}
+  const mayPunish=actor=>actor.role==='admin'||ctx.projectActor?.(actor)?.navigation_permissions?.includes('punish_users');
   function actorNow(actor,mutation=false) {
     check(actor);
     const op=actor?.id&&get('SELECT id,role,reseller_id,status FROM operators WHERE id=?',actor.id);
     if(!op||op.status!=='active'||!['admin','reseller'].includes(op.role)||op.role!==actor.role||op.role==='reseller'&&op.reseller_id!==actor.reseller_id)fail(401,'Sign in to continue');
     if(op.role==='reseller'&&get('SELECT status FROM resellers WHERE id=?',op.reseller_id)?.status!=='active')fail(401,'Sign in to continue');
-    if(mutation&&(op.role!=='admin'||readonly(actor)))fail(403,'Only administrators can change restricted rate profiles');
+    if(mutation&&(!mayPunish(op)||readonly(actor)))fail(403,'Only administrators can change restricted rate profiles');
     return op;
   }
   function ownedUser(actor,id,mutation=false) {
@@ -52,7 +53,7 @@ export function createReferencePunishment(ctx) {
     return row?{subscriber_id:id,active:!!row.active,profile_plan_id:row.profile_plan_id,template_name:row.template_name??null,reason:row.reason,revision:row.revision,changed_by:row.changed_by,changed_at:row.changed_at}:{subscriber_id:id,active:false,profile_plan_id:null,template_name:null,reason:null,revision:0,changed_by:null,changed_at:null};
   }
   function getState(actor,id) {
-    ownedUser(actor,id);return {...state(id),actions:actor.role==='admin'&&!readonly(actor)?['punish','unpunish']:[],application:'restricted_rate_template',billing_unchanged:true,measured_usage_unchanged:true};
+    ownedUser(actor,id);return {...state(id),actions:mayPunish(actor)&&!readonly(actor)?['punish','unpunish']:[],application:'restricted_rate_template',billing_unchanged:true,measured_usage_unchanged:true};
   }
   function parsePolicy(policy,prefix,keys) {
     let data;try{data=JSON.parse(policy.slice(prefix.length));}catch{fail(409,'Stored policy JSON is invalid');}
