@@ -52,7 +52,7 @@ function dom(t){
 }
 
 const view={id:'context-id',admin_login:'operator',login:'partner'};
-const actor={role:'reseller',name:'Partner',admin_view:view};
+const actor={role:'reseller',name:'Partner',navigation_permissions:['view_users','view_transactions'],admin_view:view};
 
 test('the shared banner is scoped, uses text for identities and allows one return at a time',async t=>{
   dom(t);

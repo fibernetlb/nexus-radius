@@ -10,6 +10,7 @@ function fixture(t) {
     CREATE TABLE resellers(id TEXT PRIMARY KEY,name TEXT,status TEXT NOT NULL,created_at TEXT);
     CREATE TABLE operators(id TEXT PRIMARY KEY,role TEXT NOT NULL CHECK(role IN ('admin','reseller')),reseller_id TEXT REFERENCES resellers(id),email TEXT NOT NULL UNIQUE COLLATE NOCASE,name TEXT NOT NULL,password_hash TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'active',created_at TEXT NOT NULL);
     CREATE TABLE login_sessions(token_hash TEXT PRIMARY KEY,operator_id TEXT NOT NULL REFERENCES operators(id),expires_at TEXT NOT NULL);
+    CREATE TABLE reference_reseller_profiles(reseller_id TEXT PRIMARY KEY,settings_json TEXT NOT NULL,deleted_at TEXT);
     CREATE TABLE reference_resources(id TEXT PRIMARY KEY,kind TEXT NOT NULL,reseller_id TEXT REFERENCES resellers(id),payload_json TEXT NOT NULL CHECK(json_valid(payload_json)),revision INTEGER NOT NULL,created_by TEXT NOT NULL REFERENCES operators(id),created_at TEXT NOT NULL,updated_at TEXT NOT NULL,deleted_at TEXT);
     INSERT INTO resellers VALUES('r1','One','active','2026-01-01'),('r2','Two','active','2026-01-01');
     INSERT INTO operators VALUES('admin','admin',NULL,'admin','Administrator','unused','active','2026-01-01'),('owner','reseller','r1','owner','Owner','unused','active','2026-01-01');
