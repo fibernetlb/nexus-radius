@@ -207,9 +207,11 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
         const q=b.quantity_milli,rate=current.pricing;
         if(!rate||current.paid_on||b.revision!==current.revision)fail(409,'Reopen an unpaid bandwidth bill');
         if(!Number.isSafeInteger(q)||q<1||q>1e12)fail(400,'Check bandwidth quantity');
-        const cents=bandwidthCents(rate.price,q);
+        const price=b.price_units===undefined?rate.price:b.price_units;
+        if(!Number.isSafeInteger(price)||price<1||price>1e13)fail(400,'Check monthly price per Mbps');
+        const cents=bandwidthCents(price,q);
         if(cents<1||cents>1e11||cents!==b.cents)fail(400,'Check the monthly payment');
-        const description=bandwidthDescription(rate.type,q,current.currency,rate.price);
+        const description=bandwidthDescription(rate.type,q,current.currency,price);
         db.prepare('INSERT INTO company_bill_edits VALUES(?,?,?,?,?,?,?,?,?,?)').run(b.id,period,current.revision+1,
           current.category,current.payee,description,cents,current.due,actor.id,new Date().toISOString());
       }else if(b.action==='edit'){
