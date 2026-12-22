@@ -237,10 +237,11 @@ test('read-only users without transaction permission never request or expose his
   const actor={role:'reseller',reseller_id:'r1',read_only:true,permissions:['view_users']};
   const {main,render,history}=fixture(t,{actor});
   await render('/users/edit/sub1?tab=invoices');
-  assert.match(main.textContent,/LIVE-1/);
+  assert.doesNotMatch(main.textContent,/LIVE-1/);
+  assert.equal(main.button('Invoices'),undefined);
   assert.doesNotMatch(main.textContent,/Imported invoices/);
   await render('/transactions/list?category=imported-invoices');
-  assert.match(main.textContent,/do not have access/);
+  assert.match(main.textContent,/unavailable for your permission group/);
   await render('/transactions/list?history=receipts');
   assert.equal(history().length,0);
 });
@@ -364,7 +365,7 @@ test('user list searches all directory pages, preserves clicked selection and ex
 test('read-only list retains permission checks and discards late exports after navigation',async t=>{
   const late=Promise.withResolvers();
   let attempts=0;
-  const {main,render,alerts,downloads}=fixture(t,{actor:{role:'reseller',read_only:true},userData:async path=>{
+  const {main,render,alerts,downloads}=fixture(t,{actor:{role:'reseller',read_only:true,permissions:['view_users']},userData:async path=>{
     if(path.endsWith('/directory'))return {items:[{id:'sub1',username:'user'}]};
     if(!attempts++)throw Error('Export denied');
     return late.promise;
@@ -1429,7 +1430,7 @@ test('offline and NAS-only rows offer no direct Ping or Torch shortcut',async t=
 
 test('read-only operators have no Ping or Torch in Online Users or the Actions popup',async t=>{
   const {ordinary,frame}=directoryPresence();
-  const {main,body,render}=fixture(t,{actor:{role:'admin',read_only:true},userData:()=>frame(ordinary)});
+  const {main,body,render}=fixture(t,{actor:{role:'admin',read_only:true,permissions:['view_users','view_sessions_users','view_user_graph']},userData:()=>frame(ordinary)});
   await render('/users?status=online');
   assert.match(main.textContent,/synthetic-user/);
   const menu=await subscriberActions(main,body,ordinary);
@@ -1481,7 +1482,7 @@ test('legacy NAS-only accounts appear offline on All and Offline without warming
 
 test('a restricted directory never starts an admin presence poll or displays a username-only match',async t=>{
   const {ordinary,pppoe}=directoryPresence();
-  const {main,render,calls}=fixture(t,{actor:{role:'reseller',read_only:true},
+  const {main,render,calls}=fixture(t,{actor:{role:'reseller',read_only:true,permissions:['view_users']},
     userData:()=>({items:[ordinary,{...pppoe,id:'extra',username:'hidden'}],pppoe_pending:true})});
   await render('/users');
   assert.match(main.textContent,/synthetic-user/);

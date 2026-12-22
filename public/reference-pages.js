@@ -498,7 +498,7 @@ export function createReferencePages(ctx) {
         if(liveState.textContent!==text)liveState.textContent=text;
       },isActive:active,eligible,onlineOnly:status==='online'});
     };
-    const liveHeader=watch&&el('label',{style:{whiteSpace:'nowrap',cursor:'pointer'}},watch.pageBox,' Live');
+    const liveHeader=watch&&el('label',{style:{whiteSpace:'nowrap',cursor:'pointer',display:'inline-flex',alignItems:'center',gap:'4px'}},watch.pageBox,'Live');
     function orderedColumns(){
       const visible=layout.visible();
       const ratesAt=!watch?-1:visible.findIndex(c=>c.key==='download_bps'||c.key==='upload_bps');

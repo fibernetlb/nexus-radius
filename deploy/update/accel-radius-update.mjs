@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 import { backup as sqliteBackup, DatabaseSync } from 'node:sqlite';
-import { openSync, readSync, closeSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, statSync, lstatSync, existsSync, readdirSync, renameSync, rmSync, cpSync, chmodSync, chownSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, statSync, lstatSync, existsSync, readdirSync, renameSync, rmSync, cpSync, chmodSync, chownSync, realpathSync } from 'node:fs';
 import { resolve, join, dirname, basename } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseEnv } from 'node:util';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import https from 'node:https';
 import { MAX_ARCHIVE_BYTES, sha256, githubDownloadUrl, githubHeaders, repositoryName, releaseVersion, compareVersions, parseChecksum, releaseAssets, inspectArchive, extractArchive, copyRadiusTree, sourceSwitcher, sandboxArguments, updateTransaction } from './core.mjs';
 
@@ -140,7 +140,31 @@ function stageRelease(entries, tag) {
   } catch (error) { rmSync(directory, { recursive: true, force: true }); throw error; }
 }
 // Called under the updater lock only after successful startup or by the daily check.
-export function rotateUpdateBackups(root, repository, installed, uid = 0) {
+function snapshotIdentity(file){
+  const st=lstatSync(file,{bigint:true});
+  return [st.dev,st.ino,st.size,st.mtimeNs,st.ctimeNs].join(':');
+}
+function verifyCopy(path,file,safe){
+  const marker=join(path,'.verified-sqlite-v1.json'),identity=snapshotIdentity(file);
+  if(existsSync(marker)){
+    safe(marker);
+    const proof=JSON.parse(readFileSync(marker,'utf8'));
+    const age=Date.now()-proof.checked;
+    if(proof.identity===identity&&age>=0&&age<7*86400000)return identity;
+  }
+  // Immutable is restricted to detached snapshots without a live WAL.
+  const db=new DatabaseSync(pathToFileURL(file).href+'?immutable=1&mode=ro',{readOnly:true,allowExtension:false});
+  try{
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA cache_size=-32768');
+    if(db.prepare('PRAGMA quick_check(1)').get().quick_check!=='ok')throw Error('Snapshot check failed');
+    db.prepare('SELECT 1 FROM subscribers LIMIT 1').get();
+  }finally{db.close();}
+  if(identity!==snapshotIdentity(file))throw Error('Snapshot changed during verification');
+  writeJson(marker,{identity,checked:Date.now()});
+  return identity;
+}
+
+export function rotateUpdateBackups(root, repository, installed, uid = 0, commit=fn=>fn()) {
   const safe = (path, dir=false) => {
     const st=lstatSync(path);
     if ((dir ? !st.isDirectory() : !st.isFile()) || st.uid!==uid || (process.platform!=='win32' && (st.mode & 0o022)) ||
@@ -171,33 +195,55 @@ export function rotateUpdateBackups(root, repository, installed, uid = 0) {
   }
   copies.sort((a,b)=>b.date-a.date);
   if(copies.length<=3)return 0;
-  const keep=copies.slice(0,3);
+  const keep=copies.slice(0,3),identities=new Map();
   if(keep[0].path!==installed)throw Error('Installed recovery path outside retention set');
   for(const {path,meta} of keep){
     for(const file of ['source/package.json','source/src/server.mjs','freeradius/radiusd.conf','nexus.sqlite'])safe(join(path,file));
     if(JSON.parse(readFileSync(join(path,'source/package.json'),'utf8')).version!==meta.from)throw Error('Backup source version mismatch');
     const file=join(path,'nexus.sqlite');
     if(['-wal','-journal','-shm'].some(ext=>existsSync(file+ext) && (lstatSync(file+ext).isSymbolicLink() || (ext!=='-shm' && lstatSync(file+ext).size))))throw Error('Snapshot has sidecars');
-    // Sequential read ahead avoids random disk seeks during SQLite checks.
-    const fd=openSync(file,'r'),buffer=Buffer.alloc(1024*1024);
-    try{while(readSync(fd,buffer,0,buffer.length,null)>0){} }finally{closeSync(fd);}
-    const db=new DatabaseSync(file,{readOnly:true});
-    try {
-      if(db.prepare('PRAGMA quick_check(1)').get().quick_check!=='ok')throw Error('Snapshot check failed');
-      db.prepare('SELECT 1 FROM subscribers LIMIT 1').get();
-    } finally {db.close();}
+    identities.set(file,verifyCopy(path,file,safe));
   }
-  for(const {path} of copies.slice(3)){
-    safe(path,true);
-    rmSync(path,{recursive:true});
-  }
-  return copies.length-3;
+  return commit(()=>{
+    for(const [file,identity] of identities){
+      safe(file);
+      if(snapshotIdentity(file)!==identity||['-wal','-journal'].some(ext=>existsSync(file+ext)&&lstatSync(file+ext).size))throw Error('Recovery copy changed');
+    }
+    for(const {path} of copies.slice(3)){
+      safe(path,true);
+      rmSync(path,{recursive:true});
+    }
+    return copies.length-3;
+  });
+}
+
+export function verificationArgs(){
+  return ['--quiet','--collect','--unit=nexus-radius-verify-backups','--on-active=90s',
+    '--timer-property=RemainAfterElapse=no','--property=Nice=19','--property=IOSchedulingClass=idle',
+    '--property=CPUQuota=50%','--property=IOReadBandwidthMax=/var/backups/accel-radius 32M',
+    '--property=IOWeight=10','--property=RuntimeMaxSec=4h','--property=NoNewPrivileges=yes',
+    '--property=ProtectSystem=strict','--property=ProtectHome=yes','--property=PrivateTmp=yes',
+    '--property=ReadWritePaths=/var/backups/accel-radius /run/lock',
+    '--property=InaccessiblePaths=-/var/lib/accel-radius','--property=RestrictAddressFamilies=AF_UNIX',
+    NODE,'/usr/local/lib/accel-radius-updater/accel-radius-update.mjs','verify-rotation'];
+}
+function scheduleVerification(){
+  try{command('/usr/bin/systemd-run',verificationArgs(),{timeout:15000,quiet:true});}
+  catch{console.error('Could not schedule backup verification or it is already pending. Keeping all backups.');}
 }
 function pruneAfterSuccess(config){
   try{
     const installed=jsonFile(join(STATE,'installed.json'),null);
     if(!installed?.backup || installed.health || installed.repository!==config.repository)return;
-    const removed=rotateUpdateBackups(BACKUPS,config.repository,installed.backup);
+    // Long read-only verification must never hold the dashboard update lock.
+    const removed=rotateUpdateBackups(BACKUPS,config.repository,installed.backup,0,remove=>{
+      mkdirSync(LOCK,{mode:0o700});
+      try{
+        const latest=jsonFile(join(STATE,'installed.json'),null);
+        if(latest?.health||latest?.backup!==installed.backup||latest?.repository!==config.repository)return 0;
+        return remove();
+      }finally{rmSync(LOCK,{recursive:true,force:true});}
+    });
     if(removed)console.log('Removed '+removed+' older update backups after verifying three recovery copies.');
   }catch(error){console.error('Backup rotation stopped: '+error.message);}
 }
@@ -330,7 +376,7 @@ async function apply(config, info) {
       restartOld: async () => { restart(); await health(env); }
     });
     try { source.discardPrevious(); } catch { console.error('The update is committed; its previous source tree also remains in /opt for administrator cleanup.'); }
-    pruneAfterSuccess(config);
+    scheduleVerification();
     console.log(`Installed ${info.release.tag_name}. Previous source/database are retained at ${backupDirectory}.`);
   } catch (error) {
     console.error(`Update verification failed. ${backupDirectory ? `Protected recovery files: ${backupDirectory}.` : ''}`); throw error;
@@ -343,6 +389,10 @@ export async function main(args = process.argv.slice(2)) {
   if (!args.length || args[0] === '--help') { usage(); return; }
   if (process.platform !== 'linux' || process.getuid?.() !== 0) throw new Error('Run this command with sudo on the installed Linux RADIUS server.');
   if (Number(process.versions.node.split('.')[0]) < 24) throw new Error('Node 24 or newer is required.');
+  if(args.length===1&&args[0]==='verify-rotation'){
+    if(existsSync(LOCK))return;
+    return pruneAfterSuccess(readConfig());
+  }
   stateDirectory();
   if (args[0] === 'configure') {
     if (args.length !== 4 || args[2] !== '--mode' || !['manual', 'check'].includes(args[3])) throw new Error('Use: configure OWNER/REPOSITORY --mode manual|check; automatic installation is disabled.');
@@ -361,7 +411,7 @@ export async function main(args = process.argv.slice(2)) {
   catch (error) { if (error.code === 'EEXIST') throw new Error('Another updater holds the lock. If a previous process crashed, inspect /run/lock/accel-radius-update.lock before removing it.'); throw error; }
   writeFileSync(join(LOCK, 'pid'), String(process.pid) + '\n', { mode: 0o600 });
   try {
-    if(args[0]==='scheduled')pruneAfterSuccess(config);
+    if(args[0]==='scheduled')scheduleVerification();
     phase('checking');
     const info = await check(config, tag);
     if (args[0] === 'apply') await apply(config, info);

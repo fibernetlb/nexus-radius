@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {mkdirSync,mkdtempSync,writeFileSync,readdirSync,rmSync,realpathSync,statSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {rotateUpdateBackups} from '../deploy/update/accel-radius-update.mjs';
+import {rotateUpdateBackups,verificationArgs} from '../deploy/update/accel-radius-update.mjs';
 test('only remove older update snapshots after three checks pass',t=>{
  const root=realpathSync(mkdtempSync(join(tmpdir(),'rotation-')));
  t.after(()=>rmSync(root,{recursive:true,force:true}));
@@ -32,7 +32,27 @@ test('only remove older update snapshots after three checks pass',t=>{
  assert.throws(rotate);
  assert.equal(readdirSync(root).length,6);
  writeFileSync(conf,'test');
+ const check=()=>rotateUpdateBackups(root,repo,path(5),statSync(root).uid,()=>0);
+ assert.equal(check(),0);
+ const marker=join(path(5),'.verified-sqlite-v1.json');
+ const before=statSync(marker).mtimeMs;
+ assert.equal(check(),0);
+ assert.equal(statSync(marker).mtimeMs,before);
+ const db=new DatabaseSync(join(path(5),'nexus.sqlite'));
+ db.exec('DROP TABLE subscribers');db.close();
+ assert.throws(check,/subscribers/);
+ assert.equal(readdirSync(root).length,6);
+ const fixed=new DatabaseSync(join(path(5),'nexus.sqlite'));
+ fixed.exec('CREATE TABLE subscribers(id INTEGER)');fixed.close();
  assert.equal(rotate(),1);
  assert.equal(rotate(),0);
  assert.deepEqual(readdirSync(root).sort(),[1,3,4,5].map(i=>'github-update-00000'+i).concat('manual'));
+});
+
+test('deferred recovery verification is throttled and cannot open the live database',()=>{
+ const args=verificationArgs();
+ for(const item of ['--on-active=90s','--property=IOSchedulingClass=idle','--property=CPUQuota=50%',
+   '--property=IOReadBandwidthMax=/var/backups/accel-radius 32M','--property=InaccessiblePaths=-/var/lib/accel-radius'])
+   assert.ok(args.includes(item));
+ assert.equal(args.at(-1),'verify-rotation');
 });

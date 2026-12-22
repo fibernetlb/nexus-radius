@@ -64,7 +64,7 @@ export function showPppoeClients(main,{actor,request,isActive,back}){
   {key:'instance',label:'Server',filter:true,render:row=>'PPPoE '+row.instance},
   {key:'source',label:'RADIUS / login source',value:sourceName,liveKey:sourceName,filter:true,render:row=>el('span',{class:'rf-status'+(['pppoe_local','this_radius','external_radius','radius_owner'].includes(row.source)?' is-success':''),title:sourceHelp(row)},sourceName(row))},
   {key:'ip',label:'Client IP',filter:true},{key:'ifname',label:'Interface',filter:true},
-  {key:'live',label:el('label',{style:{whiteSpace:'nowrap',cursor:'pointer'}},watch.pageBox,' Live'),width:'1%',filter:false,sortable:false,align:'center',render:row=>watch.checkbox(row)},
+  {key:'live',label:el('label',{style:{whiteSpace:'nowrap',cursor:'pointer',display:'inline-flex',alignItems:'center',gap:'4px'}},watch.pageBox,'Live'),width:'1%',filter:false,sortable:false,align:'center',render:row=>watch.checkbox(row)},
   ...['download','upload'].map(direction=>({key:direction+'_bps',liveRate:true,label:direction==='download'?'Download':'Upload',filter:false,align:'right',
    value:row=>trafficRateView(row,direction,{now:clock()}).value,render:row=>cells.render(row,direction)}))
  ]});

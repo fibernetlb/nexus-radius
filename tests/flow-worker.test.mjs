@@ -321,3 +321,27 @@ test('NetFlow worker rejects a busy socket at startup and leaves the first liste
   await f.close();
   assert.equal(f.usage()[0].chargeable_bytes,56);
 });
+
+test('UDP reception continues during a SQLite writer stall and drains exact counted and bypass totals',async t=>{
+  const f=await fixture(t);
+  f.service.createBypass(f.actor,{name:'Cache',cidr:'203.0.113.0/24'});
+  const total=640;
+  f.service.db.exec('BEGIN IMMEDIATE');
+  try{
+    await f.send(v9(1));
+    for(let i=0;i<total;i++){
+      await f.send(v9(i+2,[[remote,client,53],[client,remote,17],['203.0.113.1',client,31]],false));
+      if(i%8===0)await delay(4);
+    }
+    await delay(100);
+    assert.equal(f.stats().accepted_batches,0);
+  }finally{f.service.db.exec('ROLLBACK');}
+  await until('all delayed datagrams committed',()=>f.stats().accepted_batches===total);
+  await f.close();
+  assert.equal(f.collector.packets,total+1);
+  assert.equal(f.collector.ingest_errors,0);
+  assert.equal(f.collector.decode_errors,0);
+  const [usage]=f.usage();
+  assert.equal(usage.chargeable_bytes,70*total);
+  assert.equal(usage.bypass_bytes,31*total);
+});

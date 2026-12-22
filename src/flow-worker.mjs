@@ -76,7 +76,13 @@ function collect({dbPath,timezone,host,port}){
   if(db.prepare('PRAGMA journal_mode').get().journal_mode!=='wal')throw Error('NetFlow requires WAL mode');
   protectConnection(db);
   const stats={packets:0,decode_errors:0,ingest_errors:0,last_packet:null,last_error:null};
-  const udp=dgram.createSocket('udp4'),decoder=new NetflowDecoder({compact:true});
+  const reader=new Worker(new URL('./flow-receiver.mjs',import.meta.url),{
+    name:'flow-receiver',env:{},execArgv:[],workerData:{host,port}
+  });
+  let receivedEnd=false;
+  reader.on('error',error=>{throw error;});
+  reader.on('exit',code=>{if(!receivedEnd||code!==0)throw Error('NetFlow receiver stopped unexpectedly');});
+  const decoder=new NetflowDecoder({compact:true});
   const send=data=>parentPort.postMessage(data);
   const pending=new Set();
   let awaiting=false,closing=false,dirty=false,lastEvent=-Infinity;
@@ -108,8 +114,7 @@ function collect({dbPath,timezone,host,port}){
     ingest:batches=>writer.ingest(batches),
     onError:(error,packet)=>rejected(error,packet.exporter_ip,true)
   });
-  udp.on('message',(packet,rinfo)=>{
-    if(closing)return;
+  function processPacket(packet,rinfo){
     stats.packets++;stats.last_packet=new Date().toISOString();dirty=true;
     let batch;
     try{
@@ -123,26 +128,41 @@ function collect({dbPath,timezone,host,port}){
       }
       if(batch.records.length)queue.push({exporter_ip:ip,nas_id:allowed,batch_id:batch.batch_id,records:batch.records});
     }catch(error){rejected(error,rinfo.address,!!batch);}
-  });
+  }
   const notifications=setInterval(()=>notify(),50);
   const counters=setInterval(()=>{if(dirty){send({type:'stats',stats});dirty=false;}},250);
   parentPort.on('message',command=>{
     if(command==='ack'){awaiting=false;if(pending.size>=64)notify();return;}
     if(command!=='close'||closing)return;
     closing=true;
-    clearInterval(notifications);clearInterval(counters);
-    udp.close(()=>{
+    reader.postMessage('close');
+  });
+  reader.on('message',message=>{
+    if(message.type==='ready'){send(message);return;}
+    if(message.type==='packets'){
+      for(const {bytes,address,port} of message.items){
+        processPacket(Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength),{address,port});
+      }
+      reader.postMessage({count:message.items.length,size:message.size});
+      return;
+    }
+    if(message.type==='overflow'){
+      stats.ingest_errors+=message.count;
+      stats.last_error='NetFlow receive queue capacity exceeded';
+      dirty=true;
+      event('FLOW_INGEST_FAILED',message.address);
+      return;
+    }
+    if(message.type==='end'){
+      receivedEnd=true;
+      clearInterval(notifications);clearInterval(counters);
       queue.flush();
       while(pending.size){awaiting=false;notify();}
       send({type:'stats',stats});
       db.close();
       send({type:'drained'});
       parentPort.close();
-    });
-  });
-  udp.bind(port,host,()=>{
-    try{if(udp.getRecvBufferSize()<1048576)udp.setRecvBufferSize(1048576);}catch{ /* use the kernel default */ }
-    send({type:'ready',address:udp.address()});
+    }
   });
 }
 
