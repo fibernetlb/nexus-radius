@@ -132,7 +132,7 @@ test('default createService and renderer-style probes do not create a persistent
  t.after(()=>{s?.close();const checked=realpathSync(directory);assert.equal(dirname(checked),parent);assert.ok(basename(checked).startsWith('radius-log-default-'));rmSync(checked,{recursive:true,force:true,maxRetries:3});});
  s=createService({dbPath:file,encryptionKey:key,adminEmail:'default-log-probe',adminPassword:password});assert.equal(existsSync(join(directory,'radius-events.sqlite')),false);assert.equal(s.db.prepare('PRAGMA user_version').get().user_version,26);
  const tables=s.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row=>row.name);
- assert.equal(tables.length,86);
+ assert.equal(tables.length,88);
  assert.deepEqual(tables.filter(t=>t.startsWith('lb_abuse_')).sort(),
    ['lb_abuse_baseline','lb_abuse_cases','lb_abuse_days','lb_abuse_settings']);
  assert.equal(s.db.prepare('SELECT count(*) n FROM lb_abuse_settings').get().n,0);
