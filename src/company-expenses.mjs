@@ -115,10 +115,25 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
       return {data:{items,today}};
     }
     const rows=monthlyBills(db,period);
-    return {data:{...annualResults(db,period,zone,currency),rows,today,period,zone,currency,categories}};
+    return {data:{...annualResults(db,period,zone,currency),rows,today,period,zone,currency,categories,
+      directory:db.prepare("SELECT id,kind,name,notes,revision FROM company_directory ORDER BY name").all()}};
   }
   if(method!=='POST'||!b||typeof b.id!=='string'||!/^[a-f0-9-]{36}$/.test(b.id))fail(400,'Invalid expense request');
   return tx(()=>{
+    if(b.action==='directory'){
+      if(!['supplier','bandwidth'].includes(b.kind)||typeof b.name!=='string'||!b.name.trim()||b.name.length>120||
+        typeof b.notes!=='string'||b.notes.length>250||!Number.isSafeInteger(b.revision)||b.revision<0)fail(400,'Check name and notes');
+      const name=b.name.trim(),notes=b.notes.trim();
+      if(db.prepare('SELECT 1 FROM company_directory WHERE kind=? AND name=? AND id<>?').get(b.kind,name,b.id))
+        fail(409,'This name is already listed');
+      const result=b.revision
+        ?db.prepare('UPDATE company_directory SET name=?,notes=?,revision=revision+1 WHERE id=? AND kind=? AND revision=?')
+          .run(name,notes,b.id,b.kind,b.revision)
+        :db.prepare('INSERT OR IGNORE INTO company_directory(id,kind,name,notes) VALUES(?,?,?,?)').run(b.id,b.kind,name,notes);
+      if(!result.changes)fail(409,'The list changed. Refresh Accounting and try again.');
+      audit(actor,'company.'+b.kind+(b.revision?'.edit':'.add'),b.id);
+      return {data:{ok:true}};
+    }
     if(b.action==='add'){
       const clean=(s,n)=>typeof s==='string'&&s.length<=n&&s.trim();
       if(!categories.includes(b.category)||!clean(b.payee,120)||typeof b.description!=='string'||b.description.length>250||

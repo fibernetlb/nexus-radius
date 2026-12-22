@@ -15,6 +15,17 @@ test('Administrator expenses preserve history and restrict both reads and writes
  const bill={id,category:'Salaries',payee:'Sample',description:'Monthly',monthly:true,cents:32001,currency:call(jan).currency,due:jan+'-31',action:'add'};
  assert.equal(groupAllows(owner,path),false);
  assert.throws(()=>call(jan,bill,owner),/Administrator/);
+ const supplier={id:randomUUID(),action:'directory',kind:'supplier',name:'Acme',notes:'Test',revision:0};
+ assert.throws(()=>call(jan,supplier,owner),{status:403});
+ call(jan,supplier);
+ assert.throws(()=>call(jan,{...supplier,name:' acme ',id:randomUUID()}),{status:409});
+ assert.throws(()=>call(jan,{...supplier,kind:'bad'}),{status:400});
+ call(jan,{...supplier,id:randomUUID(),kind:'bandwidth'});
+ call(jan,{...supplier,revision:1,name:'New supplier'});
+ assert.throws(()=>call(jan,{...supplier,revision:1}),{status:409});
+ assert.equal(call(feb).directory.length,2);
+ assert.equal(call(feb).directory.find(r=>r.id===supplier.id).name,'New supplier');
+ assert.equal(call(feb).rows.length,0);
  call(jan,bill);
  assert.throws(()=>call(jan,null,owner),/Administrator/);
  assert.throws(()=>call(jan,{...bill,id:randomUUID(),cents:-1}));

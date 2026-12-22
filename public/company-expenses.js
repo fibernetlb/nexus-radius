@@ -14,7 +14,7 @@ export function annualTotals(months){
 export async function showExpenses({main,request,toast}){
   const path='/company-expenses', host=el('div');
   main.replaceChildren(host);
-  let category='All',revision=0;
+  let section='Overview',category='All',revision=0;
   const positions={expenses:{query:'',left:0,top:0},payments:{query:'',left:0,top:0}};
   const field=(title,node)=>el('label',{class:'rf-field'},title,node);
   const money=(n,c)=>c+' '+(n/100).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -350,7 +350,7 @@ export async function showExpenses({main,request,toast}){
         if(selected)toast(message);
         try{
           const nextCategory=paying?r.category:values.category;
-          if(!selected&&category!=='All')category=nextCategory;
+          if(!selected&&category!=='All'){category=nextCategory;if(categories.includes(section))section=nextCategory;}
           await load(period,selected?{...selected,currency:r.currency,category:nextCategory}:undefined,selected?'':message);
         }
         catch{toast('Saved. Refresh Accounting to see the change.',true)}
@@ -376,16 +376,53 @@ export async function showExpenses({main,request,toast}){
       };
       host.append(modal);modal.showModal();
     }
-    function add(){
+    const fixed='Fixed monthly payments';
+    const directory=d.directory??[];
+    function entry(kind,row){
+      const supplier=kind==='supplier';
+      const name=el('input',{required:true,maxlength:120,value:row?.name??'',placeholder:supplier?'Company name':'Example: International transit'});
+      const notes=el('input',{maxlength:250,value:row?.notes??'',placeholder:supplier?'Contact or account reference':'Capacity, terms or reference'});
+      open((row?'Edit ':'Add ')+(supplier?'supplier':'bandwidth type'),[field('Name',name),field('Notes',notes)],'Save',
+        ()=>({action:'directory',id:row?.id??crypto.randomUUID(),revision:row?.revision??0,kind,name:name.value,notes:notes.value}));
+    }
+    function catalog(kind){
+      const supplier=kind==='supplier';
+      const label=supplier?'supplier':'bandwidth type';
+      const rows=directory.filter(r=>r.kind===kind);
+      return panel({title:section,actions:[button('Add '+label,()=>entry(kind),'primary')]},
+        table({rows,search:'Search '+section.toLowerCase(),emptyText:'No '+section.toLowerCase()+' yet.',columns:[
+          {key:'name',label:supplier?'Supplier':'Bandwidth type',render:r=>
+            el('div',{style:{whiteSpace:'normal',overflowWrap:'anywhere'}},
+              button(r.name,()=>entry(kind,r),{style:{maxWidth:'100%',height:'auto',whiteSpace:'normal'}}),
+              el('small',{style:{display:'block',margin:'3px 0',color:'#526275'}},r.notes))},
+          {key:'actions',label:'Actions',render:r=>button('Add bill',()=>add(r))}
+        ]}));
+    }
+    function add(source){
+      const recurring=section===fixed;
+      const chosen=source?'Bandwidth':category;
       const id=crypto.randomUUID();
-      const kind=el('select',{},categories.map(c=>el('option',{selected:c===category},c)));
+      const kind=el('select',{},categories.map(c=>el('option',{selected:c===chosen},c)));
       const payee=el('input',{required:true,maxlength:120,placeholder:'Supplier, landlord or employee'});
       const description=el('input',{maxlength:250,placeholder:'Circuit, office, reference or notes'});
       const amount=el('input',{type:'number',min:'0.01',max:'1000000000',step:'0.01',required:true});
       const due=el('input',{type:'date',required:true,min:period+'-01',max:new Date(Date.UTC(+period.slice(0,4),+period.slice(5),0)).toISOString().slice(0,10),value:today.startsWith(period)?today:period+'-01'});
-      const monthly=el('input',{type:'checkbox',checked:['Bandwidth','Rent','Salaries','Company bills'].includes(category)});
-      open('Add expense',[field('Category',kind),field('Payee',payee),field('Description',description),field('Amount in '+currency,amount),
-        field('First due date',due),el('label',{},monthly,' Repeat monthly until stopped')],'Save expense',
+      const monthly=el('input',{type:'checkbox',checked:recurring||!!source||['Bandwidth','Rent','Salaries','Company bills'].includes(category)});
+      function choice(type,target,label){
+        const options=directory.filter(r=>r.kind===type);
+        const select=el('select',{},el('option',{value:''},'Enter manually'),options.map(r=>el('option',{value:r.id},r.name)));
+        select.onchange=()=>{
+          target.value=options.find(r=>r.id===select.value)?.name??'';
+          if(type==='bandwidth'&&select.value)kind.value='Bandwidth';
+        };
+        target.addEventListener('input',()=>{select.value=''});
+        if(source?.kind===type){select.value=source.id;select.onchange()}
+        return options.length?[field(label,select)]:[];
+      }
+      open(recurring?'Add fixed monthly payment':'Add expense',[field('Category',kind),
+        ...choice('supplier',payee,'Supplier'),field('Payee',payee),
+        ...choice('bandwidth',description,'Bandwidth type'),field('Description',description),field('Amount in '+currency,amount),
+        field('First due date',due),recurring?el('small',{},'Repeats monthly until stopped. Record each payment separately.'):el('label',{},monthly,' Repeat monthly until stopped')],'Save expense',
         ()=>({action:'add',id,category:kind.value,payee:payee.value,description:description.value,cents:Math.round(Number(amount.value)*100),currency,due:due.value,monthly:monthly.checked}));
     }
     function actions(r){
@@ -400,7 +437,7 @@ export async function showExpenses({main,request,toast}){
     }
     const content=el('div');
     function draw(){
-      const rows=d.rows.filter(r=>category==='All'||r.category===category);
+      const rows=d.rows.filter(r=>(section!==fixed||r.monthly)&&(category==='All'||r.category===category));
       const overdue=r=>!r.paid_on&&r.due<today;
       const cards=[...new Set(rows.length?rows.map(r=>r.currency):[currency])].map(c=>{
         const bills=rows.filter(r=>r.currency===c);
@@ -420,6 +457,17 @@ export async function showExpenses({main,request,toast}){
     const summary=d.results.map(r=>el('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(170px,1fr))',gap:'10px',padding:'12px'}},
       [['Reseller income',r.income_cents],['All expenses',r.expenses_cents],['Net profit',r.profit_cents]].map(([title,value],index)=>
         el('div',{},el('small',{},title),el('strong',{style:{display:'block',fontSize:'20px',color:index===2?(value<0?'#b42318':'#087550'):'inherit'}},money(value,r.currency))))));
+    const addButton=button('Add expense',()=>add(),'primary');
+    const area=el('div');
+    const filters=tabs(['All',...categories],key=>{category=key;notice='';draw()},{value:category});
+    const nav=tabs(['Overview','Suppliers','Bandwidth types',fixed,...categories],key=>{
+      section=key;category=categories.includes(key)?key:'All';
+      filters.select(category,false);
+      notice='';
+      renderSection();
+    },{value:section,label:'Accounting sections'});
+    nav.style.flexWrap='wrap';
+    nav.style.rowGap='0';
     host.replaceChildren(heading('Accounting',[picker,
       button('Export Excel',async event=>{
         const control=event.currentTarget;
@@ -427,7 +475,8 @@ export async function showExpenses({main,request,toast}){
         try{await downloadAccounting(d)}catch(e){toast(e.message,true)}
         finally{control.disabled=false}
       },{icon:'download',title:'Download all three yearly tables for '+period.slice(0,4)}),
-      button('Add expense',add,'primary')]),
+      addButton]),nav,area);
+    const overview=el('div',{},
       ...yearChart(d,editBill,resume),
       annualTable(d),
       annualTable(d,editBill),
@@ -436,8 +485,17 @@ export async function showExpenses({main,request,toast}){
       panel('Reseller payments · '+period,table({rows:d.resellers,onRowClick:monthlyPayments,rowKey:r=>r.id+'-'+r.currency,emptyText:'No reseller payments received this month.',columns:[
         {key:'name',label:'Reseller',render:r=>button(r.name+' ↗',()=>monthlyPayments(r),{'aria-haspopup':'dialog'})},{key:'payments',label:'Payments'},{key:'cents',label:'Received',render:r=>money(r.cents,r.currency)}
       ]})),
-      tabs(['All',...categories],key=>{category=key;notice='';draw()},{value:category}),content);
-    draw();
+      );
+    function renderSection(){
+      addButton.querySelector('span').textContent=section===fixed?'Add fixed payment':'Add expense';
+      if(section==='Suppliers'||section==='Bandwidth types'){
+        area.replaceChildren(catalog(section==='Suppliers'?'supplier':'bandwidth'));
+        return;
+      }
+      area.replaceChildren(...(section==='Overview'?[overview,filters]:[]),content);
+      draw();
+    }
+    renderSection();
     for(const selected of host.querySelectorAll('[data-month][aria-pressed="true"]')){
       const view=selected.parentElement.parentElement;
       view.scrollLeft=selected.getBoundingClientRect().left-view.getBoundingClientRect().left-(view.clientWidth-selected.offsetWidth)/2;
