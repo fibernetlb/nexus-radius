@@ -5,7 +5,7 @@ import {personalCopy} from './personal-copy.js';
 
 // Both dashboards edit the same versioned record and submit only changed fields.
 export function resellerProfile({rows,row=null,settings,actor}) {
-  if(actor?.role!=='admin'||actor.read_only)throw Error('Full administrator access required.');
+  if((actor?.role!=='admin'&&!actor?.navigation_permissions?.includes('manage_resellers'))||actor.read_only)throw Error('Full administrator access required.');
   const passwordField={
     name:row?'new_password':'password',label:'Dashboard password',type:'password',
     revealPassword:true,autocomplete:'new-password',required:!row,
@@ -67,7 +67,7 @@ export function resellerEditor({actor,api,rows,row=null,settings,request,onSaved
     error.focus();
   }
   async function save() {
-    if(busy||submit.disabled||actor.role!=='admin'||actor.read_only)return;
+    if(busy||submit.disabled||(actor?.role!=='admin'&&!actor?.navigation_permissions?.includes('manage_resellers'))||actor.read_only)return;
     let body;
     try{body=patch(values());}catch(e){fail(e.message);return;}
     if(row&&Object.keys(body).every(k=>k==='revision')){fail('No changes to save.');return;}

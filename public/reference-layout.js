@@ -126,6 +126,116 @@ const pageGrants=new Map([
   ['/reports/plan-analysis','view_users view_service_distribution'],['/reports/ip-audit','view_users view_ip_audit'],
   ['/tickets/dashboard','view_all_tickets'],['/tickets/board','view_all_tickets']
 ]);
+const featurePages=new Map([
+ [
+  "/permissions/groups",
+  "manage_permission_groups"
+ ],
+ [
+  "/nases",
+  "view_nas_credentials"
+ ],
+ [
+  "/readonly-users/add",
+  "manage_readonly_accounts"
+ ],
+ [
+  "/readonly-users/list",
+  "manage_readonly_accounts"
+ ],
+ [
+  "/cpe/list",
+  "manage_cpe_devices"
+ ],
+ [
+  "/cpe/firmware",
+  "manage_cpe_firmware"
+ ],
+ [
+  "/addons",
+  "manage_addons"
+ ],
+ [
+  "/notifications",
+  "manage_notifications"
+ ],
+ [
+  "/tickets/dashboard",
+  "manage_tickets"
+ ],
+ [
+  "/tickets/board",
+  "manage_tickets"
+ ],
+ [
+  "/helpdesk/queue",
+  "manage_helpdesk"
+ ],
+ [
+  "/helpdesk/dashboard",
+  "manage_helpdesk"
+ ],
+ [
+  "/helpdesk/my-tickets",
+  "manage_helpdesk"
+ ],
+ [
+  "/helpdesk/all",
+  "manage_helpdesk"
+ ],
+ [
+  "/services/counters",
+  "manage_counters"
+ ],
+ [
+  "/services/traffic-queues",
+  "manage_traffic_queues"
+ ],
+ [
+  "/services/adjust-bandwidth/list",
+  "manage_bandwidth_rules"
+ ],
+ [
+  "/services/static-ip",
+  "manage_static_ips"
+ ],
+ [
+  "/services/static-price",
+  "manage_static_prices"
+ ],
+ [
+  "/services/reseller",
+  "manage_reseller_services"
+ ],
+ [
+  "/users/cancel-line",
+  "manage_line_requests"
+ ],
+ [
+  "/money/pending",
+  "manage_transfers"
+ ],
+ [
+  "/resellers/list",
+  "manage_resellers"
+ ],
+ [
+  "/resellers/add",
+  "manage_resellers"
+ ],
+ [
+  "/resellers/admin-list",
+  "manage_resellers"
+ ],
+ [
+  "/settings/license",
+  "manage_system_information"
+ ],
+ [
+  "/settings/ssl",
+  "manage_system_information"
+ ]
+]);
 const resellerPages=new Map([
  ['/nases','manage_nas'],['/settings/backups','manage_backups'],['/updates','manage_updates'],
  ['/settings/services','manage_system_services'],['/settings/network','view_network_settings'],
@@ -147,6 +257,10 @@ export function groupAllows(actor,route){
   if(['/account','/account/password','/settings/two-factor-auth'].includes(path))return true;
   const permissions=navigationGrants(actor);
   if(!Array.isArray(permissions))return false;
+  const alternative={'/resellers/list':'login_as_reseller_accounts','/money/pending':'manage_transfer_settlements','/users/archived':'manage_billing_history'}[path];
+  if(!actor.read_only&&alternative&&permissions.includes(alternative))return true;
+  if(!actor.read_only&&featurePages.has(path)&&permissions.includes(featurePages.get(path)))return true;
+  if(!actor.read_only&&path.startsWith('/resellers/edit/')&&permissions.includes('manage_resellers'))return true;
   if(!actor.read_only&&permissions.includes('manage_services')&&(path==='/services'||/^\/services\/edit\/[^/]+$/.test(path)))return true;
   if(!actor.read_only&&permissions.includes('manage_live_traffic')&&path==='/settings/preferences')return true;
   if(/^\/users\/edit\/[^/]+$/.test(path))return permissions.includes('view_users');
@@ -156,16 +270,16 @@ export function groupAllows(actor,route){
 }
 export function groupHome(actor){
   if(!actor?.read_only&&actor?.role!=='reseller')return '/';
-  return [...pageGrants.keys(),...resellerPages.keys()].find(path=>groupAllows(actor,path))||'/settings/two-factor-auth';
+  return [...pageGrants.keys(),...resellerPages.keys(),...featurePages.keys()].find(path=>groupAllows(actor,path))||'/settings/two-factor-auth';
 }
 export function groupNavigation(actor){
   const sections=pulseNavigation();
   if(!actor?.read_only&&actor?.role!=='reseller')return sections;
   return sections.map(section=>({...section,items:section.items.flatMap(item=>{
     if(!item.children)return groupAllows(actor,item.path)?[{...item,adminOnly:false}]:[];
-    const children=item.children.filter(c=>groupAllows(actor,c.path)&&(actor.role!=='reseller'||c.path!=='/settings/two-factor-auth'));
+    const children=item.children.filter(c=>groupAllows(actor,c.path)&&(actor.role!=='reseller'||c.path!=='/settings/two-factor-auth')).map(c=>({...c,adminOnly:false}));
     if(item.label==='Services'&&groupAllows(actor,'/services/table'))children.push(NAV('Table editor','/services/table'));
-    return children.length?[{...item,children}]:[];
+    return children.length?[{...item,adminOnly:false,children}]:[];
   })})).filter(section=>section.items.length);
 }
 const detailGrants={'Live graph':'view_user_graph','Speed history':'view_user_graph',Quota:'view_fup',Counters:'view_counters',Logs:'view_logs',Invoices:'view_transactions',Wallet:'view_transactions',Refills:'view_transactions'};

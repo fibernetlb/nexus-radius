@@ -23,7 +23,9 @@ export function createResellerViews({audit,fail,lookup,project,authenticated,now
     sessions.delete(binding);
     audit(active.admin,'Reseller view ended',active.login+' · '+reason,active.resellerId);
   }
+  const delegated=actor=>actor?.role==='reseller'&&!actor.read_only&&actor.navigation_permissions?.includes('login_as_reseller_accounts');
   function fullAdmin(actor){
+    if(delegated(actor))return;
     if(!actor||actor.role!=='admin'||actor.read_only||actor.reseller_id)fail(403,'Full administrator access is required.');
   }
   function currentTarget(view){
@@ -31,6 +33,10 @@ export function createResellerViews({audit,fail,lookup,project,authenticated,now
     if(!target||target.id!==view.operatorId||target.login!==view.login)return null;
     const actor=project({id:target.id});
     if(actor?.role!=='reseller'||actor.read_only||actor.reseller_id!==view.resellerId)return null;
+    if(view.admin.role!=='admin'){
+      const manager=project({id:view.admin.id});
+      if(!delegated(manager)||manager.reseller_id===actor.reseller_id||!actor.navigation_permissions?.every(k=>manager.navigation_permissions.includes(k)))return null;
+    }
     return actor;
   }
   const describe=(actor,view)=>({...actor,admin_view:{id:view.id,admin_login:view.admin.email,login:view.login,expires_at:new Date(view.until).toISOString()}});
@@ -41,7 +47,7 @@ export function createResellerViews({audit,fail,lookup,project,authenticated,now
       nextSweep=time+60000;
     }
     let active=sessions.get(binding);
-    if(active&&(active.until<=time||active.admin.id!==principal.id||principal.role!=='admin'||principal.read_only)){
+    if(active&&(active.until<=time||active.admin.id!==principal.id||(principal.role!=='admin'&&!delegated(principal))||principal.read_only)){
       end(binding,active,'expired or access changed');
       active=null;
     }

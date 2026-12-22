@@ -178,7 +178,7 @@ export function billingHistory({actor,request,subscriberId,kind='invoices',filte
 // Snapshots never enter the subscriber directory or any selection, export,
 // action or restore handler. A username can appear in several source records.
 export function archivedSnapshots({actor,request,search=''}) {
-  if (actor?.role!=='admin' || actor.read_only) throw Error('Only administrators can view imported user snapshots.');
+  if ((actor?.role!=='admin'&&!actor?.navigation_permissions?.includes('manage_billing_history')) || actor.read_only) throw Error('Only administrators can view imported user snapshots.');
   const columns=[
     ['Source ID',r=>r.source_id],['Username',r=>r.username],['Short name',r=>r.shortname],
     ['Reseller',r=>r.reseller],['Service',r=>r.service],['Mobile',r=>r.mobile],

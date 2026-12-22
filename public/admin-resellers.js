@@ -132,13 +132,13 @@ export function resellerForm({rows,row=null,settings,passwordField}) {
 }
 
 export function resellerGrid({rows,allRows=rows,actor,toast,settings,openAccount,loginAs}) {
-  const allowed=()=>actor?.role==='admin'&&!actor.read_only;
+  const allowed=()=>(actor?.role==='admin'||actor?.navigation_permissions?.some(k=>['manage_resellers','login_as_reseller_accounts'].includes(k)))&&!actor.read_only;
   if (!allowed()) return null;
   const currency = settings.billing_currency;
   const fields = profileFields(currency);
   const parents = new Map(allRows.map(r=>[r.id,label(r)]));
   function loginUnavailable(row){
-    if(!allowed()||!loginAs)return 'Full administrator access is required.';
+    if(!allowed()||!loginAs||actor.role!=='admin'&&!actor.navigation_permissions?.includes('login_as_reseller_accounts'))return 'Full administrator access is required.';
     if(!row.id||row.deleted_at||row.status!=='active')return 'This reseller account is inactive.';
     if(!row.login?.trim())return 'This reseller has no dashboard login.';
     if(row.supported?.login_as===false||row.password_configured===false||

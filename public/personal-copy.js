@@ -3,7 +3,7 @@
 import {referenceElement as el,referenceIcon} from './reference-layout.js';
 
 const utf8=new TextEncoder();
-const writable=actor=>!!actor?.id&&actor.role==='admin'&&!actor.read_only;
+const writable=actor=>!!actor?.id&&(actor.role==='admin'||actor.navigation_permissions?.includes('use_personal_copy'))&&!actor.read_only;
 export function copyAddress(actor,kind,id){
   if(!writable(actor)||!['subscriber','reseller'].includes(kind)||!id)throw Error('Choose a single account.');
   return JSON.stringify(['nexus-personal-v1',actor.id,kind,id]);

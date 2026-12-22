@@ -52,7 +52,7 @@ export function hostRequest(payload,socketPath){
 }
 
 export async function hostSecurity({service,actor,req,demo,tls,port,flowPort,env,fail,input},exchange=hostRequest){
-  if(actor?.role!=='admin'||actor.read_only)throw fail(403,'Administrator access is required.');
+  if((actor?.role!=='admin'&&!actor?.navigation_permissions?.includes('manage_host_security'))||actor?.read_only)throw fail(403,'Administrator access is required.');
   if(!['GET','POST'].includes(req.method))throw fail(405,'Use GET or POST.');
   const write=req.method==='POST';
   const action=write?input?.action:'status';

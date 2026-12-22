@@ -38,7 +38,7 @@ export function createPppSetup({ctx,update,operationKey}){
     return {pending,signature:signature.digest()};
   }
   function handle({actor,sessionBinding,method,query={},body={}}){
-    if(actor?.role!=='admin'||actor.read_only||!isAdmin.get(actor.id))fail(403,'Full administrator access required.');
+    if(!actor||actor.read_only||(!isAdmin.get(actor.id)&&!ctx.hasGrant?.(actor,'manage_ppp_setup')))fail(403,'Full administrator access required.');
     if(typeof sessionBinding!=='string'||!/^[a-f0-9]{64}$/.test(sessionBinding))fail(403,'Sign in to continue.');
     if(!only(query,[]))invalid();
     if(method==='GET'){
@@ -82,7 +82,7 @@ export function createPppSetup({ctx,update,operationKey}){
     // Verification has its own transaction so failed proofs stay rate-limited.
     ctx.verifyPppAdmin(actor,body.proof);
     return tx(()=>{
-      if(!isAdmin.get(actor.id))fail(403,'Administrator access required.');
+      if(!isAdmin.get(actor.id)&&!ctx.hasGrant?.(actor,'manage_ppp_setup'))fail(403,'Administrator access required.');
       const selected=check();
       for(const {id,expected_username,revision,password} of selected){
         update(actor,id,{expected_username,revision,password});

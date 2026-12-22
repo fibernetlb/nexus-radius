@@ -21,7 +21,7 @@ function action(label,click){
 }
 const state=(text,ok)=>node('span','security-state'+(ok?' is-protected':''),text);
 const when=value=>new Date(value).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'});
-export function mountSecurityControls(container,{api,toast,onUnreadCount}){
+export function mountSecurityControls(container,{api,toast,onUnreadCount,actor}){
   let stopped=false,pending=false;
   const summary=node('section','sc-summary'),host=node('section');
   summary.setAttribute('aria-label','Login alerts and database protection');
@@ -31,7 +31,9 @@ export function mountSecurityControls(container,{api,toast,onUnreadCount}){
   detail.append(node('p','security-note','Checking recent sign-ins…'));
   summary.append(top,detail);
   container.replaceChildren(summary,host);
-  const endGuard=mountHostGuard(host,{api,toast});
+  const allowed=key=>actor?.role==='admin'||!actor||(!actor.read_only&&actor.navigation_permissions?.includes(key));
+  const endGuard=allowed('manage_host_security')?mountHostGuard(host,{api,toast}):null;
+  if(!allowed('manage_security_alerts')){summary.remove();return ()=>endGuard?.();}
   function show({items=[],unread_count,storage_error,backups:b,database:db}){
     onUnreadCount?.(unread_count);
     const fragment=document.createDocumentFragment();

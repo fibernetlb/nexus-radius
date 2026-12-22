@@ -135,7 +135,7 @@ function summaryView(summary, keys, applied) {
 }
 
 export function mountProradiusImport(container, {actor, toast} = {}) {
-  if (actor !== undefined && (actor?.role !== 'admin' || actor.read_only || actor.readonly)) {
+  if (actor !== undefined && ((actor?.role !== 'admin'&&!actor?.navigation_permissions?.includes('manage_backup_import')) || actor.read_only || actor.readonly)) {
     container.replaceChildren();
     return () => {};
   }

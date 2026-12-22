@@ -164,8 +164,8 @@ export function createReferenceAccess(ctx) {
     if (typeof body.reseller_id !== 'string' || !body.reseller_id || body.reseller_id.length > 128) fail(400, 'Choose one reseller scope');
   }
   function activate(actor, id, body) {
-    const administrator = actorNow(actor); check?.(administrator, true);
-    if (administrator.role !== 'admin' || administrator.read_only) fail(403, 'Administrator access is required');
+    const administrator = actorNow(actor); check?.(administrator, !ctx.hasGrant?.(administrator,'manage_readonly_accounts'));
+    if ((administrator.role !== 'admin'&&!ctx.hasGrant?.(administrator,'manage_readonly_accounts')) || administrator.read_only) fail(403, 'Administrator access is required');
     activationBody(body);
     if (typeof id !== 'string' || !id || id.length > 128) fail(404, 'Readonly profile not found');
     return tx(() => {

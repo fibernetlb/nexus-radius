@@ -22,11 +22,11 @@ export function createReferenceNases(ctx) {
   function object(value,allowed) {
     if(!value||typeof value!=='object'||Array.isArray(value)||![Object.prototype,null].includes(Object.getPrototypeOf(value))||Object.keys(value).some(key=>!allowed.includes(key)))fail(400,'Unsupported NAS field');
   }
-  function admin(actor) {
+  function admin(actor,key='manage_nas') {
     if(!actor||typeof actor.id!=='string')fail(401,'Sign in to continue');
     const stored=get('SELECT id,role,reseller_id,email,name,status FROM operators WHERE id=?',actor.id);
     if(!stored||stored.status!=='active')fail(401,'This account is disabled or no longer available');
-    if((stored.role!=='admin'&&!ctx.hasGrant?.(stored,'manage_nas'))||actor.read_only===true||get('SELECT operator_id FROM reference_operator_access WHERE operator_id=?',stored.id))fail(403,'Administrator access is required');
+    if((stored.role!=='admin'&&!ctx.hasGrant?.(stored,key)&&!(key==='read'&&(ctx.hasGrant?.(stored,'manage_nas')||ctx.hasGrant?.(stored,'view_nas_credentials'))))||actor.read_only===true||get('SELECT operator_id FROM reference_operator_access WHERE operator_id=?',stored.id))fail(403,'Administrator access is required');
     return stored;
   }
   function identifier(value) {if(typeof value!=='string'||!ID.test(value))fail(400,'Invalid access server identifier');return value;}
@@ -115,9 +115,9 @@ export function createReferenceNases(ctx) {
       online_sessions:history.online_sessions,online_users:history.online_users,last_accounting_at:history.last_accounting_at,
       has_accounting_history:history.accounting_records>0,has_authentication_history:Boolean(history.authentication_history),can_delete:true};
   }
-  function detail(actor,id) {actor=admin(actor);id=identifier(id);return safe(native(actor,id),editableMetadata(id),stats().get(id));}
+  function detail(actor,id) {actor=admin(actor,'read');id=identifier(id);return safe(native(actor,id),editableMetadata(id),stats().get(id));}
   function list(actor,query={}) {
-    actor=admin(actor);object(query,[]);
+    actor=admin(actor,'read');object(query,[]);
     const activity=stats(),items=service.listNas(actor).map(row=>safe(row,editableMetadata(row.id),activity.get(row.id)));
     if(items.length>10000)fail(409,'The NAS directory exceeds the supported display bound');
     return {items,summary:{nases:items.length,online_sessions:items.reduce((sum,row)=>sum+row.online_sessions,0),mikrotik:items.filter(row=>row.type==='mikrotik').length,linux:items.filter(row=>row.type==='linux').length,unknown:items.filter(row=>row.type===null).length,counters_on:items.filter(row=>row.counters_enabled).length},
@@ -144,7 +144,7 @@ export function createReferenceNases(ctx) {
   function reveal(actor,id,data) {
     object(data,['field']);id=identifier(id);
     if(!['secret','api_password'].includes(data.field))fail(400,'Choose the RADIUS secret or API password');
-    return tx(()=>{actor=admin(actor);if(actor.role!=='admin')fail(403,'Stored NAS credentials are restricted');native(actor,id);const encrypted=data.field==='secret'?get('SELECT secret FROM nas WHERE id=?',id).secret:metadata(id).secrets.api_password;
+    return tx(()=>{actor=admin(actor,'view_nas_credentials');native(actor,id);const encrypted=data.field==='secret'?get('SELECT secret FROM nas WHERE id=?',id).secret:metadata(id).secrets.api_password;
       if(!encrypted)fail(404,'No API password is configured for this NAS');
       const value=box.decrypt(encrypted);if(typeof value!=='string'||value.length>256)fail(500,'The saved NAS credential could not be read');audit(actor,'NAS credential revealed',`${id}: ${data.field}`);return {field:data.field,value};});
   }
@@ -162,7 +162,7 @@ export function createReferenceNases(ctx) {
     countersEnabled:id=>metadata(id).values.counters_enabled,
     handle({actor,method,path,body={},query={}}) {
       if(path!=='/nases'&&!path.startsWith('/nases/'))return undefined;
-      actor=admin(actor);object(query,[]);
+      actor=admin(actor,'read');object(query,[]);
       if(path==='/nases'){
         if(method==='GET')return {data:list(actor,query)};
         if(method==='POST')return {data:create(actor,body),status:201};

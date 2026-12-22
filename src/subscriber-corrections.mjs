@@ -8,7 +8,7 @@ export function subscriberCorrections(ctx,{get,run,fail,keys,text,ownPrice,opera
   const {service,audit}=ctx;
   function prepare(actor,sub,p,data){
     if(!Object.hasOwn(data,'admin_correction'))return null;
-    if(actor.role!=='admin'||actor.read_only||
+    if(actor.read_only||!ctx.hasGrant?.(actor,'manage_subscriber_corrections')&&
       !get("SELECT 1 FROM operators WHERE id=? AND role='admin' AND status='active'",actor.id))
       fail(403,'Only full administrators may correct service records');
     const change=data.admin_correction;

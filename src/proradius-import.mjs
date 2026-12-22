@@ -20,7 +20,13 @@ function profileHash({summary,plans,resellers,subscribers}){
 }
 function checkAdmin(db,actor,session){
   if(!db.prepare(`SELECT 1 FROM operators o JOIN login_sessions l ON l.operator_id=o.id
-    WHERE o.role='admin' AND o.status='active' AND o.id=? AND l.token_hash=? AND l.expires_at>?
+    WHERE (o.role='admin' OR (o.role='reseller' AND EXISTS (
+        SELECT 1 FROM reference_reseller_profiles rp JOIN resellers r ON r.id=rp.reseller_id
+        JOIN reference_resources g ON g.id=json_extract(rp.settings_json,'$.dashboard_group_id')
+        JOIN json_each(g.payload_json,'$.permissions') perm
+        WHERE rp.reseller_id=o.reseller_id AND rp.deleted_at IS NULL AND r.status='active'
+        AND g.kind='permission_group' AND g.deleted_at IS NULL AND perm.value='manage_backup_import'
+        AND NOT EXISTS (SELECT 1 FROM reference_operator_access ro WHERE ro.operator_id=o.id)))) AND o.status='active' AND o.id=? AND l.token_hash=? AND l.expires_at>?
     AND NOT EXISTS (SELECT 1 FROM reference_operator_access a WHERE a.operator_id=o.id)`)
     .get(actor,session,new Date().toISOString()))throw invalid(403,'Administrator access is required.');
 }
@@ -109,7 +115,7 @@ export function createProradiusImport({dbPath}){
   let busy=false;
   const previews=new Map();
   return async function handle(req,actor,session,apply){
-    if(actor?.role!=='admin'||actor.read_only)throw invalid(403,messages[403]);
+    if((actor?.role!=='admin'&&!actor?.navigation_permissions?.includes('manage_backup_import'))||actor?.read_only)throw invalid(403,messages[403]);
     if(req.method!=='POST')throw invalid(405,'Use POST to upload a backup.');
     if(!dbPath||dbPath===':memory:')throw invalid(409,'A persistent Nexus database is required.');
     if(busy)throw invalid(409,'Another import is running. Wait for it to finish.');

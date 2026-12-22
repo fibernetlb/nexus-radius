@@ -13,7 +13,7 @@ export function verificationRejected(path,code) {
 }
 
 export function showSecurityDialog({api,actor,toast,e,icon,button,onUnreadCount,onDismiss,onSignInRequired}) {
-  if(actor?.role!=='admin')throw Error('Administrator access required.');
+  if(actor?.role!=='admin'&&(actor?.read_only||!actor?.navigation_permissions?.some(key=>['manage_security_alerts','manage_host_security'].includes(key))))throw Error('Administrator access required.');
   let busy=false, ended=false, finished=false, dispose;
   const dialog=e('dialog',{class:'dialog security-dialog','aria-labelledby':'security-title'});
   const heading=e('h2',{class:'heading-5',id:'security-title'},icon('shield'),'Security');

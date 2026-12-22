@@ -179,7 +179,7 @@ const webHandler=async(req,res)=>{
       actor=service.authorizeApi(actor,req.method,path);
       const admin=grant=>{if(actor.role!=='admin'&&(!grant||actor.read_only||!actor.navigation_permissions?.includes(grant)))throw fail(403,'Administrator access is required.');};
       if(path.startsWith('/api/security/')){
-        admin();
+        admin(path==='/api/security/host'?'manage_host_security':path.startsWith('/api/security/proradius/')?'manage_backup_import':'manage_security_alerts');
         if(url.search)throw fail(400,'No query settings allowed.');
         if(path==='/api/security/proradius/preview'||path==='/api/security/proradius/apply'){
           if(closing)throw fail(503,'Service is stopping.');
@@ -219,7 +219,7 @@ const webHandler=async(req,res)=>{
       }
       if(path.startsWith('/api/reference/')){
         if(path==='/api/reference/users/ppp-setup'){
-          admin();
+          admin('manage_ppp_setup');
           if(actor.read_only)throw fail(403,'Full administrator access required.');
           if(url.search)throw fail(400,'Query parameters are not supported.');
           if(!['GET','POST'].includes(req.method))throw fail(405,'Use GET or POST.');
@@ -283,7 +283,7 @@ const webHandler=async(req,res)=>{
       }
       if(path==='/api/billing-settings' && req.method==='GET')return json(res,200,{data:service.getBillingSettings(actor)});
       if(path==='/api/billing-settings' && req.method==='PATCH')return json(res,200,{data:service.updateBillingSettings(actor,await body(req))});
-      if(path==='/api/import-settings' && req.method==='GET'){admin();return json(res,200,{data:service.getImportedSettings(actor)});}
+      if(path==='/api/import-settings' && req.method==='GET'){admin('manage_catalogue_import');return json(res,200,{data:service.getImportedSettings(actor)});}
       if(path==='/api/overview' && req.method==='GET'){
         const data=service.overview(actor);if(actor.role==='admin')data.collector={...data.collector,...collector};
         return json(res,200,{data});
@@ -320,7 +320,7 @@ const webHandler=async(req,res)=>{
       if(extra && req.method==='PATCH')return json(res,200,{data:service.updatePlanExtras(actor,decodeURIComponent(extra[1]),await body(req))});
       const lists={'/api/subscribers':'displaySubscribers','/api/plans':'listPlans','/api/resellers':'listResellers','/api/invoices':'listInvoices','/api/bypasses':'listBypasses','/api/sessions':'listSessions','/api/nas':'listNas'};
       if(path==='/api/subscribers'&&req.method==='GET')return await directoryJson(req,res,service.displaySubscribers(actor));
-      if(lists[path] && req.method==='GET'){if(['/api/nas','/api/resellers'].includes(path))admin(path==='/api/nas'?'manage_nas':null);return json(res,200,{data:service[lists[path]](actor)});}
+      if(lists[path] && req.method==='GET'){if(['/api/nas','/api/resellers'].includes(path))admin(path==='/api/nas'?'manage_nas':actor.navigation_permissions?.includes('manage_reseller_services')?'manage_reseller_services':'manage_resellers');return json(res,200,{data:service[lists[path]](actor)});}
       const creates={'/api/subscribers':'createSubscriber','/api/plans':'createPlan','/api/resellers':'createReseller','/api/invoices':'createInvoice','/api/bypasses':'createBypass','/api/nas':'createNas'};
       if(creates[path] && req.method==='POST')return json(res,201,{data:service[creates[path]](actor,await body(req))});
       const nasEdit=path.match(/^\/api\/nas\/([^/]+)$/);

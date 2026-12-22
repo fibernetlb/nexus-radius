@@ -29,11 +29,18 @@ CREATE TRIGGER IF NOT EXISTS reference_transfer_settlements_no_update BEFORE UPD
   BEGIN SELECT RAISE(ABORT,'Transfer receipts are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS reference_transfer_settlements_no_delete BEFORE DELETE ON reference_transfer_settlements
   BEGIN SELECT RAISE(ABORT,'Transfer receipts must be retained'); END;
-CREATE TRIGGER IF NOT EXISTS reference_transfer_settlements_amount BEFORE INSERT ON reference_transfer_settlements
+DROP TRIGGER IF EXISTS reference_transfer_settlements_amount;
+CREATE TRIGGER reference_transfer_settlements_amount BEFORE INSERT ON reference_transfer_settlements
   WHEN NOT EXISTS(
     SELECT 1 FROM reference_money_transfers t
     WHERE t.id=NEW.transfer_id AND t.currency=NEW.currency AND t.kind='transfer'
-      AND EXISTS (SELECT 1 FROM operators o WHERE o.id=NEW.operator_id AND o.role='admin' AND o.status='active')
+      AND EXISTS (SELECT 1 FROM operators o WHERE o.id=NEW.operator_id AND (o.role='admin' OR (o.role='reseller' AND EXISTS (
+        SELECT 1 FROM reference_reseller_profiles rp JOIN resellers r ON r.id=rp.reseller_id
+        JOIN reference_resources g ON g.id=json_extract(rp.settings_json,'$.dashboard_group_id')
+        JOIN json_each(g.payload_json,'$.permissions') perm
+        WHERE rp.reseller_id=o.reseller_id AND rp.deleted_at IS NULL AND r.status='active'
+        AND g.kind='permission_group' AND g.deleted_at IS NULL AND perm.value=CASE WHEN NEW.kind='initial' THEN 'manage_transfers' ELSE 'manage_transfer_settlements' END
+        AND NOT EXISTS (SELECT 1 FROM reference_operator_access ro WHERE ro.operator_id=o.id)))) AND o.status='active')
       AND ((NEW.kind='collection' AND t.status='approved' AND t.payment_status='not_paid' AND t.posted_at IS NOT NULL)
         OR (NEW.kind='initial' AND t.payment_status='paid' AND t.requested_by=NEW.operator_id
           AND t.requested_at=NEW.created_at AND t.amount_cents=NEW.amount_cents AND t.posted_at IS NULL))
@@ -87,7 +94,7 @@ export function createTransferSettlements(ctx){
   function receipt(actor,transfer,values) {
     if(!db.isTransaction)throw new Error('Recording a transfer receipt requires a transaction');
     const operator=get('SELECT role,status FROM operators WHERE id=?',actor.id);
-    if(actor.role!=='admin'||actor.read_only||operator?.role!=='admin'||operator.status!=='active')
+    if(actor.read_only||operator?.status!=='active'||((actor.role!=='admin'||operator.role!=='admin')&&!ctx.hasGrant?.(actor,values.kind==='initial'?'manage_transfers':'manage_transfer_settlements')))
       fail(403,'Only an active administrator may record transfer payments');
     if(values.reference&&get('SELECT id FROM reference_transfer_settlements WHERE transfer_id=? AND reference=?',transfer.id,values.reference))
       fail(409,'This payment reference is already recorded on this transfer');
@@ -115,7 +122,7 @@ export function createTransferSettlements(ctx){
 
   function decorate(actor,row) {
     return {...row,local_only:true,external_delivery:false,spendable_credit_posted:!!row.posted_at,
-      can_record_payment:actor.role==='admin'&&!actor.read_only&&canCollect(row)};
+      can_record_payment:(actor.role==='admin'||!!ctx.hasGrant?.(actor,'manage_transfer_settlements'))&&!actor.read_only&&canCollect(row)};
   }
 
   function read(actor,transferId) {
@@ -156,7 +163,7 @@ export function createTransferSettlements(ctx){
   }
 
   function pay(actor,transferId,data) {
-    actorCheck(actor,true);
+    actorCheck(actor,!ctx.hasGrant?.(actor,'manage_transfer_settlements'));
     keys(data,['request_id','revision','amount_cents','confirm_amount_cents','currency','method','reference','comment']);
     return operation(actor,data.request_id,'transfer-payment',{transfer_id:transferId,...data},()=>{
       const row=read(actor,transferId);

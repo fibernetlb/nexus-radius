@@ -6,7 +6,7 @@ import {personalCopy} from './personal-copy.js';
 import {createUserSelection} from './user-selection.js';
 import {canRunUserDiagnostics,canShowOnlineTorch,TORCH_HELP,createTorchController} from './user-diagnostics.js';
 import { createDraft as createMatrixDraft, buildPayload as buildMatrixPayload, parseQos as parseMatrixQos, setQosEntry as setMatrixQosEntry, getCustomText as getMatrixCustomText, setCustomText as setMatrixCustomText, addFup as addMatrixFup, removeFup as removeMatrixFup, removeQosFamilies as removeMatrixQosFamilies, groupKey as matrixGroupKey, SERVICE_GROUPS as matrixGroups } from './service-matrix.js';
-import { mountServicesWorkspace, resetServicesWorkspace } from './services-workspace.js';
+import { serviceFeature, mountServicesWorkspace, resetServicesWorkspace } from './services-workspace.js';
 import { pendingGroups as matrixPendingGroups, addPendingGroup as addMatrixPendingGroup, removePendingGroup as removeMatrixPendingGroup, setPendingGroup as setMatrixPendingGroup } from './service-matrix.js';
 import { fitMatrixColumns } from './matrix-layout.js';
 import { fetchJsonWithTimeout } from './api-request.js';
@@ -58,7 +58,7 @@ async function renderReferenceWorkspace({focusMain,current,runtimeReady}) {
   if(referenceShell&&shellActor===state.actor&&referenceShell.element.isConnected&&
      shellVersion===state.settings.version&&shellDemo===state.settings.demo){
     referenceShell.changePage(route);
-    if(isAdmin())refreshSecurityCount(state.actor);
+    if(hasFeature('manage_security_alerts'))refreshSecurityCount(state.actor);
   }else{
     shellActor=state.actor;
     shellVersion=state.settings.version;shellDemo=state.settings.demo;
@@ -75,7 +75,7 @@ async function renderReferenceWorkspace({focusMain,current,runtimeReady}) {
       else location.hash='#ref'+(action==='password'?'/account/password':'/account');
     },onSignOut:signOut});
     const refSkip=referenceShell.element.querySelector('a[href="#reference-main"]');if(refSkip&&document.querySelector('.skip-link'))refSkip.remove();app.replaceChildren(referenceShell.element);
-    if(isAdmin())referenceShell.element.querySelector('.rf-header-tools')?.prepend(securityButton());
+    if( (hasFeature('manage_security_alerts')||hasFeature('manage_host_security')))referenceShell.element.querySelector('.rf-header-tools')?.prepend(securityButton());
     if(state.settings.demo)referenceShell.element.querySelector('.rf-header-location')?.append(e('span',{class:'environment demo','aria-label':'Demonstration data'},e('span',{class:'rf-demo-wide'},'Demonstration data'),e('span',{class:'rf-demo-short','aria-hidden':'true'},'Demo')));
   }
   const main=referenceShell.main;main.id='main';
@@ -90,7 +90,7 @@ async function renderReferenceWorkspace({focusMain,current,runtimeReady}) {
 async function renderReferenceLegacy(page,main,query=new URLSearchParams()) {
   const turn=navigationTurn,actor=state.actor;
   state.page=page;state.query='';state.filter=query.get('filter')||'all';state.invoiceFocus=query.get('id');
-  if(pages[page]?.admin&&!hasFeature(page==='updates'?'manage_updates':['service-add','service-edit'].includes(page)?'manage_services':null))throw Error('Administrator access is required');
+  if(pages[page]?.admin&&!hasFeature(page==='updates'?'manage_updates':serviceFeature(page)))throw Error('Administrator access is required');
   if(pages[page]?.service){main.classList.add('services-content');return mountServicesWorkspace(main,{route:page,query,actor:state.actor,settings:state.settings,api,navigate:(route,params={})=>{location.hash='#ref'+referencePathForLegacy(route,new URLSearchParams(params).toString());},help,toast,loading,openBulk:()=>{location.hash='#ref/services/table';}});}
   const result=await api(page==='settings'?'/billing-settings':'/'+page);
   if(turn!==navigationTurn||state.actor!==actor||!main.isConnected)return;
@@ -253,7 +253,7 @@ function plural(n, text) { return `${count(n)} ${text}${num(n) === 1 ? '' : 's'}
 function isAdmin() { return state.actor?.role === 'admin'; }
 function hasFeature(key){return isAdmin()||(!state.actor?.read_only&&state.actor?.navigation_permissions?.includes(key)===true);}
 function updateSecurityCount(actor,count) {
-  if(!isAdmin()||state.actor!==actor)return;
+  if(!hasFeature('manage_security_alerts')||state.actor!==actor)return;
   const badge=$('.security-trigger .security-count');
   if(!badge)return;
   const unread=Number.isSafeInteger(count)&&count>0?count:0;
@@ -261,7 +261,7 @@ function updateSecurityCount(actor,count) {
   badge.closest('button').title=unread?`Security · ${unread} unread alerts`:'Security';
 }
 function refreshSecurityCount(actor,force=false) {
-  if(!isAdmin()||state.actor!==actor)return;
+  if(!hasFeature('manage_security_alerts')||state.actor!==actor)return;
   if(force||securitySummary?.actor!==actor||securitySummary.expires<=Date.now()) {
     securitySummary={actor,expires:Date.now()+60000,request:api('/security/summary')};
   }
@@ -271,7 +271,7 @@ function refreshSecurityCount(actor,force=false) {
 function securityButton() {
   const actor=state.actor;
   const control=button('Security',()=>{
-    if(!isAdmin()||state.actor!==actor||securityView?.open)return;
+    if(! (hasFeature('manage_security_alerts')||hasFeature('manage_host_security'))||state.actor!==actor||securityView?.open)return;
     securityView=showSecurityDialog({api,actor,toast,e,icon,button,
       onUnreadCount:count=>updateSecurityCount(actor,count),
       onDismiss:()=>refreshSecurityCount(actor,true),
@@ -312,7 +312,7 @@ async function switchAccount(path,data,hash){
   }
 }
 function loginAsReseller(row){
-  if(!isAdmin()||state.actor.read_only||state.actor.admin_view)return;
+  if(!hasFeature('login_as_reseller_accounts')||state.actor.read_only||state.actor.admin_view)return;
   return switchAccount('/auth/reseller-view',{reseller_id:row.id,login:row.login,revision:row.revision},'#overview');
 }
 function returnToAdmin(){

@@ -197,7 +197,7 @@ export function createReferenceAuth(ctx) {
   verifyPppAdmin(actor,body) {
    if(ctx.db?.isTransaction)fail(500,'Administrator verification requires its own transaction');
    const op=own(actor);
-   if(actor.role!=='admin'||actor.read_only||op.role!=='admin')fail(403,'Full administrator access required');
+   if(actor.read_only||((actor.role!=='admin'||op.role!=='admin')&&!ctx.hasGrant?.(actor,'manage_ppp_setup')))fail(403,'Full administrator access required');
    object(body,['current_password','code']);
    return attempt(op,at=>{
     const current=state(read(op.id));

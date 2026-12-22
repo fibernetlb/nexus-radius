@@ -13,7 +13,7 @@ const columns=labels=>Object.entries(labels).map(([key,label])=>({key,label,filt
 // This tab has no draft storage or automatic retries. Only subscriber metadata
 // reaches preview. Exclude skipped passwords entirely from the apply request.
 export function pppSetupTab({actor,api,active,dirty,lock,onSaved,selectedRows=[]}){
-  if(actor.role!=='admin'||actor.read_only)return null;
+  if((actor.role!=='admin'&&!actor.navigation_permissions?.includes('manage_ppp_setup'))||actor.read_only)return null;
   const status=el('p',{class:'ex-status',role:'status','aria-live':'polite'});
   const review=el('div',{class:'ex-review'});
   const pick=el('input',{type:'file',accept:'.xlsx',hidden:true,'aria-label':'Choose PPP workbook'});
@@ -101,7 +101,7 @@ export function pppSetupTab({actor,api,active,dirty,lock,onSaved,selectedRows=[]
     };
     check.addEventListener('change',update);
     const form=el('form',{class:'ppp-confirm',autocomplete:'off'},
-      el('label',{},'Administrator password',admin),
+      el('label',{},'Your dashboard password',admin),
       approval.requires_code?el('label',{},'Authenticator code',code):null,
       el('div',{class:'ex-buttons'},cancel,save));
     form.addEventListener('submit',event=>{

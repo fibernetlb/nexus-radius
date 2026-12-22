@@ -57,11 +57,12 @@ function checkedStatus(value){
 export function createReferenceNases({api,actor={},toast}={}){
  let view=null,generation=0;
  const administrator=(actor.role==='admin'||actor.navigation_permissions?.includes('manage_nas'))&&!actor.read_only;
+ const mayReveal=!actor.read_only&&(actor.role==='admin'||actor.navigation_permissions?.includes('view_nas_credentials'));
  const request=(path,options)=>api('/reference'+path,options);
  function destroy(){++generation;view?.dispose();view=null;}
  async function render(main){
   destroy();const ticket=generation;
-  if(!administrator){replace(main,el('h1',{},'NASES'),el('p',{class:'rf-message',role:'alert'},'NAS settings are available to administrators.'));return;}
+  if(!administrator&&!mayReveal){replace(main,el('h1',{},'NASES'),el('p',{class:'rf-message',role:'alert'},'NAS settings are available to administrators.'));return;}
   let disposed=false,data=null,rows=[],query='',sort='id',ascending=true,page=1,pageSize=10,loading=false,status=null,statusError='',notice='',posting=false,polling=false,pollTimer=null,currentMenu=null;
   let pendingId=null,trackingError='',modal=null;
   const timers=new Set(),secrets=new Set(),listeners=[],storageKey='nexus.reference.nas.apply.'+actor.id;
@@ -100,7 +101,7 @@ export function createReferenceNases({api,actor={},toast}={}){
   const reload=action('Refresh',()=>void load(),{variant:'quiet',icon:'refresh','aria-label':'Refresh NAS records'});
   const download=action('Download',()=>downloadCsv(),{variant:'quiet',icon:'download','aria-label':'Download NAS list',className:'rf-nas-download',disabled:true});
   const add=action('Add NAS',()=>openEditor(null),{variant:'primary',nasIcon:'plus',className:'rf-nas-add',disabled:true});
-  pageRoot.append(el('div',{class:'rf-page-heading rf-nas-heading'},el('h1',{},'NASES'),el('div',{class:'rf-heading-actions'},reload,download,add)),cards,syncLine,
+  pageRoot.append(el('div',{class:'rf-page-heading rf-nas-heading'},el('h1',{},'NASES'),el('div',{class:'rf-heading-actions'},reload,download,...(administrator?[add]:[]))),cards,...(administrator?[syncLine]:[]),
    el('section',{class:'rf-nas-workarea','aria-label':'NAS list'},el('div',{class:'rf-nas-toolbar'},searchWrap),loadError,el('div',{class:'rf-nas-table-scroll',tabindex:0,'aria-label':'NAS table, scroll horizontally for all columns'},table),footer,tableState));
   replace(main,pageRoot);main.setAttribute('aria-busy','true');
   listen(window,'resize',closeMenu);listen(window,'scroll',closeMenu);listen(table.parentElement,'scroll',closeMenu);
@@ -131,6 +132,7 @@ export function createReferenceNases({api,actor={},toast}={}){
   }
   function scheduleStatus(){clearTimeout(pollTimer);if(active())pollTimer=setTimeout(()=>void refreshStatus(),busy()||pendingId?1500:12000);}
   async function refreshStatus(){
+   if(!administrator)return false;
    if(!active()||polling||posting)return false;polling=true;drawStatus();
    try{const value=checkedStatus(await api('/nas/status',{timeoutMs:10000}));if(!active())return false;status=value;statusError='';if(pendingId&&(value.job?.id===pendingId||!busy()&&verifiedApplied()))clearPending();return true;}
    catch{if(active())statusError='RADIUS apply status could not be verified. Your saved settings are kept.';return false;}
@@ -179,9 +181,10 @@ export function createReferenceNases({api,actor={},toast}={}){
     }catch{if(active()&&requestEpoch===epoch)toast?.(clipboard?'The secret could not be copied.':'The secret could not be shown.');}
     finally{if(result&&typeof result==='object')result.value='';if(active()&&requestEpoch===epoch&&value.isConnected){reveal.disabled=!available;copy.disabled=!available;}}
    }
-   return el('div',{class:'rf-nas-secret'},value,...(actor.role==='admin'?[reveal,copy]:[]));
+   return el('div',{class:'rf-nas-secret'},value,...(mayReveal?[reveal,copy]:[]));
   }
   function rowActions(row){
+   if(!administrator)return el('span',{},'—');
    const menu=el('div',{class:'rf-nas-menu',role:'menu',hidden:true});
    const trigger=action('Actions',()=>{const open=menu.hidden;closeMenu();if(open){menu.hidden=false;const rect=trigger.getBoundingClientRect(),width=menu.offsetWidth,height=menu.offsetHeight;menu.style.left=Math.max(8,Math.min(window.innerWidth-width-8,rect.right-width))+'px';menu.style.top=(rect.bottom+height+8>window.innerHeight?Math.max(8,rect.top-height-4):rect.bottom+4)+'px';trigger.setAttribute('aria-expanded','true');currentMenu={menu,trigger,host};menu.querySelector('button')?.focus();}},{variant:'quiet',className:'rf-nas-menu-trigger','aria-label':'Actions for '+row.name,'aria-haspopup':'menu','aria-expanded':'false',nasIcon:'more'});trigger.querySelector('span')?.remove();
    menu.append(action('Connection settings',()=>{closeMenu();openEditor(row);},{variant:'quiet',role:'menuitem',nasIcon:'edit'}),action('Delete',()=>{closeMenu();openDelete(row);},{variant:'quiet',role:'menuitem',nasIcon:'trash',className:'rf-nas-delete-action',disabled:!row.can_delete,title:'Delete NAS and retain its history'}));

@@ -197,3 +197,51 @@ test('global tabs use individual grants and stay hidden for read-only profiles',
   assert.ok(groupNavigation(actor).flatMap(s=>s.items.flatMap(i=>i.children||[i])).some(i=>i.path===path&&!i.adminOnly),path);
  }
 });
+
+test('delegated permission administration is bounded by current grants',t=>{
+ const f=fixture(t),a=f.partners[0],path='/permissions/groups';
+ const own=assignGroup(f,a,['manage_permission_groups','manage_counters']);
+ const ref=(method,suffix='',body={})=>f.ref(method,path+suffix,body,a);
+ const listed=ref('GET');
+ assert.equal(listed.items.find(r=>r.id===own).locked,true);
+ assert.equal(listed.permission_keys.includes('view_nas_credentials'),false);
+ const row=ref('POST','',{name:'Counters',permissions:['manage_counters']});
+ assert.throws(()=>ref('PATCH','/'+row.id,{permissions:['view_nas_credentials'],revision:1}),{status:403});
+ assert.throws(()=>ref('DELETE','/'+own,{revision:1}),{status:403});
+ assert.throws(()=>ref('PATCH','/system-administrator',{revision:1,name:'Other'}),{status:403});
+ ref('PATCH','/'+row.id,{name:'Other counters',revision:1});
+ f.run("UPDATE reference_resources SET deleted_at=? WHERE id=?",new Date().toISOString(),own);
+ assert.throws(()=>ref('GET'),{status:403});
+});
+test('NAS reveal and management are independent and revoked on the next request',t=>{
+ const f=fixture(t),a=f.partners[0],id=assignGroup(f,a,['manage_nas']);
+ const nas=f.s.createNas(f.admin,{name:'Test NAS',ip:'192.0.2.201',exporter_ip:'192.0.2.201',coa_port:3799,rate_profile:'filter-id',secret:'SyntheticTestRadius!'});
+ const reveal=()=>f.ref('POST','/nases/'+nas.id+'/reveal',{field:'secret'},a);
+ assert.throws(reveal,{status:403});
+ const change=permissions=>f.run('UPDATE reference_resources SET payload_json=? WHERE id=?',JSON.stringify({permissions}),id);
+ change(['view_nas_credentials']);
+ assert.equal(JSON.stringify(f.ref('GET','/nases',{},a)).includes('SyntheticTestRadius!'),false);
+ assert.equal(reveal().value,'SyntheticTestRadius!');
+ assert.throws(()=>f.ref('POST','/nases',{},a),{status:403});
+ change([]);
+ assert.throws(reveal,{status:403});
+});
+
+test('new global permission routes are opt-in and unavailable to read-only accounts',async()=>{
+ const {groupAllows}=await import('../public/reference-layout.js');
+ for(const [path,key] of Object.entries({'/permissions/groups':'manage_permission_groups','/nases':'view_nas_credentials','/services/counters':'manage_counters','/helpdesk/queue':'manage_helpdesk','/resellers/list':'login_as_reseller_accounts','/money/pending':'manage_transfer_settlements'})){
+  const account={role:'reseller',navigation_permissions:[key]};
+  assert.equal(groupAllows(account,path),true,path);
+  assert.equal(groupAllows({...account,read_only:true,permissions:[key]},path),false,path);
+  assert.equal(groupAllows({...account,navigation_permissions:[]},path),false,path);
+ }
+});
+test('a reseller manager cannot edit a superior account or assign an unheld permission',t=>{
+ const f=fixture(t),[a,b]=f.partners;
+ assignGroup(f,a,['manage_resellers','manage_permission_groups']);
+ const superior=assignGroup(f,b,['view_nas_credentials']);
+ const path='/resellers/'+b.reseller_id;
+ assert.throws(()=>f.ref('PATCH',path,{name:'Changed',revision:0},a),{status:403});
+ assert.throws(()=>f.ref('POST','/resellers',{dashboard_group_id:superior},a),{status:403});
+ assert.throws(()=>f.ref('PATCH','/resellers/'+a.reseller_id,{revision:0},a),{status:403});
+});

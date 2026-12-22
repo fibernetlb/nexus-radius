@@ -558,11 +558,11 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     logout(token) { if (typeof token === 'string') run('DELETE FROM login_sessions WHERE token_hash=?', tokenHash(token)); },
     listPlans(actor) { check(actor); return all('SELECT * FROM plans ORDER BY price_cents,name').map(planRow).map(p => commerce.decoratePlan(actor, p)); },
     getImportedSettings(actor) {
-      check(actor,true);
+      check(actor,!hasGrant(actor,'manage_catalogue_import'));
       return all('SELECT * FROM catalogue_imports ORDER BY source_host').map(row=>({source_host:row.source_host,source_hash:row.source_hash,revision:row.revision,imported_at:row.imported_at,excluded_pending_drafts:row.excluded_pending_drafts,settings:JSON.parse(row.settings_json)}));
     },
     importCatalogue(actor,bundle) {
-      check(actor,true);
+      check(actor,!hasGrant(actor,'manage_catalogue_import'));
       // Normalization validates the entire bundle before any database mutation.
       const normalized=normalizeCatalogue(bundle), source=normalized.source;
       for (const imported of normalized.plans) {
@@ -704,7 +704,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       const name = data.name === undefined ? before.name : text(data.name, 'Name');
       const planId = data.plan_id ?? before.plan_id, selectedPlan = plan(planId);
       if (planId !== before.plan_id && before.valid_until && Date.parse(before.valid_until) > Date.now() &&
-          !(adminPlanAssignment && actor.role==='admin' && !actor.read_only)) fail(409, 'Change plan after the current service expires');
+          !(adminPlanAssignment && (actor.role==='admin'||hasGrant(actor,'manage_subscriber_plans')) && !actor.read_only)) fail(409, 'Change plan after the current service expires');
       const status = data.status ?? before.status; if (!['active', 'suspended'].includes(status)) fail(400, 'Status must be active or suspended');
       const address = addressAssignment(data, before);
       profileTx(() => {
@@ -736,7 +736,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       return returnDetails ? service.listSubscribers(actor,Date.now(),id)[0] : undefined;
     },
     listResellers(actor) {
-      check(actor, true);
+      check(actor, !hasGrant(actor,'manage_resellers')&&!hasGrant(actor,'manage_reseller_services'));
       const defaultCurrency=billingCurrency();
       return all(`SELECT r.*,
         (SELECT o.email FROM operators o WHERE o.reseller_id=r.id AND o.role='reseller'
@@ -753,7 +753,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       });
     },
     createReseller(actor, data) {
-      check(actor, true); const name = text(data.name, 'Name'), mail = email(data.email), hash = hashPassword(password(data.password)), id = randomId();
+      check(actor, !hasGrant(actor,'manage_resellers')); const name = text(data.name, 'Name'), mail = email(data.email), hash = hashPassword(password(data.password)), id = randomId();
       tx(() => { run('INSERT INTO resellers VALUES(?,?,?,?)', id, name, 'active', iso()); run('INSERT INTO operators VALUES(?,?,?,?,?,?,?,?)', randomId(), 'reseller', id, mail, name, hash, 'active', iso()); audit(actor, 'Reseller created', name, id); });
       return service.listResellers(actor).find(r => r.id === id);
     },
@@ -811,16 +811,16 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     },
     listBypasses(actor) { check(actor); return all('SELECT * FROM bypasses ORDER BY name'); },
     createBypass(actor, data) {
-      check(actor, true); const name = text(data.name, 'Name'); let cidr;
+      check(actor, !hasGrant(actor,'manage_bypasses')); const name = text(data.name, 'Name'); let cidr;
       try { cidr = canonicalCidr(data.cidr); } catch { fail(400, 'Enter a valid IPv4 or IPv6 CIDR subnet'); }
       const id = randomId(); tx(() => { run('INSERT INTO bypasses VALUES(?,?,?,?)', id, name, cidr, iso()); audit(actor, 'Quota bypass added', `${name}: ${cidr}`); });
       return get('SELECT * FROM bypasses WHERE id=?', id);
     },
     deleteBypass(actor, id) {
-      check(actor, true); const row = get('SELECT * FROM bypasses WHERE id=?', id); if (!row) fail(404, 'Bypass rule not found');
+      check(actor, !hasGrant(actor,'manage_bypasses')); const row = get('SELECT * FROM bypasses WHERE id=?', id); if (!row) fail(404, 'Bypass rule not found');
       tx(() => { run('DELETE FROM bypasses WHERE id=?', id); audit(actor, 'Quota bypass removed', row.cidr); }); return { id };
     },
-    listNas(actor) { check(actor, !hasGrant(actor,'manage_nas')); return all('SELECT * FROM nas WHERE deleted_at IS NULL ORDER BY name').map(nasRow); },
+    listNas(actor) { check(actor, !hasGrant(actor,'manage_nas')&&!hasGrant(actor,'view_nas_credentials')); return all('SELECT * FROM nas WHERE deleted_at IS NULL ORDER BY name').map(nasRow); },
     nasConfigurationRevision() { return tokenHash(JSON.stringify(all('SELECT * FROM nas WHERE deleted_at IS NULL ORDER BY id').map(nasRow).sort((a,b)=>a.id.localeCompare(b.id)).map(row=>[row.id,row.revision]))); },
     radiusClients() { return all('SELECT name,ip,exporter_ip,rate_profile,secret FROM nas WHERE deleted_at IS NULL ORDER BY name').map(n => ({ ...n, secret: box.decrypt(n.secret) })); },
     knownExporterIps() { return all('SELECT exporter_ip FROM nas WHERE deleted_at IS NULL').map(n => n.exporter_ip); },
@@ -1097,8 +1097,8 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     }
   };
   Object.assign(service, createUiPreferences({ db, check, tx }));
-  policies = createServicePolicies({ db, get, all, run, tx:profileTx, check, audit, subscriber, plan, timezone, billingCurrency, quotaBytesPerMb, dailyResetTimezone, activeNasSession, now: () => Date.now(),manualDailyCredit:(...args)=>referenceUserControls?.extraDailyCredit(...args)??0,monthlyChargeable:(subscriberId,month,planId,measured)=>referenceUserControls?.monthlyChargeable(subscriberId,month,planId,measured)??measured });
-  commerce = createServiceCommerce({ db, check, audit, subscriber, plan, invoiceRow, invoiceFromQuote, timezone, tx:profileTx, billingCurrency, quotaBytesPerMb, dailyResetTimezone, activeNasSession, validatePlanPolicies: p => policies.validatePlanPolicies(p), reconcile: () => service.reconcile(), listSubscribers: actor => service.listSubscribers(actor) });
+  policies = createServicePolicies({ hasGrant, db, get, all, run, tx:profileTx, check, audit, subscriber, plan, timezone, billingCurrency, quotaBytesPerMb, dailyResetTimezone, activeNasSession, now: () => Date.now(),manualDailyCredit:(...args)=>referenceUserControls?.extraDailyCredit(...args)??0,monthlyChargeable:(subscriberId,month,planId,measured)=>referenceUserControls?.monthlyChargeable(subscriberId,month,planId,measured)??measured });
+  commerce = createServiceCommerce({ hasGrant, db, check, audit, subscriber, plan, invoiceRow, invoiceFromQuote, timezone, tx:profileTx, billingCurrency, quotaBytesPerMb, dailyResetTimezone, activeNasSession, validatePlanPolicies: p => policies.validatePlanPolicies(p), reconcile: () => service.reconcile(), listSubscribers: actor => service.listSubscribers(actor) });
   for (const name of ['listResellerServices','createResellerService','updateResellerService','deleteResellerService','adjustResellerPrices','listStaticPrices','createStaticPrice','updateStaticPrice','deleteStaticPrice','listStaticIps','createStaticIp','createStaticSubnet','deleteStaticSubnet','updateStaticIp','deleteStaticIp','assignStaticIp','renewStaticIp','releaseStaticIp','serviceDistribution','createManagedService']) service[name] = commerce[name];
   for (const name of ['listCounters','createCounter','updateCounter','deleteCounter','listTrafficQueues','createTrafficQueue','updateTrafficQueue','deleteTrafficQueue','listBandwidthRules','createBandwidthRule','updateBandwidthRule','deleteBandwidthRule','getPlanExtras','updatePlanExtras','listCounterUsage','listTrafficQueueUsage']) service[name] = (...args) => { const result = policies[name](...args); if (/^(create|update|delete)/.test(name)) service.reconcile(); return result; };
   let systemMaintenanceTimer=null,maintenanceJob=null;const systemJobs=new Set();
@@ -1128,7 +1128,13 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   service.resellerViews=resellerViews=createResellerViews({
     audit,fail,lookup:referenceSubscribers.resellerViewTarget,project:referenceAccess.projectActor,
     authenticated:(binding,id)=>!!get(`SELECT 1 FROM login_sessions l JOIN operators o ON o.id=l.operator_id
-      WHERE l.token_hash=? AND o.id=? AND l.expires_at>? AND o.status='active' AND o.role='admin'
+      WHERE l.token_hash=? AND o.id=? AND l.expires_at>? AND o.status='active' AND (o.role='admin' OR (o.role='reseller' AND EXISTS (
+        SELECT 1 FROM reference_reseller_profiles rp JOIN resellers r ON r.id=rp.reseller_id
+        JOIN reference_resources g ON g.id=json_extract(rp.settings_json,'$.dashboard_group_id')
+        JOIN json_each(g.payload_json,'$.permissions') perm
+        WHERE rp.reseller_id=o.reseller_id AND rp.deleted_at IS NULL AND r.status='active'
+        AND g.kind='permission_group' AND g.deleted_at IS NULL AND perm.value='login_as_reseller_accounts'
+        AND NOT EXISTS (SELECT 1 FROM reference_operator_access ro WHERE ro.operator_id=o.id))))
         AND NOT EXISTS (SELECT 1 FROM reference_operator_access a WHERE a.operator_id=o.id)`,binding,id,iso())
   });
   referenceUserControls=createReferenceUserControls(referenceContext);
@@ -1314,7 +1320,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     service.reconcile();
   }
   service.auditHostSecurity=(actor,stage,operation)=>{
-    const current=referenceAccess.authorize({actor,method:'POST',path:'/api/security/host'});check(current,'admin');
+    const current=referenceAccess.authorize({actor,method:'POST',path:'/api/security/host'});check(current,!hasGrant(current,'manage_host_security'));
     if(!['requested','accepted','failed'].includes(stage)||!['stage','confirm','cancel','disable','updates'].includes(operation))fail(400,'Invalid host security audit event');
     tx(()=>audit(current,'Host security '+stage,operation));
   };

@@ -40,7 +40,13 @@ const openingGuard=`
 CREATE TRIGGER pro_opening_only BEFORE INSERT ON reference_wallet_entries
 WHEN NOT EXISTS (
   SELECT 1 FROM proradius_wallet_openings p JOIN reference_wallet_accounts a ON a.id=p.account_id
-  JOIN operators o ON o.id=p.operator_id AND o.role='admin' AND o.status='active'
+  JOIN operators o ON o.id=p.operator_id AND (o.role='admin' OR (o.role='reseller' AND EXISTS (
+        SELECT 1 FROM reference_reseller_profiles rp JOIN resellers r ON r.id=rp.reseller_id
+        JOIN reference_resources g ON g.id=json_extract(rp.settings_json,'$.dashboard_group_id')
+        JOIN json_each(g.payload_json,'$.permissions') perm
+        WHERE rp.reseller_id=o.reseller_id AND rp.deleted_at IS NULL AND r.status='active'
+        AND g.kind='permission_group' AND g.deleted_at IS NULL AND perm.value='manage_backup_import'
+        AND NOT EXISTS (SELECT 1 FROM reference_operator_access ro WHERE ro.operator_id=o.id)))) AND o.status='active'
   WHERE a.owner_kind=p.owner_kind AND a.owner_id=p.owner_id AND a.currency='USD' AND a.revision=0
     AND p.entry_id=NEW.id AND p.account_id=NEW.account_id AND NEW.type='opening_balance'
     AND p.amount_cents=NEW.amount_cents AND p.amount_cents=NEW.balance_after_cents

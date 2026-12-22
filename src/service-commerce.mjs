@@ -26,7 +26,7 @@ function boolean(value, fallback = false) { if (value === undefined) return fall
 function ipv4(value) { let result; try { result = normalizeIp(value); } catch { fail(400, 'Enter a valid IPv4 address'); } if (result.includes(':')) fail(400, 'Static IP inventory currently supports IPv4'); return result; }
 const clone = value => structuredClone(value);
 
-export function createServiceCommerce({ db, check, audit, subscriber, plan, invoiceRow, invoiceFromQuote, timezone, tx, reconcile, listSubscribers, billingCurrency = () => 'USD', quotaBytesPerMb = () => 1000000, dailyResetTimezone = () => timezone, validatePlanPolicies = () => {}, activeNasSession=()=> '1=1' }) {
+export function createServiceCommerce({ hasGrant, db, check, audit, subscriber, plan, invoiceRow, invoiceFromQuote, timezone, tx, reconcile, listSubscribers, billingCurrency = () => 'USD', quotaBytesPerMb = () => 1000000, dailyResetTimezone = () => timezone, validatePlanPolicies = () => {}, activeNasSession=()=> '1=1' }) {
   const get = (sql, ...args) => { const row = db.prepare(sql).get(...args); return row ? { ...row } : null; };
   const all = (sql, ...args) => db.prepare(sql).all(...args).map(row => ({ ...row }));
   const run = (sql, ...args) => db.prepare(sql).run(...args);
@@ -83,7 +83,7 @@ export function createServiceCommerce({ db, check, audit, subscriber, plan, invo
     WHERE l.released_at IS NULL AND (l.valid_until IS NULL OR l.valid_until<=?)`;
   function scopedLease(actor, item) {
     check(actor); const lease = leaseForIp(item.id);
-    if (actor.role !== 'admin' && (!lease || !get('SELECT id FROM subscribers WHERE id=? AND reseller_id=?', lease.subscriber_id, actor.reseller_id))) fail(404, 'Static IP not found');
+    if (actor.role !== 'admin' && !hasGrant?.(actor,'manage_static_ips') && (!lease || !get('SELECT id FROM subscribers WHERE id=? AND reseller_id=?', lease.subscriber_id, actor.reseller_id))) fail(404, 'Static IP not found');
     return lease;
   }
   function rentalQuote(lease, price = priceRow(lease.price_id)) {
@@ -96,7 +96,7 @@ export function createServiceCommerce({ db, check, audit, subscriber, plan, invo
   }
   function assignRaw(actor, item, data) {
     const sub = subscriber(actor, data.subscriber_id), price = priceRow(data.price_id);
-    if (actor.role !== 'admin' && item.reserved) fail(403, 'Only an administrator can allocate reserved inventory');
+    if (actor.role !== 'admin' && !hasGrant?.(actor,'manage_static_ips') && item.reserved) fail(403, 'Only an administrator can allocate reserved inventory');
     if (leaseForIp(item.id)) fail(409, 'Release the existing owner reservation before assigning this address');
     if (get('SELECT id FROM static_ip_leases WHERE subscriber_id=? AND released_at IS NULL', sub.id)) fail(409, 'This subscriber already has a static IP reservation');
     if (sub.static_ip) fail(409, 'Clear this subscriber’s existing static address before assigning an inventory rental');
@@ -154,10 +154,10 @@ export function createServiceCommerce({ db, check, audit, subscriber, plan, invo
     assertSale, effectiveTerms: terms,
     decoratePlan(actor, p) { const effective = terms(actor.role === 'reseller' ? actor.reseller_id : null, p.id, { enforce: false }); return { ...p, effective_price_cents: effective.price_cents, effective_currency: effective.currency, reseller_enabled: effective.allowed }; },
     listResellerServices(actor) {
-      check(actor); return all(`SELECT a.*,r.name reseller_name,p.name plan_name,p.price_cents cost_cents,p.currency cost_currency FROM reseller_services a JOIN resellers r ON r.id=a.reseller_id JOIN plans p ON p.id=a.plan_id WHERE 1=1${actor.role === 'admin' ? '' : ' AND a.reseller_id=?'} ORDER BY r.name,p.name`, ...(actor.role === 'admin' ? [] : [actor.reseller_id])).map(resellerRuleRow);
+      check(actor); return all(`SELECT a.*,r.name reseller_name,p.name plan_name,p.price_cents cost_cents,p.currency cost_currency FROM reseller_services a JOIN resellers r ON r.id=a.reseller_id JOIN plans p ON p.id=a.plan_id WHERE 1=1${(actor.role === 'admin'||hasGrant?.(actor,'manage_reseller_services')) ? '' : ' AND a.reseller_id=?'} ORDER BY r.name,p.name`, ...((actor.role === 'admin'||hasGrant?.(actor,'manage_reseller_services')) ? [] : [actor.reseller_id])).map(resellerRuleRow);
     },
     createResellerService(actor, data) {
-      check(actor, true); const d = ruleData(data), existing = ruleFor(d.resellerId, d.planId);
+      check(actor, !hasGrant?.(actor,'manage_reseller_services')); const d = ruleData(data), existing = ruleFor(d.resellerId, d.planId);
       if (existing && !existing.deleted_at) fail(409, 'This reseller already has an assignment for this service');
       const id = existing?.id ?? randomId();
       tx(() => {
@@ -167,7 +167,7 @@ export function createServiceCommerce({ db, check, audit, subscriber, plan, invo
       }); return api.listResellerServices(actor).find(row => row.id === id);
     },
     updateResellerService(actor, id, data) {
-      check(actor, true); const before = get('SELECT * FROM reseller_services WHERE id=?', id); if (!before) fail(404, 'Reseller service assignment not found');
+      check(actor, !hasGrant?.(actor,'manage_reseller_services')); const before = get('SELECT * FROM reseller_services WHERE id=?', id); if (!before) fail(404, 'Reseller service assignment not found');
       if ((data.reseller_id && data.reseller_id !== before.reseller_id) || (data.plan_id && data.plan_id !== before.plan_id)) fail(400, 'An existing assignment cannot change its reseller or service');
       const d = ruleData(data, before);
       const restore = before.deleted_at && (data.enabled === true || data.enabled === 1), deletedAt = restore ? null : before.deleted_at;
@@ -175,11 +175,11 @@ export function createServiceCommerce({ db, check, audit, subscriber, plan, invo
       return api.listResellerServices(actor).find(row => row.id === id);
     },
     deleteResellerService(actor, id) {
-      check(actor, true); const before = get('SELECT * FROM reseller_services WHERE id=? AND deleted_at IS NULL', id); if (!before) fail(404, 'Reseller service assignment not found');
+      check(actor, !hasGrant?.(actor,'manage_reseller_services')); const before = get('SELECT * FROM reseller_services WHERE id=? AND deleted_at IS NULL', id); if (!before) fail(404, 'Reseller service assignment not found');
       tx(() => { run('UPDATE reseller_services SET deleted_at=?,enabled=0,updated_at=? WHERE id=?', iso(), iso(), id); audit(actor, 'Reseller service removed', `${plan(before.plan_id).name}; existing paid service preserved, future sales and renewals blocked`, before.reseller_id); }); return { id };
     },
     adjustResellerPrices(actor, data) {
-      check(actor, true); if (!['existing','unassigned'].includes(data.mode)) fail(400, 'Choose existing or unassigned resellers');
+      check(actor, !hasGrant?.(actor,'manage_reseller_services')); if (!['existing','unassigned'].includes(data.mode)) fail(400, 'Choose existing or unassigned resellers');
       const amount = integer(data.amount_cents, 'Price adjustment in cents', -1000000000), planIds = data.plan_ids;
       if (!Array.isArray(planIds) || !planIds.length || planIds.length > 1000) fail(400, 'Choose one or more services');
       const resellers = data.reseller_ids === undefined ? all('SELECT id FROM resellers WHERE status=\'active\'').map(row => row.id) : data.reseller_ids;
@@ -199,32 +199,32 @@ export function createServiceCommerce({ db, check, audit, subscriber, plan, invo
     },
     listStaticPrices(actor) { check(actor); return all('SELECT * FROM static_prices WHERE deleted_at IS NULL ORDER BY months,price_cents'); },
     createStaticPrice(actor, data) {
-      check(actor, true); const months = integer(data.months, 'Rental months', 1, 120), price = integer(data.price_cents, 'Rental total price in cents'), code = billingCurrency(), name = data.name ? text(data.name, 'Rental price name') : `${months} month${months === 1 ? '' : 's'}`, id = randomId();
+      check(actor, !hasGrant?.(actor,'manage_static_prices')); const months = integer(data.months, 'Rental months', 1, 120), price = integer(data.price_cents, 'Rental total price in cents'), code = billingCurrency(), name = data.name ? text(data.name, 'Rental price name') : `${months} month${months === 1 ? '' : 's'}`, id = randomId();
       tx(() => { run('INSERT INTO static_prices(id,name,months,price_cents,currency,created_at,updated_at) VALUES(?,?,?,?,?,?,?)', id, name, months, price, code, iso(), iso()); audit(actor, 'Static IP price created', name); }); return priceRow(id);
     },
     updateStaticPrice(actor, id, data) {
-      check(actor, true); const before = priceRow(id), months = integer(data.months ?? before.months, 'Rental months', 1, 120), price = integer(data.price_cents ?? before.price_cents, 'Rental total price in cents'), code = billingCurrency(), name = text(data.name ?? before.name, 'Rental price name');
+      check(actor, !hasGrant?.(actor,'manage_static_prices')); const before = priceRow(id), months = integer(data.months ?? before.months, 'Rental months', 1, 120), price = integer(data.price_cents ?? before.price_cents, 'Rental total price in cents'), code = billingCurrency(), name = text(data.name ?? before.name, 'Rental price name');
       tx(() => { run('UPDATE static_prices SET name=?,months=?,price_cents=?,currency=?,updated_at=? WHERE id=?', name, months, price, code, iso(), id); audit(actor, 'Static IP price updated', `${name}; issued rental invoices unchanged`); }); return priceRow(id);
     },
-    deleteStaticPrice(actor, id) { check(actor, true); const row = priceRow(id); tx(() => { run('UPDATE static_prices SET deleted_at=?,updated_at=? WHERE id=?', iso(), iso(), id); audit(actor, 'Static IP price removed', `${row.name}; paid leases and issued invoices preserved`); }); return { id }; },
+    deleteStaticPrice(actor, id) { check(actor, !hasGrant?.(actor,'manage_static_prices')); const row = priceRow(id); tx(() => { run('UPDATE static_prices SET deleted_at=?,updated_at=? WHERE id=?', iso(), iso(), id); audit(actor, 'Static IP price removed', `${row.name}; paid leases and issued invoices preserved`); }); return { id }; },
     listStaticIps(actor) {
       check(actor); const items = all('SELECT * FROM static_ips WHERE deleted_at IS NULL ORDER BY ip');
-      return items.filter(item => actor.role === 'admin' || get('SELECT l.id FROM static_ip_leases l JOIN subscribers s ON s.id=l.subscriber_id WHERE l.static_ip_id=? AND l.released_at IS NULL AND s.reseller_id=?', item.id, actor.reseller_id)).map(item => ipRow(actor, item));
+      return items.filter(item => (actor.role === 'admin'||hasGrant?.(actor,'manage_static_ips')) || get('SELECT l.id FROM static_ip_leases l JOIN subscribers s ON s.id=l.subscriber_id WHERE l.static_ip_id=? AND l.released_at IS NULL AND s.reseller_id=?', item.id, actor.reseller_id)).map(item => ipRow(actor, item));
     },
     createStaticIp(actor, data) {
-      check(actor, true); if (data.cidr) return api.createStaticSubnet(actor, data);
+      check(actor, !hasGrant?.(actor,'manage_static_ips')); if (data.cidr) return api.createStaticSubnet(actor, data);
       const address = ipv4(data.ip), name = data.name ? text(data.name, 'Address label') : address;
       if (data.status !== undefined && !['free','reserved'].includes(data.status)) fail(400, 'Status is free or reserved; active status follows a paid rental');
       if (data.valid_until || data.expiry || data.expires_at) fail(400, 'Rental expiry is established by recording its manual invoice payment');
       let item; tx(() => { item = addInventoryRaw(actor, address, name, data.status === 'reserved'); if (data.subscriber_id) assignRaw(actor, item, data); audit(actor, 'Static IP added', address); }); return ipRow(actor, item);
     },
     createStaticSubnet(actor, data) {
-      check(actor, true); const { cidr, addresses } = subnetAddresses(data.cidr), name = data.name ? text(data.name, 'Subnet label') : cidr;
+      check(actor, !hasGrant?.(actor,'manage_static_ips')); const { cidr, addresses } = subnetAddresses(data.cidr), name = data.name ? text(data.name, 'Subnet label') : cidr;
       const items = []; tx(() => { for (const address of addresses) items.push(addInventoryRaw(actor, address, `${name} · ${address}`, false)); audit(actor, 'Static IP subnet added', `${cidr}: ${items.length} usable addresses`); });
       return { cidr, created: items.length, items: items.map(item => ipRow(actor, item)) };
     },
     deleteStaticSubnet(actor, data) {
-      check(actor, true); const { cidr, addresses } = subnetAddresses(data.cidr), items = addresses.map(address => get('SELECT * FROM static_ips WHERE ip=? AND deleted_at IS NULL', address)).filter(Boolean);
+      check(actor, !hasGrant?.(actor,'manage_static_ips')); const { cidr, addresses } = subnetAddresses(data.cidr), items = addresses.map(address => get('SELECT * FROM static_ips WHERE ip=? AND deleted_at IS NULL', address)).filter(Boolean);
       if (items.some(item => leaseForIp(item.id))) fail(409, 'Release every owner reservation in this subnet before deleting it');
       tx(() => { for (const item of items) run('UPDATE static_ips SET deleted_at=?,updated_at=? WHERE id=?', iso(), iso(), item.id); audit(actor, 'Static IP subnet removed', `${cidr}: ${items.length} addresses`); }); return { cidr, deleted: items.length };
     },
@@ -232,13 +232,13 @@ export function createServiceCommerce({ db, check, audit, subscriber, plan, invo
       check(actor); const item = inventory(id), lease = scopedLease(actor, item);
       if (data.ip && ipv4(data.ip) !== item.ip) fail(400, 'An inventory address cannot be changed; add a different address');
       if (data.subscriber_id !== undefined || data.price_id !== undefined || data.valid_until || data.expiry) fail(400, 'Use assign or renew to change rental ownership or terms');
-      if (actor.role !== 'admin' && (data.name !== undefined || data.status !== undefined)) fail(403, 'Only administrators manage inventory labels and reservations');
+      if (actor.role !== 'admin' && !hasGrant?.(actor,'manage_static_ips') && (data.name !== undefined || data.status !== undefined)) fail(403, 'Only administrators manage inventory labels and reservations');
       if (data.status !== undefined && (!['free','reserved'].includes(data.status) || lease)) fail(400, 'Release the lease before changing its inventory reservation');
       if (data.auto_renew !== undefined && !lease) fail(400, 'Assign an owner and rental price before enabling auto-renew');
       tx(() => { run('UPDATE static_ips SET name=?,reserved=?,updated_at=? WHERE id=?', data.name === undefined ? item.name : text(data.name, 'Address label'), data.status === undefined ? item.reserved : data.status === 'reserved' ? 1 : 0, iso(), id); if (lease && data.auto_renew !== undefined) run('UPDATE static_ip_leases SET auto_renew=?,updated_at=? WHERE id=?', boolean(data.auto_renew) ? 1 : 0, iso(), lease.id); audit(actor, 'Static IP updated', item.ip, lease ? get('SELECT reseller_id FROM subscribers WHERE id=?', lease.subscriber_id)?.reseller_id : null); }); return ipRow(actor, inventory(id));
     },
-    deleteStaticIp(actor, id) { check(actor, true); const item = inventory(id); if (leaseForIp(id)) fail(409, 'Release this address before deleting it'); tx(() => { run('UPDATE static_ips SET deleted_at=?,updated_at=? WHERE id=?', iso(), iso(), id); audit(actor, 'Static IP removed', item.ip); }); return { id }; },
-    assignStaticIp(actor, id, data) { check(actor); const item = inventory(id); if (actor.role !== 'admin' && !data.subscriber_id) fail(403, 'Choose an owned subscriber'); tx(() => assignRaw(actor, item, data)); return ipRow(actor, inventory(id)); },
+    deleteStaticIp(actor, id) { check(actor, !hasGrant?.(actor,'manage_static_ips')); const item = inventory(id); if (leaseForIp(id)) fail(409, 'Release this address before deleting it'); tx(() => { run('UPDATE static_ips SET deleted_at=?,updated_at=? WHERE id=?', iso(), iso(), id); audit(actor, 'Static IP removed', item.ip); }); return { id }; },
+    assignStaticIp(actor, id, data) { check(actor); const item = inventory(id); if (actor.role !== 'admin' && !hasGrant?.(actor,'manage_static_ips') && !data.subscriber_id) fail(403, 'Choose an owned subscriber'); tx(() => assignRaw(actor, item, data)); return ipRow(actor, inventory(id)); },
     renewStaticIp(actor, id, data = {}) {
       check(actor); const item = inventory(id), lease = scopedLease(actor, item); if (!lease) fail(409, 'Assign an owner before renewing this address');
       const price = priceRow(data.price_id ?? lease.price_id);
@@ -296,7 +296,7 @@ export function createServiceCommerce({ db, check, audit, subscriber, plan, invo
       return { plans: [...groups.values()].map(group => ({ ...group, resellers: [...group.resellers.values()] })).sort((a,b) => b.total-a.total || a.plan_name.localeCompare(b.plan_name)), totals: { subscribers: rows.length, online: rows.filter(row => row.online).length, active: rows.filter(row => row.active).length, inactive: rows.filter(row => row.inactive).length, expired: rows.filter(row => !row.valid_until || Date.parse(row.valid_until) <= Date.now()).length }, generated_at: iso() };
     },
     createManagedService(actor, data) {
-      check(actor, true); const name = text(data.name, 'Service name'), price = integer(data.price_cents, 'Invoice price in cents'), code = billingCurrency();
+      check(actor, !hasGrant?.(actor,'manage_services')); const name = text(data.name, 'Service name'), price = integer(data.price_cents, 'Invoice price in cents'), code = billingCurrency();
       let template = data.template_plan_id ? plan(data.template_plan_id) : defaultLocalTemplate(name, timezone);
       if (!template.service_settings) fail(400, 'Choose a complete group-profile service template, or create a new blank service');
       const settings = clone(template.service_settings), patch = data.service_settings === undefined ? settings : data.service_settings;

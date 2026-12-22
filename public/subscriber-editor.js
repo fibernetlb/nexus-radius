@@ -10,7 +10,7 @@ const has=(obj,name)=>Object.hasOwn(obj,name);
 const stored=(user,key)=>key==='framed_ip'?user.configured_framed_ip:
   key==='mac_address'?(user.profile_mac_address??user.mac_address):user[key];
 const prices=(user,actor)=>user.own_price_editable??(actor.role==='admin');
-const canCorrect=(u,actor,allowed)=>allowed&&actor.role==='admin'&&!actor.read_only&&!u.archived_at;
+const canCorrect=(u,actor,allowed)=>allowed&&(actor.role==='admin'||actor.navigation_permissions?.includes('manage_subscriber_corrections'))&&!actor.read_only&&!u.archived_at;
 const dateLabel=value=>value?new Date(value).toLocaleString():'No paid period';
 // datetime-local omits a zero seconds component. Preserve the original instant
 // (including milliseconds or a repeated DST hour) when its display is unchanged.
@@ -63,7 +63,7 @@ export function subscriberFields({user:u,actor,plans,customers,currency='USD',re
   add('name','Full name',{required:true,props:{maxlength:120}});
   select('status','Account access',[item('active','Active'),item('suspended','Stopped')],{disabled:u.archived_at||u.line_cancelled});
   group('Service & billing');
-  const restricted=paid(u)&&!canCorrect(u,actor,allowCorrections);
+  const restricted=paid(u)&&!(actor.role==='admin'?canCorrect(u,actor,allowCorrections):!actor.read_only&&actor.navigation_permissions?.includes('manage_subscriber_plans'));
   select('plan_id','Service plan',currentChoice(plans||[],u.plan_id,u.plan_name),{required:true,disabled:restricted||!plans||!!u.archived_at,
     help:restricted?'Only an administrator can assign a plan here during a paid period.':
       !plans?'Plans unavailable. Reopen to retry.':'Changing the plan disconnects active sessions. The new price applies at renewal.'});
@@ -140,7 +140,7 @@ export function subscriberPatch({user:u,actor,revision,values:v,allowCorrections
     changed('status');
   }
   const adminEdit=canCorrect(u,actor,allowCorrections);
-  if(!u.archived_at&&(!paid(u)||adminEdit)&&v.plan_id)changed('plan_id');
+  if(!u.archived_at&&(!paid(u)||(actor.role==='admin'?adminEdit:!actor.read_only&&actor.navigation_permissions?.includes('manage_subscriber_plans')))&&v.plan_id)changed('plan_id');
   changed('customer_id',u.customer_id,v.customer_id||null);
   for(const key of ['latitude','longitude'])changed(key,u[key],v[key]===''?null:v[key]);
   if(has(patch,'latitude')||has(patch,'longitude')){
@@ -163,10 +163,10 @@ export function subscriberPatch({user:u,actor,revision,values:v,allowCorrections
   }
   if(u.discount_supported)changed('discount_percent',u.discount_percent??0);
   changed('invoice_due_days',u.invoice_due_days??1);
-  if(adminEdit){
+  if(adminEdit||(!actor.read_only&&actor.navigation_permissions?.includes('manage_subscriber_plans'))){
     const expected={expected_reseller_id:u.reseller_id??null,expected_valid_until:u.valid_until??null,expected_plan_id:u.plan_id};
     if(has(patch,'plan_id'))patch.profile_plan=expected;
-    const changes=corrections(u,v);
+    const changes=adminEdit?corrections(u,v):{};
     if(Object.keys(changes).length)patch.admin_correction={...expected,...changes};
   }
   return patch;

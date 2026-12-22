@@ -115,7 +115,7 @@ const searchable=['source_id','invoice_ref','transaction_ref','receipt_ref','res
 const archiveColumns=['source_id','username','shortname','mobile','reseller','service','address','service_expiry','date_created','deleted_date','price'];
 const registered=new WeakSet();
 
-export function createBillingHistory({db,get,all,check,fail}) {
+export function createBillingHistory({hasGrant,db,get,all,check,fail}) {
   // Cache only grouped amounts, never whole rows. The immutable archive grows
   // by insertion. Current subscriber assignments can change independently.
   const summaries=new Map();
@@ -155,7 +155,7 @@ export function createBillingHistory({db,get,all,check,fail}) {
   // Historical subscriber details can outlive a local account. They do not
   // confer ownership or a right to restore the original login.
   function archives(actor,q) {
-    if(actor.role!=='admin'||actor.read_only)fail(403,'Only administrators can view imported subscriber archives');
+    if((actor.role!=='admin'&&!hasGrant?.(actor,'manage_billing_history'))||actor.read_only)fail(403,'Only administrators can view imported subscriber archives');
     for(const key of Object.keys(q))if(!['history','page','page_size','search'].includes(key))
       fail(400,'Unsupported subscriber archive filter');
     if(q.search!==undefined&&(typeof q.search!=='string'||q.search.length>160||/[\u0000-\u001f\u007f]/.test(q.search)))

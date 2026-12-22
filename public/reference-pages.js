@@ -262,7 +262,7 @@ export function createReferencePages(ctx) {
     if(actor.read_only){canCreate=false;canEdit=false;canDelete=false;}
     const data=initial||await collection(path),rows=data.system_group?[data.system_group,...items(data)]:items(data);
     if(fields==='schema')fields=await schemaFields(data.schema||{},data);
-    const adminForm=canEdit&&actor.role==='admin'&&Array.isArray(fields);
+    const adminForm=canEdit&&(actor.role==='admin'||path==='/permissions/groups'&&actor.navigation_permissions?.includes('manage_permission_groups'))&&Array.isArray(fields);
     if(adminForm){
       const editable=fields.filter(f=>f.name&&!['password','hidden','section'].includes(f.type));
       const available=new Map(editable.map(f=>[f.name,f]));
@@ -274,7 +274,7 @@ export function createReferencePages(ctx) {
         col.label=field.label||col.label;
         if(field.options){
           const labels=new Map(field.options.map(o=>[String(o.value??o),o.label??o]));
-          col.render=(row,v)=>row.locked&&path==='/permissions/groups'?'All permissions':(Array.isArray(v)?v:[v??'']).map(k=>labels.get(String(k))||shown(k)).join(', ')||'—';
+          col.render=(row,v)=>row.id==='system-administrator'&&path==='/permissions/groups'?'All permissions':(Array.isArray(v)?v:[v??'']).map(k=>labels.get(String(k))||shown(k)).join(', ')||'—';
         }
         const spec=data.schema?.[field.name];
         if(spec&&!spec.nullable&&['id','datetime','integer','number'].includes(spec.type))field.required=true;
@@ -294,7 +294,7 @@ export function createReferencePages(ctx) {
         }
       });
     };
-    const actionsColumn={key:'actions',label:'Actions',sortable:false,filter:false,render:row=>row.locked&&path==='/permissions/groups'?el('strong',{},'Locked · All permissions'):el('div',{class:'rf-row-actions'},canEdit&&fields?button('Edit',()=>edit(row),{variant:'quiet'}):null,adminForm&&path==='/customers'?button('Portal login',()=>modalEditor('Customer portal',[text('portal_login','Portal login'),text('password','New portal password',{type:'password',revealPassword:true,autocomplete:'new-password',help:'Leave blank to keep the current password.'})],{key:path+'/'+row.id+'/login',changedOnly:true,values:{portal_login:row.portal_login},save:values=>request(path+'/'+encodeURIComponent(row.id),{method:'PATCH',body:{...values,revision:row.revision}})}),{variant:'quiet'}):null,actions?.(row),canDelete?button('Archive',()=>{const warning=el('div',{},message(`Archive ${row.name||row.title||title}? Existing history will be retained.`));let d;const apply=button('Archive',()=>withBusy(apply,async()=>{await request(path+'/'+encodeURIComponent(row.id),{method:'DELETE',body:{revision:row.revision}});d.close();refresh();}),{variant:'danger'});d=dialog('Archive record',warning,{actions:[button('Cancel',()=>d.close()),apply],onClose:()=>d.remove()});document.body.append(d);d.showModal();}):null)};
+    const actionsColumn={key:'actions',label:'Actions',sortable:false,filter:false,render:row=>row.locked&&path==='/permissions/groups'?el('strong',{},row.id==='system-administrator'?'Locked · All permissions':'Locked'):el('div',{class:'rf-row-actions'},canEdit&&fields?button('Edit',()=>edit(row),{variant:'quiet'}):null,adminForm&&path==='/customers'?button('Portal login',()=>modalEditor('Customer portal',[text('portal_login','Portal login'),text('password','New portal password',{type:'password',revealPassword:true,autocomplete:'new-password',help:'Leave blank to keep the current password.'})],{key:path+'/'+row.id+'/login',changedOnly:true,values:{portal_login:row.portal_login},save:values=>request(path+'/'+encodeURIComponent(row.id),{method:'PATCH',body:{...values,revision:row.revision}})}),{variant:'quiet'}):null,actions?.(row),canDelete?button('Archive',()=>{const warning=el('div',{},message(`Archive ${row.name||row.title||title}? Existing history will be retained.`));let d;const apply=button('Archive',()=>withBusy(apply,async()=>{await request(path+'/'+encodeURIComponent(row.id),{method:'DELETE',body:{revision:row.revision}});d.close();refresh();}),{variant:'danger'});d=dialog('Archive record',warning,{actions:[button('Cancel',()=>d.close()),apply],onClose:()=>d.remove()});document.body.append(d);d.showModal();}):null)};
     replace(main,heading(title,[button('Download',()=>exportCsv(rows,title.toLowerCase().replace(/\W+/g,'-')),{icon:'download'}),canCreate&&fields?button(`Add ${title}`,()=>edit(),{variant:'primary'}):null]),description?message(description):null,data?.capabilities?.note?message(data.capabilities.note):null,panel('',recordTable(rows,[...columns,((canEdit&&fields)||canDelete||actions)?actionsColumn:null].filter(Boolean))));
   }
   async function userFields() {
@@ -304,7 +304,7 @@ export function createReferencePages(ctx) {
   async function userList(main,path,query) {
     const statusNames={'1':'online','3':'active','5':'stopped','6':'expiring_soon'},archived=path.endsWith('/archived'),status=archived?'archived':statusNames[query.get('status')]||query.get('status')||'all',line=query.get('line_type')||'all';
     const imported=archived&&query.get('tab')==='imported';
-    const archiveTabs=archived&&actor.role==='admin'&&!actor.read_only?tabs([
+    const archiveTabs=archived&&(actor.role==='admin'||actor.navigation_permissions?.includes('manage_billing_history'))&&!actor.read_only?tabs([
       {value:'restorable',label:'Restorable users'},{value:'imported',label:'Imported snapshots'}
     ],value=>navigate(value==='imported'?path+'?tab=imported':path),
     {label:'Archived users',value:imported?'imported':'restorable'}):null;
@@ -1231,7 +1231,7 @@ export function createReferencePages(ctx) {
         f.addEventListener('submit',event=>{event.preventDefault();withBusy(submit,async()=>{const base64=await readFileBase64(input.files[0],data.capabilities.max_upload_bytes),result=await request('/settings/backups/validate-upload',{method:'POST',body:{base64}});replace(output,panel('Validation preview',details(result)));});});
         const importHost=el('div');
         replace(content,importHost,panel('Nexus SQLite validation',message('Validate a standalone SQLite snapshot before an offline restore. Validation does not replace the live database.'),f),output);
-        if(actor.role==='admin'&&!actor.read_only)disposeImport=mountProradiusImport(importHost,{actor,toast});
+        if((actor.role==='admin'||actor.navigation_permissions?.includes('manage_backup_import'))&&!actor.read_only)disposeImport=mountProradiusImport(importHost,{actor,toast});
       }else replace(content,panel(tab,message('This external backup destination has no connected adapter. Use local snapshots and verified downloads above.')));
     };
     const create=button('Create backup',e=>withBusy(e.currentTarget,async()=>{const result=await request('/settings/backups/create',{method:'POST',body:{request_id:crypto.randomUUID()}});toast(result.state==='ready'?'Database snapshot created and checked':`Database snapshot state: ${result.state}`,result.state==='failed');refresh();}),{variant:'primary',disabled:!data.capabilities.create});
@@ -1239,7 +1239,7 @@ export function createReferencePages(ctx) {
   }
   async function resellerPage(main,path) {
     const editing=path.startsWith('/resellers/edit/');
-    if((editing||path==='/resellers/add')&&(actor.role!=='admin'||actor.read_only))throw Error('Full administrator access required.');
+    if((editing||path==='/resellers/add')&&(actor.role!=='admin'&&!actor.navigation_permissions?.includes('manage_resellers')||actor.read_only))throw Error('Full administrator access required.');
     const [{resellerGrid},result]=await Promise.all([import('./admin-resellers.js'),collection('/resellers')]);
     const rows=items(result);
     if(editing||path==='/resellers/add'){
@@ -1256,7 +1256,7 @@ export function createReferencePages(ctx) {
     const adminOnly=path.endsWith('admin-list'),visible=resellerListRows(rows,adminOnly);
     const accounts=adminOnly?rows.filter(r=>r.permission_group==='admin_reseller'):rows;
     const openAccount=async r=>{
-      if(actor.role!=='admin'||actor.read_only)return;
+      if(actor.role!=='admin'&&!actor.navigation_permissions?.includes('manage_resellers')||actor.read_only)return;
       const content=el('div',{},message('Loading reseller…'));
       const popup=dialog('Reseller · '+r.login,content,{className:'rf-dialog--wide',onClose:()=>popup.remove()});
       document.body.append(popup);
@@ -1281,7 +1281,7 @@ export function createReferencePages(ctx) {
     const columns=grid?.columns??['name','login',{key:'Parent',label:'Parent',filter:true},'total_users','active_users','online_users','status',{key:'balance',label:'Balance',render:r=>r.wallet?.length?r.wallet.map(w=>money(w.balance_cents,w.currency)).join(' · '):money(0,settings.billing_currency)},{key:'credit_limit_cents',label:'Credit limit',render:r=>money(r.credit_limit_currency===settings.billing_currency?r.credit_limit_cents:0,settings.billing_currency)},{key:'outstanding_by_currency',label:'Unpaid purchases',render:r=>r.outstanding_by_currency?.length?r.outstanding_by_currency.map(w=>money(w.amount_cents,w.currency)).join(' · '):'—'}];
     replace(main,heading(adminOnly?'List Admin Resellers':'List Resellers',[
       button('Download',()=>exportCsv(visible,'resellers')),
-      grid?button('Add Reseller',()=>navigate('/resellers/add'),{variant:'primary'}):null
+      grid&&groupAllows(actor,'/resellers/add')?button('Add Reseller',()=>navigate('/resellers/add'),{variant:'primary'}):null
     ]),panel('',grid?.bar,recordTable(grid?accounts:visible,columns,{initialSort:'login',search:'Search resellers',onRowClick:grid?.onRowClick})));
   }
   const transferMethods=['cash','western_union','whish','cheque','discount','maintenance'].map(v=>option(v,v==='western_union'?'WU':human(v)));
@@ -1313,7 +1313,7 @@ export function createReferencePages(ctx) {
       }});
   }
   async function transferPage(main,pending,query=new URLSearchParams(),reportRows=null) {
-    const admin=actor.role==='admin'&&!actor.read_only,host=el('div'),title=pending?'Pending Transfers':'Admin Transfers';
+    const admin=(actor.role==='admin'||actor.navigation_permissions?.includes('manage_transfers'))&&!actor.read_only,host=el('div'),title=pending?'Pending Transfers':'Admin Transfers';
     const choices=pending?['All','Pending','Approved','Rejected']:['All','Paid','Partial','Unpaid'];
     const statusKey=pending?'status':'payment_status',states=choices.map(label=>option(label==='Unpaid'?'not_paid':label.toLowerCase(),label));
     const fields=[text('from','Start date',{type:'date'}),text('to','End date',{type:'date'})];
@@ -1330,7 +1330,7 @@ export function createReferencePages(ctx) {
           await reload();
         }),{variant:action==='approve'?'primary':'quiet'}));
       }
-      if(admin&&(r.can_record_payment||r.funding_mode==='prepaid'&&r.status==='approved'&&!r.posted_at&&r.payment_status==='not_paid'))
+      if((actor.role==='admin'||actor.navigation_permissions?.includes('manage_transfer_settlements'))&&(r.can_record_payment||r.funding_mode==='prepaid'&&r.status==='approved'&&!r.posted_at&&r.payment_status==='not_paid'))
         controls.push(button('Pay',()=>transferPayment(r,reload),{variant:'primary'}));
       if(!actor.read_only)controls.push(button('Payment history',e=>withBusy(e.currentTarget,()=>transferHistory(r)),{variant:'quiet'}));
       return el('div',{class:'rf-row-actions'},...controls);
@@ -1368,10 +1368,10 @@ export function createReferencePages(ctx) {
   }
   async function cancellationPage(main) {
     const [data,users]=await Promise.all([request('/users/cancel-line'),request('/users?page_size=500')]);
-    replace(main,heading('Cancel Line Requests',[button('New request',()=>modalEditor('Cancel line',[select('subscriber_id','User',items(users).map(u=>option(u.id,u.username)),{required:true}),text('reason','Reason',{type:'textarea',required:true})],{save:values=>{const {subscriber_id,...body}=values;return request(`/users/${encodeURIComponent(subscriber_id)}/line-requests`,{method:'POST',body});}}),{variant:'primary'})]),panel('',recordTable(items(data),['requested_at','username','reason','status','decided_at',{key:'actions',label:'Actions',render:r=>r.status==='pending'&&actor.role==='admin'?el('div',{class:'rf-row-actions'},...['approve','reject'].map(action=>button(human(action),e=>withBusy(e.currentTarget,async()=>{await request(`/line-requests/${r.id}/${action}`,{method:'POST',body:{revision:r.revision}});refresh();})))):null}])));
+    replace(main,heading('Cancel Line Requests',[button('New request',()=>modalEditor('Cancel line',[select('subscriber_id','User',items(users).map(u=>option(u.id,u.username)),{required:true}),text('reason','Reason',{type:'textarea',required:true})],{save:values=>{const {subscriber_id,...body}=values;return request(`/users/${encodeURIComponent(subscriber_id)}/line-requests`,{method:'POST',body});}}),{variant:'primary'})]),panel('',recordTable(items(data),['requested_at','username','reason','status','decided_at',{key:'actions',label:'Actions',render:r=>r.status==='pending'&&(actor.role==='admin'||actor.navigation_permissions?.includes('manage_line_requests'))?el('div',{class:'rf-row-actions'},...['approve','reject'].map(action=>button(human(action),e=>withBusy(e.currentTarget,async()=>{await request(`/line-requests/${r.id}/${action}`,{method:'POST',body:{revision:r.revision}});refresh();})))):null}])));
   }
   async function ticketPage(main,path) {
-    const help=path.startsWith('/helpdesk/'),base=help?'/helpdesk/tickets':'/tickets',writable=actor.role==='admin'&&!actor.read_only;
+    const help=path.startsWith('/helpdesk/'),base=help?'/helpdesk/tickets':'/tickets',writable=(actor.role==='admin'||actor.navigation_permissions?.includes(help?'manage_helpdesk':'manage_tickets'))&&!actor.read_only;
     const [data,lookup]=await Promise.all([request(path),writable?request('/lookups'):{}]);
     const rows=items(data),{resellers=[],operators=[],subscribers=[]}=lookup;
     const names=new Map(resellers.map(r=>[r.id,r.name])),staff=new Map(operators.map(r=>[r.id,r.name]));
@@ -1468,7 +1468,7 @@ export function createReferencePages(ctx) {
     replace(main,heading(help?'Helpdesk':'Tickets',[!actor.read_only?button('New Ticket',()=>edit(),{variant:'primary'}):null]),path.endsWith('/dashboard')?details(data.counts):null,body);
   }
   async function notificationPage(main) {
-    if(actor.role!=='admin'){
+    if(actor.role!=='admin'&&!actor.navigation_permissions?.includes('manage_notifications')){
       const data=await request('/notifications/inbox');replace(main,heading('Notifications'),...items(data).map(row=>panel(row.name,el('p',{class:'rf-notification-body'},row.message),el('small',{},date(row.delivered_at)))));if(!items(data).length)main.append(panel('',message('There are no announcements in your inbox.')));return;
     }
     const data=await request('/notifications');
