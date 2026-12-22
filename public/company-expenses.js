@@ -315,6 +315,42 @@ export async function showExpenses({main,request,toast}){
     const endpoint=path+'?month='+period;
     const picker=el('input',{type:'month',value:period,min:'2000-01',max:'2099-12','aria-label':'Expense month',
       onchange:()=>{if(picker.value)load(picker.value).catch(e=>{picker.value=period;toast(e.message,true)})}});
+    function editQuantity(r,selected){
+      const month=r.due.slice(0,7),{type,quantity,price}=r.pricing;
+      const input=el('input',{type:'number',required:true,min:'0.001',max:'1000000000',step:'0.001',value:quantity/1000});
+      const result=el('strong',{style:{display:'block',fontSize:'22px',color:'#087550'}});
+      let q,cents;
+      function calculate(){
+        input.setCustomValidity('');
+        q=Math.round(input.valueAsNumber*1000);
+        cents=input.validity.valid?Number((BigInt(price)*BigInt(q)+50000n)/100000n):0;
+        result.textContent=cents?money(cents,r.currency):'—';
+        if(cents<1||cents>1e11)input.setCustomValidity('Check the quantity and payment amount.');
+      }
+      input.oninput=calculate;
+      calculate();
+      const error=el('div',{role:'alert'});
+      const save=button('Save for '+month,null,{type:'submit',variant:'primary'});
+      const form=el('form',{class:'rf-form'},
+        el('div',{},el('strong',{},r.payee),el('div',{},type)),
+        el('div',{},'Saved rate',el('strong',{style:{display:'block'}},r.currency+' '+price/10000+' per Mbps')),
+        field('Bandwidth quantity (Mbps)',input),
+        el('div',{'aria-live':'polite',style:{background:'#f0f8f6',padding:'12px',borderRadius:'8px'}},'Monthly payment',result),
+        el('small',{},'Only this month changes. Other months keep their scheduled quantities.'),error,save);
+      const modal=dialog('Bandwidth · '+month,form,{onClose:()=>modal.remove()});
+      form.onsubmit=async event=>{
+        event.preventDefault();
+        if(save.disabled)return;
+        save.disabled=true;
+        try{await request(path+'?month='+month,{method:'POST',body:{action:'quantity',id:r.id,revision:r.revision,quantity_milli:q,cents}})}
+        catch(e){save.disabled=false;error.textContent=e.message;return}
+        modal.close();
+        toast('Bandwidth updated for '+month);
+        try{await load(period,selected?{...selected,currency:r.currency,category:r.category}:undefined)}
+        catch{toast('Saved. Refresh Accounting to see the change.',true)}
+      };
+      host.append(modal);modal.showModal();
+    }
     function editBill(r,selected){
       const month=selected?.id??r.due.slice(0,7);
       const input=props=>el('input',props);
@@ -328,6 +364,7 @@ export async function showExpenses({main,request,toast}){
       const date=input({type:'date',value:today,max:today,required:true});
       const pay=button('Mark as paid',null,{type:'submit'});
       const form=el('form',{class:'rf-form'},r.monthly?el('small',{},'Only this month will change.'):null,
+        r.pricing&&!r.paid_on?button('Change bandwidth quantity',()=>{modal.close();editQuantity(r,selected)}):null,
         field('Category',kind),field('Payee',payee),field('Description',description),field('Amount in '+r.currency,amount),field('Due date',due),save);
       const receipt=el('form',{class:'rf-form'},field('Date paid',date),el('small',{},'Records '+money(r.cents,r.currency)+' without transferring funds.'),pay);
       const modal=dialog('Edit expense · '+month,el('div',{},form,r.paid_on?el('p',{},'Paid on '+r.paid_on):receipt,error),{onClose:()=>modal.remove()});
@@ -510,7 +547,8 @@ export async function showExpenses({main,request,toast}){
             panel(name,el('strong',{style:{display:'block',padding:'10px',fontSize:'17px',color:name==='Overdue'&&n?'#b42318':name==='Paid'?'#087550':'inherit'}},money(n,c)))));
       });
       content.replaceChildren(...cards,panel('Bills due in '+period,...(notice?[el('div',{role:'status',style:{padding:'6px 12px',color:'#087550'}},notice)]:[]),table({rows,onRowClick:r=>editBill(r),search:'Search payees or descriptions',emptyText:'No expenses scheduled for this month.',columns:[
-        {key:'due',label:'Due date'},{key:'payee',label:'Payee',render:r=>button(r.payee+' ↗',()=>editBill(r),{'aria-haspopup':'dialog'})},{key:'category',label:'Category'},{key:'description',label:'Description'},
+        {key:'due',label:'Due date'},{key:'payee',label:'Payee',render:r=>button(r.payee+' ↗',()=>editBill(r),{'aria-haspopup':'dialog'})},{key:'category',label:'Category'},{key:'description',label:'Description',render:r=>r.pricing&&!r.paid_on?
+          button(r.description,()=>editQuantity(r),{title:'Change bandwidth quantity','aria-haspopup':'dialog'}):r.description},
         {key:'monthly',label:'Frequency',value:r=>r.monthly?'Monthly':'Once'},
         {key:'cents',label:'Amount',render:r=>money(r.cents,r.currency)},
         {key:'status',label:'Status',value:r=>r.paid_on?'Paid':overdue(r)?'Overdue':'Pending'},

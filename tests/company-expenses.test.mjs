@@ -99,5 +99,16 @@ test('supplier bandwidth pricing rounds once, checks quotes and preserves existi
  const april=call(null,'2026-04');
  assert.equal(april.rates[0].price_units,5);
  assert.deepEqual(april.rows.map(r=>r.cents).sort((a,b)=>a-b),[1,125500]);
+ const update={action:'quantity',id:bill.id,revision:0,quantity_milli:1500500,cents:187563};
+ assert.throws(()=>call({...update,cents:5},'2026-04'),{status:400});
+ call(update,'2026-04');
+ assert.throws(()=>call(update,'2026-04'),{status:409});
+ const updated=call(null,'2026-04');
+ const amounts=updated.schedules.find(s=>s.id===bill.id).months;
+ assert.deepEqual(['2026-03','2026-04','2026-05'].map(m=>amounts[m].cents),[125500,187563,125500]);
+ assert.equal(amounts['2026-04'].pricing.quantity,1500500);
+ assert.equal(updated.annual[3].results.find(r=>r.currency===currency).expenses_cents,187564);
+ call({action:'pay',id:bill.id,revision:1,paid_on:'2026-01-01'},'2026-04');
+ assert.throws(()=>call({...update,revision:1},'2026-04'),{status:409});
  assert.match(april.rows.find(r=>r.id===bill.id).description,/1004 Mbps/);
 });

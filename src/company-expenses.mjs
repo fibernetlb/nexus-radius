@@ -71,6 +71,29 @@ function annualResults(db,period,zone,currency){
 }
 
 const categories=['Bandwidth','Company bills','Rent','Salaries','Other expenses'];
+function bandwidthCents(price,quantity){
+  return Number((BigInt(price)*BigInt(quantity)+50000n)/100000n);
+}
+function bandwidthDescription(type,quantity,currency,price){
+  return type+' · '+quantity/1000+' Mbps × '+currency+' '+price/10000+'/Mbps';
+}
+// v1.1.110 saved the contracted rate in each bill description. Only accept
+// canonical, fully reconciled lines, never infer a past rate from today's catalog.
+function pricingFor(row){
+  if(row.category!=='Bandwidth')return;
+  const split=row.description.lastIndexOf(' · ');
+  if(split<1)return;
+  const type=row.description.slice(0,split);
+  const parts=row.description.slice(split+3).split(' Mbps × '+row.currency+' ');
+  if(parts.length!==2)return;
+  const quantity=Math.round(Number(parts[0])*1000);
+  const price=Math.round(Number(parts[1].replace('/Mbps',''))*10000);
+  if(!(quantity>=1&&quantity<=1e12&&price>=1&&price<=1e13)||
+     bandwidthDescription(type,quantity,row.currency,price)!==row.description||
+     bandwidthCents(price,quantity)!==row.cents)return;
+  return {type,quantity,price};
+}
+
 function monthlyBills(db,period,category=null,code=null){
     const last=new Date(Date.UTC(+period.slice(0,4),+period.slice(5),0)).getUTCDate();
     const rows=db.prepare(`SELECT b.id,coalesce(e.category,b.category) category,coalesce(e.payee,b.payee) payee,
@@ -83,6 +106,7 @@ function monthlyBills(db,period,category=null,code=null){
       AND (? IS NULL OR (coalesce(e.category,b.category)=? AND b.currency=?)) ORDER BY payee`)
       .all(period,period,period,period,period,period,category,category,code);
     for(const row of rows)row.due=period+'-'+String(Math.min(last,+row.due.slice(-2))).padStart(2,'0');
+    for(const row of rows)if(row.category==='Bandwidth')row.pricing=pricingFor(row);
     return rows.sort((a,b)=>a.due.localeCompare(b.due));
 }
 function validDay(s){
@@ -165,9 +189,9 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
         if(b.category!=='Bandwidth'||!Number.isSafeInteger(b.quantity_milli)||b.quantity_milli<1||b.quantity_milli>1e12)
           fail(400,'Check bandwidth quantity');
         // Price in ten-thousandths times thousandths of Mbps, rounded once to cents.
-        const cents=Number((BigInt(rate.price_units)*BigInt(b.quantity_milli)+50000n)/100000n);
+        const cents=bandwidthCents(rate.price_units,b.quantity_milli);
         if(cents!==b.cents)fail(400,'Bandwidth total does not match the saved price');
-        description+=' · '+b.quantity_milli/1000+' Mbps × '+currency+' '+rate.price_units/10000+'/Mbps';
+        description=bandwidthDescription(description,b.quantity_milli,currency,rate.price_units);
       }
       const clean=(s,n)=>typeof s==='string'&&s.length<=n&&s.trim();
       if(!categories.includes(b.category)||!clean(b.payee,120)||typeof b.description!=='string'||b.description.length>250||
@@ -179,7 +203,16 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
       const current=monthlyBills(db,period).find(item=>item.id===b.id);
       if(!current||((b.action==='edit'||b.revision!==undefined||current.revision>0)&&b.revision!==current.revision))
         fail(409,'This expense changed. Reopen Accounting and try again.');
-      if(b.action==='edit'){
+      if(b.action==='quantity'){
+        const q=b.quantity_milli,rate=current.pricing;
+        if(!rate||current.paid_on||b.revision!==current.revision)fail(409,'Reopen an unpaid bandwidth bill');
+        if(!Number.isSafeInteger(q)||q<1||q>1e12)fail(400,'Check bandwidth quantity');
+        const cents=bandwidthCents(rate.price,q);
+        if(cents<1||cents>1e11||cents!==b.cents)fail(400,'Check the monthly payment');
+        const description=bandwidthDescription(rate.type,q,current.currency,rate.price);
+        db.prepare('INSERT INTO company_bill_edits VALUES(?,?,?,?,?,?,?,?,?,?)').run(b.id,period,current.revision+1,
+          current.category,current.payee,description,cents,current.due,actor.id,new Date().toISOString());
+      }else if(b.action==='edit'){
         if(!categories.includes(b.category)||typeof b.payee!=='string'||!b.payee.trim()||b.payee.length>120||
           typeof b.description!=='string'||b.description.length>250||!Number.isSafeInteger(b.cents)||b.cents<1||b.cents>1e11||
           !validDay(b.due)||!b.due.startsWith(period))fail(400,'Check expense fields and keep the due date in this month');
