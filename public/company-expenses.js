@@ -122,7 +122,7 @@ export async function showExpenses({main,request,toast}){
           detail.showModal();
           try{
             let items,columns;
-            const edit=!income&&selected?r=>editBill(r,selected):undefined;
+            const edit=r=>editBill(r,selected??{id:r.due.slice(0,7),yearly:true});
             if(income){
               items=d.annual.map(({month},i)=>({id:month,month:new Date(year,i,1).toLocaleString('en',{month:'long'}),
                 payments:0,cents:0,...row.months[month]}));
@@ -131,7 +131,7 @@ export async function showExpenses({main,request,toast}){
               const data=await request(path+'?'+new URLSearchParams({month:selected?.id??d.period,category:row.id,currency:code,scope:selected?'month':'year'}));
               if(!detail.open)return;
               items=data.items;
-              columns=[{key:'due',label:'Due date'},{key:'payee',label:'Payee',...(edit?{render:r=>button(r.payee+' ↗',()=>edit(r))}:{})},{key:'description',label:'Description'},
+              columns=[{key:'due',label:'Due date'},{key:'payee',label:'Payee',render:r=>button(r.payee+' ↗',()=>edit(r),{'aria-haspopup':'dialog'})},{key:'description',label:'Description'},
                 {key:'monthly',label:'Frequency',value:r=>r.monthly?'Monthly':'Once'},
                 {key:'status',label:'Status',value:r=>r.paid_on?'Paid':r.due<data.today?'Overdue':'Pending'},
                 {key:'paid_on',label:'Paid on'}];
@@ -145,7 +145,7 @@ export async function showExpenses({main,request,toast}){
           }catch(e){body.textContent=e.message}
         };
       }
-      function breakdown(income){
+      function breakdown(income,reopenCategory){
         const title=income?'Income by reseller':'Expenses by category';
         const rows=(income?d.yearIncome:d.yearExpenses).filter(r=>r.currency===code).sort((a,b)=>b.cents-a.cents||a.name.localeCompare(b.name));
         const total=income?totals.income_cents:totals.expenses_cents;
@@ -159,8 +159,14 @@ export async function showExpenses({main,request,toast}){
         const modal=dialog(title+' · '+year,content,{onClose:()=>modal.remove()});
         host.append(modal);
         modal.showModal();
+        const target=rows.find(r=>r.id===reopenCategory);
+        if(target)details(target);
       }
-      if(resume?.currency===code)queueMicrotask(()=>{if(host.isConnected)profitBreakdown(resume)});
+      if(resume?.currency===code)queueMicrotask(()=>{
+        if(!host.isConnected)return;
+        if(resume.yearly)breakdown(false,resume.category);
+        else profitBreakdown(resume);
+      });
       const cards=el('div',{'data-year-totals':code,role:'group','aria-label':year+' totals in '+code,
         style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,180px),1fr))',gap:'8px',marginBottom:'14px'}},
         series.map(([,key,color],index)=>{
