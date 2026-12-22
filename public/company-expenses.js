@@ -16,6 +16,27 @@ export async function showExpenses({main,request,toast}){
   let category='All',revision=0;
   const field=(title,node)=>el('label',{class:'rf-field'},title,node);
   const money=(n,c)=>c+' '+(n/100).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+  async function showPayments(row,month,code){
+    const [year,index]=month.id.split('-').map(Number);
+    const label=new Date(year,index-1,1).toLocaleString('en',{month:'long'});
+    const list=el('div',{},'Loading payments…');
+    const popup=dialog(row.name+' · '+label+' '+year,list,{onClose:()=>popup.remove()});
+    host.append(popup);
+    popup.showModal();
+    try{
+      const {items,zone}=await request(path+'?'+new URLSearchParams({month:month.id,reseller:row.id,currency:code}));
+      if(!popup.open)return;
+      const date=new Intl.DateTimeFormat('en-GB',{timeZone:zone,day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+      const sum=items.reduce((n,r)=>n+r.cents,0);
+      list.replaceChildren(heading(money(sum,code)),el('p',{},'Payment dates in '+zone),
+        ...(sum!==month.cents||items.length!==month.payments?[el('p',{role:'status'},'Payments changed. Refresh Accounting to update the totals.')]:[]),
+        table({rows:items,caption:'Payments received',emptyText:'No payments received this month.',columns:[
+          {key:'received',label:'Payment date',render:r=>date.format(new Date(r.received))},
+          {key:'cents',label:'Amount',align:'right',render:r=>money(r.cents,code)},
+          {key:'method',label:'Payment method',render:r=>r.method.replaceAll('_',' ')}
+        ]}));
+    }catch(e){list.textContent=e.message}
+  }
   function yearChart(d,editBill,resume){
     const year=Number(d.period.slice(0,4));
     const codes=[...new Set(d.annual.flatMap(m=>m.results.map(r=>r.currency)))];
@@ -95,25 +116,7 @@ export async function showExpenses({main,request,toast}){
       }
       function detailsFor(income,selected){
         return async function details(row){
-          async function payments(month){
-            const list=el('div',{},'Loading payments…');
-            const popup=dialog(row.name+' · '+month.month+' '+year,list,{onClose:()=>popup.remove()});
-            host.append(popup);
-            popup.showModal();
-            try{
-              const {items,zone}=await request(path+'?'+new URLSearchParams({month:month.id,reseller:row.id,currency:code}));
-              if(!popup.open)return;
-              const date=new Intl.DateTimeFormat('en-GB',{timeZone:zone,day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
-              const sum=items.reduce((n,r)=>n+r.cents,0);
-              list.replaceChildren(heading(money(sum,code)),el('p',{},'Payment dates in '+zone),
-                ...(sum!==month.cents||items.length!==month.payments?[el('p',{role:'status'},'Payments changed. Refresh Accounting to update the totals.')]:[]),
-                table({rows:items,caption:'Payments received',emptyText:'No payments received this month.',columns:[
-                  {key:'received',label:'Payment date',render:r=>date.format(new Date(r.received))},
-                  {key:'cents',label:'Amount',align:'right',render:r=>money(r.cents,code)},
-                  {key:'method',label:'Payment method',render:r=>r.method.replaceAll('_',' ')}
-                ]}));
-            }catch(e){list.textContent=e.message}
-          }
+          const payments=month=>showPayments(row,month,code);
           if(income&&selected)return payments({...row,id:selected.id,month:selected.name});
           const periodLabel=selected?selected.name+' '+year:String(year);
           const body=el('div',{},'Loading…');
@@ -224,6 +227,7 @@ export async function showExpenses({main,request,toast}){
     const d=await request(path+(month?'?month='+encodeURIComponent(month):''));
     if(token!==revision||host.parentNode!==main)return;
     const {period,today,currency,categories}=d;
+    const monthlyPayments=row=>showPayments(row,{id:period,cents:row.cents,payments:row.payments},row.currency);
     const endpoint=path+'?month='+period;
     const picker=el('input',{type:'month',value:period,min:'2000-01',max:'2099-12','aria-label':'Expense month',
       onchange:()=>{if(picker.value)load(picker.value).catch(e=>{picker.value=period;toast(e.message,true)})}});
@@ -336,8 +340,8 @@ export async function showExpenses({main,request,toast}){
       yearChart(d,editBill,resume),
       el('div',{tabindex:'-1','data-month-detail':period},panel('Monthly result · '+period,summary,el('div',{style:{padding:'0 12px 10px'}},
         el('small',{},'Reseller payments received minus all expenses due this month, including unpaid bills. Category filters only affect the expense list and its totals.')))),
-      panel('Reseller payments · '+period,table({rows:d.resellers,rowKey:r=>r.id+'-'+r.currency,emptyText:'No reseller payments received this month.',columns:[
-        {key:'name',label:'Reseller'},{key:'payments',label:'Payments'},{key:'cents',label:'Received',render:r=>money(r.cents,r.currency)}
+      panel('Reseller payments · '+period,table({rows:d.resellers,onRowClick:monthlyPayments,rowKey:r=>r.id+'-'+r.currency,emptyText:'No reseller payments received this month.',columns:[
+        {key:'name',label:'Reseller',render:r=>button(r.name+' ↗',()=>monthlyPayments(r),{'aria-haspopup':'dialog'})},{key:'payments',label:'Payments'},{key:'cents',label:'Received',render:r=>money(r.cents,r.currency)}
       ]})),
       tabs(['All',...categories],key=>{category=key;notice='';draw()},{value:category}),content);
     draw();
