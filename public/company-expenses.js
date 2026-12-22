@@ -43,15 +43,16 @@ export async function showExpenses({main,request,toast}){
         function openMonth(row,name){
           function section(income){
             const caption=income?'Income by reseller':'Expenses by category';
+            const show=detailsFor(income,{id:row.month,name});
             const lines=(income?d.yearIncome:d.yearExpenses)
               .filter(item=>item.currency===code&&item.months?.[row.month])
               .map(item=>({id:item.id,name:item.name,...item.months[row.month]}))
               .sort((a,b)=>b.cents-a.cents||a.name.localeCompare(b.name));
             const total=income?row.income_cents:row.expenses_cents;
             return panel(caption+' · '+money(total??0,code),table({
-              rows:lines,caption,search:income&&lines.length>10?'Search resellers':false,
+              rows:lines,onRowClick:show,caption,search:income&&lines.length>10?'Search resellers':false,
               emptyText:income?'No payments received this month.':'No expenses due this month.',
-              columns:[{key:'name',label:income?'Reseller':'Category'},
+              columns:[{key:'name',label:income?'Reseller':'Category',render:r=>button(r.name+' ↗',()=>show(r),{'aria-haspopup':'dialog'})},
                 {key:income?'payments':'bills',label:income?'Payments':'Bills',align:'right'},
                 {key:'cents',label:'Amount',align:'right',render:r=>money(r.cents,code)}]
             }));
@@ -87,11 +88,8 @@ export async function showExpenses({main,request,toast}){
         host.append(modal);
         modal.showModal();
       }
-      function breakdown(income){
-        const title=income?'Income by reseller':'Expenses by category';
-        const rows=(income?d.yearIncome:d.yearExpenses).filter(r=>r.currency===code).sort((a,b)=>b.cents-a.cents||a.name.localeCompare(b.name));
-        const total=income?totals.income_cents:totals.expenses_cents;
-        async function details(row){
+      function detailsFor(income,selected){
+        return async function details(row){
           async function payments(month){
             const list=el('div',{},'Loading payments…');
             const popup=dialog(row.name+' · '+month.month+' '+year,list,{onClose:()=>popup.remove()});
@@ -111,8 +109,10 @@ export async function showExpenses({main,request,toast}){
                 ]}));
             }catch(e){list.textContent=e.message}
           }
+          if(income&&selected)return payments({...row,id:selected.id,month:selected.name});
+          const periodLabel=selected?selected.name+' '+year:String(year);
           const body=el('div',{},'Loading…');
-          const detail=dialog(row.name+' · '+year,body,{className:income?'':'rf-dialog--wide',onClose:()=>detail.remove()});
+          const detail=dialog(row.name+' · '+periodLabel,body,{className:income?'':'rf-dialog--wide',onClose:()=>detail.remove()});
           host.append(detail);
           detail.showModal();
           try{
@@ -122,7 +122,7 @@ export async function showExpenses({main,request,toast}){
                 payments:0,cents:0,...row.months[month]}));
               columns=[{key:'month',label:'Month',render:r=>button(r.month+' ↗',()=>payments(r))},{key:'payments',label:'Payments',align:'right'}];
             }else{
-              const data=await request(path+'?'+new URLSearchParams({month:d.period,category:row.id,currency:code}));
+              const data=await request(path+'?'+new URLSearchParams({month:selected?.id??d.period,category:row.id,currency:code,scope:selected?'month':'year'}));
               if(!detail.open)return;
               items=data.items;
               columns=[{key:'due',label:'Due date'},{key:'payee',label:'Payee'},{key:'description',label:'Description'},
@@ -132,12 +132,18 @@ export async function showExpenses({main,request,toast}){
             }
             columns.push({key:'cents',label:income?'Total paid':'Amount',align:'right',render:r=>money(r.cents,code)});
             const sum=items.reduce((n,r)=>n+r.cents,0);
-            body.replaceChildren(heading(money(sum,code)),el('p',{},income?'Monthly payments received':'All bills due in '+year),
-              ...(sum!==row.cents?[el('p',{role:'status'},'The ledger changed. Refresh Accounting to update the yearly totals.')]:[]),
-              table({rows:items,columns,onRowClick:income?payments:undefined,rowKey:r=>income?r.id:r.id+'-'+r.due,caption:row.name+' · '+year,
+            body.replaceChildren(heading(money(sum,code)),el('p',{},income?'Monthly payments received':'All bills due in '+periodLabel),
+              ...(sum!==row.cents?[el('p',{role:'status'},'The ledger changed. Refresh Accounting to update the totals.')]:[]),
+              table({rows:items,columns,onRowClick:income?payments:undefined,rowKey:r=>income?r.id:r.id+'-'+r.due,caption:row.name+' · '+periodLabel,
                 pagination:!income,pageSize:income?12:15,search:income?false:'Search expenses'}));
           }catch(e){body.textContent=e.message}
-        }
+        };
+      }
+      function breakdown(income){
+        const title=income?'Income by reseller':'Expenses by category';
+        const rows=(income?d.yearIncome:d.yearExpenses).filter(r=>r.currency===code).sort((a,b)=>b.cents-a.cents||a.name.localeCompare(b.name));
+        const total=income?totals.income_cents:totals.expenses_cents;
+        const details=detailsFor(income);
         const content=el('div',{},heading(money(total,code)),
           el('p',{},income?'Payments received during '+year+'.':'All bills due in '+year+', including unpaid and scheduled expenses.'),
           table({rows,onRowClick:details,caption:title,search:income?'Search resellers':false,emptyText:income?'No reseller payments this year.':'No expenses this year.',

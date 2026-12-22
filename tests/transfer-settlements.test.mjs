@@ -252,6 +252,12 @@ test('yearly details reconcile by reseller, category, currency and year',t=>{
   const q={month:'2031-10',category:'Rent',currency:'USD'};
   const {items}=f.get(path,q);
   assert.equal(items.length,11);
+  const selected={...q,scope:'month'};
+  assert.deepEqual(f.get(path,selected).items.map(r=>[r.category,r.due,r.cents]),[['Rent','2031-10-28',500]]);
+  assert.deepEqual(f.get(path,{...selected,category:'Bandwidth'}).items,[]);
+  assert.deepEqual(f.get(path,{...selected,currency:'EUR'}).items,[]);
+  assert.throws(()=>f.get(path,selected,f.a.actor),{status:403});
+  assert.throws(()=>f.get(path,{...selected,scope:'unknown'}),{status:400});
   assert.equal(items[0].due,'2031-02-28');
   assert.equal(items.at(-1).due,'2031-12-28');
   assert.equal(items.reduce((n,r)=>n+r.cents,0),5500);

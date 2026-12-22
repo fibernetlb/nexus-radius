@@ -98,6 +98,8 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
     }
     if(query.category!==undefined){
       if(!categories.includes(query.category)||typeof query.currency!=='string'||!/^[A-Z]{3}$/.test(query.currency))fail(400,'Invalid expense category or currency');
+      if(query.scope==='month')return {data:{items:monthlyBills(db,period,query.category,query.currency),today}};
+      if(query.scope!==undefined&&query.scope!=='year')fail(400,'Invalid expense period');
       const items=Array.from({length:12},(_,i)=>monthlyBills(db,period.slice(0,5)+String(i+1).padStart(2,'0'),query.category,query.currency)).flat();
       return {data:{items,today}};
     }
