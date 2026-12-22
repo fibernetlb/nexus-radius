@@ -7,6 +7,68 @@ export async function showExpenses({main,request,toast}){
   let category='All',revision=0;
   const field=(title,node)=>el('label',{class:'rf-field'},title,node);
   const money=(n,c)=>c+' '+(n/100).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+  function yearChart(d){
+    const year=Number(d.period.slice(0,4));
+    const codes=[...new Set(d.annual.flatMap(m=>m.results.map(r=>r.currency)))];
+    const series=[['Reseller income','income_cents','#1672bd'],['Expenses','expenses_cents','#ed730e'],['Net profit','profit_cents','#098361']];
+    const go=async(month,detail)=>{
+      const previous=category;
+      category='All';
+      try{
+        await load(month);
+        if(detail){
+          const section=host.querySelector('[data-month-detail]');
+          section?.focus({preventScroll:true});
+          section?.scrollIntoView({block:'center'});
+        }
+      }catch(e){category=previous;toast(e.message,true)}
+    };
+    const step=n=>button(n<0?'‹ '+(year-1):(year+1)+' ›',()=>go((year+n)+d.period.slice(4)),{disabled:year+n<2000||year+n>2099});
+    const plots=codes.map(code=>{
+      const data=d.annual.map(({month,results})=>({month,...results.find(r=>r.currency===code)}));
+      const values=data.flatMap(r=>series.map(([,k])=>r[k]||0));
+      const high=Math.max(0,...values),low=Math.min(0,...values);
+      const range=high-low||1,zero=-low/range*100;
+      const info=el('div',{style:{fontSize:'12px',padding:'8px 0',fontVariantNumeric:'tabular-nums'}});
+      const plot=el('div',{style:{display:'grid',gridTemplateColumns:'repeat(12,minmax(0,1fr))',minWidth:'552px',gap:'2px'}});
+      const active=data.find(r=>r.month===d.period);
+      function describe(r){
+        return r.month+'   ·   '+series.map(([name,key])=>name+' '+money(r[key]||0,code)).join('   ·   ');
+      }
+      info.textContent=describe(active);
+      data.forEach((r,i)=>{
+        const selected=r.month===d.period;
+        const label=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][i];
+        const bars=series.map(([,key,color])=>{
+          const n=r[key]||0;
+          return el('span',{style:{position:'relative',width:'24%',maxWidth:'22px',height:'100%'}},
+            el('span',{style:{position:'absolute',left:'0',right:'0',bottom:(zero+Math.min(0,n)/range*100)+'%',
+              height:Math.abs(n)/range*100+'%',background:n<0?'#c63736':color,borderRadius:'3px'}}));
+        });
+        const read=()=>{info.textContent=describe(r)};
+        const clear=()=>{info.textContent=describe(active)};
+        plot.append(el('button',{type:'button','aria-label':describe(r),'aria-pressed':String(selected),'data-month':r.month,
+          onmouseenter:read,onfocus:read,onmouseleave:clear,onblur:clear,onclick:()=>go(r.month,true),
+          style:{background:selected?'#fff1df':'#f7f9fb',color:selected?'#9a4200':'#334155',fontSize:'12px',fontWeight:'600',
+            padding:'7px 0',border:selected?'1px solid #ed730e':'1px solid transparent',borderRadius:'5px',cursor:'pointer'}},
+          el('span',{style:{display:'flex',position:'relative',justifyContent:'center',gap:'3%',height:'156px',marginBottom:'7px'}},
+            el('span',{style:{position:'absolute',bottom:zero+'%',width:'100%',height:'1px',background:'#8995a3'}}),bars),label));
+      });
+      const axis=el('div',{style:{position:'relative',height:'156px',marginTop:'8px',minWidth:'64px',fontSize:'11px',color:'#526275'}});
+      for(const n of new Set([high,0,low])){
+        if(n===0&&high&&low&&Math.min(high,-low)/range<0.09)continue;
+        axis.append(el('span',{style:{position:'absolute',right:'6px',bottom:(n-low)/range*100+'%',transform:'translateY(50%)'}},
+          (n/100).toLocaleString('en-US',{notation:'compact',maximumFractionDigits:2})));
+      }
+      return el('div',{style:{padding:'8px 12px'}},
+        el('div',{style:{display:'flex',gap:'12px',flexWrap:'wrap',marginBottom:'8px',fontSize:'12px'}},el('strong',{},code),
+          [...series,['Loss','','#c63736']].map(([name,,color])=>el('span',{},el('b',{style:{color}},'■ '),name))),
+        el('div',{style:{display:'flex',minWidth:'0'}},axis,el('div',{style:{overflowX:'auto',flex:'1',minWidth:'0'}},plot)),info);
+    });
+    return panel({title:'Income, expenses and profit · '+year,actions:[step(-1),step(1)]},plots,
+      el('small',{style:{display:'block',padding:'0 12px 10px'}},'Select a month for details. Future months include scheduled expenses only.'));
+  }
+
   async function load(month){
     const token=++revision;
     const d=await request(path+(month?'?month='+encodeURIComponent(month):''));
@@ -77,10 +139,18 @@ export async function showExpenses({main,request,toast}){
       [['Reseller income',r.income_cents],['All expenses',r.expenses_cents],['Net profit',r.profit_cents]].map(([title,value],index)=>
         el('div',{},el('small',{},title),el('strong',{style:{display:'block',fontSize:'20px',color:index===2?(value<0?'#b42318':'#087550'):'inherit'}},money(value,r.currency))))));
     host.replaceChildren(heading('Accounting',[picker,button('Add expense',add,'primary')]),
-      panel('Monthly result · '+period,summary,el('div',{style:{padding:'0 12px 10px'}},
-        el('small',{},'Reseller payments received minus all expenses due this month, including unpaid bills. Category filters only affect the expense list and its totals.'))),
+      yearChart(d),
+      el('div',{tabindex:'-1','data-month-detail':period},panel('Monthly result · '+period,summary,el('div',{style:{padding:'0 12px 10px'}},
+        el('small',{},'Reseller payments received minus all expenses due this month, including unpaid bills. Category filters only affect the expense list and its totals.')))),
+      panel('Reseller payments · '+period,table({rows:d.resellers,rowKey:r=>r.id+'-'+r.currency,emptyText:'No reseller payments received this month.',columns:[
+        {key:'name',label:'Reseller'},{key:'payments',label:'Payments'},{key:'cents',label:'Received',render:r=>money(r.cents,r.currency)}
+      ]})),
       tabs(['All',...categories],key=>{category=key;draw()},{value:category}),content);
     draw();
+    for(const selected of host.querySelectorAll('[data-month][aria-pressed="true"]')){
+      const view=selected.parentElement.parentElement;
+      view.scrollLeft=selected.getBoundingClientRect().left-view.getBoundingClientRect().left-(view.clientWidth-selected.offsetWidth)/2;
+    }
   }
   await load();
 }

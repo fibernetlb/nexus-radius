@@ -204,6 +204,15 @@ test('company profit counts receipts by month once and includes unpaid monthly e
   assert.deepEqual(result('2031-02'),{currency:'USD',income_cents:2830,expenses_cents:1500,profit_cents:1330,payments:3});
   t.mock.timers.setTime(Date.parse('2031-03-01T00:00:00Z'));
   f.pay(partial,1100);
+  const report=f.get(path,{month:'2031-02'});
+  assert.equal(report.annual.length,12);
+  assert.equal(report.annual[0].results[0].profit_cents,0);
+  assert.deepEqual(report.annual[1].results,report.results);
+  assert.equal(report.annual[2].results[0].profit_cents,-400);
+  assert.equal(report.annual[11].results[0].profit_cents,-1500);
+  assert.equal(report.resellers.length,1);
+  assert.equal(report.resellers[0].cents,2830);
+  assert.equal(report.resellers[0].payments,3);
   assert.equal(result('2031-02').profit_cents,1330);
   assert.deepEqual(result('2031-03'),{currency:'USD',income_cents:1100,expenses_cents:1500,profit_cents:-400,payments:1});
 });
