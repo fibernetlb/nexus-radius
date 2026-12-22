@@ -36,6 +36,27 @@ export async function showExpenses({main,request,toast}){
     const plots=codes.map(code=>{
       const data=d.annual.map(({month,results})=>({month,...results.find(r=>r.currency===code)}));
       const totals=annualTotals(data);
+      function profitBreakdown(){
+        const title='Monthly profit · '+year+' · '+code;
+        const right={textAlign:'right',whiteSpace:'nowrap',fontVariantNumeric:'tabular-nums'};
+        const label=(text,background='#fff')=>el('th',{scope:'row',style:{textAlign:'left',position:'sticky',left:'0',background,color:'#334155'}},text);
+        function amounts(row){
+          return series.map(([,key],index)=>{
+            const n=row[key]??0;
+            return el('td',{style:{...right,...(index===2?{fontWeight:'700',color:n<0?'#b42318':n>0?'#087550':'#475569'}:{})}},money(n,code));
+          });
+        }
+        const grid=el('table',{class:'rf-table','aria-label':title,style:{width:'100%'}},
+          el('thead',{},el('tr',{},el('th',{scope:'col'},'Month'),series.map(([name])=>el('th',{scope:'col',style:right},name)))),
+          el('tbody',{},data.map((row,i)=>el('tr',{},
+            label(new Date(year,i,1).toLocaleString('en',{month:'long'})),amounts(row)))),
+          el('tfoot',{style:{fontWeight:'700',background:'#fff1df'}},el('tr',{},label('Total '+year,'#fff1df'),amounts(totals))));
+        const content=el('div',{},el('p',{},'Income includes payments received. Expenses include all bills due, including unpaid and scheduled bills.'),
+          el('div',{style:{overflowX:'auto',maxWidth:'100%'}},grid));
+        const modal=dialog(title,content,{className:'rf-dialog--wide',onClose:()=>modal.remove()});
+        host.append(modal);
+        modal.showModal();
+      }
       function breakdown(income){
         const title=income?'Income by reseller':'Expenses by category';
         const rows=(income?d.yearIncome:d.yearExpenses).filter(r=>r.currency===code).sort((a,b)=>b.cents-a.cents||a.name.localeCompare(b.name));
@@ -101,10 +122,9 @@ export async function showExpenses({main,request,toast}){
         style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,180px),1fr))',gap:'8px',marginBottom:'14px'}},
         series.map(([,key,color],index)=>{
           const value=totals[key],accent=value<0?'#b42318':color;
-          const interactive=index<2;
-          return el(interactive?'button':'div',{...(interactive?{type:'button','aria-haspopup':'dialog',onclick:()=>breakdown(index===0)}:{}),
-            style:{textAlign:'left',border:'none',cursor:interactive?'pointer':'default',padding:'10px 12px',background:'#f7f9fb',borderRadius:'6px',borderLeft:'3px solid '+accent}},
-            el('small',{style:{color:'#475569'}},year+' · '+['Total income','Total expenses','Net profit'][index]+(interactive?' ↗':'')),
+          return el('button',{type:'button','aria-haspopup':'dialog',onclick:()=>index===2?profitBreakdown():breakdown(index===0),
+            style:{textAlign:'left',border:'none',cursor:'pointer',padding:'10px 12px',background:'#f7f9fb',borderRadius:'6px',borderLeft:'3px solid '+accent}},
+            el('small',{style:{color:'#475569'}},year+' · '+['Total income','Total expenses','Net profit'][index]+ ' ↗'),
             el('strong',{style:{display:'block',fontSize:'19px',fontVariantNumeric:'tabular-nums',overflowWrap:'anywhere',color:index===1?'#a34c08':accent}},money(value,code)));
         }));
       const values=data.flatMap(r=>series.map(([,k])=>r[k]||0));
