@@ -41,6 +41,25 @@ export async function showExpenses({main,request,toast}){
         const rows=(income?d.yearIncome:d.yearExpenses).filter(r=>r.currency===code).sort((a,b)=>b.cents-a.cents||a.name.localeCompare(b.name));
         const total=income?totals.income_cents:totals.expenses_cents;
         async function details(row){
+          async function payments(month){
+            const list=el('div',{},'Loading payments…');
+            const popup=dialog(row.name+' · '+month.month+' '+year,list,{onClose:()=>popup.remove()});
+            host.append(popup);
+            popup.showModal();
+            try{
+              const {items,zone}=await request(path+'?'+new URLSearchParams({month:month.id,reseller:row.id,currency:code}));
+              if(!popup.open)return;
+              const date=new Intl.DateTimeFormat('en-GB',{timeZone:zone,day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+              const sum=items.reduce((n,r)=>n+r.cents,0);
+              list.replaceChildren(heading(money(sum,code)),el('p',{},'Payment dates in '+zone),
+                ...(sum!==month.cents||items.length!==month.payments?[el('p',{role:'status'},'Payments changed. Refresh Accounting to update the totals.')]:[]),
+                table({rows:items,caption:'Payments received',emptyText:'No payments received this month.',columns:[
+                  {key:'received',label:'Payment date',render:r=>date.format(new Date(r.received))},
+                  {key:'cents',label:'Amount',align:'right',render:r=>money(r.cents,code)},
+                  {key:'method',label:'Payment method',render:r=>r.method.replaceAll('_',' ')}
+                ]}));
+            }catch(e){list.textContent=e.message}
+          }
           const body=el('div',{},'Loading…');
           const detail=dialog(row.name+' · '+year,body,{className:income?'':'rf-dialog--wide',onClose:()=>detail.remove()});
           host.append(detail);
@@ -50,7 +69,7 @@ export async function showExpenses({main,request,toast}){
             if(income){
               items=d.annual.map(({month},i)=>({id:month,month:new Date(year,i,1).toLocaleString('en',{month:'long'}),
                 payments:0,cents:0,...row.months[month]}));
-              columns=[{key:'month',label:'Month'},{key:'payments',label:'Payments',align:'right'}];
+              columns=[{key:'month',label:'Month',render:r=>button(r.month+' ↗',()=>payments(r))},{key:'payments',label:'Payments',align:'right'}];
             }else{
               const data=await request(path+'?'+new URLSearchParams({month:d.period,category:row.id,currency:code}));
               if(!detail.open)return;
@@ -64,7 +83,7 @@ export async function showExpenses({main,request,toast}){
             const sum=items.reduce((n,r)=>n+r.cents,0);
             body.replaceChildren(heading(money(sum,code)),el('p',{},income?'Monthly payments received':'All bills due in '+year),
               ...(sum!==row.cents?[el('p',{role:'status'},'The ledger changed. Refresh Accounting to update the yearly totals.')]:[]),
-              table({rows:items,columns,rowKey:r=>income?r.id:r.id+'-'+r.due,caption:row.name+' · '+year,
+              table({rows:items,columns,onRowClick:income?payments:undefined,rowKey:r=>income?r.id:r.id+'-'+r.due,caption:row.name+' · '+year,
                 pagination:!income,pageSize:income?12:15,search:income?false:'Search expenses'}));
           }catch(e){body.textContent=e.message}
         }

@@ -1,25 +1,29 @@
 import {nextQuotaMidnight} from './billing-term.mjs';
 
 // Detailed transfers have individual receipts. Legacy transfers post once on payment.
-function annualResults(db,period,zone,currency){
-  const year=Number(period.slice(0,4));
-  const months=Array.from({length:12},(_,i)=>year+'-'+String(i+1).padStart(2,'0'));
-  const bounds=Array.from({length:13},(_,i)=>nextQuotaMidnight(new Date(Date.UTC(year,i,0)).toISOString().slice(0,10),zone));
-  const from=bounds[0],until=bounds[12];
-  const bucket='CASE '+months.map(()=>'WHEN received<? THEN ?').join(' ')+' END';
-  const income=db.prepare(`
-    WITH receipts AS (
-      SELECT t.currency,p.amount_cents,p.created_at received,t.to_reseller_id reseller
+const receiptsSql=`WITH receipts AS (
+      SELECT t.currency,p.amount_cents,p.created_at received,t.to_reseller_id reseller,p.method,p.id
       FROM reference_transfer_settlements p JOIN reference_money_transfers t ON t.id=p.transfer_id
       WHERE t.kind='transfer' AND t.from_reseller_id IS NULL AND t.to_reseller_id IS NOT NULL
         AND t.status='approved' AND t.posted_at IS NOT NULL AND p.created_at>=? AND p.created_at<?
       UNION ALL
-      SELECT t.currency,t.amount_cents,t.posted_at,t.to_reseller_id FROM reference_money_transfers t
+      SELECT t.currency,t.amount_cents,t.posted_at,t.to_reseller_id,t.method,t.id FROM reference_money_transfers t
       WHERE t.kind='transfer' AND t.from_reseller_id IS NULL AND t.to_reseller_id IS NOT NULL
         AND t.status='approved' AND t.payment_status='paid' AND t.posted_at>=? AND t.posted_at<?
         AND NOT EXISTS(SELECT 1 FROM reference_transfer_funding f WHERE f.transfer_id=t.id)
-    ), dated AS (SELECT *,${bucket} AS month FROM receipts)
-    SELECT month,currency,reseller AS id,r.name AS name,sum(amount_cents) AS cents,count(*) AS payments
+    )`;
+function monthStart(year,index,zone){
+  return nextQuotaMidnight(new Date(Date.UTC(year,index,0)).toISOString().slice(0,10),zone);
+}
+function annualResults(db,period,zone,currency){
+  const year=Number(period.slice(0,4));
+  const months=Array.from({length:12},(_,i)=>year+'-'+String(i+1).padStart(2,'0'));
+  const bounds=Array.from({length:13},(_,i)=>monthStart(year,i,zone));
+  const from=bounds[0],until=bounds[12];
+  const bucket='CASE '+months.map(()=>'WHEN received<? THEN ?').join(' ')+' END';
+  const income=db.prepare(`
+    ${receiptsSql}, dated AS (SELECT *,${bucket} AS month FROM receipts)
+    SELECT month,dated.currency,reseller AS id,r.name AS name,sum(amount_cents) AS cents,count(*) AS payments
     FROM dated JOIN resellers r ON r.id=dated.reseller GROUP BY month,currency,reseller ORDER BY cents DESC
   `).all(from,until,from,until,...months.flatMap((m,i)=>[bounds[i+1],m]));
   const bills=db.prepare(`SELECT category,currency,cents,substr(due,1,7) AS first,monthly,stop_month FROM company_bills
@@ -76,6 +80,18 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
   const period=query.month??today.slice(0,7);
   if(typeof period!=='string'||!validDay(period+'-01'))fail(400,'Invalid month');
   if(method==='GET'){
+    if(query.reseller!==undefined){
+      if(typeof query.reseller!=='string'||!query.reseller||query.reseller.length>128||
+          typeof query.currency!=='string'||!/^[A-Z]{3}$/.test(query.currency)||query.category!==undefined)
+        fail(400,'Invalid reseller or currency');
+      const year=Number(period.slice(0,4)),index=Number(period.slice(5))-1;
+      const start=monthStart(year,index,zone),end=monthStart(year,index+1,zone);
+      const items=db.prepare(`${receiptsSql}
+        SELECT id,received,amount_cents AS cents,method FROM receipts
+        WHERE reseller=? AND currency=? ORDER BY received DESC,id
+      `).all(start,end,start,end,query.reseller,query.currency);
+      return {data:{items,zone}};
+    }
     if(query.category!==undefined){
       if(!categories.includes(query.category)||typeof query.currency!=='string'||!/^[A-Z]{3}$/.test(query.currency))fail(400,'Invalid expense category or currency');
       const items=Array.from({length:12},(_,i)=>monthlyBills(db,period.slice(0,5)+String(i+1).padStart(2,'0'),query.category,query.currency)).flat();

@@ -252,3 +252,25 @@ test('yearly details reconcile by reseller, category, currency and year',t=>{
   assert.throws(()=>f.get(path,q,f.a.actor),{status:403});
   assert.deepEqual(f.get(path,{month:'2032-01'}).yearIncome,[]);
 });
+
+test('monthly payment detail isolates reseller, currency, local month and individual methods',t=>{
+  const f=fixture(t),path='/company-expenses';
+  f.s.updateBillingSettings(f.admin,{revision:0,currency:'USD',quota_bytes_per_mb:1000000,daily_reset_timezone:'Asia/Beirut'});
+  f.settings(false);
+  f.transfer({payment_status:'paid',method:'cash'});
+  f.settings(true);
+  f.transfer({to_reseller_id:f.b.id,payment_status:'paid'});
+  const row=f.transfer();
+  t.mock.timers.setTime(Date.parse('2031-02-28T21:59:59Z'));
+  const partial=f.pay(row,300,{method:'whish'});
+  t.mock.timers.setTime(Date.parse('2031-02-28T22:00:00Z'));
+  f.pay(partial,1010,{method:'cash'});
+  const q={month:'2031-02',currency:'USD',reseller:f.a.id};
+  const {items,zone}=f.get(path,q);
+  assert.equal(zone,'Asia/Beirut');
+  assert.deepEqual(items.map(r=>[r.cents,r.method]),[[300,'whish'],[1310,'cash']]);
+  assert.equal(items[0].received,'2031-02-28T21:59:59.000Z');
+  assert.deepEqual(f.get(path,{...q,month:'2031-03'}).items.map(r=>r.cents),[1010]);
+  assert.deepEqual(f.get(path,{...q,currency:'EUR'}).items,[]);
+  assert.throws(()=>f.get(path,q,f.a.actor),{status:403});
+});
