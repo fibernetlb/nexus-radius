@@ -795,7 +795,7 @@ test('Users combines both network identifiers in one searchable column and handl
   const labels=main.all('thead')[0].children[0].children.map(th=>th.textContent);
   assert.deepEqual(labels.filter(label=>/IP|MAC/i.test(label)),['IP / MAC']);
   const addresses=()=>main.all('tbody')[0].children.map(row=>row.children[labels.indexOf('IP / MAC')].all('span').slice(1).map(el=>el.textContent));
-  assert.deepEqual(addresses(),[[first.framed_ip,first.mac_address],['—',second.mac_address]]);
+  assert.deepEqual(addresses(),[['—',second.mac_address],[first.framed_ip,first.mac_address]]);
   const field=label=>main.all('input').find(i=>i['aria-label']===label);
   const filter=field('Filter IP / MAC'),search=field('Search users');
   filter.value='bb:cd';filter.emit('input');

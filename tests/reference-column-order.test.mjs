@@ -149,3 +149,14 @@ test('opt-out, invalid permutations, and empty results keep fixed or spanning ce
   assert.ok(table.reorderColumns(['username','group','actions','live']));
   assert.deepEqual(labels(body.firstElementChild),['bob','east','Open','']);
 });
+
+test('username defaults to ascending before pagination and manual reversal survives refresh',t=>{
+  const {table,header,body}=fixture(t,{initialSort:'username'});
+  const user=header.children[1];
+  assert.equal(user['aria-sort'],'ascending');
+  assert.match(body.textContent,/aba/);
+  user.find('button').emit('click');
+  assert.equal(user['aria-sort'],'descending');
+  table.setRows([...rows].reverse());
+  assert.match(body.textContent,/cliff/);
+});

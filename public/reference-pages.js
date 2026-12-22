@@ -523,7 +523,7 @@ export function createReferencePages(ctx) {
       stopClock=!archived&&chosen.has('uptime_seconds')?everySecond(paintClocks,active):null;
       const {visible,ratesAt}=orderedColumns();
       const showQuota=!archived&&chosen.has('used_bytes');
-      currentTable=recordTable(tableRows(),visible,{onVisibleRows:ratesAt>=0?watch?.setVisible:undefined,search:'Search users',toolbarHost,liveRows:showQuota||ratesAt>=0||!!stopClock||status==='online',selectable:!actor.read_only,selectOnRowClick:!!selection,selectMatching:!!selection,onSelectionChange:selectionChanged,caption:'Subscribers'});
+      currentTable=recordTable(tableRows(),visible,{initialSort:['top_daily','top_monthly'].includes(status)?null:'username',onVisibleRows:ratesAt>=0?watch?.setVisible:undefined,search:'Search users',toolbarHost,liveRows:showQuota||ratesAt>=0||!!stopClock||status==='online',selectable:!actor.read_only,selectOnRowClick:!!selection,selectMatching:!!selection,onSelectionChange:selectionChanged,caption:'Subscribers'});
       if(watch)watch.controls.hidden=ratesAt<0;
       if(selected.length)currentTable.setSelected(selected);
       replace(host,currentTable);syncLive(ratesAt>=0);syncQuota(showQuota);
@@ -1280,7 +1280,7 @@ export function createReferencePages(ctx) {
     replace(main,heading(adminOnly?'List Admin Resellers':'List Resellers',[
       button('Download',()=>exportCsv(visible,'resellers')),
       grid?button('Add Reseller',()=>navigate('/resellers/add'),{variant:'primary'}):null
-    ]),panel('',grid?.bar,recordTable(grid?accounts:visible,columns,{search:'Search resellers',onRowClick:grid?.onRowClick})));
+    ]),panel('',grid?.bar,recordTable(grid?accounts:visible,columns,{initialSort:'login',search:'Search resellers',onRowClick:grid?.onRowClick})));
   }
   const transferMethods=['cash','western_union','whish','cheque','discount','maintenance'].map(v=>option(v,v==='western_union'?'WU':human(v)));
   const transferParties=row=>`${row.from_reseller||row.from_reseller_id||'Admin'} → ${row.to_reseller||row.to_reseller_id||'Admin'}`;

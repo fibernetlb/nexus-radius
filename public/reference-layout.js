@@ -627,8 +627,8 @@ export function referenceDialog(title, content, options = {}) {
 }
 
 const compareNatural=new Intl.Collator(undefined,{numeric:true}).compare;
-export function referenceTable({ columns = [], rows = [], search = false, toolbarHost, pagination = true, pageSize = 15, pageSizes = [5, 10, 15, 30, 50, 100, 500], emptyText = 'No records found.', rowKey = row => row.id, liveRows = false, selectable = false, selectOnRowClick = false, selectMatching = false, onSelectionChange, onRowClick, onVisibleRows, onColumnMove, className = '', caption } = {}) {
-  let source = [...rows], query = '', filters = {}, sortKey = null, ascending = true, page = 1; const selected = new Set();
+export function referenceTable({ columns = [], rows = [], initialSort = null, search = false, toolbarHost, pagination = true, pageSize = 15, pageSizes = [5, 10, 15, 30, 50, 100, 500], emptyText = 'No records found.', rowKey = row => row.id, liveRows = false, selectable = false, selectOnRowClick = false, selectMatching = false, onSelectionChange, onRowClick, onVisibleRows, onColumnMove, className = '', caption } = {}) {
+  let source = [...rows], query = '', filters = {}, sortKey = initialSort, ascending = true, page = 1; const selected = new Set();
   const rowSelection = selectable && selectOnRowClick;
   const wrapper = el('div', { class: `rf-table-component ${className}` }), table = el('table', { class: 'rf-table' }), tbody = el('tbody'), thead = el('thead');
   const state = el('div', { class: 'rf-table-status', 'aria-live': 'polite' }), pager = el('div', { class: 'rf-pagination' });
@@ -744,7 +744,7 @@ export function referenceTable({ columns = [], rows = [], search = false, toolba
       (!query||columns.some(column=>filterValue(row,column).includes(query)))&&
       activeFilters.every(column=>filterValue(row,column).includes(filters[column.key]))):source;
     if(!sortKey)return output;
-    const column=columns.find(c=>c.key===sortKey),direction=ascending?1:-1;
+    const column=columns.find(c=>c.key===sortKey)??{key:sortKey},direction=ascending?1:-1;
     // Extract once per row rather than reformatting every pair during the sort.
     if(column.compare)return (output===source?source.slice():output).sort((a,b)=>direction*column.compare(a,b));
     return output.map(row=>({row,v:value(row,column)}))
