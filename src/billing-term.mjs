@@ -127,3 +127,8 @@ export function unusedServiceValue(terms,at,end,billedDays,paid,returned){
   const cents=Number((BigInt(duration)*BigInt(paid)+BigInt(Math.floor(span/2)))/BigInt(span));
   return {days:duration/86400000,amount:Math.min(paid-returned,cents)};
 }
+
+export function nextQuotaMidnight(day,zone){
+  const next=Date.parse(day+'T00:00:00Z')+86400000;
+  return new Date(localToInstant(partsAt(next,'UTC'),zone)).toISOString();
+}

@@ -1,3 +1,4 @@
+import { nextQuotaMidnight } from './billing-term.mjs';
 import { creditLimit } from './reseller-credit.mjs';
 import { createHmac } from 'node:crypto';
 import { managedSession } from './accounting-recovery.mjs';
@@ -149,7 +150,7 @@ export function createReferenceUserControls(ctx) {
       amount_cents:valid?cents:null,currency:'USD',can_reset:!reason,unavailable_reason:reason};
     // More traffic may arrive while the confirmation is open. A different
     // reset or refill, however, invalidates that review even in another tab.
-    if(limit>0)Object.assign(quote,{balance_cents:wallet.balance,credit_limit_cents:limit,after_cents:wallet.balance-cents});
+    Object.assign(quote,{balance_cents:wallet.balance,credit_limit_cents:limit,after_cents:valid?wallet.balance-cents:null,valid_until:sub.valid_until});
     quote.quote_token=reason?null:createHmac('sha256',key).update('daily-fup-reset-v1\0')
       .update(JSON.stringify([actor.id,sub.id,wallet.id,quote,manual,refill])).digest('hex');
     return {quote,wallet};
@@ -179,7 +180,7 @@ export function createReferenceUserControls(ctx) {
     const sub=subscriber(actor,subscriberId,false,false),p=policyPeriods(sub),binding=get('SELECT mac_address,revision,updated_at FROM reference_mac_bindings WHERE subscriber_id=?',sub.id),measuredDaily=amount(get('SELECT COALESCE(chargeable_bytes,0) n FROM daily_usage WHERE subscriber_id=? AND day=?',sub.id,p.day)?.n??0),refill=amount(get('SELECT COALESCE(SUM(quota_bytes),0) n FROM policy_refill_credits WHERE subscriber_id=? AND day=? AND plan_id=?',sub.id,p.day,sub.plan_id).n),manual=extraDailyCredit(sub.id,p.day,sub.plan_id),measuredMonthly=amount(get('SELECT COALESCE(chargeable_bytes,0) n FROM policy_monthly_usage WHERE subscriber_id=? AND month=?',sub.id,p.month)?.n??0),baseline=monthlyBaseline(sub.id,p.month,sub.plan_id);
     const readonly=isReadonly(actor),effective=Math.max(0,measuredDaily-refill-manual);
     const charge=!readonly&&mayControl(actor,'reset-fup')?dailyResetCharge(actor,sub,p.day,effective,manual,refill):null;
-    return {subscriber_id:sub.id,mac_address:getMacBinding(sub.id),mac_binding_active:!!binding?.mac_address,binding_revision:binding?.revision??0,binding_updated_at:binding?.updated_at??null,...p,daily:{measured_bytes:measuredDaily,paid_refill_credit_bytes:refill,manual_credit_bytes:manual,effective_bytes:effective},monthly:{measured_bytes:measuredMonthly,manual_baseline_bytes:baseline,effective_bytes:Math.max(0,measuredMonthly-baseline)},daily_reset_charge:charge?.quote??null,actions:readonly?[]:ACTIONS.filter(action=>mayControl(actor,action)),complimentary_grants_require_admin:true,measured_history_preserved:true};
+    return {subscriber_id:sub.id,mac_address:getMacBinding(sub.id),mac_binding_active:!!binding?.mac_address,binding_revision:binding?.revision??0,binding_updated_at:binding?.updated_at??null,...p,next_daily_reset:nextQuotaMidnight(p.day,p.daily_timezone),daily:{measured_bytes:measuredDaily,paid_refill_credit_bytes:refill,manual_credit_bytes:manual,effective_bytes:effective},monthly:{measured_bytes:measuredMonthly,manual_baseline_bytes:baseline,effective_bytes:Math.max(0,measuredMonthly-baseline)},daily_reset_charge:charge?.quote??null,actions:readonly?[]:ACTIONS.filter(action=>mayControl(actor,action)),complimentary_grants_require_admin:true,measured_history_preserved:true};
   }
   function grantReason(body,paid) {
     if (!paid && body.confirm_complimentary!==true) error(400,'Confirm that this is an intentional complimentary grant');

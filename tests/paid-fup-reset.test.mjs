@@ -227,3 +227,24 @@ test('credit guard rejects a reset debit without a matching reset receipt',t=>{
  assert.throws(()=>f.s.db.prepare("INSERT INTO reference_wallet_entries(id,account_id,amount_cents,balance_after_cents,type,operation_id,note,operator_id,created_at) VALUES(?,?,-30,-20,'daily_fup_reset',?,'Test',?,?)").run(randomUUID(),wallet.id,randomUUID(),f.owner.id,new Date().toISOString()),/credit limit exceeded/);
  assert.equal(f.entries().balance_cents,10);
 });
+
+test('paid and complimentary reset previews show policy dates, expiry and exact charges',t=>{
+ const f=fixture(t,{wallet:200});
+ const free=f.controls();
+ assert.equal(free.daily_reset_charge,null);
+ assert.equal(free.next_daily_reset,'2030-06-16T00:00:00.000Z');
+ f.enable(true);f.flow(300000);
+ const paid=f.charge();
+ assert.equal(paid.balance_cents,200);
+ assert.equal(paid.after_cents,170);
+ assert.equal(paid.valid_until,f.state().valid_until);
+ assert.equal(paid.credit_limit_cents,0);
+ f.reset(confirm(paid));
+ assert.equal(f.entries().balance_cents,paid.after_cents);
+ assert.equal(f.state().valid_until,paid.valid_until);
+});
+test('next quota boundary uses local midnight across a daylight saving transition',async()=>{
+ const {nextQuotaMidnight}=await import('../src/billing-term.mjs');
+ assert.equal(nextQuotaMidnight('2026-03-08','America/New_York'),'2026-03-09T04:00:00.000Z');
+ assert.equal(nextQuotaMidnight('2026-12-31','Asia/Beirut'),'2026-12-31T22:00:00.000Z');
+});

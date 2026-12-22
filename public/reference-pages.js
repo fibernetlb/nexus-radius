@@ -781,19 +781,12 @@ export function createReferencePages(ctx) {
         add('In/active',async()=>{await request(base,{method:'PATCH',body:{revision:data.revision,status:user.status==='active'?'suspended':'active'}});refresh();});
         add('Disconnect',()=>execute('disconnect',{revision:data.revision}));
         const fee=data.controls?.daily_reset_charge;
-        if(fee){
-          const amount=money(fee.amount_cents,fee.currency);
-          add('Reset FUP · '+amount,()=>modalEditor('Reset daily FUP',[
-            text('payer','Reseller wallet',{readOnly:true,value:fee.reseller_name}),
-            text('fee','Charge',{readOnly:true,value:amount}),
-            ...(fee.credit_limit_cents?[text('limit','Credit limit',{readOnly:true,value:money(fee.credit_limit_cents,fee.currency)}),text('balance','Balance after reset',{readOnly:true,value:money(fee.after_cents,fee.currency)})]:[]),
-            text('reason','Reason',{required:true,type:'textarea'}),
-            check('confirm_charge','Debit '+amount+' and reset the current daily quota')
-          ],{key:base+'/reset-fup',submitLabel:'Confirm reset',save:values=>request(base+'/actions/reset-fup',{method:'POST',body:{
-            request_id:crypto.randomUUID(),reason:values.reason,confirm_charge:values.confirm_charge,confirm_amount_cents:fee.amount_cents,
-            reseller_id:fee.reseller_id,plan_id:fee.plan_id,day:fee.day,currency:fee.currency,quote_token:fee.quote_token}})}),
-          {disabled:actor.role!=='admin'&&!actor.navigation_permissions?.includes('resetfup_users')||!fee.can_reset,reason:fee.unavailable_reason||'Requires sufficient wallet balance or reseller credit'});
-        }else add('Reset FUP',()=>grant('reset-fup','Reset daily FUP'),{disabled:actor.role!=='admin'&&!actor.navigation_permissions?.includes('resetfup_users'),reason:'Requires quota reset permission.'});
+        const allowed=actor.role==='admin'||actor.navigation_permissions?.includes('resetfup_users');
+        add(fee?'Reset FUP · '+money(fee.amount_cents,fee.currency):'Reset FUP',
+          ()=>resetFupPanel(user,base,data.controls),{
+            disabled:!allowed||!!fee&&!fee.can_reset,
+            reason:!allowed?'Requires quota reset permission.':fee?.unavailable_reason
+          });
         add('Reset Monthly Quota',()=>grant('reset-monthly-quota','Reset monthly FUP'),{disabled:actor.role!=='admin'&&!actor.navigation_permissions?.includes('reset_monthly_quota_users'),reason:'Requires quota reset permission.'});
         add('Change Service',()=>changeService(user));
         add('Refill',async()=>{const extra=await api('/plans/'+encodeURIComponent(user.plan_id)+'/extras'),packages=extra.settings.refills.filter(r=>r.enabled);if(!packages.length)throw Error('This service has no enabled refill packages');modalEditor('Refill',[select('refill_id','Refill package',packages.map(p=>option(p.id,`${p.name} · ${p.quota_mb} MB · ${money(p.price_cents,p.currency)}`)),{required:true})],{save:values=>request(base+'/refills',{method:'POST',body:{...values,request_id:crypto.randomUUID()}}),afterSave:invoice=>navigate('/billing?id='+encodeURIComponent(invoice.id))});});
@@ -833,6 +826,46 @@ export function createReferencePages(ctx) {
   }
   function pingPanel(user) { openPingPanel({actor,user,request}); }
   function torchPanel(user) { openTorchPanel({actor,user,request}); }
+  function resetFupPanel(user,base,controls){
+    const fee=controls.daily_reset_charge;
+    const zone=controls.daily_timezone;
+    const clock=new Intl.DateTimeFormat(undefined,{timeZone:zone,year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+    const when=value=>value?clock.format(new Date(value)):'No expiry set';
+    const currency=fee?.currency||settings.billing_currency||'USD';
+    const price=value=>money(value,currency);
+    const amount=fee?.amount_cents??0;
+    const rows=[
+      ['Reset day · '+zone,controls.day+' · on confirmation'],
+      ['Next daily reset',when(controls.next_daily_reset)],
+      ['Daily FUP usage',bytes(controls.daily.effective_bytes)+' → 0 GB'],
+      ['Expiry unchanged',when(user.valid_until)],
+      ['Reset fee',price(amount)+' · one reset']
+    ];
+    if(fee){
+      rows.push(['Reseller wallet',fee.reseller_name],
+        ['Balance − fee = new balance',price(fee.balance_cents)+' − '+price(amount)+' = '+price(fee.after_cents)]);
+      if(fee.credit_limit_cents>0)rows.push(['Credit limit',price(fee.credit_limit_cents)],
+        ['Available after reset',price(fee.after_cents)+' + '+price(fee.credit_limit_cents)+' = '+price(fee.after_cents+fee.credit_limit_cents)]);
+    }
+    const error=el('p',{class:'rf-form-error',role:'alert',hidden:true});
+    const content=el('div',{},el('strong',{},user.username+' · '+(user.plan_name||'Daily FUP')),
+      el('dl',{class:'rf-detail-grid'},...rows.map(([label,value])=>el('div',{},el('dt',{},label),el('dd',{},value)))),
+      message('Monthly quota and measured traffic history stay unchanged.'),error);
+    const body={request_id:crypto.randomUUID(),reason:'Daily FUP reset confirmed from subscriber actions',
+      ...(fee?{confirm_charge:true,confirm_amount_cents:amount,reseller_id:fee.reseller_id,plan_id:fee.plan_id,
+        day:fee.day,currency:fee.currency,quote_token:fee.quote_token}:{confirm_complimentary:true})};
+    let popup;
+    const confirm=button('Confirm reset FUP'+(fee?' · '+price(amount):''),async()=>{
+      if(confirm.disabled)return;
+      confirm.disabled=true;error.hidden=true;
+      try{
+        await request(base+'/actions/reset-fup',{method:'POST',body});
+        popup.close();toast('Daily FUP reset · '+user.username+' · '+price(amount));refresh();
+      }catch(e){error.hidden=false;error.textContent=e.message;confirm.disabled=false;}
+    },{variant:'primary'});
+    popup=dialog('Reset daily FUP',content,{actions:[button('Cancel',()=>popup.close()),confirm],onClose:()=>popup.remove()});
+    document.body.append(popup);popup.showModal();
+  }
   async function refundPanel(user) {
     const base='/users/'+encodeURIComponent(user.id);
     const q=await request(base+'/refund-options?automatic=1');
