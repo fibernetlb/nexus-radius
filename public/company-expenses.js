@@ -219,7 +219,7 @@ export async function showExpenses({main,request,toast}){
       el('small',{style:{display:'block',padding:'0 12px 10px'}},'Select a month for details. Yearly totals include future scheduled expenses. Income includes only payments received.'));
   }
 
-  async function load(month,resume){
+  async function load(month,resume,notice=''){
     const token=++revision;
     const d=await request(path+(month?'?month='+encodeURIComponent(month):''));
     if(token!==revision||host.parentNode!==main)return;
@@ -228,7 +228,7 @@ export async function showExpenses({main,request,toast}){
     const picker=el('input',{type:'month',value:period,min:'2000-01',max:'2099-12','aria-label':'Expense month',
       onchange:()=>{if(picker.value)load(picker.value).catch(e=>{picker.value=period;toast(e.message,true)})}});
     function editBill(r,selected){
-      const month=selected.id;
+      const month=selected?.id??period;
       const input=props=>el('input',props);
       const kind=el('select',{},categories.map(c=>el('option',{selected:c===r.category},c)));
       const payee=input({required:true,maxlength:120,value:r.payee});
@@ -258,8 +258,13 @@ export async function showExpenses({main,request,toast}){
         try{await request(path+'?month='+month,{method:'POST',body})}
         catch(e){busy=save.disabled=pay.disabled=false;error.textContent=e.message;return}
         modal.close();
-        toast(paying?'Payment recorded':'Expense updated');
-        try{await load(period,{...selected,currency:r.currency,category:paying?r.category:values.category})}
+        const message=paying?'Payment recorded':'Expense updated';
+        if(selected)toast(message);
+        try{
+          const nextCategory=paying?r.category:values.category;
+          if(!selected&&category!=='All')category=nextCategory;
+          await load(period,selected?{...selected,currency:r.currency,category:nextCategory}:undefined,selected?'':message);
+        }
         catch{toast('Saved. Refresh Accounting to see the change.',true)}
       }
       form.onsubmit=receipt.onsubmit=submit;
@@ -316,8 +321,8 @@ export async function showExpenses({main,request,toast}){
           [['Scheduled',sum(()=>true)],['Paid',sum(r=>r.paid_on)],['Outstanding',sum(r=>!r.paid_on)],['Overdue',sum(overdue)]].map(([name,n])=>
             panel(name,el('strong',{style:{display:'block',padding:'10px',fontSize:'17px',color:name==='Overdue'&&n?'#b42318':name==='Paid'?'#087550':'inherit'}},money(n,c)))));
       });
-      content.replaceChildren(...cards,panel('Bills due in '+period,table({rows,search:'Search payees or descriptions',emptyText:'No expenses scheduled for this month.',columns:[
-        {key:'due',label:'Due date'},{key:'payee',label:'Payee'},{key:'category',label:'Category'},{key:'description',label:'Description'},
+      content.replaceChildren(...cards,panel('Bills due in '+period,...(notice?[el('div',{role:'status',style:{padding:'6px 12px',color:'#087550'}},notice)]:[]),table({rows,onRowClick:r=>editBill(r),search:'Search payees or descriptions',emptyText:'No expenses scheduled for this month.',columns:[
+        {key:'due',label:'Due date'},{key:'payee',label:'Payee',render:r=>button(r.payee+' ↗',()=>editBill(r),{'aria-haspopup':'dialog'})},{key:'category',label:'Category'},{key:'description',label:'Description'},
         {key:'monthly',label:'Frequency',value:r=>r.monthly?'Monthly':'Once'},
         {key:'cents',label:'Amount',render:r=>money(r.cents,r.currency)},
         {key:'status',label:'Status',value:r=>r.paid_on?'Paid':overdue(r)?'Overdue':'Pending'},
@@ -334,7 +339,7 @@ export async function showExpenses({main,request,toast}){
       panel('Reseller payments · '+period,table({rows:d.resellers,rowKey:r=>r.id+'-'+r.currency,emptyText:'No reseller payments received this month.',columns:[
         {key:'name',label:'Reseller'},{key:'payments',label:'Payments'},{key:'cents',label:'Received',render:r=>money(r.cents,r.currency)}
       ]})),
-      tabs(['All',...categories],key=>{category=key;draw()},{value:category}),content);
+      tabs(['All',...categories],key=>{category=key;notice='';draw()},{value:category}),content);
     draw();
     for(const selected of host.querySelectorAll('[data-month][aria-pressed="true"]')){
       const view=selected.parentElement.parentElement;
