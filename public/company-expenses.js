@@ -40,6 +40,32 @@ export async function showExpenses({main,request,toast}){
         const title='Monthly profit · '+year+' · '+code;
         const right={textAlign:'right',whiteSpace:'nowrap',fontVariantNumeric:'tabular-nums'};
         const label=(text,background='#fff')=>el('th',{scope:'row',style:{textAlign:'left',position:'sticky',left:'0',background,color:'#334155'}},text);
+        function openMonth(row,name){
+          function section(income){
+            const caption=income?'Income by reseller':'Expenses by category';
+            const lines=(income?d.yearIncome:d.yearExpenses)
+              .filter(item=>item.currency===code&&item.months?.[row.month])
+              .map(item=>({id:item.id,name:item.name,...item.months[row.month]}))
+              .sort((a,b)=>b.cents-a.cents||a.name.localeCompare(b.name));
+            const total=income?row.income_cents:row.expenses_cents;
+            return panel(caption+' · '+money(total??0,code),table({
+              rows:lines,caption,search:income&&lines.length>10?'Search resellers':false,
+              emptyText:income?'No payments received this month.':'No expenses due this month.',
+              columns:[{key:'name',label:income?'Reseller':'Category'},
+                {key:income?'payments':'bills',label:income?'Payments':'Bills',align:'right'},
+                {key:'cents',label:'Amount',align:'right',render:r=>money(r.cents,code)}]
+            }));
+          }
+          const profit=row.profit_cents??0;
+          const body=el('div',{},
+            el('strong',{style:{color:profit<0?'#b42318':'#087550',fontSize:'18px'}},'Net profit · '+money(profit,code)),
+            el('p',{},'Payments received minus bills due this month, including unpaid and scheduled bills.'),
+            el('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,420px),1fr))',gap:'12px'}},
+              section(true),section(false)));
+          const detail=dialog(name+' '+year+' · '+code,body,{className:'rf-dialog--wide',onClose:()=>detail.remove()});
+          host.append(detail);
+          detail.showModal();
+        }
         function amounts(row){
           return series.map(([,key],index)=>{
             const n=row[key]??0;
@@ -48,8 +74,12 @@ export async function showExpenses({main,request,toast}){
         }
         const grid=el('table',{class:'rf-table','aria-label':title,style:{width:'100%'}},
           el('thead',{},el('tr',{},el('th',{scope:'col'},'Month'),series.map(([name])=>el('th',{scope:'col',style:right},name)))),
-          el('tbody',{},data.map((row,i)=>el('tr',{},
-            label(new Date(year,i,1).toLocaleString('en',{month:'long'})),amounts(row)))),
+          el('tbody',{},data.map((row,i)=>{
+            const name=new Date(year,i,1).toLocaleString('en',{month:'long'});
+            const open=()=>openMonth(row,name);
+            return el('tr',{class:'rf-clickable-row',style:{cursor:'pointer'},onclick:e=>{if(!e.target.closest('button'))open()}},
+              label(button(name,open,{'aria-haspopup':'dialog',title:'View '+name+' income and expenses'})),amounts(row));
+          })),
           el('tfoot',{style:{fontWeight:'700',background:'#fff1df'}},el('tr',{},label('Total '+year,'#fff1df'),amounts(totals))));
         const content=el('div',{},el('p',{},'Income includes payments received. Expenses include all bills due, including unpaid and scheduled bills.'),
           el('div',{style:{overflowX:'auto',maxWidth:'100%'}},grid));

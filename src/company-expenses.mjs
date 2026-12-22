@@ -54,7 +54,11 @@ function annualResults(db,period,zone,currency){
     }
     for(const b of bills)if(b.first<=month&&(b.monthly||b.first===month)&&(!b.stop_month||month<b.stop_month))
     {
-      add(byCategory,b.currency,b.category,b.category,b.cents,1);
+      const category=add(byCategory,b.currency,b.category,b.category,b.cents,1);
+      category.months??={};
+      const subtotal=category.months[month]??={bills:0,cents:0};
+      subtotal.bills++;
+      subtotal.cents+=b.cents;
       entry(b.currency).expenses_cents+=b.cents;
     }
     for(const item of totals.values())item.profit_cents=item.income_cents-item.expenses_cents;
