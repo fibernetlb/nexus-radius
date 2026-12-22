@@ -115,3 +115,15 @@ export function refundedTerm(terms,start,end,paid,returned){
   const at=!removed?finish:calendar?localToInstant(partsAt(target,'UTC'),zone):target;
   return {days:span/day,removed:removed/day,expiry:new Date(Math.max(base,Math.min(finish,at))).toISOString()};
 }
+
+// Use the same clock as the invoice. Calendar terms preserve local wall time.
+export function unusedServiceValue(terms,at,end,billedDays,paid,returned){
+  const from=Date.parse(at),until=Date.parse(end),zone=terms.timezone||'UTC';
+  const span=Math.round(billedDays*86400000);
+  if(!Number.isSafeInteger(span)||span<=0||!(until>from)||!Number.isSafeInteger(paid)||paid<=0||
+    !Number.isSafeInteger(returned)||returned<0||returned>=paid)fail('No unused paid service remains.');
+  const delta=terms.unit==='month'?wall(partsAt(until,zone))-wall(partsAt(from,zone)):until-from;
+  const duration=Math.min(span,Math.max(0,delta));
+  const cents=Number((BigInt(duration)*BigInt(paid)+BigInt(Math.floor(span/2)))/BigInt(span));
+  return {days:duration/86400000,amount:Math.min(paid-returned,cents)};
+}

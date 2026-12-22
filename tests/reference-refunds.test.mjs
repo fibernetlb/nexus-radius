@@ -315,3 +315,32 @@ test('refund preview is scoped, read-only and exactly matches the posted receipt
  assert.equal(fresh.before_expiry,first.after_expiry);
  assert.equal(post(250,fresh).after_expiry,fresh.after_expiry);
 });
+
+function autoPreview(f,actor=f.admin){
+ return f.s.referenceRequest({actor,method:'GET',path:'/users/'+f.sub.id+'/refund-options',query:{automatic:'1'},body:{}}).data;
+}
+const autoConfirm=q=>({automatic:true,request_id:randomUUID(),quoted_at:q.after_expiry,preview_token:q.preview_token});
+test('one-click refund credits only unused service, sets expiry to the quote and retries once',t=>{
+ const f=fixture(t,{payer:'subscriber'}),end=Date.parse(f.get('SELECT valid_until FROM subscribers WHERE id=?',f.sub.id).valid_until);
+ let now=end-12.75*86400000;t.mock.method(Date,'now',()=>now);
+ const before=f.balance(),q=autoPreview(f);
+ assert.equal(q.days_removed,12.75);assert.equal(q.amount_cents,425);assert.equal(q.method,'original_wallet');
+ assert.equal(before,f.balance());
+ const body=autoConfirm(q),post=b=>f.ref('POST','/users/'+f.sub.id+'/actions/refund',b);
+ assert.throws(()=>post({...body,amount_cents:900}),{status:400});
+ assert.throws(()=>post({...body,preview_token:'wrong'}),{status:409});
+ now+=3000;
+ const r=post(body);
+ assert.equal(r.amount_cents,425);assert.equal(f.balance(),before+425);
+ assert.equal(f.get('SELECT valid_until FROM subscribers WHERE id=?',f.sub.id).valid_until,q.after_expiry);
+ now+=130000;assert.deepEqual(post(body),r);
+ assert.throws(()=>autoPreview(f),{status:409});
+ assert.equal(f.balance(),before+425);
+});
+test('automatic cash confirmation expires and refuses unauthorized previews',t=>{
+ const f=fixture(t),q=autoPreview(f);assert.equal(q.method,'manual_cash');
+ assert.throws(()=>autoPreview(f,f.partners[0]),{status:403});
+ t.mock.method(Date,'now',()=>Date.parse(q.after_expiry)+121000);
+ assert.throws(()=>f.ref('POST','/users/'+f.sub.id+'/actions/refund',autoConfirm(q)),{status:409});
+ assert.equal(f.get('SELECT COUNT(*) n FROM reference_refunds').n,0);
+});

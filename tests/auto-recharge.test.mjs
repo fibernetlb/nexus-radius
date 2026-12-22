@@ -282,3 +282,14 @@ test('a new parent or changed commission price requires renewed consent', t => {
   assert.equal(f.db.prepare('SELECT count(*) n FROM reseller_commissions').get().n,0);
   assert.equal(f.balance(),5000);
 });
+
+test('automatic unused service return cancels a scheduled renewal only on confirmation',t=>{
+ const f=fixture(t);
+ f.update(f.schedule());
+ const path='/users/'+f.user.id;
+ const q=f.s.referenceRequest({actor:f.admin,method:'GET',path:path+'/refund-options',query:{automatic:'1'},body:{}}).data;
+ assert.equal(q.cancels_auto_recharge,true);
+ assert.equal(f.state().enabled,true);
+ f.ref(f.admin,'POST',path+'/actions/refund',{automatic:true,preview_token:q.preview_token,quoted_at:q.after_expiry,request_id:randomUUID()});
+ assert.equal(f.db.prepare('SELECT enabled FROM auto_recharge WHERE subscriber_id=?').get(f.user.id).enabled,0);
+});

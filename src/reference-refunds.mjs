@@ -1,4 +1,4 @@
-import {extendServiceTerm,refundedTerm} from './billing-term.mjs';
+import {extendServiceTerm,refundedTerm,unusedServiceValue} from './billing-term.mjs';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
 export const REFERENCE_REFUNDS_SCHEMA = `
@@ -173,21 +173,60 @@ export function createReferenceRefunds(ctx){
    wallet.owner_kind==='customer'&&get('SELECT c.id FROM reference_customers c JOIN reference_subscriber_profiles p ON p.customer_id=c.id WHERE p.subscriber_id=? AND c.id=? AND c.reseller_id=? AND c.deleted_at IS NULL',sub.id,wallet.owner_id,current.reseller_id);
   return owned?'original_wallet':null;
  }
+ function automaticQuote(current,sub,at){
+  const instant=Date.parse(at);
+  if(typeof at!=='string'||!Number.isFinite(instant)||instant>Date.now()||Date.now()-instant>120000)
+   fail(409,'Refund preview expired. Reopen Refund for a fresh calculation.');
+  const invoice=get("SELECT * FROM invoices WHERE subscriber_id=? AND kind='service' AND status='paid' ORDER BY paid_at DESC,seq DESC LIMIT 1",sub.id);
+  if(!invoice||invoice.amount_cents<=0)fail(409,'No paid service period is available for a refund.');
+  const payment=get('SELECT * FROM payments WHERE invoice_id=?',invoice.id);
+  if(!payment||payment.amount_cents!==invoice.amount_cents)fail(409,'Payment requires review');
+  const debit=get("SELECT e.account_id,a.owner_kind FROM reference_wallet_entries e JOIN reference_wallet_accounts a ON a.id=e.account_id WHERE e.invoice_id=? AND e.type='invoice_payment'",invoice.id);
+  const method=debit?'original_wallet':'manual_cash';
+  if(!debit&&payment.reference.startsWith('wallet:'))fail(409,'Original wallet payment requires review.');
+  if(current.role==='reseller'&&originalMethod(current,sub,invoice,payment)!==method)fail(403,'Original payment required');
+  const returned=alreadyReturned(invoice),remaining=invoice.amount_cents-returned;
+  if(remaining<=0)fail(409,'This payment has already been returned.');
+  const term=expiryChange(invoice,returned,remaining);
+  const start=get('SELECT starts_at FROM service_payment_periods WHERE invoice_id=?',invoice.id)?.starts_at;
+  if(start&&Date.parse(start)>instant)fail(409,'A future prepaid period requires review. No service was changed.');
+  if(!(Date.parse(term.before)>Date.now()))fail(409,'There is no unused service time to refund.');
+  const terms=invoice.billing_terms_json?JSON.parse(invoice.billing_terms_json):{unit:'day'};
+  const unused=unusedServiceValue(terms,at,term.before,term.billed_days,invoice.amount_cents,returned);
+  if(!unused.amount)fail(409,'Unused service is worth less than one refundable cent.');
+  const schedule=get('SELECT revision FROM auto_recharge WHERE subscriber_id=? AND enabled=1',sub.id);
+  const quote={invoice_id:invoice.id,number:'INV-'+String(invoice.seq).padStart(6,'0'),currency:invoice.currency,
+   method,destination:debit?.owner_kind??'cash',paid_cents:invoice.amount_cents,returned_cents:returned,
+   billed_days:term.billed_days,amount_cents:unused.amount,days_removed:unused.days,
+   before_expiry:term.before,after_expiry:at,cancels_auto_recharge:!!schedule};
+  return {...quote,preview_token:previewToken(current,invoice,returned,unused.amount,[quote,sub.reseller_id,payment.id,debit?.account_id,schedule?.revision])};
+ }
  function recordRefund(actor,subscriberId,body){
-  const operator=actorNow(actor,true),input=data(body),uid=identifier(subscriberId);
+  const operator=actorNow(actor,true),uid=identifier(subscriberId),automatic=body?.automatic===true;
+  if(automatic){
+   object(body,['automatic','request_id','quoted_at','preview_token']);
+   if(typeof body.request_id!=='string'||!UUID.test(body.request_id)||typeof body.preview_token!=='string'||typeof body.quoted_at!=='string')fail(400,'A valid refund preview is required.');
+  }
+  const input=automatic?{request_id:body.request_id}:data(body);
   const hmac=createHmac('sha256',operationKey).update('nexus-reference-refunds-v1\0').update(JSON.stringify(stable({operator_id:operator.id,subscriber_id:uid,action:'refund',body}))).digest('hex');
   return tx(()=>{
    // Revalidate stored authorization inside the same write transaction.
    const current=actorNow(actor,true),sub=scopedUser(current,uid);
    const prior=get('SELECT * FROM reference_refund_operations WHERE operator_id=? AND request_id=?',current.id,input.request_id);
    if(prior){if(prior.subscriber_id!==uid||!timingSafeEqual(Buffer.from(prior.payload_hmac,'hex'),Buffer.from(hmac,'hex')))fail(409,'This request_id was used for a different refund payload');return {data:JSON.parse(prior.result_json),status:200};}
+   const quote=automatic?automaticQuote(current,sub,body.quoted_at):null;
+   if(quote){
+    if(quote.preview_token!==body.preview_token)fail(409,'Refund details changed. Reopen Refund before confirming.');
+    Object.assign(input,{invoice_id:quote.invoice_id,amount_cents:quote.amount_cents,method:quote.method,
+     adjust_expiry:true,reference:'AUTO-'+input.request_id,reason:'Unused service through '+quote.before_expiry});
+   }
    const invoice=get('SELECT * FROM invoices WHERE id=? AND subscriber_id=?',input.invoice_id,sub.id);if(!invoice)fail(404,'Paid invoice not found for this user');
    const payment=get('SELECT * FROM payments WHERE invoice_id=?',invoice.id);
    if(invoice.status!=='paid'||!payment||!Number.isSafeInteger(payment.amount_cents)||payment.amount_cents<1||payment.amount_cents!==invoice.amount_cents||!/^[A-Z]{3}$/.test(invoice.currency))fail(409,'Refund requires a paid invoice with a consistent actual payment');
    if(current.role==='reseller'&&originalMethod(current,sub,invoice,payment)!==input.method)fail(403,'Choose the original payment method for a payment in your reseller account');
    if(get('SELECT id FROM reference_refunds WHERE reference=? COLLATE NOCASE',input.reference))fail(409,'This human refund reference has already been recorded');
    const returned=alreadyReturned(invoice);if(returned+input.amount_cents>payment.amount_cents)fail(409,'Refund would exceed the unreturned portion of the original payment');
-   const change=input.adjust_expiry?expiryChange(invoice,returned,input.amount_cents):null;
+   const change=quote?{before:quote.before_expiry,after:quote.after_expiry,days:quote.days_removed,total:returned+input.amount_cents}:input.adjust_expiry?expiryChange(invoice,returned,input.amount_cents):null;
    if(Object.hasOwn(input,'preview_token')&&(!input.adjust_expiry||input.preview_token!==previewToken(current,invoice,returned,input.amount_cents,change)))
     fail(409,'The refund preview changed. Re-enter the amount and review the new expiry.');
    const receiptId=randomId(),created=iso();let account=null,entryId=null;
@@ -207,6 +246,10 @@ export function createReferenceRefunds(ctx){
      run('INSERT INTO refund_expiry_changes VALUES(?,?,?,?,?,?)',receiptId,invoice.id,change.before,change.after,change.days,change.total);
      if(run('UPDATE subscribers SET valid_until=? WHERE id=? AND valid_until=?',change.after,uid,change.before).changes!==1)fail(409,'Expiry changed during refund');
     }
+   }
+   if(quote?.cancels_auto_recharge){
+    run("UPDATE auto_recharge SET enabled=0,next_at=NULL,revision=revision+1,last_status='disabled',updated_at=? WHERE subscriber_id=? AND enabled=1",created,uid);
+    audit(current,'Automatic recharge disabled','Service refund '+receiptId,sub.reseller_id);
    }
    ctx.commissionRefund?.({actor:current,invoice,sub,receiptId,amount_cents:input.amount_cents});
    const result=publicReceipt(get('SELECT * FROM reference_refunds WHERE id=?',receiptId));
@@ -232,6 +275,7 @@ export function createReferenceRefunds(ctx){
   if(choices){
    if(method!=='GET')fail(405,'Use GET for refund options');
    const current=actorNow(actor,true),sub=scopedUser(current,choices[1]);
+   if(query.automatic==='1'){object(query,['automatic']);return {data:automaticQuote(current,sub,new Date(Date.now()).toISOString())};}
    if(Object.keys(query).length)return preview(current,sub,query);
 
    const items=[];
