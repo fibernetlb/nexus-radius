@@ -71,7 +71,9 @@ test('uptime advances between measurements, expires on stale accounting and rese
 
 test('rate formatting keeps a measured zero distinct from missing values and uses decimal bit-rate units',()=>{
  assert.equal(formatTrafficRate(0),'0 bit/s');assert.equal(formatTrafficRate(320),'320 bit/s');assert.equal(formatTrafficRate(12000),'12 Kbit/s');assert.equal(formatTrafficRate(12e6),'12 Mbit/s');assert.equal(formatTrafficRate(1.5e9),'1.5 Gbit/s');
- assert.equal(formatTrafficRate(0.0001),'<0.001 bit/s');
+ assert.equal(formatTrafficRate(0.0001),'<0.1 bit/s');
+ assert.equal(formatTrafficRate(12345678),'12.3 Mbit/s');
+ assert.equal(formatTrafficRate(8765),'8.8 Kbit/s');
  for(const value of[null,undefined,NaN,Infinity,-1,Number.MAX_SAFE_INTEGER+1,'12000'])assert.equal(formatTrafficRate(value),'—');
  const idle=row('idle',{download_bps:0,upload_bps:0});assert.equal(trafficRateView(idle,'download',{now}).value,0);
 });

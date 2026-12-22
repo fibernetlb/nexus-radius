@@ -193,9 +193,9 @@ export function createTrafficWatch({element,actorId,onChange=()=>{}}){
 
 export function formatTrafficRate(value){
  if(!validRate(value))return '—';
- if(value>0&&value<0.001)return '<0.001 bit/s';
+ if(value>0&&value<0.1)return '<0.1 bit/s';
  const unit=value>=1e9?3:value>=1e6?2:value>=1e3?1:0;
- return (value/1000**unit).toLocaleString(undefined,{maximumFractionDigits:3})+' '+['bit/s','Kbit/s','Mbit/s','Gbit/s'][unit];
+ return (value/1000**unit).toLocaleString(undefined,{maximumFractionDigits:1})+' '+['bit/s','Kbit/s','Mbit/s','Gbit/s'][unit];
 }
 
 // Keep original timestamps for tooltips. Anchor freshness to the server's

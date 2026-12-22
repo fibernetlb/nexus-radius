@@ -92,3 +92,5 @@ jobs:
 ```
 
 References checked for this workflow and private asset support: [official checkout release](https://github.com/actions/checkout/releases/tag/v7.0.1), [official setup-node release](https://github.com/actions/setup-node/releases/tag/v7.2.0), and [GitHub release asset API](https://docs.github.com/en/rest/releases/assets).
+
+The public HTTPS check allows 120 seconds for startup and 10 seconds of inactivity per request. Each retry uses a fresh connection with certificate verification. A timeout still leaves the newest production database in place. After a later successful update, superseded health request timeouts participate in normal rotation. The updater verifies the three newest recovery copies before deleting older eligible copies. Other startup errors remain protected.

@@ -24,6 +24,9 @@ test('only remove older update snapshots after three checks pass',t=>{
  }
  mkdirSync(join(root,'manual'));
  writeFileSync(join(path(1),'public-startup-error.json'),'{}');
+ const timeout=JSON.stringify({error:'Updated services did not become healthy: Health request timed out.'});
+ writeFileSync(join(path(2),'public-startup-error.json'),timeout);
+ writeFileSync(join(path(3),'public-startup-error.json'),timeout);
  const conf=join(path(3),'freeradius/radiusd.conf');
  rmSync(conf);
  assert.throws(rotate);

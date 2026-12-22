@@ -154,7 +154,13 @@ export function rotateUpdateBackups(root, repository, installed, uid = 0) {
     const path=join(root,name);
     try {
       const st=safe(path,true);
-      if((process.platform!=='win32' && st.mode&0o077) || existsSync(join(path,'public-startup-error.json')))continue;
+      if(process.platform!=='win32' && st.mode&0o077)continue;
+      // Only superseded health timeouts qualify. Other recovery failures stay protected.
+      const marker=join(path,'public-startup-error.json');
+      if(existsSync(marker)){
+        safe(marker);
+        if(path===installed || JSON.parse(readFileSync(marker,'utf8')).error!=='Updated services did not become healthy: Health request timed out.')continue;
+      }
       const manifest=join(path,'release.json');
       safe(manifest);
       const meta=JSON.parse(readFileSync(manifest,'utf8'));
@@ -166,7 +172,7 @@ export function rotateUpdateBackups(root, repository, installed, uid = 0) {
   copies.sort((a,b)=>b.date-a.date);
   if(copies.length<=3)return 0;
   const keep=copies.slice(0,3);
-  if(!keep.some(c=>c.path===installed))throw Error('Installed recovery path outside retention set');
+  if(keep[0].path!==installed)throw Error('Installed recovery path outside retention set');
   for(const {path,meta} of keep){
     for(const file of ['source/package.json','source/src/server.mjs','freeradius/radiusd.conf','nexus.sqlite'])safe(join(path,file));
     if(JSON.parse(readFileSync(join(path,'source/package.json'),'utf8')).version!==meta.from)throw Error('Backup source version mismatch');
@@ -236,12 +242,12 @@ async function health(env) {
   if (!tls || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error('HTTPS must be configured for release health verification.');
   const url = new URL(env.PUBLIC_ORIGIN || `https://127.0.0.1:${port}`); url.pathname = '/healthz'; url.search = ''; url.hash = '';
   if (url.protocol !== 'https:') throw new Error('Update health verification requires HTTPS.');
-  const ca = readFileSync(env.TLS_CERT_PATH), until = Date.now() + 20000;
+  const ca = readFileSync(env.TLS_CERT_PATH), until = Date.now() + 120000;
   let lastError;
   while (Date.now() < until) {
     try {
       await new Promise((accept, reject) => {
-        const request = https.get(url, { ca, rejectUnauthorized: true, timeout: 2500 }, response => {
+        const request = https.get(url, { ca, rejectUnauthorized: true, agent: false, timeout: 10000 }, response => {
           let body = ''; response.on('data', chunk => { body += chunk; if (body.length > 4096) request.destroy(new Error('Oversized health response.')); });
           response.on('end', () => { try { if (response.statusCode !== 200 || JSON.parse(body).status !== 'ok') throw new Error('Application health is not ready.'); accept(); } catch (error) { reject(error); } });
           response.on('error', reject);
