@@ -320,3 +320,30 @@ test('changing an enabled rule immediately applies the same complete history as 
   assert.equal(f.report().items.length,1);
   assert.equal(f.request(path+'/matches').items.length,0);
 });
+
+test('USD group costs follow current service price without changing manual limits',async t=>{
+  const {priceRate}=await import('../public/lb-cost.js');
+  const {createLbAbuse}=await import('../src/lb-abuse.mjs');
+  const f=fixture(t),user=f.customer('priced');
+  const plan={id:user.plan_id,currency:'USD',price_cents:1300};
+  assert.equal(priceRate(plan,25000),5200);
+  assert.equal(priceRate(plan,30000),4333);
+  assert.equal(priceRate({...plan,currency:'EUR'},25000),null);
+  assert.equal(priceRate({...plan,price_cents:0},25000),null);
+  for(const group_costs of [{'QOS-INTERNATIONAL':0},{'QOS-INTERNATIONAL':-1},{'QOS-INTERNATIONAL':1.2},{unknown:42},[]])assert.throws(()=>f.save({group_costs}),{status:400});
+  f.usage(user,'2030-03-07');
+  f.service.db.prepare('UPDATE plans SET service_settings_json=? WHERE id=?').run(JSON.stringify({
+    daily_fup:[{level:1,threshold_bytes:1000000}],base:{custom:[{name:'Cisco-AVPair',value:'QOS-INTERNATIONAL;total=9000k'},{name:'Cisco-AVPair',value:'QOS-CDN;total=12000k'}],editor_profile_settings:{groups:[{id:'extra',name:'Extra'}]}}
+  }),plan.id);
+  assert.deepEqual(f.report().settings.service_catalog[0].traffic_groups.map(g=>g.name),['CDN','International','Extra']);
+  const group_limits={[plan.id]:{'QOS-INTERNATIONAL':1000,'QOS-CDN':3200}};
+  const base={consecutive_days:1,download_kbps:null,group_limits};
+  assert.throws(()=>f.save({...base,group_limits:{[plan.id]:{'QOS-INTERNATIONAL':12}}}),{status:400});
+  f.save({...base,group_costs:{'QOS-INTERNATIONAL':25000,'pending:extra':13000}});
+  const engine=createLbAbuse({db:f.service.db,dailyResetTimezone:()=> 'UTC'});
+  const resolve=engine.policyBatch(Date.parse('2030-03-08T23:00:00Z'));
+  assert.deepEqual(resolve(user,plan),{category_limits:{'QOS-INTERNATIONAL':5200,'QOS-CDN':3200}});
+  assert.equal(resolve(user,{...plan,price_cents:1500}).category_limits['QOS-INTERNATIONAL'],6000);
+  f.save({...base,revision:1,group_costs:{}});
+  assert.deepEqual(engine.policyBatch(Date.parse('2030-03-08T23:00:00Z'))(user,plan),{category_limits:group_limits[plan.id]});
+});

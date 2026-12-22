@@ -1,3 +1,4 @@
+import {priceRate} from '../public/lb-cost.js';
 import {randomUUID} from 'node:crypto';
 import {availableFupLevels,availableFupLevelsByPlan,quotaDisplay} from './quota-display.mjs';
 import {IMPORTED_SERVICE_GROUPS} from './imported-service.mjs';
@@ -28,7 +29,7 @@ CREATE INDEX IF NOT EXISTS lb_abuse_evidence ON lb_abuse_days(case_id,day);
 
 const root='/load-balance/abuse';
 const clock=/^([01]\d|2[0-3]):[0-5]\d$/;
-const fields=['revision','enabled','fup_level','threshold_percent','consecutive_days','peak_start','peak_end','download_kbps','services'];
+const fields=['revision','enabled','fup_level','threshold_percent','consecutive_days','peak_start','peak_end','download_kbps','services','group_costs','group_limits'];
 const shift=(day,delta)=>new Date(Date.parse(day+'T00:00:00Z')+delta*86400000).toISOString().slice(0,10);
 const iso=ms=>new Date(ms).toISOString();
 const thresholdMet=(used,quota,percent)=>quota>0&&used>0&&BigInt(used)*100n>=BigInt(quota)*BigInt(percent);
@@ -39,21 +40,28 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
   function serviceCatalog(){
     if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='plans'").get())return [];
     const levels=availableFupLevelsByPlan(db);
-    return db.prepare('SELECT id,name,service_settings_json FROM plans ORDER BY name COLLATE NOCASE,id').all()
+    return db.prepare('SELECT id,name,price_cents,currency,service_settings_json FROM plans ORDER BY name COLLATE NOCASE,id').all()
       .map(row=>{
         let settings=null;
         try{settings=row.service_settings_json?JSON.parse(row.service_settings_json):null;}catch{}
-        const present=new Set();
-        for(const attribute of settings?.base?.custom??[]){
-          if(attribute?.name!=='Cisco-AVPair'||typeof attribute.value!=='string')continue;
-          const [family,...entries]=attribute.value.split(';');
-          if(family!=='QOS')continue;
-          for(const entry of entries){const at=entry.indexOf('=');if(at>0)present.add(entry.slice(0,at));}
+        const present=new Set(),pending=new Map();
+        for(const stage of [settings?.base,...(settings?.daily_fup??[])]){
+          for(const attribute of stage?.custom??[]){
+            if(attribute?.name!=='Cisco-AVPair'||typeof attribute.value!=='string')continue;
+            const [family,...entries]=attribute.value.split(';');
+            if(family==='QOS')for(const item of entries)present.add(item.split('=')[0]);
+            else if(entries.some(item=>item.startsWith('total=')))present.add(family);
+          }
+          for(const group of stage?.editor_profile_settings?.groups??[]){
+            const id='pending:'+group.id;
+            pending.set(id,{id,name:group.name,pending:true});
+          }
         }
-        const traffic_groups=IMPORTED_SERVICE_GROUPS
-          .filter(([name,id])=>present.has(name)||present.has(String(id)))
+        const traffic_groups=[{id:'QOS-CDN',name:'CDN'},{id:'QOS-INTERNATIONAL',name:'International'}]
+          .filter(g=>present.has(g.id)).concat([...pending.values()]);
+        const legacy=IMPORTED_SERVICE_GROUPS.filter(([name,id])=>present.has(name)||present.has(String(id)))
           .map(([name,id])=>({id:String(id),name}));
-        return {id:row.id,name:row.name,available_levels:levels.get(row.id)??[],traffic_groups};
+        return {id:row.id,name:row.name,price_cents:row.price_cents,currency:row.currency,available_levels:levels.get(row.id)??[],traffic_groups,legacy};
       });
   }
   function decodeRule(row){
@@ -86,6 +94,14 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
       const selected=rule.services?.[plan?.id]?{...rule,...rule.services[plan.id]}:rule;
       const caseExpiry=active.get(sub.id)?.valid_until;
       if(!peak(selected,now)||Date.parse(sub.valid_until)<=now||!caseExpiry||Date.parse(caseExpiry)<=now)return null;
+      if(rule.group_limits){
+        const totals={};
+        for(const id of ['QOS-CDN','QOS-INTERNATIONAL']){
+          const rate=priceRate(plan,rule.group_costs?.[id])??rule.group_limits[plan?.id]?.[id];
+          if(rate!=null)totals[id]=rate;
+        }
+        return Object.keys(totals).length?{category_limits:totals}:null;
+      }
       return {download_kbps:selected.download_kbps,
         ...(selected.group_download_kbps?{group_download_kbps:selected.group_download_kbps}:{})};
     };
@@ -104,25 +120,42 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
         rule.peak_start=times.peak_from;rule.peak_end=times.peak_till;
       }
     }
-    return {...rule,revision:row?.revision??0,available_levels:availableFupLevels(db),service_catalog:serviceCatalog(),timezone:dailyResetTimezone()};
+    return {...rule,revision:row?.revision??0,available_levels:availableFupLevels(db),service_catalog:serviceCatalog().map(({legacy,...row})=>row),timezone:dailyResetTimezone()};
   }
   function save(actor,body){
     const old=read.get(),revision=old?.revision??0;
     if(Object.keys(body).some(k=>!fields.includes(k)))fail(400,'Unknown abuse setting');
     if(body.revision!==revision)fail(409,'Settings changed. Reload before saving.');
     const {enabled,threshold_percent,consecutive_days,peak_start,peak_end,fup_level=1}=body;
+    const grouped=body.group_limits!==undefined;
     const download_kbps=body.download_kbps===''?null:body.download_kbps??null;
     const range=(n,a,b)=>Number.isSafeInteger(n)&&n>=a&&n<=b;
     if(typeof enabled!=='boolean'||!range(threshold_percent,1,10000)||!range(consecutive_days,1,365)||
        !range(fup_level,1,1000))fail(400,'Choose a valid daily FUP level, whole percentage and consecutive day count');
     if(enabled&&!availableFupLevels(db).includes(fup_level))fail(400,'The chosen FUP level is unavailable');
-    if((enabled||download_kbps!==null)&&!range(download_kbps,64,1000000))fail(400,'Use 64 to 1,000,000 Kbit/s');
+    if((enabled&&!grouped||download_kbps!==null)&&!range(download_kbps,64,1000000))fail(400,'Use 64 to 1,000,000 Kbit/s');
     if(typeof peak_start!=='string'||typeof peak_end!=='string'||
        ((enabled||peak_start||peak_end)&&(!clock.test(peak_start)||!clock.test(peak_end))))fail(400,'Enter both peak times as HH:MM');
     const before=old&&decodeRule(old);
     const supplied=body.services??before?.services??{};
     if(!supplied||typeof supplied!=='object'||Array.isArray(supplied))fail(400,'Service limits must be a service map');
     const catalog=new Map(serviceCatalog().map(service=>[service.id,service]));
+    const availableCosts=new Set([...catalog.values()].flatMap(service=>service.traffic_groups.map(g=>g.id)));
+    const costs=body.group_costs===undefined?{}:body.group_costs;
+    if(!costs||typeof costs!=='object'||Array.isArray(costs)||
+       Object.entries(costs).some(([id,cost])=>!availableCosts.has(id)||!range(cost,1,10000000000)))
+      fail(400,'Use a positive USD cost with up to four decimal places for each group.');
+    if(!grouped&&Object.keys(costs).length)fail(400,'Use category limits with group costs.');
+    const limits=body.group_limits;
+    if(grouped){
+      if(download_kbps!==null||!limits||typeof limits!=='object'||Array.isArray(limits))fail(400,'Use group limits only.');
+      for(const [id,rates] of Object.entries(limits)){
+        const service=catalog.get(id);
+        if(!service||!rates||typeof rates!=='object'||Array.isArray(rates)||
+           Object.entries(rates).some(([key,speed])=>!service.traffic_groups.some(g=>g.id===key)||!range(speed,64,1000000)))
+          fail(400,'Choose valid service groups and whole speeds from 64 to 1,000,000 Kbit/s.');
+      }
+    }
     const services={};
     for(const [id,config] of Object.entries(supplied)){
       const service=catalog.get(id);
@@ -132,10 +165,11 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
       if(!range(config.fup_level,1,1000)||!service.available_levels.includes(config.fup_level))fail(400,'Choose a daily FUP level configured on '+service.name);
       if(!range(config.threshold_percent,1,10000)||!range(config.consecutive_days,1,365))fail(400,'Choose a valid threshold and consecutive day count for '+service.name);
       if(!clock.test(config.peak_start)||!clock.test(config.peak_end))fail(400,'Enter peak times as HH:MM for '+service.name);
-      if(!range(config.download_kbps,64,1000000))fail(400,'Use 64 to 1,000,000 Kbit/s for '+service.name);
+      if(grouped&&(config.download_kbps!=null||config.group_download_kbps!=null))fail(400,'Use group limits only.');
+      if(!grouped&&!range(config.download_kbps,64,1000000))fail(400,'Use 64 to 1,000,000 Kbit/s for '+service.name);
       let group_download_kbps;
       if(config.group_download_kbps!==undefined){
-        const suppliedGroups=config.group_download_kbps,available=service.traffic_groups??[];
+        const suppliedGroups=config.group_download_kbps,available=service.legacy;
         if(!suppliedGroups||typeof suppliedGroups!=='object'||Array.isArray(suppliedGroups)||!available.length||
            Object.keys(suppliedGroups).length!==available.length||Object.keys(suppliedGroups).some(key=>!available.some(group=>group.id===key)))
           fail(400,'Enter one abuse speed for every available traffic group on '+service.name);
@@ -149,7 +183,7 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
         peak_start:config.peak_start,peak_end:config.peak_end,download_kbps:config.download_kbps,
         ...(group_download_kbps?{group_download_kbps}:{})};
     }
-    const rule={enabled,threshold_percent,consecutive_days,fup_level,download_kbps,peak_start,peak_end,services};
+    const rule={enabled,threshold_percent,consecutive_days,fup_level,download_kbps,peak_start,peak_end,services,group_costs:costs,...(grouped?{group_limits:limits}:{})};
     const start=today(Date.now());
     const detectionProfile=value=>JSON.stringify({enabled:value.enabled,threshold_percent:value.threshold_percent,
       consecutive_days:value.consecutive_days,fup_level:value.fup_level,

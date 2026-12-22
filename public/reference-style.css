@@ -754,3 +754,13 @@ html[data-dashboard-style="reference"] .rf-live-plot .rf-chart-line.is-download{
 html[data-dashboard-style="reference"] .rf-live-plot .rf-chart-line.is-upload{stroke:#2563eb}
 html[data-dashboard-style="reference"] .rf-live-plot .rf-speed-point.is-download{fill:#078153}
 html[data-dashboard-style="reference"] .rf-live-plot .rf-speed-point.is-upload{fill:#2563eb}
+
+.lb-service-table th .lb-service-input{display:block;margin-top:5px;min-width:112px}
+.lb-service-table .lb-derived-rate{font-weight:650;font-variant-numeric:tabular-nums;color:var(--rf-text);white-space:nowrap}
+.lb-service-table [hidden]{display:none!important}
+
+html[data-dashboard-style="reference"] .lb-service-table.has-group-limits tr>:first-child{position:sticky;left:0;z-index:1;background:var(--rf-canvas);box-shadow:1px 0 var(--rf-line)}
+html[data-dashboard-style="reference"] .lb-service-table.has-group-limits thead th:first-child{z-index:3}
+@media(max-width:700px){html[data-dashboard-style="reference"] .lb-service-table.has-group-limits .lb-service-name{min-width:124px;max-width:124px;white-space:normal}}
+
+html[data-dashboard-style="reference"] .rf-main .lb-service-table.has-group-limits{min-width:1150px}

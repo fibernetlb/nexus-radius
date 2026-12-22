@@ -1,3 +1,4 @@
+import {priceRate} from './lb-cost.js';
 import {referenceElement as el, referenceIcon, referenceHeading as heading, referenceButton as button,
   referencePanel as panel, referenceTable as table,
   referenceForm as form, referenceDialog as dialog} from './reference-layout.js';
@@ -42,7 +43,7 @@ function settingsForm(submit){
   const integer=(name,label,min,max)=>({name,label,type:'number',min,max,step:1,required:true});
   const save=button('Save settings',null,{type:'submit',variant:'primary'});
   const zone=el('span',{class:'rf-field-help'});
-  let levels=[],serviceRows=[];
+  let levels=[],serviceRows=[],costs=new Map();
   const fields=[
     {type:'checkbox',name:'enabled',label:'Enable abuse detection and peak limits',
       help:'Saving an enabled rule immediately checks completed days through yesterday, including earlier usage. Only counted traffic qualifies. Turning this off suspends peak limits.'},
@@ -53,8 +54,6 @@ function settingsForm(submit){
     {type:'section',label:'Peak hours'},
     {type:'time',name:'peak_start',label:'Start',step:60},
     {type:'time',name:'peak_end',label:'End (inclusive)',step:60},
-    {...integer('download_kbps','Abuse download limit (Kbit/s)',64,1000000),required:false,wide:true,
-      help:'Caps each download group during peak hours. Lower limits still apply.'}
   ];
   const error=el('p',{class:'rf-form-error',role:'alert',hidden:true});
   const node=form(fields,{actions:[zone,save],onSubmit:values=>{
@@ -71,26 +70,40 @@ function settingsForm(submit){
         error.textContent='No daily FUP level is configured for '+row.service.name+'. Add a level to that service or use the global rule.';
         error.hidden=false;row.custom.focus();return;
       }
-      const group_download_kbps=Object.fromEntries([...row.groupSpeeds].map(([id,field])=>[id,Number(field.value)]));
       services[row.service.id]={fup_level:Number(row.level.value),threshold_percent:Number(row.threshold.value),
-        consecutive_days:Number(row.days.value),peak_start:row.start.value,peak_end:row.end.value,download_kbps:Number(row.speed.value),
-        ...(Object.keys(group_download_kbps).length?{group_download_kbps}:{})};
+        consecutive_days:Number(row.days.value),peak_start:row.start.value,peak_end:row.end.value};
     }
     error.hidden=true;
-    return submit({...values,fup_level:level,...(serviceRows.length?{services}:{})});
+    const group_costs=Object.fromEntries([...costs].filter(([,input])=>input.value!=='').map(([id,input])=>[id,Math.round(Number(input.value)*10000)]));
+    const group_limits=Object.fromEntries(serviceRows.map(row=>[row.service.id,
+      Object.fromEntries([...row.groupSpeeds].filter(([,field])=>field.value!=='').map(([id,field])=>[id,Number(field.value)]))]));
+    return submit({...values,fup_level:level,group_costs,group_limits,services});
   }});
   node.append(error);
   const serviceSection=el('section',{class:'lb-service-limits'},
-    el('div',{class:'lb-service-limits-heading'},el('div',{},el('h3',{},'Service-specific limits'),el('p',{},'Turn on a custom rule for a service. Otherwise it inherits the global settings above. Set each traffic-group ceiling separately; the service-wide ceiling remains the maximum.'))));
+    el('div',{class:'lb-service-limits-heading'},el('div',{},el('h3',{},'Service-specific limits'),el('p',{},'Enter USD per Mbps to divide each service price by that cost. Leave cost blank for manual Kbit/s or leave a speed blank for no extra limit. Saving replaces previous abuse caps. Normal service and FUP limits still apply.'))));
   const serviceScroll=el('div',{class:'lb-service-scroll'}),serviceTable=el('table',{class:'rf-table lb-service-table'}),serviceHead=el('thead'),serviceBody=el('tbody');
   serviceTable.append(serviceHead,serviceBody);
   serviceScroll.append(serviceTable);serviceSection.append(serviceScroll);node.append(serviceSection);
   const input=(type,props={})=>el('input',{type,class:'rf-input lb-service-input',...props});
+  function preview(row){
+    for(const [id,field] of row.groupSpeeds){
+      const rate=priceRate(row.service,Math.round(Number(costs.get(id).value)*10000));
+      const output=row.outputs.get(id);
+      field.hidden=rate!==null;
+      field.disabled=rate!==null;
+      field.required=false;
+      output.hidden=rate===null;
+      output.textContent=rate===null?'':String(rate);
+    }
+  }
+  const refreshRates=()=>serviceRows.forEach(preview);
   const updateRow=row=>{
     const custom=row.custom.checked;
-    for(const field of [row.level,row.threshold,row.days,row.start,row.end,row.speed,...row.groupSpeeds.values()]){
+    for(const field of [row.level,row.threshold,row.days,row.start,row.end]){
       field.disabled=!custom;field.required=custom;
     }
+    preview(row);
   };
   function services(settings){
     serviceRows=[];serviceBody.replaceChildren();
@@ -102,12 +115,18 @@ function settingsForm(submit){
       sortService.parentElement.setAttribute('aria-sort',ascending?'ascending':'descending');
       serviceBody.replaceChildren(...Array.from(serviceBody.children).reverse());
     }},'Service ↑');
-    const groups=[...new Map(catalog.flatMap(service=>service.traffic_groups||[]).map(group=>[group.id,group])).values()];
+    const groups=[...new Map(catalog.flatMap(service=>service.traffic_groups||[]).map(group=>[group.id,group])).values()].sort((a,b)=>Number(!!a.pending)-Number(!!b.pending)||a.name.localeCompare(b.name));
+    costs=new Map(groups.map(group=>{
+      const field=input('number',{min:0.0001,max:1000000,step:0.0001,placeholder:'USD / Mbps','aria-label':group.name+' cost in USD per Mbps'});
+      field.value=settings.group_costs?.[group.id]?String(settings.group_costs[group.id]/10000):'';
+      field.addEventListener('input',refreshRates);
+      return [group.id,field];
+    }));
     serviceTable.classList.toggle('has-group-limits',groups.length>0);
     serviceHead.replaceChildren(el('tr',{},...[
-      ...['Service','Custom rule','Daily FUP','Threshold %','Consecutive days','Peak start','Peak end','Download cap (Kbit/s)']
+      ...['Service','Custom rule','Daily FUP','Threshold %','Consecutive days','Peak start','Peak end']
         .map(label=>label==='Service'?el('th',{scope:'col','aria-sort':'ascending'},sortService):el('th',{scope:'col'},label)),
-      ...groups.map(group=>el('th',{scope:'col',title:group.name+' group abuse speed'},group.name+' (Kbit/s)'))
+      ...groups.map(group=>el('th',{scope:'col',title:group.name+' group abuse speed'},group.name+' (Kbit/s)',group.pending?el('small',{style:{display:'block'}},'Pending NAS support'):null,costs.get(group.id)))
     ]));
     for(const service of catalog){
       const saved=configured[service.id],levelsForService=service.available_levels||[];
@@ -119,37 +138,40 @@ function settingsForm(submit){
       const days=input('number',{min:1,max:365,step:1,'aria-label':'Consecutive days for '+service.name});
       const start=input('time',{step:60,'aria-label':'Peak start for '+service.name});
       const end=input('time',{step:60,'aria-label':'Peak end for '+service.name});
-      const speed=input('number',{min:64,max:1000000,step:1,'aria-label':'Download cap for '+service.name});
-      const row={service,custom,level,threshold,days,start,end,speed,groupSpeeds};
+      const row={outputs:new Map(),service,custom,level,threshold,days,start,end,groupSpeeds};
       const fallback=settings;
       level.value=String(saved?.fup_level??(levelsForService.includes(fallback.fup_level)?fallback.fup_level:levelsForService[0]??''));
       threshold.value=String(saved?.threshold_percent??fallback.threshold_percent??150);
       days.value=String(saved?.consecutive_days??fallback.consecutive_days??5);
       start.value=saved?.peak_start??fallback.peak_start??'';end.value=saved?.peak_end??fallback.peak_end??'';
-      speed.value=String(saved?.download_kbps??fallback.download_kbps??'');
-      const savedGroups=saved?.group_download_kbps||{};
+      const savedGroups=settings.group_limits?.[service.id]??{};
+      const oldCap=settings.group_limits?null:saved?.download_kbps??fallback.download_kbps;
       for(const group of groups){
         if(!availableGroups.has(group.id))continue;
         const groupSpeed=input('number',{min:64,max:1000000,step:1,class:'rf-input lb-service-input lb-service-group-speed',
           'aria-label':group.name+' abuse speed for '+service.name});
-        groupSpeed.value=String(savedGroups[group.id]??saved?.download_kbps??fallback.download_kbps??'');
+        const manual=savedGroups[group.id];
+        groupSpeed.placeholder='No cap';
+        groupSpeed.value=String(!group.pending&&oldCap?oldCap:manual??'');
         groupSpeeds.set(group.id,groupSpeed);
+        row.outputs.set(group.id,el('span',{class:'lb-derived-rate','aria-label':group.name+' calculated Kbit/s for '+service.name}));
       }
       custom.checked=Boolean(saved);
+
       custom.addEventListener('change',()=>updateRow(row));
       serviceRows.push(row);
       serviceBody.append(el('tr',{},
-        el('td',{class:'lb-service-name'},service.name),
+        el('td',{class:'lb-service-name'},service.name,service.price_cents!=null?el('small',{style:{display:'block'}},service.currency+' '+(service.price_cents/100).toFixed(2)):null),
         el('td',{class:'lb-service-toggle'},custom),
-        el('td',{},level),el('td',{},threshold),el('td',{},days),el('td',{},start),el('td',{},end),el('td',{},speed),
-        ...groups.map(group=>groupSpeeds.has(group.id)?el('td',{},groupSpeeds.get(group.id)):el('td',{class:'lb-service-group-unavailable','aria-label':'Not available for this service'},'—'))));
+        el('td',{},level),el('td',{},threshold),el('td',{},days),el('td',{},start),el('td',{},end),
+        ...groups.map(group=>groupSpeeds.has(group.id)?el('td',{},groupSpeeds.get(group.id),row.outputs.get(group.id)):el('td',{class:'lb-service-group-unavailable','aria-label':'Not available for this service'},'—'))));
       updateRow(row);
     }
-    if(!catalog.length)serviceBody.append(el('tr',{},el('td',{colspan:String(8+groups.length),class:'lb-service-empty'},'No services are available.')));
+    if(!catalog.length)serviceBody.append(el('tr',{},el('td',{colspan:String(7+groups.length),class:'lb-service-empty'},'No services are available.')));
   }
   function required(){
     const enabled=node.controls.get('enabled').checked;
-    for(const key of ['peak_start','peak_end','download_kbps'])node.controls.get(key).required=enabled;
+    for(const key of ['peak_start','peak_end'])node.controls.get(key).required=enabled;
   }
   node.controls.get('enabled').addEventListener('change',()=>{required();error.hidden=true;});
   node.controls.get('fup_level').addEventListener('change',()=>{error.hidden=true;});
@@ -170,7 +192,8 @@ function settingsForm(submit){
     lock(busy){
       save.disabled=busy;
       for(const input of node.controls.values())input.disabled=busy;
-      for(const row of serviceRows){row.custom.disabled=busy;updateRow(row);if(busy)for(const field of [row.level,row.threshold,row.days,row.start,row.end,row.speed,...row.groupSpeeds.values()])field.disabled=true;}
+      for(const field of costs.values())field.disabled=busy;
+      for(const row of serviceRows){row.custom.disabled=busy;updateRow(row);if(busy)for(const field of [row.level,row.threshold,row.days,row.start,row.end,...row.groupSpeeds.values()])field.disabled=true;}
     }
   };
 }
@@ -235,7 +258,7 @@ export async function showLbAbuse({main,actor,request,toast}){
     fmt=new Intl.DateTimeFormat(undefined,{timeZone:s.timezone,dateStyle:'medium',timeStyle:'short',hourCycle:'h23'});
     const customCount=Object.keys(s.services||{}).length;
     summary.textContent=s.enabled
-      ? percent(s.threshold_percent)+' of daily FUP '+s.fup_level+' for '+duration(s.consecutive_days)+' · '+s.download_kbps.toLocaleString()+' Kbit/s from '+s.peak_start+' to '+s.peak_end+' · '+s.timezone+(customCount?' · '+customCount+' service overrides':'')
+      ? percent(s.threshold_percent)+' of daily FUP '+s.fup_level+' for '+duration(s.consecutive_days)+' · '+(s.group_limits?'Group limits from ':s.download_kbps.toLocaleString()+' Kbit/s from ')+s.peak_start+' to '+s.peak_end+' · '+s.timezone+(customCount?' · '+customCount+' service overrides':'')
       : 'Detection and peak limits are off. Configure the rule in Settings.';
     if(replaceDraft||!dirty){dirty=false;revision=s.revision;editor.set(s);}
     updateRows();

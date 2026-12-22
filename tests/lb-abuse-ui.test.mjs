@@ -63,17 +63,17 @@ test('The Settings tab submits a typed, revision-checked overnight rule and refr
   click('Settings');
   const form=main.find('form'),input=name=>form.controls.get(name);
   assert.equal(input('enabled').checked,false);
-  assert.equal(input('download_kbps').required,false);
+  assert.equal(input('download_kbps'),undefined);
   assert.deepEqual(input('fup_level').children.map(o=>o.textContent),['FUP 1','FUP 3']);
   input('fup_level').value='3';
   input('enabled').checked=true;input('enabled').emit('change');
-  assert.ok(input('download_kbps').required&&input('peak_start').required&&input('peak_end').required);
+  assert.ok(input('peak_start').required&&input('peak_end').required);
   input('peak_start').value='20:00';input('peak_end').value='01:59';
-  input('threshold_percent').value='175';input('consecutive_days').value='7';input('download_kbps').value='4096';
+  input('threshold_percent').value='175';input('consecutive_days').value='7';
   form.emit('input');form.emit('submit');form.emit('submit');
   assert.equal(calls.length,2);
   assert.deepEqual(calls[1],[base+'/settings',{method:'POST',body:{revision:4,enabled:true,fup_level:3,threshold_percent:175,consecutive_days:7,
-    peak_start:'20:00',peak_end:'01:59',download_kbps:4096}}]);
+    peak_start:'20:00',peak_end:'01:59',services:{},group_costs:{},group_limits:{}}}]);
   assert.equal(main.find('button','Save settings').disabled,true);
   saving.resolve();await setImmediate();
   click('Abuse cases');
@@ -136,7 +136,7 @@ test('A removed FUP level remains visible and cannot be enabled by accident',asy
   form.controls.get('enabled').checked=false;
   form.emit('submit');await setImmediate();
   assert.deepEqual(calls[1],[base+'/settings',{method:'POST',body:{revision:4,enabled:false,fup_level:4,
-    threshold_percent:150,consecutive_days:5,peak_start:'',peak_end:'',download_kbps:null}}]);
+    threshold_percent:150,consecutive_days:5,peak_start:'',peak_end:'',services:{},group_costs:{},group_limits:{}}}]);
 });
 
 test('Viewing updated cases preserves a settings draft until an explicit reload',async t=>{

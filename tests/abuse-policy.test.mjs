@@ -165,3 +165,14 @@ test('A live session follows both peak boundaries and the case persists across d
   assert.equal(authorize(), '512/2000');
   assert.equal(service.pendingActions().length, 0, 'A stale accounting session must not receive a policy change');
 });
+
+test('category costs only change CDN and International totals for both authorization and CoA',()=>{
+  const original=grouped().replaceAll('QOS-INTERNATIONAL;total=2000k','QOS-INTERNATIONAL;total=9000k');
+  const rule={category_limits:{'QOS-INTERNATIONAL':5200,'QOS-CDN':700}};
+  const cap=abuseBatch(sub=>sub.rule);
+  const expected=original.replaceAll('QOS-INTERNATIONAL;total=9000k','QOS-INTERNATIONAL;total=5200k').replaceAll('QOS-CDN;total=8000k','QOS-CDN;total=700k');
+  assert.equal(cap(original,{rule}),expected);
+  assert.equal(cap(original,{rule:{category_limits:{'QOS-CDN':9000}}}),original);
+  assert.equal(capAbusePolicy('rate:8000/1000',rule),'rate:8000/1000');
+  assert.equal(capAbusePolicy(grouped(),rule),grouped().replaceAll('QOS-CDN;total=8000k','QOS-CDN;total=700k'));
+});

@@ -4,7 +4,7 @@ import { IMPORTED_SERVICE_GROUPS } from './imported-service.mjs';
 // Only lower existing shaping values. Preserve wire order, the actual FUP
 // stage, upload, network attributes and each NAS's queue/membership settings.
 const groupIds=new Map(IMPORTED_SERVICE_GROUPS.flatMap(([name,id])=>[[name,String(id)],[String(id),String(id)]]));
-function capAttribute(attribute, limit, groupCaps) {
+function capAttribute(attribute, limit, groupCaps, totals) {
   const { name, value } = attribute;
   if (name === 'Mikrotik-Rate-Limit') {
     if(limit===null)return attribute;
@@ -14,11 +14,12 @@ function capAttribute(attribute, limit, groupCaps) {
   if (name !== 'Cisco-AVPair') return attribute;
   const [family, ...entries] = value.split(';');
   if (!['QOS', 'QOS-FLOW', 'QOS-CDN', 'QOS-INTERNATIONAL'].includes(family)) return attribute;
+  if(totals&&!Object.hasOwn(totals,family))return attribute;
   const rates = entries.map(entry => {
     const [key, rate] = entry.split('=');
     const current = Number(rate.slice(0, -1));
     const groupLimit=(family==='QOS'||family==='QOS-FLOW')?groupCaps?.[groupIds.get(key)]:undefined;
-    const ceiling=Math.min(limit??Number.POSITIVE_INFINITY,groupLimit??Number.POSITIVE_INFINITY);
+    const ceiling=totals?.[family]??Math.min(limit??Number.POSITIVE_INFINITY,groupLimit??Number.POSITIVE_INFINITY);
     if(!Number.isFinite(ceiling))return entry;
     // Group 1120's 0k is unlimited. A finite abuse ceiling makes it bounded.
     return (current===0&&family==='QOS')||current>ceiling?key+'='+ceiling+'k':entry;
@@ -28,8 +29,11 @@ function capAttribute(attribute, limit, groupCaps) {
 
 export function capAbusePolicy(policy, rule) {
   if (!rule || policy === 'disconnect') return policy;
-  const limit = rule.download_kbps;
-  if (!Number.isSafeInteger(limit) || limit < 64 || limit > 1000000)
+  if(rule.category_limits&&Object.entries(rule.category_limits).some(([key,n])=>
+    !['QOS-CDN','QOS-INTERNATIONAL'].includes(key)||!Number.isSafeInteger(n)||n<64||n>1000000))
+    throw new TypeError('Invalid abuse category limit');
+  const limit = rule.category_limits ? null : rule.download_kbps;
+  if (!rule.category_limits && (!Number.isSafeInteger(limit) || limit < 64 || limit > 1000000))
     throw new TypeError('Invalid abuse download ceiling');
   const groupCaps=rule.group_download_kbps??null;
   if(groupCaps!==null&&(!groupCaps||typeof groupCaps!=='object'||Array.isArray(groupCaps)||
@@ -44,11 +48,12 @@ export function capAbusePolicy(policy, rule) {
   if (policy.startsWith('imported:')) {
     const data = JSON.parse(policy.slice(9));
     for (const key of ['radius_attributes', 'reply_attributes'])
-      data[key] = data[key].map(a => capAttribute(a, limit, groupCaps));
+      data[key] = data[key].map(a => capAttribute(a, limit, groupCaps, rule.category_limits));
     const result = 'imported:' + JSON.stringify(data);
     if (result !== policy) policyFields(result); // Validate the generated RADIUS attributes.
     return result;
   }
+  if(rule.category_limits)return policy;
   const { rate_profile, rate, international_kbps } = policyFields(policy);
   const [down, up] = rate.split('/').map(Number);
   if (rate_profile === 'filter-id') return 'rate:' + Math.min(down, limit) + '/' + up;
@@ -63,7 +68,7 @@ export function abuseBatch(resolve) {
   return (policy, sub, plan) => {
     const rule = resolve(sub, plan);
     if (!rule) return policy;
-    const key=JSON.stringify([rule.download_kbps,rule.group_download_kbps??null]);
+    const key=JSON.stringify([rule.category_limits??null,rule.download_kbps,rule.group_download_kbps??null]);
     if (!byRate.has(key)) byRate.set(key, new Map());
     const cache = byRate.get(key);
     if (!cache.has(policy)) cache.set(policy, capAbusePolicy(policy, rule));
