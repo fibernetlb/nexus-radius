@@ -31,6 +31,7 @@ function annualResults(db,period,zone,currency){
     line.cents+=cents;
     line.count+=count;
     group.set(key,line);
+    return line;
   }
   const annual=months.map(month=>{
     const totals=new Map();
@@ -41,7 +42,9 @@ function annualResults(db,period,zone,currency){
     entry(currency);
     for(const row of income)if(row.month===month){
       const item=entry(row.currency);
-      add(byReseller,row.currency,row.id,row.name,row.cents,row.payments);
+      const reseller=add(byReseller,row.currency,row.id,row.name,row.cents,row.payments);
+      reseller.months??={};
+      reseller.months[month]={payments:row.payments,cents:row.cents};
       item.payments+=row.payments;
       item.income_cents+=row.cents;
     }
@@ -57,6 +60,12 @@ function annualResults(db,period,zone,currency){
 }
 
 const categories=['Bandwidth','Company bills','Rent','Salaries','Other expenses'];
+function monthlyBills(db,period,category=null,code=null){
+    const last=new Date(Date.UTC(+period.slice(0,4),+period.slice(5),0)).getUTCDate();
+    const rows=db.prepare('SELECT b.id,b.category,b.payee,b.description,b.cents,b.currency,b.due,b.monthly,r.paid_on FROM company_bills b LEFT JOIN company_receipts r ON r.bill=b.id AND r.period=? WHERE substr(b.due,1,7)<=? AND (b.monthly=1 OR substr(b.due,1,7)=?) AND (b.stop_month IS NULL OR b.stop_month>?) AND (? IS NULL OR (b.category=? AND b.currency=?)) ORDER BY b.payee').all(period,period,period,period,category,category,code);
+    for(const row of rows)row.due=period+'-'+String(Math.min(last,+row.due.slice(-2))).padStart(2,'0');
+    return rows.sort((a,b)=>a.due.localeCompare(b.due));
+}
 function validDay(s){
   return typeof s==='string'&&/^20\d\d-\d\d-\d\d$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().startsWith(s);
 }
@@ -67,10 +76,13 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
   const period=query.month??today.slice(0,7);
   if(typeof period!=='string'||!validDay(period+'-01'))fail(400,'Invalid month');
   if(method==='GET'){
-    const last=new Date(Date.UTC(+period.slice(0,4),+period.slice(5),0)).getUTCDate();
-    const rows=db.prepare('SELECT b.id,b.category,b.payee,b.description,b.cents,b.currency,b.due,b.monthly,r.paid_on FROM company_bills b LEFT JOIN company_receipts r ON r.bill=b.id AND r.period=? WHERE substr(b.due,1,7)<=? AND (b.monthly=1 OR substr(b.due,1,7)=?) AND (b.stop_month IS NULL OR b.stop_month>?) ORDER BY b.payee').all(period,period,period,period);
-    for(const row of rows)row.due=period+'-'+String(Math.min(last,+row.due.slice(-2))).padStart(2,'0');
-    return {data:{...annualResults(db,period,zone,currency),rows:rows.sort((a,b)=>a.due.localeCompare(b.due)),today,period,zone,currency,categories}};
+    if(query.category!==undefined){
+      if(!categories.includes(query.category)||typeof query.currency!=='string'||!/^[A-Z]{3}$/.test(query.currency))fail(400,'Invalid expense category or currency');
+      const items=Array.from({length:12},(_,i)=>monthlyBills(db,period.slice(0,5)+String(i+1).padStart(2,'0'),query.category,query.currency)).flat();
+      return {data:{items,today}};
+    }
+    const rows=monthlyBills(db,period);
+    return {data:{...annualResults(db,period,zone,currency),rows,today,period,zone,currency,categories}};
   }
   if(method!=='POST'||!b||typeof b.id!=='string'||!/^[a-f0-9-]{36}$/.test(b.id))fail(400,'Invalid expense request');
   return tx(()=>{

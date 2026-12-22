@@ -40,10 +40,38 @@ export async function showExpenses({main,request,toast}){
         const title=income?'Income by reseller':'Expenses by category';
         const rows=(income?d.yearIncome:d.yearExpenses).filter(r=>r.currency===code).sort((a,b)=>b.cents-a.cents||a.name.localeCompare(b.name));
         const total=income?totals.income_cents:totals.expenses_cents;
+        async function details(row){
+          const body=el('div',{},'Loading…');
+          const detail=dialog(row.name+' · '+year,body,{className:income?'':'rf-dialog--wide',onClose:()=>detail.remove()});
+          host.append(detail);
+          detail.showModal();
+          try{
+            let items,columns;
+            if(income){
+              items=d.annual.map(({month},i)=>({id:month,month:new Date(year,i,1).toLocaleString('en',{month:'long'}),
+                payments:0,cents:0,...row.months[month]}));
+              columns=[{key:'month',label:'Month'},{key:'payments',label:'Payments',align:'right'}];
+            }else{
+              const data=await request(path+'?'+new URLSearchParams({month:d.period,category:row.id,currency:code}));
+              if(!detail.open)return;
+              items=data.items;
+              columns=[{key:'due',label:'Due date'},{key:'payee',label:'Payee'},{key:'description',label:'Description'},
+                {key:'monthly',label:'Frequency',value:r=>r.monthly?'Monthly':'Once'},
+                {key:'status',label:'Status',value:r=>r.paid_on?'Paid':r.due<data.today?'Overdue':'Pending'},
+                {key:'paid_on',label:'Paid on'}];
+            }
+            columns.push({key:'cents',label:income?'Total paid':'Amount',align:'right',render:r=>money(r.cents,code)});
+            const sum=items.reduce((n,r)=>n+r.cents,0);
+            body.replaceChildren(heading(money(sum,code)),el('p',{},income?'Monthly payments received':'All bills due in '+year),
+              ...(sum!==row.cents?[el('p',{role:'status'},'The ledger changed. Refresh Accounting to update the yearly totals.')]:[]),
+              table({rows:items,columns,rowKey:r=>income?r.id:r.id+'-'+r.due,caption:row.name+' · '+year,
+                pagination:!income,pageSize:income?12:15,search:income?false:'Search expenses'}));
+          }catch(e){body.textContent=e.message}
+        }
         const content=el('div',{},heading(money(total,code)),
           el('p',{},income?'Payments received during '+year+'.':'All bills due in '+year+', including unpaid and scheduled expenses.'),
-          table({rows,caption:title,search:income?'Search resellers':false,emptyText:income?'No reseller payments this year.':'No expenses this year.',
-            columns:[{key:'name',label:income?'Reseller':'Category'},
+          table({rows,onRowClick:details,caption:title,search:income?'Search resellers':false,emptyText:income?'No reseller payments this year.':'No expenses this year.',
+            columns:[{key:'name',label:income?'Reseller':'Category',render:r=>button(r.name+' ↗',()=>details(r))},
               {key:'count',label:income?'Payments':'Bills',align:'right'},
               {key:'cents',label:income?'Total paid':'Total expenses',align:'right',render:r=>money(r.cents,code)}]}));
         const modal=dialog(title+' · '+year,content,{onClose:()=>modal.remove()});
