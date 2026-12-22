@@ -58,14 +58,14 @@ const styles=`<styleSheet xmlns="${ns}">
 <fills count="5"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>${colors.map(rgb=>`<fill><patternFill patternType="solid"><fgColor rgb="FF${rgb}"/><bgColor indexed="64"/></patternFill></fill>`).join('')}</fills>
 <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
 <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-<cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<cellXfs count="7"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
 <xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
 ${colors.map((_,i)=>`<xf numFmtId="49" fontId="1" fillId="${i+2}" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center" indent="1" horizontal="left"/></xf>`).join('')}
-<xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyProtection="1"><protection locked="0"/></xf></cellXfs>
+<xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyProtection="1"><protection locked="0"/></xf><xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`;
 
-function sheetXml({rows,widths=[],header=true,readOnly=[],addOnly=[],unlocked=[]},budget){
+function sheetXml({rows,widths=[],header=true,amounts=false,readOnly=[],addOnly=[],unlocked=[]},budget){
   requireValue(Array.isArray(rows)&&rows.length>0&&rows.length<=maxRows,tooBig);
   const n=rows.reduce((n,row)=>Math.max(n,row.length),0);
   requireValue(n>0&&n<=maxCols&&(budget.cells-=rows.length*n)>=0,tooBig);
@@ -82,6 +82,11 @@ function sheetXml({rows,widths=[],header=true,readOnly=[],addOnly=[],unlocked=[]
     const title=header&&i===0;
     let line=`<row r="${i+1}"${title?' ht="27" customHeight="1"':''}>`;
     row.forEach((value,c)=>{
+      if(amounts&&!title&&typeof value==='number'){
+        requireValue(Number.isFinite(value),'Invalid accounting amount.');
+        line+='<c r="'+columnName(c)+(i+1)+'" s="6"><v>'+value.toFixed(2)+'</v></c>';
+        return;
+      }
       const writable=!title&&unlocked.includes(c);
       if(value==null||value===''){
         if(writable)line+=`<c r="${columnName(c)}${i+1}" s="5"/>`;

@@ -1,3 +1,4 @@
+import {annualRecords,downloadAccounting} from './accounting-xlsx.js';
 import {referenceElement as el,referenceButton as button,referencePanel as panel,referenceHeading as heading,
   referenceDialog as dialog,referenceTabs as tabs,referenceTable as table} from './reference-layout.js';
 
@@ -264,17 +265,7 @@ export async function showExpenses({main,request,toast}){
       el('thead',{},el('tr',{},labels.map((text,i)=>el('th',{scope:'col',style:{...(i===0?pin:{}),position:'sticky',top:'0',zIndex:i===0?'4':'3',background:i>=fields.length&&months[i-fields.length]===d.period?'#ffedd5':'#f1f5f9',color:'#263447',textAlign:i>=fields.length?'right':'left'}},text)))),body,foot);
     const view=el('div',{tabindex:0,style:{overflow:'auto',maxHeight:'55vh',maxWidth:'100%'},
       onscroll:e=>{position.left=e.target.scrollLeft;position.top=e.target.scrollTop}},grid);
-    function resellerRows(){
-      const received=new Set(d.yearIncome.map(r=>r.id));
-      const empty=d.resellerRoster.filter(r=>!received.has(r.id)).map(r=>({...r,currency:d.currency,cents:0,months:{}}));
-      return [...d.yearIncome,...empty].map(r=>({...r,payee:r.name,total:r.cents}))
-        .sort((a,b)=>a.name.localeCompare(b.name)||a.currency.localeCompare(b.currency));
-    }
-    const records=income?resellerRows():d.schedules.map(s=>{
-      const bills=Object.values(s.months);
-      const collect=k=>[...new Set(bills.map(b=>b[k]).filter(Boolean))].join(' / ');
-      return {...s,payee:collect('payee'),category:collect('category'),description:collect('description'),frequency:bills[0].monthly?'Monthly':'Once'};
-    }).sort((a,b)=>a.category.localeCompare(b.category)||a.payee.localeCompare(b.payee));
+    const records=annualRecords(d,income);
     const number=n=>(n/100).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
     function paymentCell(row,month){
       const {cents=0,payments=0}=row.months[month]??{};
@@ -429,7 +420,14 @@ export async function showExpenses({main,request,toast}){
     const summary=d.results.map(r=>el('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(170px,1fr))',gap:'10px',padding:'12px'}},
       [['Reseller income',r.income_cents],['All expenses',r.expenses_cents],['Net profit',r.profit_cents]].map(([title,value],index)=>
         el('div',{},el('small',{},title),el('strong',{style:{display:'block',fontSize:'20px',color:index===2?(value<0?'#b42318':'#087550'):'inherit'}},money(value,r.currency))))));
-    host.replaceChildren(heading('Accounting',[picker,button('Add expense',add,'primary')]),
+    host.replaceChildren(heading('Accounting',[picker,
+      button('Export Excel',async event=>{
+        const control=event.currentTarget;
+        control.disabled=true;
+        try{await downloadAccounting(d)}catch(e){toast(e.message,true)}
+        finally{control.disabled=false}
+      },{icon:'download',title:'Download all three yearly tables for '+period.slice(0,4)}),
+      button('Add expense',add,'primary')]),
       ...yearChart(d,editBill,resume),
       annualTable(d),
       annualTable(d,editBill),
