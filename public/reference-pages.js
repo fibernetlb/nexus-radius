@@ -1,5 +1,5 @@
 import {logoPicker} from './dashboard-logo.js';
-import { applyDashboardName, formatUptime, referenceElement as el, referenceButton as button, referenceHeading as heading, referencePanel as panel, referenceTable as table, referenceTabs as tabs, referenceForm as form, referenceDialog as dialog } from './reference-layout.js';
+import { groupAllows, groupDetailTab, applyDashboardName, formatUptime, referenceElement as el, referenceButton as button, referenceHeading as heading, referencePanel as panel, referenceTable as table, referenceTabs as tabs, referenceForm as form, referenceDialog as dialog } from './reference-layout.js';
 import {subscriberEditor} from './subscriber-editor.js';
 import {showLbAbuse} from './lb-abuse.js';
 import {quotaGauge,quotaCandles,quotaAmounts,quotaHint,quotaHistoryPeriod} from './quota-candles.js';
@@ -329,6 +329,7 @@ export function createReferencePages(ctx) {
     function renderClock(row){
       const value=el('span',{style:{fontVariantNumeric:'tabular-nums',whiteSpace:'nowrap'}},formatUptime(currentUptime(row)));
       clocks.set(value,row);
+      if(!groupAllows(actor,'/users?status=online'))return value;
       return el('button',{type:'button',class:'rf-uptime-open',title:'Open this subscriber’s connection history',
         'aria-label':'Connection history for '+row.username+', uptime '+formatUptime(currentUptime(row)),
         onclick:event=>{event?.stopPropagation?.();userConnectionDialog(row);}},value);
@@ -339,7 +340,7 @@ export function createReferencePages(ctx) {
     const params=new URLSearchParams({status,line_type:line}),endpoint='/users/directory?'+params;
     const host=el('div',{class:'rf-user-list'}),liveState=el('span',{class:'rf-table-status',title:ONLINE_TRAFFIC_HELP,hidden:true});
     const quotaState=el('span',{class:'rf-table-status',role:'status',hidden:true,style:{fontSize:'12px',color:'var(--rf-orange)'},title:'Daily usage comes from NetFlow. Live traffic rates do not consume quota directly.'});
-    const statuses=['all','online','offline','active','inactive','stopped','expired','expiring_soon','new_this_month','pending_refill','no_pending_refill','has_freetime','has_static_ip','monthly_fup','overdue','owes_money','line_cancelled','top_daily','top_monthly'];
+    const statuses=['all','online','offline','active','inactive','stopped','expired','expiring_soon','new_this_month','pending_refill','no_pending_refill','has_freetime','has_static_ip','monthly_fup','overdue','owes_money','line_cancelled','top_daily','top_monthly'].filter(k=>k!=='online'||groupAllows(actor,'/users?status=online'));
     const filters=form([
       select('status','Status',archived?[option('archived','Archived')]:statuses.map(v=>option(v,human(v))),{value:status}),
       select('line_type','Line type',['all','none','fiber','dsl'].map(v=>option(v,human(v))),{value:line})
@@ -375,6 +376,7 @@ export function createReferencePages(ctx) {
       },
       render:(row,value)=>{
         const q=quotaById.get(row.id),target=q??row;
+        if(!groupDetailTab(actor,'Quota'))return bytes(value);
         const gauge=quotaGauge({id:row.id,used:value,free:q?.bypass_bytes,limit:allowance(row),
           display_fup_level:target.display_fup_level,display_quota_bytes:target.display_quota_bytes,
           time:q?.free_time_bytes,bypass:q?.network_bypass_bytes});
@@ -396,7 +398,7 @@ export function createReferencePages(ctx) {
       {key:'uptime_seconds',label:'Uptime',filter:true,liveRate:true,value:u=>currentUptime(u),
         render:renderClock,searchValue:u=>formatUptime(currentUptime(u))},
       'created_at','address','building','switch_name','device','line_type','line_id','note'].map(c=>typeof c==='string'?{key:c,label:human(c.replace(/_cents$/,'')),filter:true,render:(u,v)=>/_bytes$/.test(c)?bytes(v):/_cents$/.test(c)?money(v,settings.billing_currency):/(_at|last_activity)$/.test(c)?date(v):shown(v)}:c);
-    if(!archived)definitions.splice(6,0,...['download','upload'].map(direction=>({key:direction+'_bps',liveRate:true,label:direction==='download'?'Download':'Upload',filter:true,align:'right',value:u=>trafficRateView(u,direction).value,searchValue:u=>trafficRateView(u,direction).text,render:u=>rateCells.render(u,direction)})));
+    if(!archived&&groupAllows(actor,'/graph'))definitions.splice(6,0,...['download','upload'].map(direction=>({key:direction+'_bps',liveRate:true,label:direction==='download'?'Download':'Upload',filter:true,align:'right',value:u=>trafficRateView(u,direction).value,searchValue:u=>trafficRateView(u,direction).text,render:u=>rateCells.render(u,direction)})));
     const grid=fullAdmin?userGrid({actor,request,params}):null;
     if(grid)definitions.push(...grid.moreColumns());
     definitions.push({key:'actions',label:'Actions',sortable:false,filter:false,
@@ -404,7 +406,7 @@ export function createReferencePages(ctx) {
       render:u=>el('div',{class:'rf-row-actions'},
         button('Actions',event=>{event?.stopPropagation?.();selection&&selected.length>1&&selected.includes(u.id)?selection.show():userActions(u);},{variant:'quiet','aria-label':'Actions for '+u.username}))});
     const defaults=['username','name','mobile','plan_name','reseller_username','online','valid_until','status','used_bytes','ip_mac','actions'];
-    if(status==='online')defaults.push('download_bps','upload_bps');
+    if(status==='online'&&groupAllows(actor,'/graph'))defaults.push('download_bps','upload_bps');
     const layout=createUserColumns({actor,archived,online:status==='online',definitions,defaults,
       onError:()=>toast('Browser storage is unavailable. This column layout will last until you leave the page.',true)});
     const {chosen}=layout;
@@ -496,11 +498,12 @@ export function createReferencePages(ctx) {
         if(liveState.textContent!==text)liveState.textContent=text;
       },isActive:active,eligible,onlineOnly:status==='online'});
     };
+    const liveHeader=watch&&el('label',{style:{whiteSpace:'nowrap',cursor:'pointer'}},watch.pageBox,' Live');
     function orderedColumns(){
       const visible=layout.visible();
-      const ratesAt=visible.findIndex(c=>c.key==='download_bps'||c.key==='upload_bps');
+      const ratesAt=!watch?-1:visible.findIndex(c=>c.key==='download_bps'||c.key==='upload_bps');
       // The Live checkbox travels with the first visible rate, separate from row selection.
-      if(ratesAt>=0)visible.splice(ratesAt,0,{key:'live',label:'Live',width:'1%',align:'center',sortable:false,filter:false,liveKey:u=>JSON.stringify([u.username,u.online,u.traffic?.status==='restricted']),render:u=>watch.checkbox(u)});
+      if(ratesAt>=0)visible.splice(ratesAt,0,{key:'live',label:liveHeader,width:'1%',align:'center',sortable:false,filter:false,liveKey:u=>JSON.stringify([u.username,u.online,u.traffic?.status==='restricted']),render:u=>watch.checkbox(u)});
       return {visible,ratesAt};
     }
     let detailsReady=false,loadingDetails=false;
@@ -520,7 +523,7 @@ export function createReferencePages(ctx) {
       stopClock=!archived&&chosen.has('uptime_seconds')?everySecond(paintClocks,active):null;
       const {visible,ratesAt}=orderedColumns();
       const showQuota=!archived&&chosen.has('used_bytes');
-      currentTable=recordTable(tableRows(),visible,{search:'Search users',toolbarHost,liveRows:showQuota||ratesAt>=0||!!stopClock||status==='online',selectable:!actor.read_only,selectOnRowClick:!!selection,selectMatching:!!selection,onSelectionChange:selectionChanged,caption:'Subscribers'});
+      currentTable=recordTable(tableRows(),visible,{onVisibleRows:ratesAt>=0?watch?.setVisible:undefined,search:'Search users',toolbarHost,liveRows:showQuota||ratesAt>=0||!!stopClock||status==='online',selectable:!actor.read_only,selectOnRowClick:!!selection,selectMatching:!!selection,onSelectionChange:selectionChanged,caption:'Subscribers'});
       if(watch)watch.controls.hidden=ratesAt<0;
       if(selected.length)currentTable.setSelected(selected);
       replace(host,currentTable);syncLive(ratesAt>=0);syncQuota(showQuota);
@@ -655,7 +658,7 @@ export function createReferencePages(ctx) {
       else {const value=data.tabs?.[name]??await request(`/users/${encodeURIComponent(id)}/${name}`);node=panel(human(name),details(value));}
       if(turn===ticket&&host.isConnected)replace(host,node);
     }catch(e){if(turn===ticket)replace(host,message(e.message,'error'));}};
-    const names=['Overview','Info','Location','Documents','Quota','Live graph','Speed history','Invoices','Wallet','Counters','Refills','Logs'];
+    const names=['Overview','Info','Location','Documents','Quota','Live graph','Speed history','Invoices','Wallet','Counters','Refills','Logs'].filter(label=>groupDetailTab(actor,label));
     const selected=requestedTab||userTabs.get(id)||'overview',entries=names.map(label=>({label,value:label.toLowerCase().replace(' ','_')})),initial=entries.some(e=>e.value===selected)?selected:'overview';
     const setupNote=u.provisioning_required===true?el('p',{class:'rf-chart-caption',role:'note'},'PPP login is off. Set a password in Info to enable login.'):null;
     replace(main,heading(u.username,[button('Back to users',()=>navigate('/users')),!actor.read_only?button('Change Service',()=>changeService(u)):null,!actor.read_only?button('Actions',()=>userActions(u)):null]),setupNote,tabs(entries,show,{label:'User sections',value:initial}),host);await show(initial);
@@ -767,7 +770,10 @@ export function createReferencePages(ctx) {
       if(diagnosticsFirst)addDiagnostics();
       const execute=async(action,body={})=>{const result=await request(base+'/'+action,{method:'POST',body:{...body,request_id:crypto.randomUUID()}});toast(result.queued_sessions!=null?'Disconnect queued; check session delivery status':'Action recorded');refresh();return result;};
       const grant=(action,label,days=false)=>modalEditor(label,[...(days?[number('days','Days',{required:true,min:1,max:366})]:[]),text('reason','Reason',{required:true,type:'textarea'}),check('confirm_complimentary','Confirm this is a complimentary grant without a charge')],{save:values=>request(base+'/actions/'+action,{method:'POST',body:{...values,request_id:crypto.randomUUID()}})});
-      add('Edit',()=>tab('info'));add('View User Sessions',()=>tab('live_graph'));add('Wallet',()=>tab('wallet'));add('Copy Details',async()=>{await navigator.clipboard.writeText(`${user.username}\n${user.name}\n${user.plan_name}\n${user.framed_ip||''}`);toast('User details copied');});
+      add(actor.read_only?'View info':'Edit',()=>tab('info'));
+      if(groupDetailTab(actor,'Live graph'))add('View User Sessions',()=>tab('live_graph'));
+      if(groupDetailTab(actor,'Wallet'))add('Wallet',()=>tab('wallet'));
+      add('Copy Details',async()=>{await navigator.clipboard.writeText(`${user.username}\n${user.name}\n${user.plan_name}\n${user.framed_ip||''}`);toast('User details copied');});
       if(!actor.read_only){
         add('Renew',()=>openRecharge({base,user,request,confirmPurchase,details,message,money,date,toast,refresh,navigate}));
         add('Bind MAC',()=>modalEditor('Bind MAC',[text('mac_address','MAC address',{required:true,value:user.mac_address||'',help:'The NAS must include Calling-Station-Id in RADIUS requests. A changed binding reconnects active sessions.'})],{save:values=>request(base+'/actions/bind-mac',{method:'POST',body:{...values,request_id:crypto.randomUUID()}})}));
@@ -976,6 +982,7 @@ export function createReferencePages(ctx) {
     const url=new URL(route,'http://nexus.local'),path=url.pathname,query=url.searchParams;
     replace(main,message('Loading…'));main.setAttribute('aria-busy','true');
     try {
+      if(!groupAllows(actor,route)){replace(main,message('This page is unavailable for your permission group.'));return;}
       if(path==='/'||path==='/overview'){
         const [data,{renderPulseDashboard}]=await Promise.all([request('/overview'),import('./pulse-dashboard.js')]);
         if(token===generation){

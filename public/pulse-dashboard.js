@@ -1,4 +1,4 @@
-import {referenceElement as el, referenceIcon as icon, referenceButton as button, formatUptime} from './reference-layout.js';
+import {groupAllows,referenceElement as el, referenceIcon as icon, referenceButton as button, formatUptime} from './reference-layout.js';
 import {pulseChart} from './pulse-chart.js';
 
 const integer=new Intl.NumberFormat('en-US');
@@ -28,27 +28,27 @@ function glyph(name){
     timer:'M21 14a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 10v4l3 1M9 2h6'
   }[name]);return node;
 }
-function metric(name,label,value,href,secondary,secondaryPath){
-  const primary=link(href,'pl-primary',el('span',{class:'pl-label'},glyph(name),label),
+function metric(actor,name,label,value,href,secondary,secondaryPath){
+  const primary=(groupAllows(actor,href)?link:(_,css,...body)=>el('span',{class:css},body))(href,'pl-primary',el('span',{class:'pl-label'},glyph(name),label),
     el('strong',{class:'pl-value'},value));
-  return el('div',{class:'pl-kpi'},primary,secondaryPath?link(secondaryPath,'pl-sub',secondary):el('span',{class:'pl-sub'},secondary));
+  return el('div',{class:'pl-kpi'},primary,secondaryPath&&groupAllows(actor,secondaryPath)?link(secondaryPath,'pl-sub',secondary):el('span',{class:'pl-sub'},secondary));
 }
-function summary(m,defs){
+function summary(m,defs,actor){
   const income=amounts(m.income_by_currency,m.income_cents,m.income_currency);
   return el('section',{class:'pl-panel pl-kpis','aria-label':'Subscriber and billing summary'},
-    metric('wireless','Online now',count(m.online),'/users?status=online',[el('i',{class:'pl-dot'}),count(m.offline)+' offline'],'/users?status=offline'),
-    metric('users','Total subscribers',count(m.subscribers),'/users',[el('b',{},count(m.new_this_month)),' new this month'],'/users?status=new_this_month'),
-    metric('shield','Active accounts',count(m.active),'/users?status=active',count(m.inactive)+' inactive','/users?status=inactive'),
-    metric('wallet','Monthly income',income,'/billing?filter=paid_this_month',defs.period_label||'Gross payments this month'));
+    metric(actor,'wireless','Online now',count(m.online),'/users?status=online',[el('i',{class:'pl-dot'}),count(m.offline)+' offline'],'/users?status=offline'),
+    metric(actor,'users','Total subscribers',count(m.subscribers),'/users',[el('b',{},count(m.new_this_month)),' new this month'],'/users?status=new_this_month'),
+    metric(actor,'shield','Active accounts',count(m.active),'/users?status=active',count(m.inactive)+' inactive','/users?status=inactive'),
+    metric(actor,'wallet','Monthly income',income,'/billing?filter=paid_this_month',defs.period_label||'Gross payments this month'));
 }
-function attention(m,defs){
-  const row=(name,label,value,href)=>link(href,'pl-issue',glyph(name),el('span',{},label),el('strong',{},count(value)),icon('chevron'));
+function attention(m,defs,actor){
+  const row=(name,label,value,href)=>groupAllows(actor,href)&&link(href,'pl-issue',glyph(name),el('span',{},label),el('strong',{},count(value)),icon('chevron'));
   const expiring=row('clock','Expiring soon',m.expiring_soon,'/users?status=expiring_soon');
-  expiring.title=defs.expiring_soon||'Services expiring within seven days';
+  if(expiring)expiring.title=defs.expiring_soon||'Services expiring within seven days';
   return el('section',{class:'pl-panel pl-attention'},el('h2',{},'Needs attention'),el('div',{class:'pl-issues'},
     expiring,row('receipt','Unpaid invoices',m.unpaid_invoices,'/billing?filter=pending'),
     row('lock','Stopped users',m.stopped,'/users?status=stopped'),row('activity','Users in FUP',m.fup,'/users/fup-log')),
-    link('/billing?filter=pending','pl-balance',el('span',{},'Outstanding balance'),
+    groupAllows(actor,'/billing')&&link('/billing?filter=pending','pl-balance',el('span',{},'Outstanding balance'),
       el('strong',{},amounts(m.outstanding_by_currency,m.outstanding_cents,m.currency))));
 }
 function meter(value,label){
@@ -74,7 +74,7 @@ function services(data,actor){
         el('td',{},count(fup)));
     })));
   return el('section',{class:'pl-panel pl-ranking'},el('div',{class:'pl-panel-title'},el('h2',{},'Subscriber services'),
-    link('/services','pl-more','All services',icon('arrow'))),top.length?table:el('p',{class:'pl-empty'},'No subscribers have an assigned service yet.'));
+    groupAllows(actor,'/services')&&link('/services','pl-more','All services',icon('arrow'))),top.length?table:el('p',{class:'pl-empty'},'No subscribers have an assigned service yet.'));
 }
 function systemPanel(data){
   const {server={},collector={}}=data;
@@ -92,12 +92,12 @@ function systemPanel(data){
     link('/nases','pl-feed',el('i',{class:'pl-dot'+(recent?' is-recent':'')}),'NetFlow',
       el('span',{title:seen?new Date(collector.last_seen).toLocaleString():'No exporter batches recorded'},recent?'Last seen '+seen:seen?'No recent flows':'Awaiting data'),icon('chevron')));
 }
-function shortcuts(m,admin){
+function shortcuts(m,admin,actor){
   const item=(name,label,href)=>link(href,'pl-shortcut',icon(name),label,icon('arrow'));
   return el('nav',{class:'pl-shortcuts','aria-label':'Quick links'},
     item('users','Users','/users'),
     admin&&item('briefcase',known(m.resellers)?'Resellers ('+count(m.resellers)+')':'Resellers','/resellers/list'),
-    item('chart','Heavy users','/reports/heavy-users'),
+    groupAllows(actor,'/reports/heavy-users')&&item('chart','Heavy users','/reports/heavy-users'),
     admin&&item('activity','RADIUS Logs','/radius-logs'));
 }
 export function renderPulseDashboard(main,data={}, {actor={},refresh}={}){
@@ -111,8 +111,8 @@ export function renderPulseDashboard(main,data={}, {actor={},refresh}={}){
   const intro=el('div',{class:'pl-intro'},el('div',{class:'pl-title'},el('h1',{},'Network overview'),
     time&&el('span',{class:'pl-time',title:defs.timezone},'Updated '+time)),
     el('div',{class:'pl-actions'},update,!actor.read_only&&link('/users/add','rf-button rf-button--primary pl-add',glyph('add'),'Add user')));
-  main.replaceChildren(el('div',{class:'pl-dashboard'},intro,summary(m,defs),
-    el('div',{class:'pl-grid'},pulseChart(data),attention(m,defs),services(data,actor),
-      admin?systemPanel(data):el('section',{class:'pl-panel pl-tools'},el('h2',{},'Quick links'),shortcuts(m,false))),
-    admin&&shortcuts(m,true)));
+  main.replaceChildren(el('div',{class:'pl-dashboard'},intro,summary(m,defs,actor),
+    el('div',{class:'pl-grid'},pulseChart(data),attention(m,defs,actor),services(data,actor),
+      admin?systemPanel(data):el('section',{class:'pl-panel pl-tools'},el('h2',{},'Quick links'),shortcuts(m,false,actor))),
+    admin&&shortcuts(m,true,actor)));
 }

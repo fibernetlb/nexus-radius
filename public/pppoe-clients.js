@@ -59,12 +59,12 @@ export function showPppoeClients(main,{actor,request,isActive,back}){
  const state=el('span',{class:'rf-table-status',style:{fontVariantNumeric:'tabular-nums'}},'Reading PPPoE sessions…');
  const status=el('span',{class:'rf-table-status',role:'status'});
  const filter=el('select',{class:'rf-input','aria-label':'Filter by RADIUS source',style:{width:'auto'},onchange:()=>paint(true)},el('option',{value:''},'All sources'),...Object.entries(labels).map(([key,name])=>el('option',{value:key},name)));
- const grid=table({rows:[],liveRows:true,caption:'Connected PPPoE clients',search:'Search connected clients',pageSize:30,emptyText:'No matching sessions.',columns:[
+ const grid=table({rows:[],onVisibleRows:watch.setVisible,liveRows:true,caption:'Connected PPPoE clients',search:'Search connected clients',pageSize:30,emptyText:'No matching sessions.',columns:[
   {key:'username',label:'Username',filter:true,render:row=>el('bdi',{},row.username)},
   {key:'instance',label:'Server',filter:true,render:row=>'PPPoE '+row.instance},
   {key:'source',label:'RADIUS / login source',value:sourceName,liveKey:sourceName,filter:true,render:row=>el('span',{class:'rf-status'+(['pppoe_local','this_radius','external_radius','radius_owner'].includes(row.source)?' is-success':''),title:sourceHelp(row)},sourceName(row))},
   {key:'ip',label:'Client IP',filter:true},{key:'ifname',label:'Interface',filter:true},
-  {key:'live',label:'Live',width:'1%',filter:false,sortable:false,align:'center',render:row=>watch.checkbox(row)},
+  {key:'live',label:el('label',{style:{whiteSpace:'nowrap',cursor:'pointer'}},watch.pageBox,' Live'),width:'1%',filter:false,sortable:false,align:'center',render:row=>watch.checkbox(row)},
   ...['download','upload'].map(direction=>({key:direction+'_bps',liveRate:true,label:direction==='download'?'Download':'Upload',filter:false,align:'right',
    value:row=>trafficRateView(row,direction,{now:clock()}).value,render:row=>cells.render(row,direction)}))
  ]});
@@ -79,7 +79,13 @@ export function showPppoeClients(main,{actor,request,isActive,back}){
   if(directoryChanged||grid.hasLiveQuery())grid.setRows(filter.value?rows.filter(row=>row.source===filter.value):rows);
   cells.update(rows);
  }
+ function rateQuery(){
+  if(watch.size<=100)return watch.query;
+  // Positions are valid only for the exact server directory revision.
+  return '?positions='+rows.filter(row=>watch.has(row.id)).map(row=>row.directoryIndex).join(',');
+ }
  function updateDirectory(items){
+  items=items.map((item,directoryIndex)=>({...item,directoryIndex}));
   // CLI ordering can change independently of the sessions. Append newcomers
   // after existing rows, keeping the operator's view steady between polls.
   const incoming=new Map(items.map(item=>[item.id,item]));
@@ -112,7 +118,7 @@ export function showPppoeClients(main,{actor,request,isActive,back}){
   busy=true;clearTimeout(timer);const ticket=++epoch,started=performance.now();
   let deadline=Infinity,interval=watch.seconds*1000;
   try{
-   const data=await request('/pppoe-clients'+watch.query+(revision?'&revision='+revision:''),{timeoutMs:5000});
+   const data=await request('/pppoe-clients'+rateQuery()+(revision?'&revision='+revision:''),{timeoutMs:5000});
    if(!active()||ticket!==epoch)return;
    if(data.status!=='live'){
     if(startingCounters(data.status,performance.now()-opened)){

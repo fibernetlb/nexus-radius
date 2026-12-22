@@ -85,6 +85,10 @@ test('only admins can read physical sessions without subscriber records, rates r
  assert.equal(list.items[1].source,local.size?'other_radius':'unverified');
  assert.ok(list.items.every(item=>!('sid'in item)&&!('download_bps'in item)));assert.notEqual(list.items[0].id,list.items[1].id);
  const watch=list.items[0].id,revision=list.revision;
+ const byPosition=await read({positions:'0',revision});
+ assert.deepEqual(byPosition.rates.map(row=>row.id),[watch]);
+ assert.deepEqual((await read({positions:'0',revision:watch})).rates,[]);
+ for(const positions of ['-1','1,1','0,','10000'])await assert.rejects(read({positions,revision}),{status:400});
  const result=await read({watch,revision});assert.equal(result.items,null);assert.equal(result.rates.length,1);assert.equal(result.rates[0].download_bps,12300);assert.equal(result.rates[0].upload_bps,0);
  const row=clientRates(list.items[0],result.rates[0]);assert.equal(trafficRateView(row,'upload',{now:time}).text,'0 bit/s');assert.equal(trafficRateView(row,'upload',{now:time+4000}).text,'—');
  frame.items[0].ifindex=69;
@@ -122,4 +126,36 @@ test('membership survives empty selections, stale responses cannot restore clear
  hold=true;const task=poller.refresh();box.checked=false;box.onchange();hold=false;release();await task;await tick();
  assert.equal(queries.at(-1),'?watch=');assert.equal(updates.at(-1)[0].download_bps,null);assert.equal(updates.at(-1)[0].online,true);
  poller.stop();watch.destroy();
+});
+
+test('visible live selection respects page boundaries, disabled accounts and a single refresh',()=>{
+ const watch=makeWatch(),events=[];
+ watch.subscribe(()=>events.push(watch.query));
+ const rows=[{id:'a',online:true},{id:'b',online:true},{id:'c',online:false},{id:'d',traffic:{status:'restricted'}}];
+ const boxes=rows.map(row=>watch.checkbox(row));
+ watch.setVisible(rows);
+ watch.pageBox.onchange();
+ assert.deepEqual(events,['?watch=a,b']);
+ assert.deepEqual(boxes.map(box=>box.checked),[true,true,false,false]);
+ watch.setVisible([{id:'b'},{id:'e'}]);
+ assert.equal(watch.pageBox.indeterminate,true);
+ watch.pageBox.onchange();
+ assert.equal(watch.query,'?watch=a,b,e');
+ watch.pageBox.onchange();
+ assert.equal(watch.query,'?watch=a');
+ watch.setVisible([]);
+ assert.equal(watch.pageBox.disabled,true);
+ watch.destroy();
+});
+
+test('the live header can select a 500 row page in one update without a long request URL',()=>{
+ const watch=makeWatch();
+ watch.setVisible(Array.from({length:500},(_,i)=>({id:String(i),online:true})));
+ watch.pageBox.onchange();
+ assert.equal(watch.size,500);
+ assert.equal(watch.query,'');
+ assert.equal(watch.pageBox.checked,true);
+ watch.pageBox.onchange();
+ assert.equal(watch.size,0);
+ watch.destroy();
 });

@@ -10,7 +10,7 @@ import { mountServicesWorkspace, resetServicesWorkspace } from './services-works
 import { pendingGroups as matrixPendingGroups, addPendingGroup as addMatrixPendingGroup, removePendingGroup as removeMatrixPendingGroup, setPendingGroup as setMatrixPendingGroup } from './service-matrix.js';
 import { fitMatrixColumns } from './matrix-layout.js';
 import { fetchJsonWithTimeout } from './api-request.js';
-import { createReferenceShell, pulseBrand } from './reference-layout.js';
+import { createReferenceShell, groupHome, pulseBrand } from './reference-layout.js';
 import {quotaGauge} from './quota-candles.js';
 import { createReferencePages } from './reference-pages.js';
 import { createOnlineUsersPoller, createTrafficWatch, onlineTrafficStateLabel, pulseSubscriberRoute, createTrafficCellBindings, retainTrafficRows, sameTrafficDirectory, localOnlineRow, ONLINE_TRAFFIC_HELP } from './online-traffic.js';
@@ -427,8 +427,8 @@ async function startWorkspace() {
   if(!actor||actor!==state.actor)return;
   startingActor=null;
   if(runtime){Object.assign(state.settings,runtime);runtimeActor=actor;runtimeReadAt=Date.now();}
-  if(actor.read_only&&!actor.permissions.includes('view_dashboard_active')&&['','#overview','#ref/overview','#ref/'].includes(location.hash))
-    history.replaceState(null,'','#ref/users');
+  if(actor.read_only&&groupHome(actor)!=='/'&&['','#overview','#ref/overview','#ref/'].includes(location.hash))
+    history.replaceState(null,'','#ref'+groupHome(actor));
   await loadPage({runtimeReady:runtimeActor===actor});
 }
 function focusMainAfterNavigation(main, requested) { if (requested && main.isConnected && !main.contains(document.activeElement)) main.focus({ preventScroll: true }); }

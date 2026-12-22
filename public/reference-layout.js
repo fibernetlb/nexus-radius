@@ -109,6 +109,49 @@ const pulseLanding = {
   Services:'/services',Resellers:'/resellers/list',Money:'/money/pending',
   Reports:'/reports/heavy-users',Settings:'/settings/preferences','Readonly Users':'/readonly-users/list'
 };
+// The server supplies effective grants, excluding unsupported permissions.
+const pageGrants=new Map([
+  ['/', 'view_users view_dashboard_active'],['/overview','view_users view_dashboard_active'],
+  ['/users','view_users'],['/users?status=online','view_users view_sessions_users'],
+  ['/users/locations','view_users'],['/users/archived','view_users'],
+  ['/users/fup-log','view_users view_fup_log'],['/users/counter-fup-log','view_users view_counters'],
+  ['/users/counter-statistics','view_users view_counter_statistics'],['/graph','view_users view_user_graph'],
+  ['/services','list_services'],['/services/distribution','view_service_distribution'],
+  ['/resellers/list','view_resellers'],['/billing','view_users view_transactions'],
+  ['/money/pending','view_transactions'],['/transactions/list','view_users view_transactions'],
+  ['/reports/wallet-transactions','view_users view_transactions'],['/audit/list','view_users view_audit'],
+  ['/report','view_users generate_reports'],['/reports/new-vs-expired','view_users generate_reports'],
+  ['/reports/active-users','view_users view_dashboard_active'],['/reports/online-users-per-service','view_users view_dashboard_active'],
+  ['/reports/heavy-users','view_users view_user_graph'],['/reports/fup-per-reseller','view_users view_fup'],
+  ['/reports/plan-analysis','view_users view_service_distribution'],['/reports/ip-audit','view_users view_ip_audit'],
+  ['/tickets/dashboard','view_all_tickets'],['/tickets/board','view_all_tickets']
+]);
+export function groupAllows(actor,route){
+  if(!actor?.read_only)return true;
+  const url=new URL(route,'http://nexus.local'),path=url.pathname;
+  if(['/account','/account/password','/settings/two-factor-auth'].includes(path))return true;
+  if(/^\/users\/edit\/[^/]+$/.test(path))return actor.permissions?.includes('view_users')===true;
+  const target=path==='/users'&&['online','1'].includes(url.searchParams.get('status'))?'/users?status=online':path;
+  const grants=pageGrants.get(target);
+  return !!grants&&grants.split(' ').every(key=>actor.permissions?.includes(key));
+}
+export function groupHome(actor){
+  if(!actor?.read_only)return '/';
+  return [...pageGrants.keys()].find(path=>groupAllows(actor,path))||'/settings/two-factor-auth';
+}
+export function groupNavigation(actor){
+  const sections=pulseNavigation();
+  if(!actor?.read_only)return sections;
+  return sections.map(section=>({...section,items:section.items.flatMap(item=>{
+    if(!item.children)return groupAllows(actor,item.path)?[item]:[];
+    const children=item.children.filter(c=>groupAllows(actor,c.path));
+    return children.length?[{...item,children}]:[];
+  })})).filter(section=>section.items.length);
+}
+const detailGrants={'Live graph':'view_user_graph','Speed history':'view_user_graph',Quota:'view_fup',Counters:'view_counters',Logs:'view_logs',Invoices:'view_transactions',Wallet:'view_transactions',Refills:'view_transactions'};
+export function groupDetailTab(actor,label){
+  return !actor?.read_only||!detailGrants[label]||actor.permissions?.includes(detailGrants[label])===true;
+}
 function pulseSidebarItem(item,administrator){
   if(!item.children)return item;
   const allowed=item.children.filter(child=>!child.adminOnly||administrator);
@@ -274,7 +317,7 @@ function resellerViewSections(sections){
 export function createReferenceShell({ actor = {}, version = '', route = '/', theme, wallet, onNavigate, onThemeChange, onAccountAction, onSignOut, onReturnToAdmin } = {}) {
   const banner=resellerViewBanner(actor,onReturnToAdmin);
   const administrator=!banner&&actor.role==='admin'&&!actor.read_only;
-  const navigation=pulseNavigation();
+  const navigation=groupNavigation(actor),home=groupHome(actor);
   const sections=banner?resellerViewSections(navigation):navigation;
   const handlers = [], links = new Map(), allRoutes = flatNavigation(sections).filter(item=>!item.adminOnly||administrator);
   const listen = (target, event, fn) => { target.addEventListener(event, fn); handlers.push(() => target.removeEventListener(event, fn)); };
@@ -283,14 +326,14 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   const newPage=()=>el('main', { id: 'reference-main', class: 'rf-main', tabindex: '-1' });
   let main = newPage();
   const content = el('div', { class: 'rf-content' }, main);
-  const brand = el('a', { class: 'rf-brand', href: '#ref/overview', 'aria-label': dashboardName()+' dashboard' }, ...pulseBrand());
+  const brand = el('a', { class: 'rf-brand', href: routeHref(home), 'aria-label': dashboardName()+' dashboard' }, ...pulseBrand());
   const jump = referenceButton('Find a page', openJump, { icon: 'search', className: 'rf-jump', 'aria-label': 'Find a page' });
   jump.append(el('kbd', {}, 'Ctrl K'));
   const nav = el('nav', { class: 'rf-navigation', 'aria-label': 'Main navigation' });
   const drawerClose = referenceButton('Close navigation', () => closeDrawer(), { icon: 'close', className: 'rf-icon-button rf-drawer-close', 'aria-label': 'Close navigation' });
   const sidebar = el('aside', { class: 'rf-sidebar', id: 'reference-navigation' }, el('div', { class: 'rf-sidebar-top' }, brand, drawerClose), nav);
   const go = (path, event) => { if (event && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button > 0)) return; event?.preventDefault(); closeDrawer(); if (onNavigate) onNavigate(path); else window.location.hash = routeHref(path); };
-  listen(brand, 'click', e => go('/', e));
+  listen(brand, 'click', e => go(home, e));
   const sectionTabs=pulseSectionTabs(sections,administrator,listen,go);
   for (const section of sections) {
     const block = el('div', { class: 'rf-nav-section' });
@@ -310,7 +353,7 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   const license = el('a', { href: routeHref('/settings/license') }, 'License'); listen(license, 'click', e => go('/settings/license', e));
   const versionLabel=el('span',{class:'rf-version-label',dataset:{version}});
   paintVersion(versionLabel,dashboardName());
-  sidebar.append(el('div', { class: 'rf-sidebar-footer' }, collapseButton, el('div', { class: 'rf-version' }, versionLabel, banner?null:license)));
+  sidebar.append(el('div', { class: 'rf-sidebar-footer' }, collapseButton, el('div', { class: 'rf-version' }, versionLabel, banner||actor.read_only?null:license)));
   const mobileButton = referenceButton('Open navigation', () => openDrawer(), { icon: 'menu', className: 'rf-icon-button rf-mobile-menu', 'aria-label': 'Open navigation', 'aria-controls': 'reference-navigation', 'aria-expanded': 'false' });
   const breadcrumb = el('nav', { class: 'rf-breadcrumb', 'aria-label': 'Breadcrumb' });
   const clock = el('time', { class: 'rf-clock' });
@@ -375,7 +418,7 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
           nav.scrollTop+=item.top-viewport.top-(viewport.height-item.height)/2;
       });
     }
-    breadcrumb.replaceChildren(el('a', { href: '#ref/overview', onclick: e => go('/', e) }, 'Dashboard'));
+    breadcrumb.replaceChildren(el('a', { href: routeHref(home), onclick: e => go(home, e) }, home==='/'?'Dashboard':'Home'));
     if (active && active.path !== '/') breadcrumb.append(referenceIcon('chevron'), ...(active.parent ? [el('span', { class: 'rf-breadcrumb-parent' }, active.parent), referenceIcon('chevron')] : []), el('span', { 'aria-current': 'page' }, active.label));
     closeAccount();
   }
@@ -572,7 +615,7 @@ export function referenceDialog(title, content, options = {}) {
 }
 
 const compareNatural=new Intl.Collator(undefined,{numeric:true}).compare;
-export function referenceTable({ columns = [], rows = [], search = false, toolbarHost, pagination = true, pageSize = 15, pageSizes = [5, 10, 15, 30, 50, 100, 500], emptyText = 'No records found.', rowKey = row => row.id, liveRows = false, selectable = false, selectOnRowClick = false, selectMatching = false, onSelectionChange, onRowClick, onColumnMove, className = '', caption } = {}) {
+export function referenceTable({ columns = [], rows = [], search = false, toolbarHost, pagination = true, pageSize = 15, pageSizes = [5, 10, 15, 30, 50, 100, 500], emptyText = 'No records found.', rowKey = row => row.id, liveRows = false, selectable = false, selectOnRowClick = false, selectMatching = false, onSelectionChange, onRowClick, onVisibleRows, onColumnMove, className = '', caption } = {}) {
   let source = [...rows], query = '', filters = {}, sortKey = null, ascending = true, page = 1; const selected = new Set();
   const rowSelection = selectable && selectOnRowClick;
   const wrapper = el('div', { class: `rf-table-component ${className}` }), table = el('table', { class: 'rf-table' }), tbody = el('tbody'), thead = el('thead');
@@ -794,6 +837,7 @@ export function referenceTable({ columns = [], rows = [], search = false, toolba
       if(focused?.isConnected && document.activeElement!==focused && tbody.contains(focused))focused.focus({preventScroll:true});
     } else for(const tr of desired)tbody.append(tr);
     mounted=next;
+    onVisibleRows?.(visible);
     if(!patch)for (const [key, th] of sortHeaders) th.setAttribute('aria-sort', key !== sortKey ? 'none' : ascending ? 'ascending' : 'descending');
     if (selectAll) syncHeader(visible.filter(row=>selected.has(rowKey(row))).length,visible.length);
     const range=filtered.length ? `${pagination ? (page - 1) * pageSize + 1 : 1}–${pagination ? Math.min(page * pageSize, filtered.length) : filtered.length} of ${filtered.length.toLocaleString()}` : '0 records';

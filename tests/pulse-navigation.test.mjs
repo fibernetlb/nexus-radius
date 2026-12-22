@@ -339,7 +339,7 @@ test('Pulse resolves filters and edit pages, then clears stale tabs on standalon
   }
 });
 
-for(const actor of [{role:'admin',read_only:true},{role:'reseller'}]){
+for(const actor of [{role:'admin',read_only:true,permissions:['list_services']},{role:'reseller'}]){
   test('Pulse hides restricted destinations for '+(actor.read_only?'read-only operators':'resellers'),t=>{
     const {view}=shell(t,{actor,route:'/services'});
     assert.ok(link(activeTabs(view),'/services'));
@@ -372,4 +372,20 @@ test('Pulse toggles light and dark colors while keeping the active workspace',t=
   assert.equal(document.documentElement.dataset.referenceTheme,'dark');
   assert.deepEqual(saved,['light','dark']);
   assert.deepEqual(selected(activeTabs(view)),['#ref/users']);
+});
+
+test('restricted accounts see only granted navigation, including section tabs and direct routes',async t=>{
+ const {groupHome,groupAllows,groupDetailTab}=await import('../public/reference-layout.js');
+ const actor={role:'reseller',read_only:true,permissions:['view_users','view_fup_log','view_counters']};
+ const {view}=shell(t,{actor,route:'/users'});
+ assert.equal(groupHome(actor),'/users');
+ for(const path of ['/users','/users/fup-log','/users/counter-fup-log'])assert.ok(link(activeTabs(view),path),path);
+ for(const path of ['/services','/users/add','/users?status=online','/users/counter-statistics','/permissions/groups','/graph','/updates']){
+  assert.equal(link(view.element,path),undefined,path);
+  assert.equal(groupAllows(actor,path),false,path);
+ }
+ assert.ok(groupDetailTab(actor,'Counters'));
+ assert.equal(groupDetailTab(actor,'Wallet'),false);
+ assert.equal(groupHome({...actor,permissions:[]}),'/settings/two-factor-auth');
+ assert.equal(groupHome({...actor,permissions:['list_services']}),'/services');
 });

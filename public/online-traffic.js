@@ -141,13 +141,35 @@ export function trafficIntervalField(element,actorId,onChange=()=>{}){
 export function createTrafficWatch({element,actorId,onChange=()=>{}}){
  const selected=new Set(),listeners=new Set([onChange]),inputs=new Map();
  let seconds=trafficInterval(actorId);
+ let pageIds=[];
+ const pageBox=element('input',{type:'checkbox','aria-label':'Watch live traffic for visible users',onchange:()=>{
+   const remove=pageIds.every(id=>selected.has(id))||selected.size>=500;
+   for(const id of pageIds){
+     if(remove)selected.delete(id);
+     else if(selected.size<500)selected.add(id);
+   }
+   notify();
+ }});
+ Object.assign(pageBox.style,{width:'16px',height:'16px',verticalAlign:'middle',cursor:'pointer',margin:'0'});
+ function pageState(){
+   const n=pageIds.filter(id=>selected.has(id)).length;
+   pageBox.checked=n>0&&n===pageIds.length;
+   pageBox.indeterminate=n>0&&n<pageIds.length;
+   pageBox.disabled=!pageIds.length||(!n&&selected.size>=500);
+   pageBox.title=selected.size>=500?'500 watching · clear selections to watch more':'Watch all eligible users on this page (500 total maximum)';
+ }
+ function setVisible(rows){
+   pageIds=rows.filter(r=>r.online!==false&&r.traffic?.status!=='restricted').map(r=>r.id);
+   pageState();
+ }
  const count=element('span',{'aria-live':'polite'});
  const clear=element('button',{type:'button',class:'rf-button btn small','aria-label':'Clear live traffic selection',onclick:()=>{selected.clear();notify();}},'Clear');
  const controls=element('div',{role:'group','aria-label':'Live traffic'},trafficIntervalField(element,actorId,value=>{seconds=value;notify();}),count,clear);
  Object.assign(controls.style,{display:'inline-flex',flexWrap:'wrap',gap:'8px',alignItems:'center',fontSize:'12px',whiteSpace:'nowrap'});
  Object.assign(clear.style,{minHeight:'30px',height:'30px',paddingBlock:'0'});
  function paint(){
-  const label=selected.size===100?'100 watching · limit reached':selected.size+' watching';
+  pageState();
+  const label=selected.size===500?'500 watching · limit reached':selected.size+' watching';
   if(count.textContent!==label)count.textContent=label;
   if(clear.disabled!==!selected.size)clear.disabled=!selected.size;
   for(const [input,entry] of inputs){
@@ -158,22 +180,27 @@ export function createTrafficWatch({element,actorId,onChange=()=>{}}){
  function notify(){paint();for(const fn of listeners)fn();}
  function sync(input,{id,restricted,offline}){
   input.checked=selected.has(id);
-  const limit=!input.checked&&selected.size>=100;
+  const limit=!input.checked&&selected.size>=500;
   input.disabled=restricted||limit||offline&&!input.checked;
   input.title=restricted?'Requires permission to view user graphs.':limit?'Clear a selection to watch another user.':input.checked?'Stop watching live traffic':offline?'No current online session.':'Watch download and upload';
  }
  function checkbox(row){
   const entry={id:row.id,restricted:row.traffic?.status==='restricted',offline:row.online===false};
   const input=element('input',{type:'checkbox','aria-label':'Watch traffic for '+row.username+(row.ifname?' on '+row.ifname:''),onchange:()=>{
-   if(input.checked&&!entry.restricted&&!entry.offline&&selected.size<100)selected.add(row.id);else selected.delete(row.id);
+   if(input.checked&&!entry.restricted&&!entry.offline&&selected.size<500)selected.add(row.id);else selected.delete(row.id);
    notify();
   }});
   Object.assign(input.style,{width:'16px',height:'16px',verticalAlign:'middle',cursor:'pointer',margin:'0'});
   sync(input,entry);inputs.set(input,entry);return input;
  }
  paint();
- return{controls,checkbox,has:id=>selected.has(id),get seconds(){return seconds;},get size(){return selected.size;},
-  get query(){return '?watch='+[...selected].join(',');},
+ return{controls,checkbox,pageBox,setVisible,has:id=>selected.has(id),get seconds(){return seconds;},get size(){return selected.size;},
+  // The existing unfiltered subscriber endpoint is permission scoped. Mask
+  // nonselected rates locally when the exact ID query would exceed its bound.
+  get query(){
+   const ids=[...selected].join(',');
+   return selected.size>100||ids.length>6000?'':'?watch='+ids;
+  },
   mask(row){
    if(selected.has(row.id))return row;
    const masked=withheldRate(row,row.online);

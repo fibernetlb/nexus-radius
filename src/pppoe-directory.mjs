@@ -108,9 +108,17 @@ export function createPppoeDirectory({db,liveTrafficClient:client,service,fail,n
    if(current.role!=='admin'||current.read_only)fail(403,'Administrator access is required');
   };
   check();
-  if(!query||typeof query!=='object'||Array.isArray(query)||Object.keys(query).some(key=>!['watch','revision'].includes(key))||
+  if(!query||typeof query!=='object'||Array.isArray(query)||Object.keys(query).some(key=>!['watch','revision','positions'].includes(key))||
      query.revision!==undefined&&(typeof query.revision!=='string'||!token.test(query.revision))||
      query.watch!==undefined&&(typeof query.watch!=='string'||query.watch.length>4400))fail(400,'Invalid client list filters');
+  const positions=new Set();
+  if(query.positions!==undefined){
+   if(!query.revision||query.watch!==undefined||typeof query.positions!=='string'||query.positions.length>2500)fail(400,'Invalid selection');
+   for(const item of query.positions.split(',')){
+    if(!/^(0|[1-9][0-9]{0,3})$/.test(item)||positions.has(Number(item))||positions.size>=500)fail(400,'Invalid selection');
+    positions.add(Number(item));
+   }
+  }
   const ids=query.watch?query.watch.split(','):[],watch=new Set(ids);
   if(ids.length>100||ids.length!==watch.size||ids.some(id=>!token.test(id)))fail(400,'Choose up to 100 unique sessions');
   if(!client)fail(503,'The live traffic reader is unavailable');
@@ -132,10 +140,11 @@ export function createPppoeDirectory({db,liveTrafficClient:client,service,fail,n
    const id=digest([snap.host,row.instance,row.sid,row.username,row.ifname,row.ifindex,row.ip]);
    const attribution=sessionSource(row,info[row.instance-1],addresses,match==='admitted',match,snap.host);
    items.push({id,instance:row.instance,username:row.username,ip:row.ip,ifname:row.ifname,owner:null,...attribution});
-   if(watch.has(id))rates.push({id,observed_at:row.observed_at,interval_seconds:row.interval_seconds,download_bps:row.download_bps,upload_bps:row.upload_bps});
+   if(watch.has(id)||positions.has(items.length-1))rates.push({id,observed_at:row.observed_at,interval_seconds:row.interval_seconds,download_bps:row.download_bps,upload_bps:row.upload_bps});
   }
   // Keep the second and subsequent responses small on a stable NAS.
   const revision=digest(items);
+  if(positions.size&&revision!==query.revision)rates.length=0;
   const sent=now();
   if(!fresh(snap.observed_at,sent))return unavailable(snap);
   return{data:{status:'live',host:snap.host,observed_at:snap.observed_at,server_time:new Date(sent).toISOString(),processing_ms:Math.max(0,sent-started),instances_ok:snap.instances_ok,total:items.length,revision,items:query.revision===revision?null:items,rates}};
