@@ -168,3 +168,62 @@ test('direct service retains explicit complimentary admin resets', t => {
   assert.equal(f.entries().balance_cents, 200);
   assert.equal(f.controls().daily.effective_bytes, 0);
 });
+
+function creditFixture(t,limit,wallet=0){
+ const f=fixture(t,{wallet});
+ const cfg='/settings/preferences/billing-cycle';
+ const enable=allow_reseller_credit=>f.ref(cfg,'PATCH',{revision:f.ref(cfg).revision,values:{charge_daily_reset:true,allow_reseller_credit}});
+ enable(true);
+ const path='/resellers/'+f.reseller.id;
+ const setLimit=credit_limit_cents=>f.ref(path,'PATCH',{revision:f.ref(path).revision,credit_limit_cents});
+ setLimit(limit);
+ const group=f.ref('/permissions/groups','POST',{name:'Test reset permission',permissions:['resetfup_users']});
+ f.ref(path,'PATCH',{revision:f.ref(path).revision,dashboard_group_id:group.id});
+ f.flow(10000);
+ return {...f,setLimit,enableCredit:enable,review:()=>f.controls(f.owner).daily_reset_charge};
+}
+
+test('assigned reseller may reset on credit through the exact limit with one debit per confirmed reset',t=>{
+ const f=creditFixture(t,60);
+ const quote=f.review(),before=f.history();
+ assert.equal(quote.can_reset,true);
+ assert.equal(quote.after_cents,-30);
+ const body=confirm(quote),receipt=f.reset(body,f.owner);
+ assert.deepEqual(f.reset(body,f.owner),receipt);
+ assert.equal(f.entries().balance_cents,-30);
+ assert.deepEqual(f.history(),before);
+ assert.equal(f.state().effective_used_bytes,0);
+ f.flow(300);
+ assert.equal(f.review().after_cents,-60);
+ f.reset(confirm(f.review()),f.owner);
+ assert.equal(f.entries().balance_cents,-60);
+ f.flow(400);
+ assert.equal(f.review().can_reset,false);
+ assert.throws(()=>f.reset({...body,request_id:randomUUID()},f.owner),{status:409});
+ assert.equal(f.entries().balance_cents,-60);
+ assert.equal(f.state().effective_used_bytes,400);
+});
+
+test('paid reset honors changed limits, disabled credit and balance plus credit',t=>{
+ const f=creditFixture(t,20,10);
+ const old=confirm(f.review());
+ f.setLimit(19);
+ assert.equal(f.review().can_reset,false);
+ assert.throws(()=>f.reset(old,f.owner),{status:409});
+ f.setLimit(20);
+ f.enableCredit(false);
+ assert.equal(f.review().can_reset,false);
+ assert.throws(()=>f.reset(old,f.owner),{status:409});
+ assert.equal(f.entries().balance_cents,10);
+ assert.equal(f.state().effective_used_bytes,10000);
+ f.enableCredit(true);
+ f.reset(confirm(f.review()),f.owner);
+ assert.equal(f.entries().balance_cents,-20);
+});
+
+test('credit guard rejects a reset debit without a matching reset receipt',t=>{
+ const f=creditFixture(t,1000,10);
+ const wallet=f.s.db.prepare("SELECT id FROM reference_wallet_accounts WHERE owner_id=? AND owner_kind='reseller'").get(f.reseller.id);
+ assert.throws(()=>f.s.db.prepare("INSERT INTO reference_wallet_entries(id,account_id,amount_cents,balance_after_cents,type,operation_id,note,operator_id,created_at) VALUES(?,?,-30,-20,'daily_fup_reset',?,'Test',?,?)").run(randomUUID(),wallet.id,randomUUID(),f.owner.id,new Date().toISOString()),/credit limit exceeded/);
+ assert.equal(f.entries().balance_cents,10);
+});

@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { directionSchema } from './flow-directions.mjs';
-import { migrateBilling } from './reseller-credit.mjs';
+import { migrateBilling, migrateResetCredit } from './reseller-credit.mjs';
 import { AUTO_RECHARGE_SCHEMA } from './auto-recharge.mjs';
 import { PLAN_CHANGE_SCHEMA } from './plan-change.mjs';
 import { TRANSFER_SETTLEMENTS_SCHEMA } from './transfer-settlements.mjs';
@@ -207,6 +207,7 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
     } catch(error) { if(db.isTransaction)db.exec('ROLLBACK');db.close();throw error; }
   }
   migrateGroupRefunds(db);
+  migrateResetCredit(db);
   db.exec(`CREATE TABLE IF NOT EXISTS service_payment_periods(
     invoice_id TEXT PRIMARY KEY REFERENCES invoices(id),previous_expiry TEXT,
     starts_at TEXT NOT NULL,ends_at TEXT NOT NULL

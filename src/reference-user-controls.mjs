@@ -1,3 +1,4 @@
+import { creditLimit } from './reseller-credit.mjs';
 import { createHmac } from 'node:crypto';
 import { managedSession } from './accounting-recovery.mjs';
 import { createRenameGuard, writeSingleRename } from './subscriber-rename.mjs';
@@ -134,7 +135,8 @@ export function createReferenceUserControls(ctx) {
       LEFT JOIN reference_reseller_profiles p ON p.reseller_id=r.id WHERE r.id=?`,sub.reseller_id);
     const wallet=get(`SELECT a.id,COALESCE(SUM(e.amount_cents),0) balance FROM reference_wallet_accounts a
       LEFT JOIN reference_wallet_entries e ON e.account_id=a.id
-      WHERE a.owner_kind='reseller' AND a.owner_id=? AND a.currency='USD' GROUP BY a.id`,sub.reseller_id);
+      WHERE a.owner_kind='reseller' AND a.owner_id=? AND a.currency='USD' GROUP BY a.id`,sub.reseller_id)??{id:null,balance:0};
+    const limit=creditLimit(get,sub.reseller_id,'USD');
     const profile=get('SELECT archived_at,settings_json FROM reference_subscriber_profiles WHERE subscriber_id=?',sub.id);
     let reason=null;
     if (!valid || get('SELECT currency FROM billing_settings WHERE id=1').currency!=='USD') reason='Daily reset charges require a valid USD fee and USD billing.';
@@ -142,16 +144,17 @@ export function createReferenceUserControls(ctx) {
     else if (sub.status!=='active' || !(Date.parse(sub.valid_until)>now()) || profile?.archived_at ||
              (profile && JSON.parse(profile.settings_json).line_cancelled)) reason='The subscriber must have active paid service.';
     else if (!credit) reason='No daily usage remains to reset.';
-    else if (!Number.isSafeInteger(wallet?.balance) || wallet.balance<cents || wallet.balance>9_000_000_000_000) reason='Insufficient available reseller wallet balance.';
+    else if (!Number.isSafeInteger(wallet?.balance) || wallet.balance-cents < -limit || wallet.balance>9_000_000_000_000) reason='Insufficient available reseller wallet balance and credit.';
     const quote={reseller_id:sub.reseller_id,reseller_name:reseller?.name??null,plan_id:sub.plan_id,day,
       amount_cents:valid?cents:null,currency:'USD',can_reset:!reason,unavailable_reason:reason};
     // More traffic may arrive while the confirmation is open. A different
     // reset or refill, however, invalidates that review even in another tab.
+    if(limit>0)Object.assign(quote,{balance_cents:wallet.balance,credit_limit_cents:limit,after_cents:wallet.balance-cents});
     quote.quote_token=reason?null:createHmac('sha256',key).update('daily-fup-reset-v1\0')
       .update(JSON.stringify([actor.id,sub.id,wallet.id,quote,manual,refill])).digest('hex');
     return {quote,wallet};
   }
-  function debitDailyReset(actor,sub,charge,requestId,body) {
+  function debitDailyReset(actor,sub,charge,requestId,body,entryId) {
     if (!charge) {
       if (body.confirm_charge) error(409,'Daily reset terms changed. Reload the subscriber.');
       return {};
@@ -161,7 +164,10 @@ export function createReferenceUserControls(ctx) {
     if (body.confirm_charge!==true || body.confirm_amount_cents!==quote.amount_cents ||
         body.reseller_id!==quote.reseller_id || body.plan_id!==quote.plan_id || body.currency!==quote.currency ||
         body.day!==quote.day || body.quote_token!==quote.quote_token) error(409,'Review and confirm the current daily reset charge.');
-    const entryId=randomId();
+    if(!wallet.id){
+      wallet.id=randomId();
+      run('INSERT INTO reference_wallet_accounts(id,owner_kind,owner_id,currency,revision,created_at) VALUES(?,?,?,?,?,?)',wallet.id,'reseller',sub.reseller_id,'USD',0,iso());
+    }
     run(`INSERT INTO reference_wallet_entries
       (id,account_id,amount_cents,balance_after_cents,type,operation_id,note,operator_id,created_at)
       VALUES(?,?,?,?,'daily_fup_reset',?,?,?,?)`,entryId,wallet.id,-quote.amount_cents,wallet.balance-quote.amount_cents,
@@ -239,8 +245,9 @@ export function createReferenceUserControls(ctx) {
       if(name==='reset-fup'){
         const measured=amount(get('SELECT chargeable_bytes n FROM daily_usage WHERE subscriber_id=? AND day=?',current.id,p.day)?.n??0),refill=amount(get('SELECT COALESCE(SUM(quota_bytes),0) n FROM policy_refill_credits WHERE subscriber_id=? AND day=? AND plan_id=?',current.id,p.day,current.plan_id).n),prior=extraDailyCredit(current.id,p.day,current.plan_id),credit=Math.max(0,measured-refill-prior);
         const charge=dailyResetCharge(actor,current,p.day,credit,prior,refill);
-        const receipt=debitDailyReset(actor,current,charge,requestId,body);
-        run('INSERT INTO reference_manual_daily_credits VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',randomId(),current.id,current.plan_id,p.day,credit,measured,refill,prior,reason,actor.id,requestId,iso());
+        const resetId=randomId();
+        run('INSERT INTO reference_manual_daily_credits VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',resetId,current.id,current.plan_id,p.day,credit,measured,refill,prior,reason,actor.id,requestId,iso());
+        const receipt=debitDailyReset(actor,current,charge,requestId,body,resetId);
         service.reconcile([current.id]);
         const cost=charge?` ${receipt.charged_amount_cents} USD cents, entry ${receipt.wallet_entry_id}.`:'';
         audit(actor,charge?'Paid daily FUP reset':'Complimentary daily FUP reset',`${current.username}, ${credit} bytes.${cost} ${reason}`,current.reseller_id);

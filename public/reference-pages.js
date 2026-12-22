@@ -786,12 +786,13 @@ export function createReferencePages(ctx) {
           add('Reset FUP · '+amount,()=>modalEditor('Reset daily FUP',[
             text('payer','Reseller wallet',{readOnly:true,value:fee.reseller_name}),
             text('fee','Charge',{readOnly:true,value:amount}),
+            ...(fee.credit_limit_cents?[text('limit','Credit limit',{readOnly:true,value:money(fee.credit_limit_cents,fee.currency)}),text('balance','Balance after reset',{readOnly:true,value:money(fee.after_cents,fee.currency)})]:[]),
             text('reason','Reason',{required:true,type:'textarea'}),
             check('confirm_charge','Debit '+amount+' and reset the current daily quota')
           ],{key:base+'/reset-fup',submitLabel:'Confirm reset',save:values=>request(base+'/actions/reset-fup',{method:'POST',body:{
             request_id:crypto.randomUUID(),reason:values.reason,confirm_charge:values.confirm_charge,confirm_amount_cents:fee.amount_cents,
             reseller_id:fee.reseller_id,plan_id:fee.plan_id,day:fee.day,currency:fee.currency,quote_token:fee.quote_token}})}),
-          {disabled:actor.role!=='admin'&&!actor.navigation_permissions?.includes('resetfup_users')||!fee.can_reset,reason:fee.unavailable_reason||'Requires a funded reseller wallet'});
+          {disabled:actor.role!=='admin'&&!actor.navigation_permissions?.includes('resetfup_users')||!fee.can_reset,reason:fee.unavailable_reason||'Requires sufficient wallet balance or reseller credit'});
         }else add('Reset FUP',()=>grant('reset-fup','Reset daily FUP'),{disabled:actor.role!=='admin'&&!actor.navigation_permissions?.includes('resetfup_users'),reason:'Requires quota reset permission.'});
         add('Reset Monthly Quota',()=>grant('reset-monthly-quota','Reset monthly FUP'),{disabled:actor.role!=='admin'&&!actor.navigation_permissions?.includes('reset_monthly_quota_users'),reason:'Requires quota reset permission.'});
         add('Change Service',()=>changeService(user));
