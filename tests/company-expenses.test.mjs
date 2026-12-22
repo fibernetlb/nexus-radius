@@ -75,3 +75,29 @@ test('year cards include every month, zero-fill missing currency months and keep
   assert.deepEqual(annualTotals([{}, {expenses_cents:101}, {income_cents:1}]),{income_cents:1,expenses_cents:101,profit_cents:-100});
   assert.equal(annualTotals([]).profit_cents,0);
 });
+
+test('supplier bandwidth pricing rounds once, checks quotes and preserves existing monthly amounts',t=>{
+ const password=randomUUID(),s=createService({adminEmail:'test-admin',adminPassword:password,encryptionKey:randomBytes(32).toString('hex'),timezone:'UTC'});
+ t.after(()=>s.close());
+ const actor=s.login('test-admin',password).actor;
+ const call=(body,month='2026-03')=>s.referenceRequest({actor,path:'/company-expenses',method:body?'POST':'GET',query:{month},body}).data;
+ const supplier=randomUUID(),bandwidth=randomUUID(),currency=call().currency;
+ for(const [id,kind,name] of [[supplier,'supplier','Provider'],[bandwidth,'bandwidth','Transit']])
+   call({action:'directory',id,kind,name,notes:'',revision:0});
+ const rate={action:'rate',id:randomUUID(),supplier,bandwidth,price_units:12500,currency,revision:0};
+ call(rate);
+ assert.throws(()=>call({...rate,id:randomUUID()}),{status:409});
+ assert.throws(()=>call({...rate,id:randomUUID(),supplier:bandwidth}),{status:400});
+ const bill={action:'add',id:randomUUID(),payee:'Provider',description:'Transit',category:'Bandwidth',currency,monthly:true,
+   due:'2026-03-01',rate_id:rate.id,rate_revision:1,quantity_milli:1004000,cents:125500};
+ assert.throws(()=>call({...bill,cents:1}),{status:400});
+ assert.throws(()=>call({...bill,quantity_milli:-1}),{status:400});
+ call(bill);
+ call({...rate,revision:1,price_units:5});
+ assert.throws(()=>call({...bill,id:randomUUID()}),{status:409});
+ call({...bill,id:randomUUID(),quantity_milli:10000,rate_revision:2,cents:1});
+ const april=call(null,'2026-04');
+ assert.equal(april.rates[0].price_units,5);
+ assert.deepEqual(april.rows.map(r=>r.cents).sort((a,b)=>a-b),[1,125500]);
+ assert.match(april.rows.find(r=>r.id===bill.id).description,/1004 Mbps/);
+});

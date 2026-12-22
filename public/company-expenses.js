@@ -398,6 +398,30 @@ export async function showExpenses({main,request,toast}){
           {key:'actions',label:'Actions',render:r=>button('Add bill',()=>add(r))}
         ]}));
     }
+    const rates=d.rates??[];
+    const priceLabel=r=>currency+' '+(r.price_units/10000).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:4});
+    function editPrice(row){
+      function pick(type){
+        return el('select',{required:true,disabled:!!row},el('option',{value:''},'Choose '+(type==='supplier'?'supplier':'bandwidth type')),
+          directory.filter(r=>r.kind===type).map(r=>el('option',{value:r.id,selected:r.id===row?.[type]},r.name)));
+      }
+      const supplier=pick('supplier'),bandwidth=pick('bandwidth');
+      const price=el('input',{type:'number',min:'0.0001',max:'1000000000',step:'0.0001',required:true,value:row?row.price_units/10000:''});
+      open(row?'Edit bandwidth price':'Add bandwidth price',[field('Supplier',supplier),field('Bandwidth type',bandwidth),
+        field('Monthly price per Mbps in '+currency,price),el('small',{},'New bills use this price. Existing schedules keep their original amounts.')],
+        'Save price',()=>({action:'rate',id:row?.id??crypto.randomUUID(),revision:row?.revision??0,supplier:supplier.value,
+          bandwidth:bandwidth.value,price_units:Math.round(price.valueAsNumber*10000),currency}));
+    }
+    function priceList(){
+      const missing=['supplier','bandwidth'].find(k=>!directory.some(r=>r.kind===k));
+      if(missing)return panel('Bandwidth prices',button(missing==='supplier'?'Add supplier':'Add bandwidth type',()=>entry(missing),'primary'));
+      return panel({title:'Bandwidth prices',actions:[button('Add price',()=>editPrice(),'primary')]},
+        table({rows:rates,search:'Search suppliers or types',emptyText:'Add a monthly price per Mbps for a supplier and bandwidth type.',columns:[
+          {key:'supplier_name',label:'Supplier / type',render:r=>el('div',{style:{whiteSpace:'normal',overflowWrap:'anywhere'}},r.supplier_name,el('br'),el('small',{},r.type_name))},
+          {key:'price_units',label:'Price / Mbps',render:r=>button(priceLabel(r),()=>editPrice(r),{title:'Edit price'})},
+          {key:'actions',label:'Actions',render:r=>button('Add bill',()=>add(r))}
+        ]}));
+    }
     function add(source){
       const recurring=section===fixed;
       const chosen=source?'Bandwidth':category;
@@ -408,22 +432,61 @@ export async function showExpenses({main,request,toast}){
       const amount=el('input',{type:'number',min:'0.01',max:'1000000000',step:'0.01',required:true});
       const due=el('input',{type:'date',required:true,min:period+'-01',max:new Date(Date.UTC(+period.slice(0,4),+period.slice(5),0)).toISOString().slice(0,10),value:today.startsWith(period)?today:period+'-01'});
       const monthly=el('input',{type:'checkbox',checked:recurring||!!source||['Bandwidth','Rent','Salaries','Company bills'].includes(category)});
+      const choices={};
+      const quantity=el('input',{type:'number',min:'0.001',step:'0.001',max:'1000000000',placeholder:'Enter Mbps'});
+      const unit=el('strong'),total=el('strong',{style:{fontSize:'20px',color:'#087550'}});
+      const calculation=el('div',{style:{padding:'12px',background:'#f2f6fa',borderRadius:'8px',gridColumn:'1 / -1'}},
+        unit,field('Bandwidth quantity (Mbps)',quantity),el('div',{'aria-live':'polite'},'Monthly payment ',total));
+      let active;
+      function calculate(){
+        quantity.setCustomValidity('');
+        const q=Math.round(quantity.valueAsNumber*1000);
+        const cents=active&&quantity.validity.valid&&q>0?Number((BigInt(active.price_units)*BigInt(q)+50000n)/100000n):0;
+        amount.value=cents?(cents/100).toFixed(2):'';
+        total.textContent=cents?money(cents,currency):'—';
+        quantity.setCustomValidity('');
+        if(q>0&&quantity.validity.valid&&(!cents||cents>1e11))quantity.setCustomValidity('Monthly payment must be between 0.01 and 1,000,000,000.');
+      }
+      function refreshPrice(){
+        const before=active;
+        active=kind.value==='Bandwidth'&&rates.find(r=>r.supplier===choices.supplier.value&&r.bandwidth===choices.bandwidth.value);
+        quantity.disabled=!active;
+        quantity.required=!!active;
+        calculation.style.display=active?'block':'none';
+        payee.parentElement.style.display=description.parentElement.style.display=active?'none':'';
+        amount.disabled=!!active;
+        amountField.style.display=active?'none':'';
+        if(active){
+          unit.textContent=priceLabel(active)+' per Mbps';
+          monthly.checked=true;
+          calculate();
+        }else if(before)amount.value='';
+      }
+      const amountField=field('Amount in '+currency,amount);
+      quantity.oninput=()=>{quantity.setCustomValidity('');calculate()};
+      kind.onchange=refreshPrice;
       function choice(type,target,label){
         const options=directory.filter(r=>r.kind===type);
         const select=el('select',{},el('option',{value:''},'Enter manually'),options.map(r=>el('option',{value:r.id},r.name)));
+        choices[type]=select;
         select.onchange=()=>{
           target.value=options.find(r=>r.id===select.value)?.name??'';
           if(type==='bandwidth'&&select.value)kind.value='Bandwidth';
         };
         target.addEventListener('input',()=>{select.value=''});
         if(source?.kind===type){select.value=source.id;select.onchange()}
+        if(source?.price_units){select.value=source[type];select.onchange()}
+        select.addEventListener('change',refreshPrice);
+        target.addEventListener('input',refreshPrice);
         return options.length?[field(label,select)]:[];
       }
+      const suppliers=choice('supplier',payee,'Supplier'),types=choice('bandwidth',description,'Bandwidth type');
+      const payeeField=field('Payee',payee),typeField=field('Description',description);
+      refreshPrice();
       open(recurring?'Add fixed monthly payment':'Add expense',[field('Category',kind),
-        ...choice('supplier',payee,'Supplier'),field('Payee',payee),
-        ...choice('bandwidth',description,'Bandwidth type'),field('Description',description),field('Amount in '+currency,amount),
+        ...suppliers,payeeField,...types,typeField,calculation,amountField,
         field('First due date',due),recurring?el('small',{},'Repeats monthly until stopped. Record each payment separately.'):el('label',{},monthly,' Repeat monthly until stopped')],'Save expense',
-        ()=>({action:'add',id,category:kind.value,payee:payee.value,description:description.value,cents:Math.round(Number(amount.value)*100),currency,due:due.value,monthly:monthly.checked}));
+        ()=>({action:'add',id,...(active?{rate_id:active.id,rate_revision:active.revision,quantity_milli:Math.round(quantity.valueAsNumber*1000)}:{}),category:kind.value,payee:payee.value,description:description.value,cents:Math.round(Number(amount.value)*100),currency,due:due.value,monthly:monthly.checked}));
     }
     function actions(r){
       if(r.paid_on)return r.paid_on;
@@ -460,7 +523,7 @@ export async function showExpenses({main,request,toast}){
     const addButton=button('Add expense',()=>add(),'primary');
     const area=el('div');
     const filters=tabs(['All',...categories],key=>{category=key;notice='';draw()},{value:category});
-    const nav=tabs(['Overview','Suppliers','Bandwidth types',fixed,...categories],key=>{
+    const nav=tabs(['Overview','Suppliers','Bandwidth types','Bandwidth prices',fixed,...categories],key=>{
       section=key;category=categories.includes(key)?key:'All';
       filters.select(category,false);
       notice='';
@@ -488,6 +551,7 @@ export async function showExpenses({main,request,toast}){
       );
     function renderSection(){
       addButton.querySelector('span').textContent=section===fixed?'Add fixed payment':'Add expense';
+      if(section==='Bandwidth prices'){area.replaceChildren(priceList());return}
       if(section==='Suppliers'||section==='Bandwidth types'){
         area.replaceChildren(catalog(section==='Suppliers'?'supplier':'bandwidth'));
         return;
