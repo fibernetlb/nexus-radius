@@ -66,7 +66,8 @@ function annualResults(db,period,zone,currency){
     for(const item of totals.values())item.profit_cents=item.income_cents-item.expenses_cents;
     return {month,results:[...totals.values()]};
   });
-  return {annual,schedules:[...schedules.values()],yearIncome:[...byReseller.values()],yearExpenses:[...byCategory.values()],results:annual[Number(period.slice(5))-1].results,resellers:income.filter(r=>r.month===period)};
+  const resellerRoster=db.prepare('SELECT id,name FROM resellers ORDER BY name').all();
+  return {annual,resellerRoster,schedules:[...schedules.values()],yearIncome:[...byReseller.values()],yearExpenses:[...byCategory.values()],results:annual[Number(period.slice(5))-1].results,resellers:income.filter(r=>r.month===period)};
 }
 
 const categories=['Bandwidth','Company bills','Rent','Salaries','Other expenses'];

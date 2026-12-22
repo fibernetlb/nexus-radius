@@ -247,6 +247,10 @@ test('yearly details reconcile by reseller, category, currency and year',t=>{
     assert.equal(sum(d.yearIncome)-sum(d.yearExpenses),result.profit_cents);
   }
   assert.deepEqual(d.yearExpenses.find(r=>r.name==='Rent').months['2031-02'],{bills:1,cents:500});
+  assert.ok(d.resellerRoster.some(r=>r.id===f.a.id));
+  const emptyYear=f.get(path,{month:'2032-02'});
+  assert.ok(emptyYear.resellerRoster.some(r=>r.id===f.b.id));
+  assert.equal(emptyYear.yearIncome.length,0);
   const first=d.yearIncome.find(r=>r.currency==='USD'&&r.id===f.a.id);
   assert.deepEqual(first.months,{'2031-02':{payments:1,cents:100},'2031-03':{payments:1,cents:1210}});
   const q={month:'2031-10',category:'Rent',currency:'USD'};
