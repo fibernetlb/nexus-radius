@@ -42,11 +42,18 @@ test('Administrator expenses preserve history and restrict both reads and writes
  assert.throws(()=>call(feb,{...correction,cents:100}),{status:409});
  call(feb,correction);
  assert.equal(call(feb).rows[0].payee,correction.payee);
+ const schedule=call(feb).schedules.find(r=>r.id===id);
+ assert.equal(schedule.total,11*bill.cents+edit.cents);
+ assert.equal(schedule.months[feb].paid_on,pay.paid_on);
+ assert.equal(schedule.months[mar].paid_on,null);
+ assert.equal(schedule.months[feb].category,'Rent');
+ assert.equal(call(feb).schedules.length,2);
  const yearly=category=>s.referenceRequest({actor:admin,path,method:'GET',query:{scope:'year',month:'2024-12',category,currency:bill.currency}}).data.items;
  assert.deepEqual(yearly('Rent').map(r=>[r.due,r.payee,r.cents,r.paid_on]),[[edit.due,correction.payee,1010,pay.paid_on]]);
  assert.ok(yearly('Salaries').every(r=>r.paid_on===null&&r.cents===bill.cents));
  call(mar,{action:'stop',id});
  assert.equal(call(mar).rows.length,0);
+ assert.equal(call(mar).schedules.find(r=>r.id===id).total,bill.cents+edit.cents);
  assert.equal(call(feb).rows[0].paid_on,pay.paid_on);
 });
 

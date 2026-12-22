@@ -35,6 +35,7 @@ function annualResults(db,period,zone,currency){
     group.set(key,line);
     return line;
   }
+  const schedules=new Map();
   const annual=months.map(month=>{
     const totals=new Map();
     function entry(code){
@@ -51,6 +52,10 @@ function annualResults(db,period,zone,currency){
       item.income_cents+=row.cents;
     }
     for(const b of monthlyBills(db,month)){
+      const schedule=schedules.get(b.id)??{id:b.id,currency:b.currency,months:{},total:0};
+      schedule.months[month]=b;
+      schedule.total+=b.cents;
+      schedules.set(b.id,schedule);
       const category=add(byCategory,b.currency,b.category,b.category,b.cents,1);
       category.months??={};
       const subtotal=category.months[month]??={bills:0,cents:0};
@@ -61,7 +66,7 @@ function annualResults(db,period,zone,currency){
     for(const item of totals.values())item.profit_cents=item.income_cents-item.expenses_cents;
     return {month,results:[...totals.values()]};
   });
-  return {annual,yearIncome:[...byReseller.values()],yearExpenses:[...byCategory.values()],results:annual[Number(period.slice(5))-1].results,resellers:income.filter(r=>r.month===period)};
+  return {annual,schedules:[...schedules.values()],yearIncome:[...byReseller.values()],yearExpenses:[...byCategory.values()],results:annual[Number(period.slice(5))-1].results,resellers:income.filter(r=>r.month===period)};
 }
 
 const categories=['Bandwidth','Company bills','Rent','Salaries','Other expenses'];

@@ -13,7 +13,7 @@ export function annualTotals(months){
 export async function showExpenses({main,request,toast}){
   const path='/company-expenses', host=el('div');
   main.replaceChildren(host);
-  let category='All',revision=0;
+  let category='All',revision=0,expenseQuery='',gridLeft=0,gridTop=0;
   const field=(title,node)=>el('label',{class:'rf-field'},title,node);
   const money=(n,c)=>c+' '+(n/100).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
   async function showPayments(row,month,code){
@@ -222,6 +222,54 @@ export async function showExpenses({main,request,toast}){
       el('small',{style:{display:'block',padding:'0 12px 10px'}},'Select a month for details. Yearly totals include future scheduled expenses. Income includes only payments received.'));
   }
 
+  function annualExpenses(d,editBill){
+    const year=d.period.slice(0,4);
+    const months=d.annual.map(r=>r.month);
+    const search=el('input',{type:'search',value:expenseQuery,placeholder:'Search expenses','aria-label':'Search yearly expenses',style:{maxWidth:'100%'}});
+    const pin={position:'sticky',left:'0',zIndex:'2',background:'#fff',textAlign:'left',color:'#243044',minWidth:'130px',maxWidth:'190px',whiteSpace:'normal',overflowWrap:'anywhere'};
+    const numeric={textAlign:'right',fontVariantNumeric:'tabular-nums',whiteSpace:'nowrap'};
+    const labels=['Payee','Category','Description','Frequency','Currency',...months.map((_,i)=>new Date(+year,i,1).toLocaleString('en',{month:'short'})),'Year total'];
+    const body=el('tbody'),foot=el('tfoot');
+    const grid=el('table',{class:'rf-table','aria-label':'Yearly expenses '+year,style:{minWidth:'100%',width:'max-content',tableLayout:'auto'}},
+      el('thead',{},el('tr',{},labels.map((text,i)=>el('th',{scope:'col',style:{...(i===0?pin:{}),position:'sticky',top:'0',zIndex:i===0?'4':'3',background:i>=5&&months[i-5]===d.period?'#ffedd5':'#f1f5f9',color:'#263447',textAlign:i>=5?'right':'left'}},text)))),body,foot);
+    const view=el('div',{tabindex:0,style:{overflow:'auto',maxHeight:'55vh',maxWidth:'100%'},
+      onscroll:e=>{gridLeft=e.target.scrollLeft;gridTop=e.target.scrollTop}},grid);
+    const records=d.schedules.map(s=>{
+      const bills=Object.values(s.months);
+      const collect=k=>[...new Set(bills.map(b=>b[k]).filter(Boolean))].join(' / ');
+      return {...s,payee:collect('payee'),category:collect('category'),description:collect('description'),frequency:bills[0].monthly?'Monthly':'Once'};
+    }).sort((a,b)=>a.category.localeCompare(b.category)||a.payee.localeCompare(b.payee));
+    const number=n=>(n/100).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+    function cell(b){
+      if(!b)return el('td',{style:numeric},'—');
+      const paid=!!b.paid_on,late=!paid&&b.due<d.today;
+      const status=paid?'Paid':late?'Overdue':'Pending';
+      const hint=b.payee+' · '+b.category+' · '+b.due+' · '+money(b.cents,b.currency)+' · '+status+(paid?' '+b.paid_on:'');
+      return el('td',{style:{...numeric,padding:'3px'}},el('button',{type:'button',title:hint,'aria-label':hint,'aria-haspopup':'dialog',
+        onclick:()=>editBill(b),style:{cursor:'pointer',display:'block',width:'100%',minWidth:'72px',border:'none',borderRadius:'4px',padding:'5px 7px',textAlign:'right',
+          background:paid?'#e4f6ed':late?'#ffebeb':'#fff3da',color:paid?'#086043':late?'#a72621':'#854900'}},
+          el('strong',{},number(b.cents)),el('small',{style:{display:'block'}},status)));
+    }
+    function render(){
+      const q=expenseQuery.trim().toLowerCase();
+      const rows=records.filter(r=>[r.payee,r.category,r.description,r.frequency,r.currency].join(' ').toLowerCase().includes(q));
+      body.replaceChildren(...rows.map(r=>el('tr',{},el('th',{scope:'row',style:pin},r.payee),
+        el('td',{},r.category),el('td',{style:{whiteSpace:'normal',maxWidth:'200px',overflowWrap:'anywhere'}},r.description||'—'),
+        el('td',{},r.frequency),el('td',{},r.currency),months.map(m=>cell(r.months[m])),el('td',{style:numeric},el('strong',{},number(r.total))))));
+      if(!rows.length)body.append(el('tr',{},el('td',{colspan:labels.length},q?'No matching expenses.':'No bills scheduled for '+year+'.')));
+      foot.replaceChildren(...[...new Set(rows.map(r=>r.currency))].map(code=>{
+        const group=rows.filter(r=>r.currency===code);
+        const sum=key=>number(group.reduce((n,r)=>n+(key?r.months[key]?.cents??0:r.total),0));
+        return el('tr',{style:{fontWeight:'700',background:'#fff1df'}},el('th',{scope:'row',style:{...pin,background:'#fff1df'}},(q?'Filtered ':'Total ')+code),
+          el('td',{colspan:4}),[...months,null].map(m=>el('td',{style:numeric},sum(m))));
+      }));
+    }
+    search.oninput=()=>{expenseQuery=search.value;render()};
+    render();
+    queueMicrotask(()=>{view.scrollLeft=gridLeft;view.scrollTop=gridTop});
+    return panel({title:'All expenses · '+year,actions:[search]},el('small',{style:{display:'block',padding:'8px 12px'}},'Select an amount to edit that month or record a payment. Totals include outstanding bills.'),view);
+  }
+
   async function load(month,resume,notice=''){
     const token=++revision;
     const d=await request(path+(month?'?month='+encodeURIComponent(month):''));
@@ -232,7 +280,7 @@ export async function showExpenses({main,request,toast}){
     const picker=el('input',{type:'month',value:period,min:'2000-01',max:'2099-12','aria-label':'Expense month',
       onchange:()=>{if(picker.value)load(picker.value).catch(e=>{picker.value=period;toast(e.message,true)})}});
     function editBill(r,selected){
-      const month=selected?.id??period;
+      const month=selected?.id??r.due.slice(0,7);
       const input=props=>el('input',props);
       const kind=el('select',{},categories.map(c=>el('option',{selected:c===r.category},c)));
       const payee=input({required:true,maxlength:120,value:r.payee});
@@ -338,6 +386,7 @@ export async function showExpenses({main,request,toast}){
         el('div',{},el('small',{},title),el('strong',{style:{display:'block',fontSize:'20px',color:index===2?(value<0?'#b42318':'#087550'):'inherit'}},money(value,r.currency))))));
     host.replaceChildren(heading('Accounting',[picker,button('Add expense',add,'primary')]),
       yearChart(d,editBill,resume),
+      annualExpenses(d,editBill),
       el('div',{tabindex:'-1','data-month-detail':period},panel('Monthly result · '+period,summary,el('div',{style:{padding:'0 12px 10px'}},
         el('small',{},'Reseller payments received minus all expenses due this month, including unpaid bills. Category filters only affect the expense list and its totals.')))),
       panel('Reseller payments · '+period,table({rows:d.resellers,onRowClick:monthlyPayments,rowKey:r=>r.id+'-'+r.currency,emptyText:'No reseller payments received this month.',columns:[
