@@ -72,7 +72,24 @@ function annualResults(db,period,zone,currency,actor){
   return {annual,resellerRoster,schedules:[...schedules.values()],yearIncome:[...byReseller.values()],yearExpenses:[...byCategory.values()],results:annual[Number(period.slice(5))-1].results,resellers:income.filter(r=>r.month===period)};
 }
 
-const categories=['Bandwidth','Company bills','Rent','Salaries','Other expenses'];
+const reserved=['all','overview','categories','suppliers','bandwidth types','bandwidth prices','fixed monthly payments'];
+function updateCategory(db,b,actor,fail,audit){
+  const row=db.prepare('SELECT * FROM company_categories WHERE id=?').get(b.id);
+  const op=b.operation;
+  if(!['add','edit','remove','restore'].includes(op))fail(400,'Invalid category operation');
+  if(op==='add'?row||b.revision!==0:!row||row.revision!==b.revision)
+    fail(409,'Category changed. Reload Accounting.');
+  const name=['remove','restore'].includes(op)?row.name:typeof b.name==='string'?b.name.trim().normalize('NFC'):'';
+  if(!name||name.length>60||/[\x00-\x1f\x7f]/.test(name)||reserved.includes(name.toLowerCase()))
+    fail(400,'Choose a category name of 1 to 60 characters that is not an Accounting tab.');
+  if(db.prepare('SELECT id,name FROM company_categories').all().some(r=>r.id!==b.id&&r.name.toLowerCase()===name.toLowerCase()))
+    fail(409,'This category already exists. Check removed categories too.');
+  if(op==='add')db.prepare('INSERT INTO company_categories(id,category_key,name) VALUES(?,?,?)').run(b.id,b.id,name);
+  else db.prepare('UPDATE company_categories SET name=?,archived=?,revision=revision+1 WHERE id=?')
+    .run(name,op==='remove'?1:op==='restore'?0:row.archived,b.id);
+  audit(actor,'company.category.'+op,JSON.stringify({id:b.id,previous:row?.name,name}));
+  return {data:{ok:true}};
+}
 function bandwidthCents(price,quantity){
   return Number((BigInt(price)*BigInt(quantity)+50000n)/100000n);
 }
@@ -82,7 +99,7 @@ function bandwidthDescription(type,quantity,currency,price){
 // v1.1.110 saved the contracted rate in each bill description. Only accept
 // canonical, fully reconciled lines, never infer a past rate from today's catalog.
 function pricingFor(row){
-  if(row.category!=='Bandwidth')return;
+
   const split=row.description.lastIndexOf(' · ');
   if(split<1)return;
   const type=row.description.slice(0,split);
@@ -98,17 +115,18 @@ function pricingFor(row){
 
 function monthlyBills(db,period,category=null,code=null){
     const last=new Date(Date.UTC(+period.slice(0,4),+period.slice(5),0)).getUTCDate();
-    const rows=db.prepare(`SELECT b.id,coalesce(e.category,b.category) category,coalesce(e.payee,b.payee) payee,
+    const rows=db.prepare(`SELECT b.id,c.name category,c.category_key,coalesce(e.payee,b.payee) payee,
       coalesce(e.description,b.description) description,coalesce(e.cents,b.cents) cents,b.currency,
       coalesce(e.due,b.due) due,b.monthly,r.paid_on,coalesce(e.revision,0) revision
       FROM company_bills b LEFT JOIN company_receipts r ON r.bill=b.id AND r.period=?
       LEFT JOIN company_bill_edits e ON e.bill=b.id AND e.period=? AND e.revision=(
         SELECT max(revision) FROM company_bill_edits WHERE bill=b.id AND period=?)
+      JOIN company_categories c ON c.category_key=coalesce(e.category,b.category)
       WHERE substr(b.due,1,7)<=? AND (b.monthly=1 OR substr(b.due,1,7)=?) AND (b.stop_month IS NULL OR b.stop_month>?)
-      AND (? IS NULL OR (coalesce(e.category,b.category)=? AND b.currency=?)) ORDER BY payee`)
+      AND (? IS NULL OR (c.name=? AND b.currency=?)) ORDER BY payee`)
       .all(period,period,period,period,period,period,category,category,code);
     for(const row of rows)row.due=period+'-'+String(Math.min(last,+row.due.slice(-2))).padStart(2,'0');
-    for(const row of rows)if(row.category==='Bandwidth')row.pricing=pricingFor(row);
+    for(const row of rows){if(row.category_key==='Bandwidth')row.pricing=pricingFor(row);delete row.category_key;}
     return rows.sort((a,b)=>a.due.localeCompare(b.due));
 }
 function validDay(s){
@@ -127,7 +145,9 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
   const today=new Intl.DateTimeFormat('sv-SE',{timeZone:zone}).format(new Date());
   const period=query.month??today.slice(0,7);
   if(typeof period!=='string'||!validDay(period+'-01'))fail(400,'Invalid month');
+  const catalog=()=>db.prepare('SELECT * FROM company_categories ORDER BY rowid').all();
   if(method==='GET'){
+    const categoryList=catalog(),categories=categoryList.filter(r=>!r.archived).map(r=>r.name);
     if(query.reseller!==undefined){
       if(typeof query.reseller!=='string'||!query.reseller||query.reseller.length>128||
           typeof query.currency!=='string'||!/^[A-Z]{3}$/.test(query.currency)||query.category!==undefined)
@@ -141,18 +161,21 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
       return {data:{items,zone}};
     }
     if(query.category!==undefined){
-      if(!categories.includes(query.category)||typeof query.currency!=='string'||!/^[A-Z]{3}$/.test(query.currency))fail(400,'Invalid expense category or currency');
+      if(!categoryList.some(r=>r.name===query.category)||typeof query.currency!=='string'||!/^[A-Z]{3}$/.test(query.currency))fail(400,'Invalid expense category or currency');
       if(query.scope==='month')return {data:{items:monthlyBills(db,period,query.category,query.currency),today}};
       if(query.scope!==undefined&&query.scope!=='year')fail(400,'Invalid expense period');
       const items=Array.from({length:12},(_,i)=>monthlyBills(db,period.slice(0,5)+String(i+1).padStart(2,'0'),query.category,query.currency)).flat();
       return {data:{items,today}};
     }
     const rows=monthlyBills(db,period);
-    return {data:{...annualResults(db,period,zone,currency,actor),rows,today,period,zone,currency,categories,
+    return {data:{...annualResults(db,period,zone,currency,actor),rows,today,period,zone,currency,categories,categoryList,
       rates:rates(db,currency),directory:db.prepare("SELECT id,kind,name,notes,revision FROM company_directory ORDER BY name").all()}};
   }
   if(method!=='POST'||!b||typeof b.id!=='string'||!/^[a-f0-9-]{36}$/.test(b.id))fail(400,'Invalid expense request');
   return tx(()=>{
+    if(b.action==='category')return updateCategory(db,b,actor,fail,audit);
+    const keys=new Map(catalog().map(r=>[r.name,r]));
+    const chosen=keys.get(b.category);
     if(b.action==='rate'){
       if(b.currency!==currency||!Number.isSafeInteger(b.price_units)||b.price_units<1||b.price_units>1e13||
         !Number.isSafeInteger(b.revision)||b.revision<0||typeof b.supplier!=='string'||typeof b.bandwidth!=='string'||
@@ -188,7 +211,7 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
         const rate=rates(db,currency).find(r=>r.id===b.rate_id);
         if(!rate||rate.revision!==b.rate_revision||rate.supplier_name!==b.payee||rate.type_name!==description)
           fail(409,'Pricing changed. Refresh Accounting before saving.');
-        if(b.category!=='Bandwidth'||!Number.isSafeInteger(b.quantity_milli)||b.quantity_milli<1||b.quantity_milli>1e12)
+        if(chosen?.category_key!=='Bandwidth'||!Number.isSafeInteger(b.quantity_milli)||b.quantity_milli<1||b.quantity_milli>1e12)
           fail(400,'Check bandwidth quantity');
         // Price in ten-thousandths times thousandths of Mbps, rounded once to cents.
         const cents=bandwidthCents(rate.price_units,b.quantity_milli);
@@ -196,9 +219,9 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
         description=bandwidthDescription(description,b.quantity_milli,currency,rate.price_units);
       }
       const clean=(s,n)=>typeof s==='string'&&s.length<=n&&s.trim();
-      if(!categories.includes(b.category)||!clean(b.payee,120)||typeof b.description!=='string'||b.description.length>250||
+      if(!chosen||chosen.archived||!clean(b.payee,120)||typeof b.description!=='string'||b.description.length>250||
         !Number.isSafeInteger(b.cents)||b.cents<1||b.cents>1e11||b.currency!==currency||typeof b.monthly!=='boolean'||!validDay(b.due)||!b.due.startsWith(period))fail(400,'Check payee, amount, currency and due date');
-      db.prepare('INSERT INTO company_bills(id,category,payee,description,cents,currency,due,monthly,created_by) VALUES(?,?,?,?,?,?,?,?,?)').run(b.id,b.category,b.payee.trim(),description.trim(),b.cents,currency,b.due,+b.monthly,actor.id);
+      db.prepare('INSERT INTO company_bills(id,category,payee,description,cents,currency,due,monthly,created_by) VALUES(?,?,?,?,?,?,?,?,?)').run(b.id,chosen.category_key,b.payee.trim(),description.trim(),b.cents,currency,b.due,+b.monthly,actor.id);
     }else{
       const row=db.prepare('SELECT * FROM company_bills WHERE id=?').get(b.id);
       if(!row||period<row.due.slice(0,7)||(!row.monthly&&period!==row.due.slice(0,7))||(row.stop_month&&period>=row.stop_month))fail(409,'Expense unavailable for this month');
@@ -215,15 +238,15 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
         if(cents<1||cents>1e11||cents!==b.cents)fail(400,'Check the monthly payment');
         const description=bandwidthDescription(rate.type,q,current.currency,price);
         db.prepare('INSERT INTO company_bill_edits VALUES(?,?,?,?,?,?,?,?,?,?)').run(b.id,period,current.revision+1,
-          current.category,current.payee,description,cents,current.due,actor.id,new Date().toISOString());
+          keys.get(current.category).category_key,current.payee,description,cents,current.due,actor.id,new Date().toISOString());
       }else if(b.action==='edit'){
-        if(!categories.includes(b.category)||typeof b.payee!=='string'||!b.payee.trim()||b.payee.length>120||
+        if(!chosen||(chosen.archived&&current.category!==b.category)||typeof b.payee!=='string'||!b.payee.trim()||b.payee.length>120||
           typeof b.description!=='string'||b.description.length>250||!Number.isSafeInteger(b.cents)||b.cents<1||b.cents>1e11||
           !validDay(b.due)||!b.due.startsWith(period))fail(400,'Check expense fields and keep the due date in this month');
         if(current.paid_on!==b.previous_paid_on)fail(409,'Payment status changed. Reload Accounting.');
         if(current.paid_on&&b.cents!==current.cents)fail(409,'Paid amounts cannot be changed');
         db.prepare('INSERT INTO company_bill_edits VALUES(?,?,?,?,?,?,?,?,?,?)').run(b.id,period,current.revision+1,
-          b.category,b.payee.trim(),b.description.trim(),b.cents,b.due,actor.id,new Date().toISOString());
+          chosen.category_key,b.payee.trim(),b.description.trim(),b.cents,b.due,actor.id,new Date().toISOString());
       }else if(b.action==='pay'){
         if(!validDay(b.paid_on)||b.paid_on>today)fail(400,'Choose a payment date through today');
         if(!db.prepare('INSERT OR IGNORE INTO company_receipts VALUES(?,?,?,?)').run(b.id,period,b.paid_on,actor.id).changes)fail(409,'Already paid');

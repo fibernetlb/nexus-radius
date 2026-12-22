@@ -122,3 +122,26 @@ test('supplier bandwidth pricing rounds once, checks quotes and preserves existi
  assert.throws(()=>call({...quote,revision:2},'2026-04'),{status:409});
  assert.match(april.rows.find(r=>r.id===bill.id).description,/1004 Mbps/);
 });
+
+test('expense category lifecycle preserves recurring bills, history and totals',t=>{
+ const password=randomUUID(),s=createService({adminEmail:'category-admin',adminPassword:password,encryptionKey:randomBytes(32).toString('hex'),timezone:'UTC'});
+ t.after(()=>s.close());
+ const actor=s.login('category-admin',password).actor;
+ const call=(body,query={})=>s.referenceRequest({actor,path:'/company-expenses',method:body?'POST':'GET',query:{month:'2026-01',...query},body}).data;
+ const id=randomUUID(),change=(operation,revision,name)=>call({id,action:'category',operation,revision,name});
+ change('add',0,'Fuel');
+ assert.throws(()=>change('edit',1,'RENT'),{status:409});
+ assert.throws(()=>change('edit',1,'Overview'),{status:400});
+ const bill={action:'add',id:randomUUID(),category:'Fuel',payee:'Generator',description:'',monthly:true,cents:2100,currency:call().currency,due:'2026-01-03'};
+ call(bill);
+ change('edit',1,'Diesel');
+ assert.throws(()=>change('remove',1),{status:409});
+ change('remove',2);
+ assert.ok(!call().categories.includes('Diesel'));
+ assert.equal(call(null,{month:'2026-02'}).rows[0].category,'Diesel');
+ assert.equal(call(null,{category:'Diesel',currency:bill.currency,scope:'month'}).items[0].cents,2100);
+ assert.throws(()=>call({...bill,id:randomUUID(),category:'Diesel'}),{status:400});
+ change('restore',3);
+ assert.ok(call().categories.includes('Diesel'));
+ assert.equal(call().yearExpenses.find(c=>c.name==='Diesel').cents,25200);
+});

@@ -356,7 +356,7 @@ export async function showExpenses({main,request,toast}){
     function editBill(r,selected){
       const month=selected?.id??r.due.slice(0,7);
       const input=props=>el('input',props);
-      const kind=el('select',{},categories.map(c=>el('option',{selected:c===r.category},c)));
+      const kind=el('select',{},[...new Set([...categories,r.category])].map(c=>el('option',{selected:c===r.category},c)));
       const payee=input({required:true,maxlength:120,value:r.payee});
       const description=input({maxlength:250,value:r.description});
       const amount=input({type:'number',step:'0.01',min:'0.01',max:'1000000000',required:true,value:(r.cents/100).toFixed(2),disabled:!!r.paid_on});
@@ -416,6 +416,26 @@ export async function showExpenses({main,request,toast}){
       host.append(modal);modal.showModal();
     }
     const fixed='Fixed monthly payments';
+    const categoryList=d.categoryList??categories.map(name=>({name,category_key:name}));
+    const bandwidth=categoryList.find(c=>c.category_key==='Bandwidth'&&!c.archived)?.name;
+    function editCategory(row,operation=row?'edit':'add'){
+      const name=el('input',{required:true,maxlength:60,value:row?.name??'',placeholder:'Expense category'});
+      const remove=operation==='remove',restore=operation==='restore';
+      const title=remove?'Remove category':restore?'Restore category':row?'Edit category':'Add category';
+      open(title,remove||restore?[el('strong',{},row.name),el('p',{},remove?
+        'Hide this category from new expenses and tabs? Existing expenses and recurring payments will continue. You can restore it later.':
+        'Show this category in Accounting again?')]:[field('Category name',name)],
+        remove?'Remove':restore?'Restore':'Save',()=>({action:'category',operation,id:row?.id??crypto.randomUUID(),revision:row?.revision??0,name:name.value}));
+    }
+    function categoryPanel(){
+      return panel({title:'Expense categories',actions:[button('Add category',()=>editCategory(),'primary')]},
+        table({rows:categoryList,search:'Search categories',rowKey:r=>r.id,columns:[
+          {key:'name',label:'Category',render:r=>el('strong',{},r.name)},
+          {key:'archived',label:'Status',render:r=>el('span',{class:'rf-status'+(r.archived?' is-warning':'')},r.archived?'Removed':'Active')},
+          {key:'actions',label:'Actions',render:r=>el('div',{style:{display:'flex',gap:'5px',flexWrap:'wrap'}},
+            button('Edit',()=>editCategory(r)),button(r.archived?'Restore':'Remove',()=>editCategory(r,r.archived?'restore':'remove')))}
+        ]}));
+    }
     const directory=d.directory??[];
     function entry(kind,row){
       const supplier=kind==='supplier';
@@ -463,14 +483,16 @@ export async function showExpenses({main,request,toast}){
     }
     function add(source){
       const recurring=section===fixed;
-      const chosen=source?'Bandwidth':category;
+      if(!categories.length){editCategory();return}
+      if(source&&!bandwidth){toast('Restore the bandwidth category in Categories first.',true);return}
+      const chosen=source?bandwidth:category;
       const id=crypto.randomUUID();
       const kind=el('select',{},categories.map(c=>el('option',{selected:c===chosen},c)));
       const payee=el('input',{required:true,maxlength:120,placeholder:'Supplier, landlord or employee'});
       const description=el('input',{maxlength:250,placeholder:'Circuit, office, reference or notes'});
       const amount=el('input',{type:'number',min:'0.01',max:'1000000000',step:'0.01',required:true});
       const due=el('input',{type:'date',required:true,min:period+'-01',max:new Date(Date.UTC(+period.slice(0,4),+period.slice(5),0)).toISOString().slice(0,10),value:today.startsWith(period)?today:period+'-01'});
-      const monthly=el('input',{type:'checkbox',checked:recurring||!!source||['Bandwidth','Rent','Salaries','Company bills'].includes(category)});
+      const monthly=el('input',{type:'checkbox',checked:recurring||!!source||categoryList.some(c=>c.name===category&&['Bandwidth','Rent','Salaries','Company bills'].includes(c.category_key))});
       const choices={};
       const quantity=el('input',{type:'number',min:'0.001',step:'0.001',max:'1000000000',placeholder:'Enter Mbps'});
       const unit=el('strong'),total=el('strong',{style:{fontSize:'20px',color:'#087550'}});
@@ -488,7 +510,7 @@ export async function showExpenses({main,request,toast}){
       }
       function refreshPrice(){
         const before=active;
-        active=kind.value==='Bandwidth'&&rates.find(r=>r.supplier===choices.supplier.value&&r.bandwidth===choices.bandwidth.value);
+        active=kind.value===bandwidth&&rates.find(r=>r.supplier===choices.supplier.value&&r.bandwidth===choices.bandwidth.value);
         quantity.disabled=!active;
         quantity.required=!!active;
         calculation.style.display=active?'block':'none';
@@ -510,7 +532,7 @@ export async function showExpenses({main,request,toast}){
         choices[type]=select;
         select.onchange=()=>{
           target.value=options.find(r=>r.id===select.value)?.name??'';
-          if(type==='bandwidth'&&select.value)kind.value='Bandwidth';
+          if(type==='bandwidth'&&select.value&&bandwidth)kind.value=bandwidth;
         };
         target.addEventListener('input',()=>{select.value=''});
         if(source?.kind===type){select.value=source.id;select.onchange()}
@@ -563,7 +585,7 @@ export async function showExpenses({main,request,toast}){
     const addButton=button('Add expense',()=>add(),'primary');
     const area=el('div');
     const filters=tabs(['All',...categories],key=>{category=key;notice='';draw()},{value:category});
-    const nav=tabs(['Overview','Suppliers','Bandwidth types','Bandwidth prices',fixed,...categories],key=>{
+    const nav=tabs(['Overview','Suppliers','Bandwidth types','Bandwidth prices',fixed,'Categories',...categories],key=>{
       section=key;category=categories.includes(key)?key:'All';
       filters.select(category,false);
       notice='';
@@ -591,6 +613,7 @@ export async function showExpenses({main,request,toast}){
       );
     function renderSection(){
       addButton.querySelector('span').textContent=section===fixed?'Add fixed payment':'Add expense';
+      if(section==='Categories'){area.replaceChildren(categoryPanel());return}
       if(section==='Bandwidth prices'){area.replaceChildren(priceList());return}
       if(section==='Suppliers'||section==='Bandwidth types'){
         area.replaceChildren(catalog(section==='Suppliers'?'supplier':'bandwidth'));

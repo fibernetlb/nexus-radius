@@ -235,6 +235,15 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
     FOREIGN KEY(subscriber_id,month) REFERENCES policy_monthly_usage(subscriber_id,month) ON DELETE CASCADE
   );
   ${HOURLY_USAGE_SPLIT_SCHEMA}
+  CREATE TABLE IF NOT EXISTS company_categories(
+    id TEXT PRIMARY KEY, category_key TEXT NOT NULL UNIQUE, name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    archived INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 1);
+  INSERT OR IGNORE INTO company_categories(id,category_key,name) VALUES
+    ('00000000-0000-4000-8000-000000000001','Bandwidth','Bandwidth'),
+    ('00000000-0000-4000-8000-000000000002','Company bills','Company bills'),
+    ('00000000-0000-4000-8000-000000000003','Rent','Rent'),
+    ('00000000-0000-4000-8000-000000000004','Salaries','Salaries'),
+    ('00000000-0000-4000-8000-000000000005','Other expenses','Other expenses');
   CREATE TABLE IF NOT EXISTS company_directory(
     id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('supplier','bandwidth')),
     name TEXT NOT NULL COLLATE NOCASE,notes TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 1,
