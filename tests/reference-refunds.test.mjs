@@ -290,3 +290,28 @@ test('dashboard offers service day price for the original payer and admin and re
  assert.equal(item.days_removed,7.5);
  assert.equal(f.ref('GET',path+'/refund-options').items[0].remaining,750);
 });
+
+test('refund preview is scoped, read-only and exactly matches the posted receipt',t=>{
+ const f=fixture(t),[owner,other]=f.partners,base='/users/'+f.sub.id;
+ const preview=(amount,actor=f.admin)=>f.s.referenceRequest({method:'GET',path:base+'/refund-options',actor,query:{invoice_id:f.invoice.id,amount_cents:String(amount)},body:{}}).data;
+ const before=f.history();
+ const first=preview(125);
+ assert.equal(first.days_removed,3.75);
+ assert.equal(Date.parse(first.before_expiry)-Date.parse(first.after_expiry),3.75*86400000);
+ assert.equal(preview(1000).after_expiry,null);
+ assert.throws(()=>preview(0),{status:400});
+ assert.throws(()=>preview(1001),{status:409});
+ assert.throws(()=>preview(125,owner),{status:403});
+ assignGroup(f,other,['allow_refund']);
+ assert.throws(()=>preview(125,other),{status:404});
+ assert.deepEqual(f.history(),before);
+ const post=(amount,p)=>f.ref('POST',base+'/actions/refund',{...timedRefund(f,amount),preview_token:p.preview_token});
+ assert.throws(()=>post(250,first),{status:409});
+ const old=preview(250),receipt=post(125,first);
+ assert.equal(receipt.after_expiry,first.after_expiry);
+ assert.throws(()=>post(250,old),{status:409});
+ assert.equal(f.get('SELECT COUNT(*) n FROM reference_refunds').n,1);
+ const fresh=preview(250);
+ assert.equal(fresh.before_expiry,first.after_expiry);
+ assert.equal(post(250,fresh).after_expiry,fresh.after_expiry);
+});

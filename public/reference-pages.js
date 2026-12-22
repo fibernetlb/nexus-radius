@@ -839,7 +839,40 @@ export function createReferencePages(ctx) {
     modalEditor('Choose payment to refund',[select('invoice_id','Paid invoice',paid.map(i=>option(i.id,`${i.number} · ${money(i.remaining??i.amount_cents,i.currency)}`)),{required:true})],{key:base+'/refund/choose',submitLabel:'Continue',success:null,save:async value=>paid.find(i=>i.id===value.invoice_id),afterSave:invoice=>{
       if(invoice.blocked){toast(invoice.blocked);return;}
       const rate=invoice.billed_days?(invoice.amount_cents/100/invoice.billed_days).toFixed(5):null;
-      modalEditor('Record refund',[text('paid_total','Original payment',{value:money(invoice.amount_cents,invoice.currency),readOnly:true,help:rate?invoice.billed_days+' billed days at '+rate+' '+invoice.currency+' per day. Fractional days count.':'The server checks earlier returns before recording this receipt.'}),number('amount_cents',`Refund amount (${invoice.currency})`,{required:true,min:1,max:invoice.remaining??invoice.amount_cents}),number('confirm_amount_cents',`Confirm amount (${invoice.currency})`,{required:true,min:1,max:invoice.remaining??invoice.amount_cents}),select('method','Return method',[option('original_wallet','Credit the original paying wallet'),option('manual_cash','Record cash already returned outside this system')].filter(o=>actor.role==='admin'||o.value===invoice.method)),text('reference','Unique refund reference',{required:true,props:{minlength:3,maxlength:160}}),text('reason','Reason',{required:true,type:'textarea',props:{minlength:3,maxlength:1000}}),check('adjust_expiry',invoice.kind==='service'?'Shorten expiry by the refunded share of billed days. A full refund reverses this service period and may expire access immediately.':'Confirm the financial refund. Service expiry stays unchanged.')],{key:base+'/refund/'+invoice.id,submitLabel:'Record refund',success:null,afterSave:receipt=>{toast(receipt.days_removed!=null?'Refund recorded. Removed '+Number(receipt.days_removed.toFixed(5))+' days. Expiry '+(receipt.after_expiry?date(receipt.after_expiry):'cleared'):'Refund receipt recorded');refresh();},save:values=>{if(!values.adjust_expiry)throw Error('Confirm the refund terms first.');delete values.paid_total;return request(base+'/actions/refund',{method:'POST',body:{...values,invoice_id:invoice.id,request_id:crypto.randomUUID()}});}});
+      let preview=null,sequence=0,timer;
+      const popup=modalEditor('Record refund',[text('paid_total','Original payment',{value:money(invoice.amount_cents,invoice.currency),readOnly:true,help:rate?invoice.billed_days+' billed days at '+rate+' '+invoice.currency+' per day. Fractional days count.':'The server checks earlier returns before recording this receipt.'}),number('amount_cents',`Refund amount (${invoice.currency})`,{required:true,min:1,max:invoice.remaining??invoice.amount_cents}),number('confirm_amount_cents',`Confirm amount (${invoice.currency})`,{required:true,min:1,max:invoice.remaining??invoice.amount_cents}),select('method','Return method',[option('original_wallet','Credit the original paying wallet'),option('manual_cash','Record cash already returned outside this system')].filter(o=>actor.role==='admin'||o.value===invoice.method)),text('reference','Unique refund reference',{required:true,props:{minlength:3,maxlength:160}}),text('reason','Reason',{required:true,type:'textarea',props:{minlength:3,maxlength:1000}}),check('adjust_expiry',invoice.kind==='service'?'Shorten expiry by the refunded share of billed days. A full refund reverses this service period and may expire access immediately.':'Confirm the financial refund. Service expiry stays unchanged.')],{key:base+'/refund/'+invoice.id,submitLabel:'Record refund',success:null,afterSave:receipt=>{toast(receipt.days_removed!=null?'Refund recorded. Removed '+Number(receipt.days_removed.toFixed(5))+' days. Expiry '+(receipt.after_expiry?date(receipt.after_expiry):'cleared'):'Refund receipt recorded');refresh();},save:values=>{if(!preview||preview.amount_cents!==values.amount_cents)throw Error('Review the expiry preview before confirming.');values.preview_token=preview.preview_token;if(!values.adjust_expiry)throw Error('Confirm the refund terms first.');delete values.paid_total;return request(base+'/actions/refund',{method:'POST',body:{...values,invoice_id:invoice.id,request_id:crypto.randomUUID()}});}});
+      const amount=popup.querySelector('[name=amount_cents]'),accept=popup.querySelector('[name=adjust_expiry]');
+      const output=el('div',{class:'rf-field rf-field--wide rf-message',role:'status','aria-live':'polite'});
+      amount.closest('.rf-field').after(output);
+      const update=()=>{
+        const current=++sequence,cents=Math.round(Number(amount.value)*100);
+        clearTimeout(timer);preview=null;accept.checked=false;accept.disabled=true;
+        if(!amount.value||!amount.validity.valid||cents<1){
+          output.textContent=amount.value?'Enter an amount up to '+money(invoice.remaining,invoice.currency)+' with up to two decimal places.':'Enter the refund amount to preview the new expiry.';
+          return;
+        }
+        output.textContent='Calculating expiry…';
+        timer=setTimeout(async()=>{
+          try{
+            const result=await request(base+'/refund-options?invoice_id='+encodeURIComponent(invoice.id)+'&amount_cents='+cents);
+            if(current!==sequence||!popup.isConnected)return;
+            if(result.amount_cents!==cents||!result.preview_token)throw Error('Refund preview unavailable.');
+            const seconds=Math.round(result.days_removed*86400);
+            const duration=Math.floor(seconds/86400)+' days '+Math.floor(seconds/3600%24)+' h '+Math.floor(seconds/60%60)+' min '+seconds%60+' s';
+            output.replaceChildren(el('strong',{},'Time deducted · '+duration));
+            if(result.changes_expiry){
+              const expired=!result.after_expiry||Date.parse(result.after_expiry)<=Date.now();
+              output.append(el('div',{},'Current expiry · '+date(result.before_expiry)),
+                el('div',{},'New expiry · ',el('strong',{},result.after_expiry?date(result.after_expiry):'Cleared')));
+              if(expired)output.append(el('strong',{class:'rf-form-error'},'The subscription will be expired after this refund.'));
+            }else output.append(el('div',{},'Service expiry stays unchanged.'));
+            preview=result;accept.disabled=false;
+          }catch(error){if(current===sequence)output.textContent=error.message;}
+        },220);
+      };
+      amount.addEventListener('input',update);
+      popup.addEventListener('close',()=>{sequence++;clearTimeout(timer);},{once:true});
+      update();
     }});
   }
   function walletPanel(user,value) {
