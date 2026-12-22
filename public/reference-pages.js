@@ -1253,7 +1253,28 @@ export function createReferencePages(ctx) {
     }
     const adminOnly=path.endsWith('admin-list'),visible=resellerListRows(rows,adminOnly);
     const accounts=adminOnly?rows.filter(r=>r.permission_group==='admin_reseller'):rows;
-    const openAccount=r=>navigate('/resellers/edit/'+encodeURIComponent(r.id));
+    const openAccount=async r=>{
+      if(actor.role!=='admin'||actor.read_only)return;
+      const content=el('div',{},message('Loading reseller…'));
+      const popup=dialog('Reseller · '+r.login,content,{className:'rf-dialog--wide',onClose:()=>popup.remove()});
+      document.body.append(popup);
+      popup.showModal();
+      try{
+        const row=await request('/resellers/'+encodeURIComponent(r.id));
+        if(!popup.open)return;
+        if(!main.isConnected){popup.close();return;}
+        content.replaceChildren(resellerEditor({actor,api,rows,row,settings,request,
+          onCancel:()=>popup.close(),
+          onServices:()=>{popup.close();navigate('/services/reseller?reseller_id='+encodeURIComponent(row.id));},
+          onSaved:()=>{
+            if(popup.open)popup.close();
+            if(main.isConnected){toast('Reseller updated.');refresh();}
+          }}));
+        content.querySelector('[name="login"]')?.focus({preventScroll:true});
+      }catch(error){
+        if(popup.open)content.replaceChildren(message(error.message||'Unable to load reseller.','error'));
+      }
+    };
     const grid=resellerGrid({rows:accounts,allRows:rows,actor,request,toast,refresh,settings,openAccount,loginAs:ctx.loginAs});
     const columns=grid?.columns??['name','login',{key:'Parent',label:'Parent',filter:true},'total_users','active_users','online_users','status',{key:'balance',label:'Balance',render:r=>r.wallet?.length?r.wallet.map(w=>money(w.balance_cents,w.currency)).join(' · '):money(0,settings.billing_currency)},{key:'credit_limit_cents',label:'Credit limit',render:r=>money(r.credit_limit_currency===settings.billing_currency?r.credit_limit_cents:0,settings.billing_currency)},{key:'outstanding_by_currency',label:'Unpaid purchases',render:r=>r.outstanding_by_currency?.length?r.outstanding_by_currency.map(w=>money(w.amount_cents,w.currency)).join(' · '):'—'}];
     replace(main,heading(adminOnly?'List Admin Resellers':'List Resellers',[
