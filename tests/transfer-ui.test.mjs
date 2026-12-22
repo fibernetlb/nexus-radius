@@ -120,7 +120,7 @@ test('pending transfers keep approval tabs, legacy full payments and historical 
 });
 
 test('resellers see history without payment or approval actions',async t=>{
-  const {main,render}=ui(t,{role:'reseller'});
+  const {main,render}=ui(t,{role:'reseller',navigation_permissions:['view_transactions']});
   await render('/money/pending');
   assert.ok(main.button('Payment history'));
   for(const action of ['Approve','Reject','Pay'])assert.equal(main.button(action),undefined);
