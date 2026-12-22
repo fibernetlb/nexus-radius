@@ -96,7 +96,7 @@ export function pulseNavigation(){
     {label:'',items:take('Dashboard')},
     {label:'NETWORK',items:[{...users,children:userPages},...take('Graph','Services'),
       {...take('Nases')[0],label:'NAS servers'},...take('PPPoE Clients','RADIUS Logs')]},
-    {label:'BUSINESS',items:[NAV('Invoices','/billing','receipt'),...take('Resellers','Money','Customers','Addons')]},
+    {label:'BUSINESS',items:[NAV('Invoices','/billing','receipt'),{...NAV('Accounting','/company-expenses','wallet'),adminOnly:true},...take('Resellers','Money','Customers','Addons')]},
     {label:'OPERATIONS',items:take('Reports','CPE Management','LB Detection','Tickets','Helpdesk','Notifications')},
     {label:'SYSTEM',items:[...take('Settings','Readonly Users','Permission Groups'),{...NAV('Updates','/updates','download'),adminOnly:true}]}
   ];

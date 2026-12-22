@@ -40,6 +40,7 @@ import { createReferenceRadiusLogs } from './reference-radius-logs.mjs';
 import { validRadiusUsername,decodeRadiusUsernameHex,normalizeRadiusMac } from './radius-identity.mjs';
 import {dirname,resolve} from 'node:path';
 import {createReferenceLiveTraffic} from './reference-live-traffic.mjs';
+import {companyExpenses} from './company-expenses.mjs';
 import {createLbAbuse} from './lb-abuse.mjs';
 
 const iso = (value = Date.now()) => new Date(value).toISOString();
@@ -1180,6 +1181,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   service.authorizeApi=(actor,method,path)=>referenceAccess.authorize({actor,method,path});
   service.referenceRequest=request=>{
     request={...request,actor:service.authorizeApi(request.actor,request.method,'/api/reference'+request.path)};
+    if(request.path==='/company-expenses')return companyExpenses(request,{db,tx,fail,audit,billingCurrency,dailyResetTimezone});
     if(request.path==='/load-balance/abuse'||request.path.startsWith('/load-balance/abuse/'))return abuse.handle(request);
     if(request.method==='GET'&&/^\/operations\/[a-f0-9-]{36}$/.test(request.path)){
       const requestId=request.path.split('/').at(-1),row=get('SELECT action,result_json,created_at FROM reference_operations WHERE operator_id=? AND request_id=?',request.actor.id,requestId)||get('SELECT action,result_json,created_at FROM reference_user_control_operations WHERE operator_id=? AND request_id=?',request.actor.id,requestId)||get("SELECT 'cancel-refill' action,result_json,created_at FROM reference_refill_cancellations WHERE operator_id=? AND request_id=?",request.actor.id,requestId)||get('SELECT action,result_json,created_at FROM reference_refund_operations WHERE operator_id=? AND request_id=?',request.actor.id,requestId)||get('SELECT action,result_json,created_at FROM reference_punishment_operations WHERE operator_id=? AND request_id=?',request.actor.id,requestId);

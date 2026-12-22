@@ -1118,6 +1118,7 @@ export function createReferencePages(ctx) {
 
     if(path==='/settings/services') {stopView=renderReferenceSystemControls(main,{api,actor,toast,navigate});return;}
     if(path==='/account'||path==='/account/password')return accountPage(main,path.endsWith('/password'));
+    if(path==='/company-expenses'&&actor.role==='admin'&&!actor.read_only&&!actor.admin_view)return (await import('./company-expenses.js')).showExpenses({main,request,toast});
     if(path==='/load-balance/list-reports')return showLbAbuse({main,actor,request,toast});
     if(path.startsWith('/settings/'))return systemPage(main,path);
     replace(main,heading('Page not found'),message('Choose a page from the navigation.'),button('Open dashboard',()=>navigate('/'),{variant:'primary'}));

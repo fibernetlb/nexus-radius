@@ -235,6 +235,13 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
     FOREIGN KEY(subscriber_id,month) REFERENCES policy_monthly_usage(subscriber_id,month) ON DELETE CASCADE
   );
   ${HOURLY_USAGE_SPLIT_SCHEMA}
+  CREATE TABLE IF NOT EXISTS company_bills(
+    id TEXT PRIMARY KEY, category TEXT NOT NULL, payee TEXT NOT NULL, description TEXT NOT NULL,
+    cents INTEGER NOT NULL CHECK(cents>0), currency TEXT NOT NULL, due TEXT NOT NULL,
+    monthly INTEGER NOT NULL, stop_month TEXT, created_by TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS company_receipts(
+    bill TEXT NOT NULL REFERENCES company_bills(id), period TEXT NOT NULL,
+    paid_on TEXT NOT NULL, recorded_by TEXT NOT NULL, PRIMARY KEY(bill,period));
   ${LB_ABUSE_SCHEMA}`);
   // Expiry and delivery queries must stay bounded as the 72h flow history
   // and the midnight policy queue grow. Both indexes are additive.
