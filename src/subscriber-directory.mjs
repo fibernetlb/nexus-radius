@@ -6,7 +6,7 @@ import {quotaDisplay} from './quota-display.mjs';
 // logins, wallets and policy internals out of the response to ordinary lists.
 const visibleFields='id revision username name mobile plan_name reseller_name reseller_username online valid_until status inactive expired expiring_soon used_bytes quota_bytes monthly_recorded_bytes price_cents framed_ip mac_address last_activity uptime_seconds created_at address building switch_name device line_type line_id note download_bps upload_bps traffic archived archived_at provisioning_required presence_source presence_observed_at last_accounting_at accounting_fresh'.split(' ');
 const compact=row=>Object.fromEntries(visibleFields.filter(k=>row[k]!==undefined).map(k=>[k,row[k]]));
-const special=new Set(['monthly_fup','overdue','owes_money','pending_refill','no_pending_refill','has_freetime']);
+const special=new Set(['new_this_month','monthly_fup','overdue','owes_money','pending_refill','no_pending_refill','has_freetime']);
 const supported=new Set(['all','online','offline','active','inactive','stopped','expired','expiring_soon','archived','top_daily','top_monthly','has_static_ip','line_cancelled']);
 const page=(items,observed_at)=>({items,page:1,page_size:items.length,total:items.length,observed_at});
 

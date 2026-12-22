@@ -272,6 +272,10 @@ test('new this month restricts subscriber results by date and reseller scope',t=
  const f=fixture(t),who=f.partners[0],old=f.user(who),fresh=f.user(who);
  f.user(f.partners[1]);
  f.run("UPDATE subscribers SET created_at='2020-01-01T00:00:00Z' WHERE id=?",old.user.id);
+ const directory=f.api.handle({actor:who,method:'GET',path:'/users/directory',query:{status:'new_this_month',line_type:'all'}}).data;
+ assert.deepEqual(directory.items.map(row=>row.id),[fresh.user.id]);
+ assert.equal(directory.total,1);
+ assert.equal(directory.items[0].secret,undefined);
  const result=f.api.listUsers(who,{status:'new_this_month'});
  assert.equal(result.total,1);
  assert.equal(result.items[0].id,fresh.user.id);
