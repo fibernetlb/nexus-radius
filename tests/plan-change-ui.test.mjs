@@ -23,9 +23,9 @@ test('only the latest selected service can be confirmed after out-of-order quote
   assert.equal(await first,null);
   assert.equal(control.current,next);
   await assert.rejects(control.confirm('  '),/reason/);
-  assert.deepEqual(await control.confirm(' Customer request '),receipt('second'));
+  assert.deepEqual(await control.confirm(),receipt('second'));
   assert.deepEqual(sent.at(-1),{path:'/users/user/plan-change',method:'POST',body:{plan_id:'second',request_id:'fixed',
-    reason:'Customer request',quote_token:'quote-second',confirm_credit_cents:406,confirm_debit_cents:0}});
+    reason:'Service change confirmed in dashboard',quote_token:'quote-second',confirm_credit_cents:406,confirm_debit_cents:0}});
   await assert.rejects(control.confirm('Another'),/Review/);
   assert.equal(sent.length,3);
 });

@@ -23,7 +23,7 @@ export function createChangeController({user,request,isPending=()=>false,uuid=()
       throw Error('The service details changed. Refresh this user and try again.');
     return quote=result;
   }
-  async function confirm(reason) {
+  async function confirm(reason='Service change confirmed in dashboard') {
     if(closed||busy||quote?.can_apply!==true)throw Error('Review an available service change first.');
     if(!pending){
       const note=reason.trim();
@@ -85,11 +85,9 @@ export function createPlanChange({api,request,actor,toast,refresh,reviewPending,
     const approve=button('Confirm change',confirm,{variant:'primary',disabled:true});
     const fields=form([
       {name:'plan_id',type:'select',label:'New service',required:true,wide:true,
-        options:[{value:'',label:'Choose a service'},...choices.map(p=>({value:p.id,label:p.name}))],onChange:load},
-      {name:'reason',type:'textarea',label:'Reason for change',required:true,wide:true,rows:2,
-        props:{minlength:3,maxlength:500,placeholder:'Reason for the account history'}}
+        options:[{value:'',label:'Choose a service'},...choices.map(p=>({value:p.id,label:p.name}))],onChange:load}
     ]);
-    const plan=fields.controls.get('plan_id'),reason=fields.controls.get('reason');
+    const plan=fields.controls.get('plan_id');
     function showError(failure){
       error.textContent=failure.message;
       if(isPending(failure.pendingIntent)&&reviewPending)
@@ -135,14 +133,14 @@ export function createPlanChange({api,request,actor,toast,refresh,reviewPending,
       if(busy||!fields.reportValidity())return;
       busy=true;error.hidden=true;
       const close=modal.querySelector('.rf-dialog-heading button');
-      for(const control of [close,cancel,approve,reason,plan])control.disabled=true;
+      for(const control of [close,cancel,approve,plan])control.disabled=true;
       setConfirmLabel('Applying…');
       let receipt;
-      try{receipt=await controller.confirm(reason.value);}
+      try{receipt=await controller.confirm();}
       catch(failure){
         showError(failure);
         close.disabled=cancel.disabled=false;
-        plan.disabled=reason.disabled=controller.retry;
+        plan.disabled=controller.retry;
         approve.disabled=controller.current?.can_apply!==true;
         if(controller.retry)setConfirmLabel('Retry same change');
         else if(!controller.current){

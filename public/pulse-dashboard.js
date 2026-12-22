@@ -101,10 +101,6 @@ function shortcuts(m,admin,actor){
     admin&&item('activity','RADIUS Logs','/radius-logs'));
 }
 export function renderPulseDashboard(main,data={}, {actor={},refresh}={}){
-  if(actor.role==='reseller'){
-    main.replaceChildren(el('div',{class:'pl-dashboard'},pulseChart(data,{trafficOnly:true})));
-    return;
-  }
   const admin=actor.role==='admin'&&!actor.read_only;
   const m=data.metrics??{},defs=data.definitions??{};
   const update=button('Refresh',async()=>{
@@ -116,7 +112,7 @@ export function renderPulseDashboard(main,data={}, {actor={},refresh}={}){
     time&&el('span',{class:'pl-time',title:defs.timezone},'Updated '+time)),
     el('div',{class:'pl-actions'},update,groupAllows(actor,'/users/add')&&link('/users/add','rf-button rf-button--primary pl-add',glyph('add'),'Add user')));
   main.replaceChildren(el('div',{class:'pl-dashboard'},intro,summary(m,defs,actor),
-    el('div',{class:'pl-grid'},pulseChart(data),attention(m,defs,actor),services(data,actor),
+    el('div',{class:'pl-grid'},pulseChart(data,{reseller:actor.role==='reseller'}),attention(m,defs,actor),services(data,actor),
       admin?systemPanel(data):el('section',{class:'pl-panel pl-tools'},el('h2',{},'Quick links'),shortcuts(m,false,actor))),
     admin&&shortcuts(m,true,actor)));
 }

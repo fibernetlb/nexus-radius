@@ -188,3 +188,17 @@ test('subscriber services includes all assigned plans beyond five', t => {
   assert.equal(summary.top_services.length,7);
   assert.equal(summary.top_services.reduce((sum,row)=>sum+row.users,0),7);
 });
+
+test('weekly traffic isolates two reseller portfolios and direct accounts', t => {
+  const {service,actor,reseller,subscriber}=fixture(t);
+  const a=reseller(),b=reseller(),empty=reseller();
+  const usage=service.db.prepare('INSERT INTO daily_usage(subscriber_id,day,chargeable_bytes,bypass_bytes) VALUES(?,?,?,?)');
+  const day=service.overview(actor).traffic.at(-1).day;
+  for(const [owner,n] of [[a,10],[a,20],[b,50],[null,100]]){
+    usage.run(subscriber({reseller_id:owner?.id??null}).id,day,n,n/2);
+  }
+  for(const [owner,n] of [[a,30],[b,50],[empty,0],[null,180]]){
+    const current=owner?service.login(owner.email,'ResellerPassword123!').actor:actor;
+    assert.deepEqual(service.overview(current).traffic.at(-1),{day,chargeable_bytes:n,bypass_bytes:n/2});
+  }
+});
