@@ -31,3 +31,11 @@ test('Administrator expenses preserve history and restrict both reads and writes
  assert.equal(call(mar).rows.length,0);
  assert.equal(call(feb).rows[0].paid_on,pay.paid_on);
 });
+
+import {annualTotals} from '../public/company-expenses.js';
+test('year cards include every month, zero-fill missing currency months and keep losses signed',()=>{
+  const months=Array.from({length:12},(_,i)=>({income_cents:i+1,expenses_cents:3}));
+  assert.deepEqual(annualTotals(months),{income_cents:78,expenses_cents:36,profit_cents:42});
+  assert.deepEqual(annualTotals([{}, {expenses_cents:101}, {income_cents:1}]),{income_cents:1,expenses_cents:101,profit_cents:-100});
+  assert.equal(annualTotals([]).profit_cents,0);
+});

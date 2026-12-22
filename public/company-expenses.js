@@ -1,6 +1,15 @@
 import {referenceElement as el,referenceButton as button,referencePanel as panel,referenceHeading as heading,
   referenceDialog as dialog,referenceTabs as tabs,referenceTable as table} from './reference-layout.js';
 
+export function annualTotals(months){
+  let income_cents=0,expenses_cents=0;
+  for(const row of months){
+    income_cents+=row.income_cents??0;
+    expenses_cents+=row.expenses_cents??0;
+  }
+  return {income_cents,expenses_cents,profit_cents:income_cents-expenses_cents};
+}
+
 export async function showExpenses({main,request,toast}){
   const path='/company-expenses', host=el('div');
   main.replaceChildren(host);
@@ -26,6 +35,15 @@ export async function showExpenses({main,request,toast}){
     const step=n=>button(n<0?'‹ '+(year-1):(year+1)+' ›',()=>go((year+n)+d.period.slice(4)),{disabled:year+n<2000||year+n>2099});
     const plots=codes.map(code=>{
       const data=d.annual.map(({month,results})=>({month,...results.find(r=>r.currency===code)}));
+      const totals=annualTotals(data);
+      const cards=el('div',{'data-year-totals':code,role:'group','aria-label':year+' totals in '+code,
+        style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,180px),1fr))',gap:'8px',marginBottom:'14px'}},
+        series.map(([,key,color],index)=>{
+          const value=totals[key],accent=value<0?'#b42318':color;
+          return el('div',{style:{padding:'10px 12px',background:'#f7f9fb',borderRadius:'6px',borderLeft:'3px solid '+accent}},
+            el('small',{style:{color:'#475569'}},year+' · '+['Total income','Total expenses','Net profit'][index]),
+            el('strong',{style:{display:'block',fontSize:'19px',fontVariantNumeric:'tabular-nums',overflowWrap:'anywhere',color:index===1?'#a34c08':accent}},money(value,code)));
+        }));
       const values=data.flatMap(r=>series.map(([,k])=>r[k]||0));
       const high=Math.max(0,...values),low=Math.min(0,...values);
       const range=high-low||1,zero=-low/range*100;
@@ -60,13 +78,13 @@ export async function showExpenses({main,request,toast}){
         axis.append(el('span',{style:{position:'absolute',right:'6px',bottom:(n-low)/range*100+'%',transform:'translateY(50%)'}},
           (n/100).toLocaleString('en-US',{notation:'compact',maximumFractionDigits:2})));
       }
-      return el('div',{style:{padding:'8px 12px'}},
+      return el('div',{style:{padding:'8px 12px'}},cards,
         el('div',{style:{display:'flex',gap:'12px',flexWrap:'wrap',marginBottom:'8px',fontSize:'12px'}},el('strong',{},code),
           [...series,['Loss','','#c63736']].map(([name,,color])=>el('span',{},el('b',{style:{color}},'■ '),name))),
         el('div',{style:{display:'flex',minWidth:'0'}},axis,el('div',{style:{overflowX:'auto',flex:'1',minWidth:'0'}},plot)),info);
     });
     return panel({title:'Income, expenses and profit · '+year,actions:[step(-1),step(1)]},plots,
-      el('small',{style:{display:'block',padding:'0 12px 10px'}},'Select a month for details. Future months include scheduled expenses only.'));
+      el('small',{style:{display:'block',padding:'0 12px 10px'}},'Select a month for details. Yearly totals include future scheduled expenses. Income includes only payments received.'));
   }
 
   async function load(month){
