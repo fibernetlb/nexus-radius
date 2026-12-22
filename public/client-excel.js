@@ -1,3 +1,4 @@
+import {resellerCaption} from './reseller-caption.js';
 // These are the only fields permitted on the editable sheet. Never serialize whole API records.
 const fields = {
   username:'Username',name:'Customer name',mobile:'Mobile',email:'Email',
@@ -79,9 +80,14 @@ async function fingerprint(row){
   const bytes=new TextEncoder().encode(JSON.stringify([row.id,String(row.revision),...keys.map(k=>value(row,k))]));
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)).slice(0,16),b=>b.toString(16).padStart(2,'0')).join('');
 }
+const ownerText=r=>resellerCaption(r.login||r.username||r.email,r.name);
+function labelledUsers(users,resellers){
+  const labels=new Map(resellers.map(r=>[r.id,ownerText(r)]));
+  return visible(users).map(u=>u.reseller_id?{...u,reseller_name:labels.get(u.reseller_id)??(u.reseller_username?resellerCaption(u.reseller_username,u.reseller_name):u.reseller_name)}:u);
+}
 export async function clientSheets({actor,users,plans=[],resellers=[]}){
   if(actor.read_only)throw Error('Edit access is required.');
-  const records=visible(users);
+  const records=labelledUsers(users,resellers);
   if(records.length>10000)throw Error('The workbook supports up to 10,000 clients.');
   const rows=[Object.values(all)];
   for(let i=0;i<records.length;i+=128){
@@ -90,12 +96,12 @@ export async function clientSheets({actor,users,plans=[],resellers=[]}){
   }
   return [{name:'Clients',rows,widths:Object.keys(all).map(width),readOnly:Object.keys(ids).map((_,i)=>keys.length+i),addOnly:lookups.map(k=>keys.indexOf(k))},
     info(refs[5],login,records),info(refs[0],service,records),info(refs[1],network,records),info(refs[2],plan,plans),
-    info(refs[3],reseller,actor.role==='admin'?resellers:resellers.filter(r=>r.id===actor.reseller_id)),
+    info(refs[3],reseller,(actor.role==='admin'?resellers:resellers.filter(r=>r.id===actor.reseller_id)).map(r=>({...r,name:ownerText(r)}))),
     {name:refs[4],widths:[26,120],readOnly:[0,1],rows:guide.map(r=>[...r])}];
 }
 export const fieldTitle=k=>fields[k]||k;
 function match(input,list,label){
-  const found=list.filter(item=>item.id===input||item.name===input);
+  const found=list.filter(item=>item.id===input||item.name===input||(label==='reseller'&&ownerText(item)===input));
   if(found.length!==1)throw Error('Use an exact '+label+' name or ID from the workbook.');
   return found[0].id;
 }
@@ -136,7 +142,7 @@ export async function readClients(sheets,{actor,users,plans=[],resellers=[]},mod
     throw Error('Keep the original Clients headers. Extra fields and passwords are not accepted.');
   if(rows.length>10000)throw Error('Upload up to 10,000 client rows.');
   const map=Object.entries(all).map(([k,title])=>[k,headers.indexOf(title)]);
-  const source=new Map(visible(users).map(u=>[u.id,u])),used=new Set(),entries=[];
+  const source=new Map(labelledUsers(users,resellers).map(u=>[u.id,u])),used=new Set(),entries=[];
   const names=new Set(users.map(u=>u.username));
   let unchanged=0;
   for(let i=0;i<rows.length;i++){
@@ -169,7 +175,7 @@ export async function readClients(sheets,{actor,users,plans=[],resellers=[]},mod
           plan_id:match(item.plan_name,plans,'service')};
         if(actor.role==='admin')data.reseller_id=item.reseller_name?match(item.reseller_name,resellers,'reseller'):null;
         else{
-          if(!actor.reseller_id||item.reseller_name&&![actor.reseller_id,...resellers.filter(r=>r.id===actor.reseller_id).map(r=>r.name)].includes(item.reseller_name))
+          if(!actor.reseller_id||item.reseller_name&&![actor.reseller_id,...resellers.filter(r=>r.id===actor.reseller_id).flatMap(r=>[r.name,ownerText(r)])].includes(item.reseller_name))
             throw Error('Leave Reseller blank to use your own account.');
           data.reseller_id=actor.reseller_id;
         }

@@ -1,3 +1,4 @@
+import {resellerUsernames} from './subscriber-directory.mjs';
 import {nextQuotaMidnight} from './billing-term.mjs';
 
 // Detailed transfers have individual receipts. Legacy transfers post once on payment.
@@ -15,7 +16,7 @@ const receiptsSql=`WITH receipts AS (
 function monthStart(year,index,zone){
   return nextQuotaMidnight(new Date(Date.UTC(year,index,0)).toISOString().slice(0,10),zone);
 }
-function annualResults(db,period,zone,currency){
+function annualResults(db,period,zone,currency,actor){
   const year=Number(period.slice(0,4));
   const months=Array.from({length:12},(_,i)=>year+'-'+String(i+1).padStart(2,'0'));
   const bounds=Array.from({length:13},(_,i)=>monthStart(year,i,zone));
@@ -66,7 +67,8 @@ function annualResults(db,period,zone,currency){
     for(const item of totals.values())item.profit_cents=item.income_cents-item.expenses_cents;
     return {month,results:[...totals.values()]};
   });
-  const resellerRoster=db.prepare('SELECT id,name FROM resellers ORDER BY name').all();
+  const logins=resellerUsernames(db,actor);
+  const resellerRoster=db.prepare('SELECT id,name FROM resellers ORDER BY name').all().map(r=>({...r,login:logins.get(r.id)??null}));
   return {annual,resellerRoster,schedules:[...schedules.values()],yearIncome:[...byReseller.values()],yearExpenses:[...byCategory.values()],results:annual[Number(period.slice(5))-1].results,resellers:income.filter(r=>r.month===period)};
 }
 
@@ -146,7 +148,7 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
       return {data:{items,today}};
     }
     const rows=monthlyBills(db,period);
-    return {data:{...annualResults(db,period,zone,currency),rows,today,period,zone,currency,categories,
+    return {data:{...annualResults(db,period,zone,currency,actor),rows,today,period,zone,currency,categories,
       rates:rates(db,currency),directory:db.prepare("SELECT id,kind,name,notes,revision FROM company_directory ORDER BY name").all()}};
   }
   if(method!=='POST'||!b||typeof b.id!=='string'||!/^[a-f0-9-]{36}$/.test(b.id))fail(400,'Invalid expense request');

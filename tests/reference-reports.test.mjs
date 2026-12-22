@@ -8,6 +8,7 @@ function fixture(t,{refunds=true}={}){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());db.exec(`
  CREATE TABLE resellers(id TEXT PRIMARY KEY,name TEXT,status TEXT);INSERT INTO resellers VALUES('r1','One','active'),('r2','Two','active');
  CREATE TABLE operators(id TEXT PRIMARY KEY,role TEXT,reseller_id TEXT,status TEXT);INSERT INTO operators VALUES('a1','admin',NULL,'active'),('o1','reseller','r1','active'),('o2','reseller','r2','active'),('ro','reseller','r1','active');
+ ALTER TABLE operators ADD COLUMN email TEXT; ALTER TABLE operators ADD COLUMN created_at TEXT; UPDATE operators SET email='login-'||id;
  CREATE TABLE reference_operator_access(operator_id TEXT PRIMARY KEY);
  CREATE TABLE plans(id TEXT PRIMARY KEY,name TEXT);INSERT INTO plans VALUES('p1','One plan'),('p2','Two plan');
  CREATE TABLE subscribers(id TEXT PRIMARY KEY,username TEXT,name TEXT,reseller_id TEXT,plan_id TEXT,status TEXT,valid_until TEXT);INSERT INTO subscribers VALUES('s1','one-user','One User','r1','p1','active','2027-01-01T00:00:00.000Z'),('s2','foreign-user','Foreign User','r2','p2','active','2027-01-01T00:00:00.000Z');

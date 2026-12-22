@@ -1,3 +1,4 @@
+import {resellerCaption} from './reseller-caption.js';
 import {referenceElement as el,referenceButton as button,referencePanel as panel,referenceTable as table,referenceIcon as icon} from './reference-layout.js';
 import {clientSheets,readClients,groupRows,fieldTitle} from './client-excel.js';
 import {selectedDirectory} from './user-selection.js';
@@ -52,7 +53,7 @@ export function excelTab({actor,api,request,mode,active,dirty,onSaved,reviewPend
     if(!Array.isArray(data.items)||data.total!=null&&data.total!==data.items.length)throw Error('The full client list could not be loaded. Try again.');
     const users=selectedDirectory(data.items,selectedRows);
     const own=users.find(u=>u.reseller_id===actor.reseller_id);
-    const resellers=actor.role==='admin'?partners:[{id:actor.reseller_id,name:own?.reseller_name||actor.reseller_name||'',status:own?.reseller_status}];
+    const resellers=actor.role==='admin'?partners:[{id:actor.reseller_id,login:own?.reseller_username||actor.reseller_username,name:own?.reseller_name||actor.reseller_name||'',status:own?.reseller_status}];
     return {actor,users,plans,resellers};
   }
   async function exportList(empty=false){
@@ -83,7 +84,7 @@ export function excelTab({actor,api,request,mode,active,dirty,onSaved,reviewPend
       const {entries,unchanged}=await readClients(sheets,data,mode);
       if(!active())return;
       if(!entries.length){say((adding?'No new rows. ':'No changes. ')+count(unchanged)+' unchanged.');return;}
-      await preview(groupRows(entries),unchanged,entries.length);
+      await preview(groupRows(entries),unchanged,entries.length,new Map(data.resellers.map(r=>[r.id,resellerCaption(r.login||r.username||r.email,r.name)])));
     });
   });
 
@@ -107,7 +108,7 @@ export function excelTab({actor,api,request,mode,active,dirty,onSaved,reviewPend
     return result;
   }
 
-  async function preview(groups,unchanged,total){
+  async function preview(groups,unchanged,total,owners){
     const current=adding?groups.slice(0,1):groups;
     const rows=[],totals=new Map();
     let quote,expiry;
@@ -127,7 +128,7 @@ export function excelTab({actor,api,request,mode,active,dirty,onSaved,reviewPend
           const key=action+' · '+currency;
           totals.set(key,(totals.get(key)||0)+amount);
           rows.push({row,user:data.username,name:data.name,service:item.plan_name||data.plan_id,
-            reseller:item.reseller_name||data.reseller_id||'Direct',action,amount:format(amount,currency),
+            reseller:owners.get(data.reseller_id)||item.reseller_name||'Direct',action,amount:format(amount,currency),
             details:Object.entries(data).filter(([k])=>!['username','name','plan_id','reseller_id'].includes(k))
               .map(([k,v])=>fieldTitle(k)+' '+v).join(' · ')||'—'});
         }
@@ -145,7 +146,7 @@ export function excelTab({actor,api,request,mode,active,dirty,onSaved,reviewPend
       {row:'Row',user:'Username',field:'Field',before:'Current',after:'New'});
     const confirm=button(adding?'Confirm charges & add '+amount:'Save '+count(amount),()=>run(async()=>{
       if(adding&&(!Number.isFinite(expiry)||Date.now()>=expiry)){
-        host.replaceChildren();await preview(groups,unchanged,total);return;
+        host.replaceChildren();await preview(groups,unchanged,total,owners);return;
       }
       host.replaceChildren();
       for(const batch of current){
@@ -155,7 +156,7 @@ export function excelTab({actor,api,request,mode,active,dirty,onSaved,reviewPend
         confirmed+=batch.length;onSaved();
       }
       if(!active())return;
-      if(adding&&groups.length>1){await preview(groups.slice(1),unchanged,total);return;}
+      if(adding&&groups.length>1){await preview(groups.slice(1),unchanged,total,owners);return;}
       say(count(confirmed)+(adding?' added. Set PPP passwords before clients connect. Administrators can use the PPP passwords tab.':' updated. Download a fresh list before editing again.'));
     }),{variant:'primary',icon:'check'});
     const cancel=button('Cancel',()=>{host.replaceChildren();say(confirmed?count(confirmed)+' saved. Remaining rows cancelled.':'Preview cancelled. No changes saved.');},'quiet');

@@ -1,4 +1,11 @@
+import {resellerCaption} from './reseller-caption.js';
 import {writeXlsx} from './subscriber-xlsx.js';
+
+export function accountingLabels(d){
+  const labels=new Map(d.resellerRoster.map(r=>[r.id,r.displayName??resellerCaption(r.login,r.name)]));
+  const label=r=>({...r,name:labels.get(r.id)??r.name});
+  return {...d,resellerRoster:d.resellerRoster.map(r=>({...label(r),displayName:labels.get(r.id)})),yearIncome:d.yearIncome.map(label),resellers:(d.resellers??[]).map(label)};
+}
 
 export function annualRecords(d,income){
   function resellerRows(){
@@ -15,6 +22,7 @@ export function annualRecords(d,income){
 }
 
 export function accountingSheets(d){
+  d=accountingLabels(d);
   const year=d.period.slice(0,4);
   const months=d.annual.map(m=>m.month);
   const labels='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');

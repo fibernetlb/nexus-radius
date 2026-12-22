@@ -1,3 +1,4 @@
+import {resellerUsernames} from './subscriber-directory.mjs';
 import {sqlChoice} from './sql-policy.mjs';
 import {localAdmission} from './accounting-recovery.mjs';
 import { TRANSFER_BALANCES_SQL } from './transfer-settlements.mjs';
@@ -96,7 +97,7 @@ export function createReferenceReports(ctx) {
     if(!selected.available)return{data:{items:[],total:0,type:def.value,label:def.label,available:false,reason:selected.reason,types:catalogue,columns:[],basis:'This report dataset is unavailable; an empty list is not a claim of no activity.',range:period,range_applied:false,limit:LIMIT,local_only:true}};
     if(def.value==='comisson'){
       const f=scope(actor,q,'x.parent_id','x.plan_id');
-      return result(rows(`SELECT x.id,x.created_at,x.kind,p.name service,r.name reseller,c.name selling_reseller,
+      return result(rows(`SELECT x.id,x.created_at,x.kind,p.name service,x.parent_id caption_owner,r.name reseller,c.name selling_reseller,
         x.gross_cents,x.base_cents,x.commission_cents,x.currency,x.wallet_entry_id
         FROM reseller_commissions x JOIN resellers r ON r.id=x.parent_id JOIN resellers c ON c.id=x.reseller_id JOIN plans p ON p.id=x.plan_id
         WHERE x.created_at>=? AND x.created_at<? AND x.commission_cents<>0${f.sql} ORDER BY x.created_at DESC,x.seq DESC LIMIT 10001`,
@@ -188,7 +189,16 @@ export function createReferenceReports(ctx) {
     if(method!=='GET')fail(405,'Use GET for native generated reports');object(body,[]);const current=actorNow(actor);
     if(path==='/report/types'){object(query,[]);return{data:{types:types(),items:[],columns:[],available:true,basis:'Catalogue of native report datasets and explicit unavailable source types.',limit:LIMIT}};}
     object(query,['type','from','to','reseller_id','service_id','counter_id','min_gb','max_gb']);
-    const raw=['commission','commissions','Comisson','Comission'].includes(query.type)?'comisson':query.type??'account-summary',def=DEFINITIONS.find(item=>item.value===raw||item.label===raw);if(!def)fail(400,'Choose a supported report type');const q=queryFor(current,query,def),period=range(q);return generate(current,q,def,period);
+    const raw=['commission','commissions','Comisson','Comission'].includes(query.type)?'comisson':query.type??'account-summary',def=DEFINITIONS.find(item=>item.value===raw||item.label===raw);if(!def)fail(400,'Choose a supported report type');const q=queryFor(current,query,def),period=range(q);
+    const response=generate(current,q,def,period);
+    const items=response.data.items;
+    const logins=items.some(r=>r.reseller)&&exists('reference_operator_access')?resellerUsernames(db,current):new Map();
+    for(const row of items){
+      const login=logins.get(row.caption_owner??row.reseller_id);
+      delete row.caption_owner;
+      if(login&&row.reseller&&row.reseller!==login)row.reseller=login+' \u00b7 '+row.reseller;
+    }
+    return response;
   }
   return{handle,types};
 }

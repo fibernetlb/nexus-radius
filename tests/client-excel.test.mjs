@@ -220,3 +220,12 @@ test('unmodified stale profiles are skipped, and duplicate names or another rese
   scoped.add({...newClient,Reseller:'r2'});
   await scoped.reject('create');
 });
+
+test('combined reseller labels round trip without reassigning a subscriber',async()=>{
+  const ctx=fixture(1);
+  ctx.resellers[0].email='partner01';
+  const sheets=await clientSheets(ctx);
+  const [headers,row]=sheets[0].rows;
+  assert.equal(row[headers.indexOf('Reseller')],'partner01 \u00b7 Partner A');
+  assert.equal((await readClients(sheets,ctx,'profile')).unchanged,1);
+});

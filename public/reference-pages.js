@@ -82,7 +82,8 @@ const serviceRoutes = {'/services':'services','/services/add':'service-add','/se
 import { createPlanChange } from './plan-change.js';
 import { openRecharge } from './auto-recharge.js';
 import {archivedSnapshots,billingHistory,canReadHistory,historyOptions,historyKind,historySearchFields} from './billing-history.js';
-export const resellerCaption=(username,name)=>[...new Set([username,name].map(v=>String(v??'').trim()).filter(Boolean))].join(' · ')||'—';
+import {resellerCaption} from './reseller-caption.js';
+export {resellerCaption};
 const resellerLabel=r=>r?.login?.trim()||r?.username?.trim()||r?.name?.trim()||'Unavailable';
 export function resellerListRows(rows,adminOnly=false){
   // Look up parents before filtering, using only accounts visible to this operator.
@@ -1020,7 +1021,7 @@ export function createReferencePages(ctx) {
       if(!row.reseller_id&&!row.reseller_username&&!row.reseller_name)return row;
       const owner=owners.get(row.reseller_id);
       const own=actor.role==='reseller'&&actor.reseller_id===row.reseller_id;
-      const login=row.reseller_username||owner?.email||(own?actor.reseller_username:null);
+      const login=row.reseller_username||owner?.login||owner?.username||owner?.email||(own?actor.reseller_username:null);
       const name=row.reseller_name||owner?.name||(own?actor.reseller_name:null)||row.reseller;
       if(!login&&!name)return row;
       const copy={...row};

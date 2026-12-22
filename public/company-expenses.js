@@ -1,4 +1,4 @@
-import {annualRecords,downloadAccounting} from './accounting-xlsx.js';
+import {accountingLabels,annualRecords,downloadAccounting} from './accounting-xlsx.js';
 import {referenceElement as el,referenceButton as button,referencePanel as panel,referenceHeading as heading,
   referenceDialog as dialog,referenceTabs as tabs,referenceTable as table} from './reference-layout.js';
 
@@ -308,7 +308,7 @@ export async function showExpenses({main,request,toast}){
 
   async function load(month,resume,notice=''){
     const token=++revision;
-    const d=await request(path+(month?'?month='+encodeURIComponent(month):''));
+    const d=accountingLabels(await request(path+(month?'?month='+encodeURIComponent(month):'')));
     if(token!==revision||host.parentNode!==main)return;
     const {period,today,currency,categories}=d;
     const monthlyPayments=row=>showPayments(row,{id:period,cents:row.cents,payments:row.payments},row.currency);
