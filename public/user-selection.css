@@ -133,3 +133,29 @@ html :is(.rf-action-grid,.us-menu) .us-action>.us-action-icon{
 .rf-uptime-open:hover,.rf-user-address-open:hover{color:var(--rf-purple-ink,var(--accent-dark));background:var(--rf-hover,var(--accent-hover));border-radius:4px;box-shadow:0 0 0 3px var(--rf-hover,var(--accent-hover))}
 .rf-uptime-open:focus-visible,.rf-user-address-open:focus-visible{outline:2px solid var(--rf-purple,var(--focus));outline-offset:3px}
 .rf-dialog--wide{width:min(1120px,calc(100vw - 32px));max-width:1120px;max-height:calc(100dvh - 32px);overflow:auto}
+
+.rf-user-tools .us-selection{position:relative}
+@media(max-width:900px){
+ html[data-pulse] .pl-shell .rf-user-tools{flex-wrap:wrap;gap:6px;padding:8px;white-space:normal}
+ html[data-pulse] .pl-shell .rf-user-tools>*{min-width:0;max-width:100%}
+ html[data-pulse] .pl-shell .rf-user-search{flex:1 1 320px;border:0;padding:0}
+ html[data-pulse] .pl-shell .rf-user-search .rf-search-field{width:auto;min-width:0;flex:1}
+ html[data-pulse] .pl-shell .rf-user-search .rf-search-field>.rf-icon{top:12px}
+ html[data-pulse] .pl-shell .rf-user-tools :is(.rf-button,select.rf-input,.rf-search-field>.rf-input){min-height:38px;height:auto;line-height:18px}
+ html[data-pulse] .pl-shell .rf-user-tools .rf-user-filters{flex:1 1 300px;gap:8px}
+ html[data-pulse] .pl-shell .rf-user-filters .rf-field{min-width:0;flex:1 1 auto;gap:4px}
+ html[data-pulse] .pl-shell .rf-user-filters select.rf-input{flex:1;min-width:0;width:100%}
+ html[data-pulse] .pl-shell .rf-user-filters label{white-space:nowrap}
+ html[data-pulse] .pl-shell .rf-user-tools .us-selection{flex:1 1 auto;flex-wrap:wrap;gap:4px}
+ html[data-pulse] .pl-shell .rf-user-tools .rf-click-hint{display:none}
+ html[data-pulse] .pl-shell .rf-user-tools .rf-user-watch{border:0;flex:1 1 290px;justify-content:space-between;padding:0;flex-wrap:wrap!important}
+ html[data-pulse] .pl-shell .rf-user-watch :is(button,select){min-height:38px!important}
+ html[data-pulse] .pl-shell .rf-user-list .rf-table tbody .rf-button{min-height:36px}
+}
+@media(max-width:500px){
+ html[data-pulse] .pl-shell .rf-user-tools .rf-user-filters{flex-basis:100%;display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}
+ html[data-pulse] .pl-shell .rf-user-filters .rf-field{display:grid;grid-template-columns:minmax(0,1fr);gap:2px}
+ html[data-pulse] .pl-shell .rf-user-tools .rf-search-field>.rf-input{font-size:16px}
+ html[data-pulse] .pl-shell .rf-user-tools .rf-button{padding-inline:6px;white-space:normal}
+ html[data-pulse] .pl-shell .rf-user-tools .rf-user-search .rf-button{max-width:46%}
+}
