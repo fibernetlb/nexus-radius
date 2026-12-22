@@ -142,7 +142,7 @@ export function createReferenceSubscribers(ctx) {
     ?retailTerms(service,sub,plan,terms,profile(sub.id).settings):terms;
   api.listUsers=(actor,query={}, {exportAll=false}={})=>{
     actorCheck(actor);const q=queryObject(query),search=(q.search??'').toLowerCase();
-    const statuses=['all','online','offline','active','inactive','stopped','expired','expiring_soon','archived','top_daily','top_monthly','pending_refill','no_pending_refill','has_freetime','has_static_ip','monthly_fup','overdue','owes_money','line_cancelled'];
+    const statuses=['all','online','offline','active','inactive','stopped','expired','expiring_soon','new_this_month','archived','top_daily','top_monthly','pending_refill','no_pending_refill','has_freetime','has_static_ip','monthly_fup','overdue','owes_money','line_cancelled'];
     const searchFields=['username','name','address','mobile','reseller','service','fup_level','nas_port','ip','mac_address','last_activity','expiry','switch_name','created_at','device','price','balance','overdue_days','building','note','customer'];
     const status=choice(q.status??'all',statuses,'user status filter'),field=choice(q.search_by??'username',searchFields,'search field');
     if(q.reseller_id)scopedReseller(actor,q.reseller_id);if(q.line_type!==undefined)choice(q.line_type,['all','none','fiber','dsl'],'line filter');
@@ -201,7 +201,7 @@ export function createReferenceSubscribers(ctx) {
     rows=rows.filter(row=>{
       if(status==='archived'?!row.archived_at:!!row.archived_at)return false;
       if(!inScopeFilter(actor,row.reseller_id,q)||q.service_id&&row.plan_id!==q.service_id||q.customer_id&&row.customer_id!==q.customer_id||q.line_type&&q.line_type!=='all'&&row.line_type!==q.line_type)return false;
-      const flags={online:row.online,offline:!row.online,active:row.active,inactive:row.inactive,stopped:row.stopped,expired:row.expired,expiring_soon:row.expiring_soon,pending_refill:row.pending_refill,no_pending_refill:!row.pending_refill,has_static_ip:!!(row.configured_framed_ip||row.leased_framed_ip),monthly_fup:row.monthly_fup,overdue:row.overdue_days>0,owes_money:row.unpaid_customer_invoices>0||row.outstanding_by_currency.some(x=>x.amount_cents>0),line_cancelled:row.line_cancelled,has_freetime:false};
+      const flags={online:row.online,offline:!row.online,active:row.active,inactive:row.inactive,stopped:row.stopped,expired:row.expired,expiring_soon:row.expiring_soon,new_this_month:row.new_this_month,pending_refill:row.pending_refill,no_pending_refill:!row.pending_refill,has_static_ip:!!(row.configured_framed_ip||row.leased_framed_ip),monthly_fup:row.monthly_fup,overdue:row.overdue_days>0,owes_money:row.unpaid_customer_invoices>0||row.outstanding_by_currency.some(x=>x.amount_cents>0),line_cancelled:row.line_cancelled,has_freetime:false};
       if(status==='has_freetime')flags.has_freetime=listPlan(row.plan_id).free;
       if(Object.hasOwn(flags,status)&&!flags[status])return false;
       const values={reseller:[row.reseller_username,row.reseller_name].filter(Boolean).join(' '),service:row.plan_name,ip:row.framed_ip,expiry:row.valid_until,price:row.price_cents,balance:JSON.stringify(row.wallet),customer:row.customer_name};

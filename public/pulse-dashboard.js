@@ -37,7 +37,7 @@ function summary(m,defs){
   const income=amounts(m.income_by_currency,m.income_cents,m.income_currency);
   return el('section',{class:'pl-panel pl-kpis','aria-label':'Subscriber and billing summary'},
     metric('wireless','Online now',count(m.online),'/users?status=online',[el('i',{class:'pl-dot'}),count(m.offline)+' offline'],'/users?status=offline'),
-    metric('users','Total subscribers',count(m.subscribers),'/users',[el('b',{},count(m.new_this_month)),' new this month']),
+    metric('users','Total subscribers',count(m.subscribers),'/users',[el('b',{},count(m.new_this_month)),' new this month'],'/users?status=new_this_month'),
     metric('shield','Active accounts',count(m.active),'/users?status=active',count(m.inactive)+' inactive','/users?status=inactive'),
     metric('wallet','Monthly income',income,'/billing?filter=paid_this_month',defs.period_label||'Gross payments this month'));
 }

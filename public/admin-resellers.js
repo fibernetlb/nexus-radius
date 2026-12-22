@@ -190,5 +190,5 @@ export function resellerGrid({rows,allRows=rows,actor,toast,settings,openAccount
       button('Actions',()=>actions(r),{variant:'quiet',className:document.documentElement?.dataset?.dashboardStyle==='clearline'?'btn small':'',
         'aria-label':'Actions for '+label(r),'aria-haspopup':'dialog'})}
   ];
-  return {columns,bar:null};
+  return {columns,bar:null,onRowClick:actions};
 }

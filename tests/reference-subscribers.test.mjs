@@ -267,3 +267,12 @@ test('the reference handler returns bounded accurate pagination and fails safely
   assert.equal(f.api.handle({actor:who,method:'GET',path:'/not-owned-here'}),undefined);assert.throws(()=>f.api.handle({actor:who,method:'PUT',path:'/users'}),{status:405});assert.throws(()=>f.api.handle({actor:null,method:'GET',path:'/users'}),{status:401});assert.throws(()=>f.api.handle({actor:who,method:'GET',path:'/users',query:{page_size:'501'}}),{status:400});assert.throws(()=>f.api.handle({actor:who,method:'GET',path:'/users',query:{sql:'SELECT secret'}}),{status:400});
   const detail=f.api.handle({actor:who,method:'GET',path:`/users/${created.user.id}/info`});assert.equal(detail.data.password_read,false);assert.equal(detail.data.secret,undefined);
 });
+
+test('new this month restricts subscriber results by date and reseller scope',t=>{
+ const f=fixture(t),who=f.partners[0],old=f.user(who),fresh=f.user(who);
+ f.user(f.partners[1]);
+ f.run("UPDATE subscribers SET created_at='2020-01-01T00:00:00Z' WHERE id=?",old.user.id);
+ const result=f.api.listUsers(who,{status:'new_this_month'});
+ assert.equal(result.total,1);
+ assert.equal(result.items[0].id,fresh.user.id);
+});

@@ -339,7 +339,7 @@ export function createReferencePages(ctx) {
     const params=new URLSearchParams({status,line_type:line}),endpoint='/users/directory?'+params;
     const host=el('div',{class:'rf-user-list'}),liveState=el('span',{class:'rf-table-status',title:ONLINE_TRAFFIC_HELP,hidden:true});
     const quotaState=el('span',{class:'rf-table-status',role:'status',hidden:true,style:{fontSize:'12px',color:'var(--rf-orange)'},title:'Daily usage comes from NetFlow. Live traffic rates do not consume quota directly.'});
-    const statuses=['all','online','offline','active','inactive','stopped','expired','expiring_soon','pending_refill','no_pending_refill','has_freetime','has_static_ip','monthly_fup','overdue','owes_money','line_cancelled','top_daily','top_monthly'];
+    const statuses=['all','online','offline','active','inactive','stopped','expired','expiring_soon','new_this_month','pending_refill','no_pending_refill','has_freetime','has_static_ip','monthly_fup','overdue','owes_money','line_cancelled','top_daily','top_monthly'];
     const filters=form([
       select('status','Status',archived?[option('archived','Archived')]:statuses.map(v=>option(v,human(v))),{value:status}),
       select('line_type','Line type',['all','none','fiber','dsl'].map(v=>option(v,human(v))),{value:line})
@@ -1252,7 +1252,7 @@ export function createReferencePages(ctx) {
     replace(main,heading(adminOnly?'List Admin Resellers':'List Resellers',[
       button('Download',()=>exportCsv(visible,'resellers')),
       grid?button('Add Reseller',()=>navigate('/resellers/add'),{variant:'primary'}):null
-    ]),panel('',grid?.bar,recordTable(grid?accounts:visible,columns,{search:'Search resellers'})));
+    ]),panel('',grid?.bar,recordTable(grid?accounts:visible,columns,{search:'Search resellers',onRowClick:grid?.onRowClick})));
   }
   const transferMethods=['cash','western_union','whish','cheque','discount','maintenance'].map(v=>option(v,v==='western_union'?'WU':human(v)));
   const transferParties=row=>`${row.from_reseller||row.from_reseller_id||'Admin'} → ${row.to_reseller||row.to_reseller_id||'Admin'}`;

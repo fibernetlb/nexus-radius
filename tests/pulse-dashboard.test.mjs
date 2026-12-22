@@ -33,7 +33,7 @@ function setup(t){
 const admin={role:'admin'};
 const data={
   generated_at:'2026-12-17T12:00:00Z',definitions:{timezone:'UTC'},
-  metrics:{online:1205,offline:95,subscribers:1300,unpaid_invoices:2,
+  metrics:{online:1205,offline:95,subscribers:1300,new_this_month:49,unpaid_invoices:2,
     income_by_currency:[{currency:'EUR',amount_cents:325},{currency:'USD',amount_cents:100101}],
     outstanding_cents:899,currency:'USD'},
   top_services:[{id:'fiber/10',name:'Fiber',users:1299,fup:0},{name:'Basic',users:1}],
@@ -55,6 +55,7 @@ test('Pulse shows distinct currencies, real counts, service usage and actionable
   renderPulseDashboard(main,data,{actor:admin});
   const linkText=href=>main.all('a').filter(a=>a.attrs.href===href).map(a=>a.textContent);
   assert.deepEqual(linkText('#ref/users?status=online'),['Online now1,205']);
+  assert.deepEqual(linkText('#ref/users?status=new_this_month'),['49 new this month']);
   assert.deepEqual(linkText('#ref/users?status=offline'),['95 offline']);
   assert.deepEqual(linkText('#ref/billing?filter=paid_this_month'),['Monthly incomeEUR 3.25USD 1,001.01']);
   assert.deepEqual(linkText('#ref/billing?filter=pending'),['Unpaid invoices2','Outstanding balance$8.99']);

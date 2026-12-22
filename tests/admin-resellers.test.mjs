@@ -203,7 +203,7 @@ function gridFixture(t) {
     credit_limit_currency:'USD',credit_limit_cents:555,skip_transfer_approval:true,supported:{login_as:true}};
   const second={...branch,id:'c',name:'Second',login:'other-login',revision:7};
   const actor={role:'admin'},opened=[],switched=[];
-  const {columns,bar}=resellerGrid({rows:[branch,second],allRows:[parent,branch,second],settings,actor,
+  const {columns,bar,onRowClick}=resellerGrid({rows:[branch,second],allRows:[parent,branch,second],settings,actor,
     openAccount:row=>opened.push(row),loginAs:row=>switched.push(row)});
   const column=key=>columns.find(c=>c.key===key);
   function find(node,label){
@@ -221,8 +221,25 @@ function gridFixture(t) {
     assert.ok(panel.open);
     return {panel,entry:find(panel,'Login as'),profile:find(panel,'Profile')};
   }
-  return {actor,column,columns,bar,branch,second,opened,switched,show};
+  return {actor,column,columns,bar,branch,second,opened,switched,show,onRowClick,body};
 }
+
+test('reseller row opens only the chosen account actions and username edits directly',t=>{
+  const {actor,column,branch,second,opened,switched,onRowClick,body}=gridFixture(t);
+  onRowClick(second);
+  const menu=body.children.at(-1);
+  assert.ok(menu.open);
+  assert.match(menu.textContent,/other-login/);
+  assert.deepEqual([...opened,...switched],[]);
+  menu.close();
+  column('login').render(branch).onclick();
+  assert.deepEqual(opened,[branch]);
+  actor.read_only=true;
+  const count=body.children.length;
+  onRowClick(second);
+  assert.equal(body.children.length,count);
+  assert.deepEqual(switched,[]);
+});
 
 test('reseller cells are display only and the username opens the full profile',t=>{
   const {column,columns,bar,branch,opened,switched}=gridFixture(t);
