@@ -45,7 +45,7 @@ function settingsForm(submit){
   let levels=[],serviceRows=[];
   const fields=[
     {type:'checkbox',name:'enabled',label:'Enable abuse detection and peak limits',
-      help:'Only counted traffic after activation qualifies. Turning this off suspends peak limits.'},
+      help:'Saving an enabled rule immediately checks completed days through yesterday, including earlier usage. Only counted traffic qualifies. Turning this off suspends peak limits.'},
     {type:'select',name:'fup_level',label:'Daily FUP level',required:true,
       help:'Plans without this level are excluded.'},
     integer('threshold_percent','Daily FUP threshold (%)',1,10000),

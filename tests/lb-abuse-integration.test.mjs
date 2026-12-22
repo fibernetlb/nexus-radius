@@ -72,7 +72,7 @@ test('LB uses consecutive local dates across DST, counting only chargeable bytes
   assert.notEqual(f.directory(low).abuse,true);
 });
 
-test('LB excludes earlier usage, honors a manual reset for the entire day and requires a new full streak',async t=>{
+test('LB includes completed history, honors a manual reset for the entire day and requires a new full streak',async t=>{
   const f=fixture(t),line=f.customer('fresh-streak');
   for(const day of ['2030-03-08','2030-03-09']){
     f.at(day+'T17:00:00Z');
@@ -86,12 +86,12 @@ test('LB excludes earlier usage, honors a manual reset for the entire day and re
     f.usage(line,day);
     await f.tick();
   };
+  assert.equal(f.report().items.length,1);
   await observe('2030-03-10');
-  assert.equal(f.report().items.length,0);
   await observe('2030-03-11');
   await f.tick('2030-03-12T00:01:00Z');
   const [entry]=f.report().items;
-  assert.equal(entry.first_day,'2030-03-10');
+  assert.equal(entry.first_day,'2030-03-08');
   assert.equal(f.directory(line).abuse,true);
   f.request(path+'/'+entry.id+'/reset',{});
   assert.notEqual(f.directory(line).abuse,true);
@@ -150,7 +150,7 @@ test('LB enforces inclusive overnight peak minutes repeatedly, preserves normal 
   assert.throws(()=>f.request(path+'/'+closed.id+'/reset',{}),{status:409});
 });
 
-test('LB excludes bytes already present on activation day and keeps their quota unchanged',async t=>{
+test('LB includes bytes already present on activation day and keeps their quota unchanged',async t=>{
   const f=fixture(t),user=f.customer('activation'),day='2030-03-08';
   f.usage(user,day,9000000,450000);
   f.save({consecutive_days:1});
@@ -162,10 +162,10 @@ test('LB excludes bytes already present on activation day and keeps their quota 
   await f.tick('2030-03-09T00:01:00Z');
   const [row]=f.report().items;
   const usage=()=>f.request(path+'/'+row.id+'/days').items.find(d=>d.day===day);
-  assert.equal(usage().used_bytes,1500000);
+  assert.equal(usage().used_bytes,10500000);
   add.run(240000,user.id,day);
   f.request(path+'/'+row.id+'/reset',{});
-  assert.equal(usage().used_bytes,1740000);
+  assert.equal(usage().used_bytes,10740000);
   assert.equal(f.service.db.prepare('SELECT chargeable_bytes FROM daily_usage WHERE subscriber_id=?').get(user.id).chargeable_bytes,10740000);
 });
 
@@ -250,10 +250,10 @@ test('manual add waits for completed days, rechecks selection and saves evidence
 
 test('collection keeps completed streaks before today qualifies and records only matching dates',t=>{
   const f=fixture(t),a=f.customer('yesterday'),b=f.customer('both'),gap=f.customer('missing');
+  f.save({consecutive_days:2});
   for(const u of [a,b,gap])f.usage(u,'2030-03-06');
   for(const u of [a,b])f.usage(u,'2030-03-07');
   f.usage(b,'2030-03-08');f.usage(gap,'2030-03-08');
-  f.save({consecutive_days:2});
   const url=path+'/matches';
   const {items,revision,day}=f.request(url);
   assert.equal(items.length,2);
@@ -300,4 +300,23 @@ test('active cases stay out of collection and reset excludes the entire local re
   }
   f.at('2030-03-12T00:01:00Z');
   assert.deepEqual(f.request(url).items.map(r=>[r.first,r.day]),[['2030-03-10','2030-03-11']]);
+});
+
+test('changing an enabled rule immediately applies the same complete history as preview',async t=>{
+  const f=fixture(t),user=f.customer('historical'),gap=f.customer('missing-day');
+  for(const day of ['2030-03-05','2030-03-06','2030-03-07']){
+    f.usage(user,day);
+    if(day!=='2030-03-06')f.usage(gap,day);
+  }
+  f.save({consecutive_days:4});
+  assert.equal(f.report().items.length,0);
+  f.save({revision:1,enabled:false,consecutive_days:3});
+  const preview=f.request(path+'/matches').items;
+  assert.deepEqual(preview.map(r=>r.id),[user.id]);
+  f.save({revision:2,consecutive_days:4});
+  f.save({revision:3,consecutive_days:3});
+  assert.deepEqual(f.report().items.map(r=>[r.subscriber_id,r.first_day,r.last_day]),preview.map(r=>[r.id,r.first,r.day]));
+  await f.tick();
+  assert.equal(f.report().items.length,1);
+  assert.equal(f.request(path+'/matches').items.length,0);
 });
