@@ -39,7 +39,7 @@ async function legacy(t){
  // Existing sessions predate the collector revision signal on older installs.
  s.db.exec('DROP TRIGGER flow_address_insert; DROP TRIGGER flow_address_move; DROP TRIGGER flow_address_time; DROP TABLE flow_address_revisions');
  s.db.exec('DROP TABLE refund_expiry_changes; DROP TABLE service_payment_periods');
- s.db.exec('DROP TABLE company_receipts; DROP TABLE company_bills');restoreNasSchema20(s.db);s.db.exec('PRAGMA user_version=20');
+ s.db.exec('DROP TABLE company_bill_edits; DROP TABLE company_receipts; DROP TABLE company_bills');restoreNasSchema20(s.db);s.db.exec('PRAGMA user_version=20');
  const before=records(s.db),schema=definitions(s.db);
  assert.equal(tables(s.db).length,73);assert.ok(before.sessions.length>=2);assert.ok(before.reference_auth_reply_events.length>=2);assert.ok(before.reference_accounting_samples.length>=4);
  await s.close();return{file,before,schema,nonNasSchema,links,first,second,user,actor,track:connection=>{connections.push(connection);return connection;}};
@@ -47,12 +47,12 @@ async function legacy(t){
 
 test('NAS rebuild through schema 26 preserves linked history and restores all non-NAS definitions',async t=>{
  const f=await legacy(t),d=f.track(openDatabase(f.file));
- assert.equal(d.prepare('PRAGMA user_version').get().user_version,26);assert.equal(d.prepare('PRAGMA foreign_keys').get().foreign_keys,1);assert.deepEqual(d.prepare('PRAGMA foreign_key_check').all(),[]);assert.equal(tables(d).length,88);
+ assert.equal(d.prepare('PRAGMA user_version').get().user_version,26);assert.equal(d.prepare('PRAGMA foreign_keys').get().foreign_keys,1);assert.deepEqual(d.prepare('PRAGMA foreign_key_check').all(),[]);assert.equal(tables(d).length,89);
  assert.deepEqual(definitions(d,true),f.nonNasSchema);assert.deepEqual(foreignKeys(d),f.links);
  const after=records(d);
  assert.deepEqual(after.service_payment_periods,[]);assert.deepEqual(after.refund_expiry_changes,[]);
  for(const key of ['lb_abuse_days','lb_abuse_cases','lb_abuse_baseline','lb_abuse_settings'])assert.deepEqual(after[key],[]);
- assert.deepEqual(after.flow_address_revisions,[]);assert.deepEqual(after.company_bills,[]);assert.deepEqual(after.company_receipts,[]);
+ assert.deepEqual(after.flow_address_revisions,[]);assert.deepEqual(after.company_bills,[]);assert.deepEqual(after.company_receipts,[]);assert.deepEqual(after.company_bill_edits,[]);
  assert.deepEqual(after.accounting_admissions,[]);assert.deepEqual(after.accounting_recovery,[]);
  assert.deepEqual(after.daily_usage_split,[]);assert.deepEqual(after.monthly_usage_split,[]);assert.deepEqual(after.hourly_usage_split,[]);
  for(const name of Object.keys(f.before)){

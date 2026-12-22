@@ -16,7 +16,7 @@ export async function showExpenses({main,request,toast}){
   let category='All',revision=0;
   const field=(title,node)=>el('label',{class:'rf-field'},title,node);
   const money=(n,c)=>c+' '+(n/100).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
-  function yearChart(d){
+  function yearChart(d,editBill,resume){
     const year=Number(d.period.slice(0,4));
     const codes=[...new Set(d.annual.flatMap(m=>m.results.map(r=>r.currency)))];
     const series=[['Reseller income','income_cents','#1672bd'],['Expenses','expenses_cents','#ed730e'],['Net profit','profit_cents','#098361']];
@@ -36,11 +36,11 @@ export async function showExpenses({main,request,toast}){
     const plots=codes.map(code=>{
       const data=d.annual.map(({month,results})=>({month,...results.find(r=>r.currency===code)}));
       const totals=annualTotals(data);
-      function profitBreakdown(){
+      function profitBreakdown(reopen){
         const title='Monthly profit · '+year+' · '+code;
         const right={textAlign:'right',whiteSpace:'nowrap',fontVariantNumeric:'tabular-nums'};
         const label=(text,background='#fff')=>el('th',{scope:'row',style:{textAlign:'left',position:'sticky',left:'0',background,color:'#334155'}},text);
-        function openMonth(row,name){
+        function openMonth(row,name,reopenCategory){
           function section(income){
             const caption=income?'Income by reseller':'Expenses by category';
             const show=detailsFor(income,{id:row.month,name});
@@ -66,6 +66,10 @@ export async function showExpenses({main,request,toast}){
           const detail=dialog(name+' '+year+' · '+code,body,{className:'rf-dialog--wide',onClose:()=>detail.remove()});
           host.append(detail);
           detail.showModal();
+          if(reopenCategory){
+            const item=d.yearExpenses.find(r=>r.currency===code&&r.id===reopenCategory);
+            if(item?.months?.[row.month])detailsFor(false,{id:row.month,name})({...item,...item.months[row.month]});
+          }
         }
         function amounts(row){
           return series.map(([,key],index)=>{
@@ -87,6 +91,7 @@ export async function showExpenses({main,request,toast}){
         const modal=dialog(title,content,{className:'rf-dialog--wide',onClose:()=>modal.remove()});
         host.append(modal);
         modal.showModal();
+        if(reopen)openMonth(data.find(r=>r.month===reopen.id),reopen.name,reopen.category);
       }
       function detailsFor(income,selected){
         return async function details(row){
@@ -117,6 +122,7 @@ export async function showExpenses({main,request,toast}){
           detail.showModal();
           try{
             let items,columns;
+            const edit=!income&&selected?r=>editBill(r,selected):undefined;
             if(income){
               items=d.annual.map(({month},i)=>({id:month,month:new Date(year,i,1).toLocaleString('en',{month:'long'}),
                 payments:0,cents:0,...row.months[month]}));
@@ -125,7 +131,7 @@ export async function showExpenses({main,request,toast}){
               const data=await request(path+'?'+new URLSearchParams({month:selected?.id??d.period,category:row.id,currency:code,scope:selected?'month':'year'}));
               if(!detail.open)return;
               items=data.items;
-              columns=[{key:'due',label:'Due date'},{key:'payee',label:'Payee'},{key:'description',label:'Description'},
+              columns=[{key:'due',label:'Due date'},{key:'payee',label:'Payee',...(edit?{render:r=>button(r.payee+' ↗',()=>edit(r))}:{})},{key:'description',label:'Description'},
                 {key:'monthly',label:'Frequency',value:r=>r.monthly?'Monthly':'Once'},
                 {key:'status',label:'Status',value:r=>r.paid_on?'Paid':r.due<data.today?'Overdue':'Pending'},
                 {key:'paid_on',label:'Paid on'}];
@@ -134,7 +140,7 @@ export async function showExpenses({main,request,toast}){
             const sum=items.reduce((n,r)=>n+r.cents,0);
             body.replaceChildren(heading(money(sum,code)),el('p',{},income?'Monthly payments received':'All bills due in '+periodLabel),
               ...(sum!==row.cents?[el('p',{role:'status'},'The ledger changed. Refresh Accounting to update the totals.')]:[]),
-              table({rows:items,columns,onRowClick:income?payments:undefined,rowKey:r=>income?r.id:r.id+'-'+r.due,caption:row.name+' · '+periodLabel,
+              table({rows:items,columns,onRowClick:income?payments:edit,rowKey:r=>income?r.id:r.id+'-'+r.due,caption:row.name+' · '+periodLabel,
                 pagination:!income,pageSize:income?12:15,search:income?false:'Search expenses'}));
           }catch(e){body.textContent=e.message}
         };
@@ -154,6 +160,7 @@ export async function showExpenses({main,request,toast}){
         host.append(modal);
         modal.showModal();
       }
+      if(resume?.currency===code)queueMicrotask(()=>{if(host.isConnected)profitBreakdown(resume)});
       const cards=el('div',{'data-year-totals':code,role:'group','aria-label':year+' totals in '+code,
         style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,180px),1fr))',gap:'8px',marginBottom:'14px'}},
         series.map(([,key,color],index)=>{
@@ -206,7 +213,7 @@ export async function showExpenses({main,request,toast}){
       el('small',{style:{display:'block',padding:'0 12px 10px'}},'Select a month for details. Yearly totals include future scheduled expenses. Income includes only payments received.'));
   }
 
-  async function load(month){
+  async function load(month,resume){
     const token=++revision;
     const d=await request(path+(month?'?month='+encodeURIComponent(month):''));
     if(token!==revision||host.parentNode!==main)return;
@@ -214,6 +221,45 @@ export async function showExpenses({main,request,toast}){
     const endpoint=path+'?month='+period;
     const picker=el('input',{type:'month',value:period,min:'2000-01',max:'2099-12','aria-label':'Expense month',
       onchange:()=>{if(picker.value)load(picker.value).catch(e=>{picker.value=period;toast(e.message,true)})}});
+    function editBill(r,selected){
+      const month=selected.id;
+      const input=props=>el('input',props);
+      const kind=el('select',{},categories.map(c=>el('option',{selected:c===r.category},c)));
+      const payee=input({required:true,maxlength:120,value:r.payee});
+      const description=input({maxlength:250,value:r.description});
+      const amount=input({type:'number',step:'0.01',min:'0.01',max:'1000000000',required:true,value:(r.cents/100).toFixed(2),disabled:!!r.paid_on});
+      const due=input({type:'date',required:true,min:month+'-01',max:new Date(Date.UTC(+month.slice(0,4),+month.slice(5),0)).toISOString().slice(0,10),value:r.due});
+      const error=el('div',{role:'alert'});
+      const save=button('Save changes',null,{type:'submit',variant:'primary'});
+      const date=input({type:'date',value:today,max:today,required:true});
+      const pay=button('Mark as paid',null,{type:'submit'});
+      const form=el('form',{class:'rf-form'},r.monthly?el('small',{},'Only this month will change.'):null,
+        field('Category',kind),field('Payee',payee),field('Description',description),field('Amount in '+r.currency,amount),field('Due date',due),save);
+      const receipt=el('form',{class:'rf-form'},field('Date paid',date),el('small',{},'Records '+money(r.cents,r.currency)+' without transferring funds.'),pay);
+      const modal=dialog('Edit expense · '+month,el('div',{},form,r.paid_on?el('p',{},'Paid on '+r.paid_on):receipt,error),{onClose:()=>modal.remove()});
+      let busy=false;
+      const changes=()=>({category:kind.value,payee:payee.value,description:description.value,cents:Math.round(Number(amount.value)*100),due:due.value});
+      async function submit(event){
+        event.preventDefault();
+        if(busy)return;
+        const paying=event.currentTarget===receipt,values=changes();
+        if(paying&&Object.entries(values).some(([k,v])=>v!==r[k])){
+          error.textContent='Save your edits before recording payment.';
+          return;
+        }
+        busy=save.disabled=pay.disabled=true;
+        const body={id:r.id,revision:r.revision,...(paying?{action:'pay',paid_on:date.value}:{action:'edit',previous_paid_on:r.paid_on,...values})};
+        try{await request(path+'?month='+month,{method:'POST',body})}
+        catch(e){busy=save.disabled=pay.disabled=false;error.textContent=e.message;return}
+        modal.close();
+        toast(paying?'Payment recorded':'Expense updated');
+        try{await load(period,{...selected,currency:r.currency,category:paying?r.category:values.category})}
+        catch{toast('Saved. Refresh Accounting to see the change.',true)}
+      }
+      form.onsubmit=receipt.onsubmit=submit;
+      host.append(modal);
+      modal.showModal();
+    }
     function open(title,fields,label,payload){
       const error=el('div',{role:'alert'});
       const submit=button(label,null,{type:'submit',variant:'primary'});
@@ -249,9 +295,9 @@ export async function showExpenses({main,request,toast}){
       return el('div',{},button('Record payment',()=>{
         const date=el('input',{type:'date',value:today,max:today,required:true});
         open('Record payment',[el('strong',{},info),field('Date paid',date),el('small',{},'Records a payment already made. No funds will be transferred.')],
-          'Confirm payment',()=>({action:'pay',id:r.id,paid_on:date.value}));
+          'Confirm payment',()=>({action:'pay',id:r.id,revision:r.revision,paid_on:date.value}));
       }),button(r.monthly?'Stop':'Cancel',()=>open(r.monthly?'Stop from '+period+' onward?':'Cancel this expense?',
-        [el('strong',{},info),el('p',{},'Earlier months will stay in the ledger.')],'Confirm',()=>({action:'stop',id:r.id}))));
+        [el('strong',{},info),el('p',{},'Earlier months will stay in the ledger.')],'Confirm',()=>({action:'stop',id:r.id,revision:r.revision}))));
     }
     const content=el('div');
     function draw(){
@@ -276,7 +322,7 @@ export async function showExpenses({main,request,toast}){
       [['Reseller income',r.income_cents],['All expenses',r.expenses_cents],['Net profit',r.profit_cents]].map(([title,value],index)=>
         el('div',{},el('small',{},title),el('strong',{style:{display:'block',fontSize:'20px',color:index===2?(value<0?'#b42318':'#087550'):'inherit'}},money(value,r.currency))))));
     host.replaceChildren(heading('Accounting',[picker,button('Add expense',add,'primary')]),
-      yearChart(d),
+      yearChart(d,editBill,resume),
       el('div',{tabindex:'-1','data-month-detail':period},panel('Monthly result · '+period,summary,el('div',{style:{padding:'0 12px 10px'}},
         el('small',{},'Reseller payments received minus all expenses due this month, including unpaid bills. Category filters only affect the expense list and its totals.')))),
       panel('Reseller payments · '+period,table({rows:d.resellers,rowKey:r=>r.id+'-'+r.currency,emptyText:'No reseller payments received this month.',columns:[

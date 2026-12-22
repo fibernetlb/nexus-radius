@@ -239,6 +239,10 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
     id TEXT PRIMARY KEY, category TEXT NOT NULL, payee TEXT NOT NULL, description TEXT NOT NULL,
     cents INTEGER NOT NULL CHECK(cents>0), currency TEXT NOT NULL, due TEXT NOT NULL,
     monthly INTEGER NOT NULL, stop_month TEXT, created_by TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS company_bill_edits(
+    bill TEXT NOT NULL REFERENCES company_bills(id),period TEXT NOT NULL, revision INTEGER NOT NULL,
+    category TEXT NOT NULL,payee TEXT NOT NULL,description TEXT NOT NULL,cents INTEGER NOT NULL CHECK(cents>0),
+    due TEXT NOT NULL,edited_by TEXT NOT NULL,edited_at TEXT NOT NULL,PRIMARY KEY(bill,period,revision));
   CREATE TABLE IF NOT EXISTS company_receipts(
     bill TEXT NOT NULL REFERENCES company_bills(id), period TEXT NOT NULL,
     paid_on TEXT NOT NULL, recorded_by TEXT NOT NULL, PRIMARY KEY(bill,period));

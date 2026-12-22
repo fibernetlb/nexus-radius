@@ -26,8 +26,6 @@ function annualResults(db,period,zone,currency){
     SELECT month,dated.currency,reseller AS id,r.name AS name,sum(amount_cents) AS cents,count(*) AS payments
     FROM dated JOIN resellers r ON r.id=dated.reseller GROUP BY month,currency,reseller ORDER BY cents DESC
   `).all(from,until,from,until,...months.flatMap((m,i)=>[bounds[i+1],m]));
-  const bills=db.prepare(`SELECT category,currency,cents,substr(due,1,7) AS first,monthly,stop_month FROM company_bills
-    WHERE due<=? AND (monthly=1 OR due>=?) AND (stop_month IS NULL OR stop_month>?)`).all(year+'-12-31',year+'-01-01',months[0]);
   const byReseller=new Map(),byCategory=new Map();
   function add(group,currency,id,name,cents,count){
     const key=currency+'|'+id;
@@ -52,8 +50,7 @@ function annualResults(db,period,zone,currency){
       item.payments+=row.payments;
       item.income_cents+=row.cents;
     }
-    for(const b of bills)if(b.first<=month&&(b.monthly||b.first===month)&&(!b.stop_month||month<b.stop_month))
-    {
+    for(const b of monthlyBills(db,month)){
       const category=add(byCategory,b.currency,b.category,b.category,b.cents,1);
       category.months??={};
       const subtotal=category.months[month]??={bills:0,cents:0};
@@ -70,7 +67,15 @@ function annualResults(db,period,zone,currency){
 const categories=['Bandwidth','Company bills','Rent','Salaries','Other expenses'];
 function monthlyBills(db,period,category=null,code=null){
     const last=new Date(Date.UTC(+period.slice(0,4),+period.slice(5),0)).getUTCDate();
-    const rows=db.prepare('SELECT b.id,b.category,b.payee,b.description,b.cents,b.currency,b.due,b.monthly,r.paid_on FROM company_bills b LEFT JOIN company_receipts r ON r.bill=b.id AND r.period=? WHERE substr(b.due,1,7)<=? AND (b.monthly=1 OR substr(b.due,1,7)=?) AND (b.stop_month IS NULL OR b.stop_month>?) AND (? IS NULL OR (b.category=? AND b.currency=?)) ORDER BY b.payee').all(period,period,period,period,category,category,code);
+    const rows=db.prepare(`SELECT b.id,coalesce(e.category,b.category) category,coalesce(e.payee,b.payee) payee,
+      coalesce(e.description,b.description) description,coalesce(e.cents,b.cents) cents,b.currency,
+      coalesce(e.due,b.due) due,b.monthly,r.paid_on,coalesce(e.revision,0) revision
+      FROM company_bills b LEFT JOIN company_receipts r ON r.bill=b.id AND r.period=?
+      LEFT JOIN company_bill_edits e ON e.bill=b.id AND e.period=? AND e.revision=(
+        SELECT max(revision) FROM company_bill_edits WHERE bill=b.id AND period=?)
+      WHERE substr(b.due,1,7)<=? AND (b.monthly=1 OR substr(b.due,1,7)=?) AND (b.stop_month IS NULL OR b.stop_month>?)
+      AND (? IS NULL OR (coalesce(e.category,b.category)=? AND b.currency=?)) ORDER BY payee`)
+      .all(period,period,period,period,period,period,category,category,code);
     for(const row of rows)row.due=period+'-'+String(Math.min(last,+row.due.slice(-2))).padStart(2,'0');
     return rows.sort((a,b)=>a.due.localeCompare(b.due));
 }
@@ -116,7 +121,18 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
     }else{
       const row=db.prepare('SELECT * FROM company_bills WHERE id=?').get(b.id);
       if(!row||period<row.due.slice(0,7)||(!row.monthly&&period!==row.due.slice(0,7))||(row.stop_month&&period>=row.stop_month))fail(409,'Expense unavailable for this month');
-      if(b.action==='pay'){
+      const current=monthlyBills(db,period).find(item=>item.id===b.id);
+      if(!current||((b.action==='edit'||b.revision!==undefined||current.revision>0)&&b.revision!==current.revision))
+        fail(409,'This expense changed. Reopen Accounting and try again.');
+      if(b.action==='edit'){
+        if(!categories.includes(b.category)||typeof b.payee!=='string'||!b.payee.trim()||b.payee.length>120||
+          typeof b.description!=='string'||b.description.length>250||!Number.isSafeInteger(b.cents)||b.cents<1||b.cents>1e11||
+          !validDay(b.due)||!b.due.startsWith(period))fail(400,'Check expense fields and keep the due date in this month');
+        if(current.paid_on!==b.previous_paid_on)fail(409,'Payment status changed. Reload Accounting.');
+        if(current.paid_on&&b.cents!==current.cents)fail(409,'Paid amounts cannot be changed');
+        db.prepare('INSERT INTO company_bill_edits VALUES(?,?,?,?,?,?,?,?,?,?)').run(b.id,period,current.revision+1,
+          b.category,b.payee.trim(),b.description.trim(),b.cents,b.due,actor.id,new Date().toISOString());
+      }else if(b.action==='pay'){
         if(!validDay(b.paid_on)||b.paid_on>today)fail(400,'Choose a payment date through today');
         if(!db.prepare('INSERT OR IGNORE INTO company_receipts VALUES(?,?,?,?)').run(b.id,period,b.paid_on,actor.id).changes)fail(409,'Already paid');
       }else if(b.action==='stop'){
