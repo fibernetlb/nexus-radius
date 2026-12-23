@@ -339,6 +339,8 @@ test('USD group costs follow current service price without changing manual limit
   const group_limits={[plan.id]:{'QOS-INTERNATIONAL':1000,'QOS-CDN':3200}};
   const base={consecutive_days:1,download_kbps:null,group_limits};
   assert.throws(()=>f.save({...base,group_limits:{[plan.id]:{'QOS-INTERNATIONAL':12}}}),{status:400});
+  assert.throws(()=>f.save({...base,group_limits:{[plan.id]:{'QOS-CDN':15000}}}),/CDN requested 15000.*12000.*3000/);
+  assert.throws(()=>f.save({...base,group_costs:{'QOS-INTERNATIONAL':10000}}),/International requested 11000.*9000/);
   f.save({...base,group_costs:{'QOS-INTERNATIONAL':25000,'pending:extra':13000}});
   const engine=createLbAbuse({db:f.service.db,dailyResetTimezone:()=> 'UTC'});
   const resolve=engine.policyBatch(Date.parse('2030-03-08T23:00:00Z'));

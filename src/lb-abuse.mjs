@@ -44,11 +44,15 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
       .map(row=>{
         let settings=null;
         try{settings=row.service_settings_json?JSON.parse(row.service_settings_json):null;}catch{}
-        const present=new Set(),pending=new Map();
+        const caps=new Map(),present=new Set(),pending=new Map();
         for(const stage of [settings?.base,...(settings?.daily_fup??[])]){
           for(const attribute of stage?.custom??[]){
             if(attribute?.name!=='Cisco-AVPair'||typeof attribute.value!=='string')continue;
             const [family,...entries]=attribute.value.split(';');
+            if(stage===settings.base)for(const entry of entries){
+              const match=/^total=([0-9]+)k$/i.exec(entry);
+              if(match&&Number(match[1])>0)caps.set(family,Math.min(Number(match[1]),caps.get(family)??Infinity));
+            }
             if(family==='QOS')for(const item of entries)present.add(item.split('=')[0]);
             else if(entries.some(item=>item.startsWith('total=')))present.add(family);
           }
@@ -58,7 +62,7 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
           }
         }
         const traffic_groups=[{id:'QOS-CDN',name:'CDN'},{id:'QOS-INTERNATIONAL',name:'International'}]
-          .filter(g=>present.has(g.id)).concat([...pending.values()]);
+          .filter(g=>present.has(g.id)).map(g=>({...g,main_kbps:caps.get(g.id)})).concat([...pending.values()]);
         const legacy=IMPORTED_SERVICE_GROUPS.filter(([name,id])=>present.has(name)||present.has(String(id)))
           .map(([name,id])=>({id:String(id),name}));
         return {id:row.id,name:row.name,price_cents:row.price_cents,currency:row.currency,available_levels:levels.get(row.id)??[],traffic_groups,legacy};
@@ -189,6 +193,17 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
       services[id]={fup_level:config.fup_level,threshold_percent:config.threshold_percent,consecutive_days:config.consecutive_days,
         peak_start:config.peak_start,peak_end:config.peak_end,download_kbps:config.download_kbps,
         ...(group_download_kbps?{group_download_kbps}:{})};
+    }
+    if(grouped){
+      const errors=[];
+      for(const service of catalog.values()){
+        if(body.service_only&&!services[service.id])continue;
+        for(const group of service.traffic_groups){
+          const rate=priceRate(service,costs[group.id])??limits[service.id]?.[group.id];
+          if(rate>group.main_kbps)errors.push(service.name+' / '+group.name+' requested '+rate+' Kbit/s, main cap '+group.main_kbps+' Kbit/s, excess '+(rate-group.main_kbps)+' Kbit/s');
+        }
+      }
+      if(errors.length)fail(400,'Settings not saved. '+errors.join('. '));
     }
     const rule={...(body.service_only?{service_only:true}:{}),enabled,threshold_percent,consecutive_days,fup_level,download_kbps,peak_start,peak_end,services,group_costs:costs,...(grouped?{group_limits:limits}:{})};
     const start=today(Date.now());
