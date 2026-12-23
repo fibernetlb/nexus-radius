@@ -868,3 +868,7 @@ html[data-dashboard-style="reference"] .rf-main table.lb-service-table :is(th,td
 .share-summary-wrap th{grid-column:1/-1}
 .share-summary-wrap td:before{display:block;content:attr(data-label);font-size:11px;color:var(--rf-muted,#657388);font-weight:500}
 }
+
+.share-summary-wrap td button{font:inherit;color:inherit;background:transparent;border:0;padding:3px 0;cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
+.share-summary-wrap td button:is(:hover,:focus-visible){background:#ffedd5;color:#853600}
+.share-filter-note{margin:10px 0}

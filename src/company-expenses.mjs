@@ -166,7 +166,8 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
       if(!['year','month'].includes(scope))fail(400,'Invalid share period');
       const [start,end]=scope==='year'?[period.slice(0,4)+'-01-01',period.slice(0,4)+'-12-31']:[period+'-01',period+'-31'];
       const wallets=['bandwidth','company','ceo'];
-      const combined=wallet==='all'&&direction==='closing';
+      const consolidated=wallet==='combined'&&direction==='closing';
+      const combined=(wallet==='all'||consolidated)&&direction==='closing';
       if((!combined&&!wallets.includes(wallet))||!['income','expenses','closing'].includes(direction)||
         typeof currency!=='string'||!/^[A-Z]{3}$/.test(currency))fail(400,'Invalid share statement filter');
       if(direction==='closing'){
@@ -177,14 +178,15 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
           UNION ALL
           SELECT wallet,day,recorded,source,label,detail,cents FROM company_share_entries
           WHERE (? OR wallet=?) AND currency=? AND day BETWEEN ? AND ?
-          ORDER BY day,recorded,source`).iterate(Number(combined),wallet,currency,start,Number(combined),wallet,currency,start,end);
+          ORDER BY day,recorded,source,wallet`).iterate(Number(combined),wallet,currency,start,Number(combined),wallet,currency,start,end);
+        const total={opening:0,closing:0,items:[]};
         for(const {wallet:key,day,label,detail,cents} of rows){
-          const statement=statements[key];
+          const statement=consolidated?total:statements[key];
           statement.closing+=cents;
-          if(day===null)statement.opening=cents;
-          else statement.items.push({day,label,detail,cents,balance:statement.closing});
+          if(day===null)statement.opening+=cents;
+          else statement.items.push({day,label,detail,cents,balance:statement.closing,...(consolidated?{wallet:key}:{})});
         }
-        return {data:combined?{statements}:statements[wallet]};
+        return {data:consolidated?total:combined?{statements}:statements[wallet]};
       }
       const items=db.prepare(`SELECT e.day,e.label,e.detail,e.cents,r.bandwidth,r.company,r.ceo
         FROM company_share_entries e LEFT JOIN company_share_rules r ON e.revision=r.revision

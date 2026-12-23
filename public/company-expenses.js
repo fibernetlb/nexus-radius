@@ -682,19 +682,25 @@ export async function showExpenses({main,request,toast}){
         el('div',{},rule?shares.map((label,i)=>label+' '+rule[keys[i]]/100+'%').join(' · '):'Inactive · Set percentages to start with zero balances.')),
         button(rule?'Edit percentages':'Set percentages',editSplit,{variant:'primary'}));
     }
-    async function shareTransactions(wallet,currency,month,direction,label,expected){
+    async function shareTransactions(wallet,currency,month,direction,label,expected,filter=null){
+      const combined=wallet==='combined';
+      const title=combined?'All shares':shares[keys.indexOf(wallet)];
       const income=direction==='income';
       const date=!month?period.slice(0,4):new Date(+month.slice(0,4),+month.slice(5)-1,1).toLocaleString('en',{month:'long',year:'numeric'});
       const body=el('div',{class:'share-details acct-statements'},'Loading transactions...');
-      const popup=dialog(section+' \u00b7 '+label+' \u00b7 '+date,body,{className:'rf-dialog--wide',onClose:()=>popup.remove()});
+      const popup=dialog(title+' \u00b7 '+label+' \u00b7 '+date,body,{className:'rf-dialog--wide',onClose:()=>popup.remove()});
       host.append(popup);
       popup.showModal();
       try{
         const {items,opening,closing}=await request(path+'?'+new URLSearchParams({month:month??period,scope:month?'month':'year',wallet,currency,direction}));
         if(!popup.open)return;
         if(direction==='closing'){
+          const filtered=filter==='income'||filter==='expenses';
+          const visible=filtered?items.filter(r=>filter==='income'?r.cents>0:r.cents<0):items;
+          const shown=filtered?visible.reduce((sum,r)=>sum+Math.abs(r.cents),0):closing;
           const columns=[
             {key:'day',label:'Date'},
+            ...(combined?[{key:'wallet',label:'Share',render:r=>shares[keys.indexOf(r.wallet)]}]:[]),
             {key:'label',label:'Reseller / payee'},
             {key:'detail',label:'Details',render:r=>r.detail.replaceAll('_',' ')},
             {key:'cents',label:'Transaction',align:'right',render:r=>el('strong',{class:r.cents>0?'acct-green':'acct-orange'},
@@ -717,10 +723,11 @@ export async function showExpenses({main,request,toast}){
           },{icon:'download',title:all?'Download summary and three share statements for '+date+' in '+currency:'Download this share only'});
           body.replaceChildren(el('div',{class:'share-bounds'},[['Opening balance',opening],['Closing balance',closing]].map(([title,n])=>
             el('div',{},el('small',{},title),el('strong',{class:n<0?'acct-red':'acct-blue'},money(n,currency))))),
-            el('div',{class:'share-export'},el('p',{},items.length+(items.length===1?' transaction':' transactions')+' | Oldest first'),
-              exportButton(false),exportButton(true)),
-            ...(closing!==expected?[el('p',{role:'status'},'Transactions changed. Refresh Accounting to update totals.')]:[]),
-            table({rows:items,columns:columns.map(c=>({...c,sortable:false})),emptyText:'No transactions. Opening balance carried forward.'}));
+            ...(filtered?[el('p',{class:'share-filter-note'},el('strong',{},label+' '+money(shown,currency)), ' | Running balances include both income and expenses.')]:[]),
+            el('div',{class:'share-export'},el('p',{},visible.length+(visible.length===1?' transaction':' transactions')+' | Oldest first'),
+              ...(filtered?[]:combined?[exportButton(true)]:[exportButton(false),exportButton(true)])),
+            ...(shown!==expected?[el('p',{role:'status'},'Transactions changed. Refresh Accounting to update totals.')]:[]),
+            table({rows:visible,columns:columns.map(c=>({...c,sortable:false})),emptyText:filtered?'No matching transactions.':'No transactions. Opening balance carried forward.'}));
           return;
         }
         const total=items.reduce((sum,row)=>sum+Math.abs(row.cents),0);
@@ -822,9 +829,14 @@ export async function showExpenses({main,request,toast}){
         output.replaceChildren(...[...codes].map(code=>{
           const rows=shareSummaryRows(balances,code,summaryYear);
           function row(values,i){
-            return el('tr',{},el('th',{scope:'row'},shares[i]??'All shares'),values.map((n,j)=>
-              el('td',{'data-label':labels[j],class:'acct-'+(n<0?'red':['neutral','green','orange','blue'][j])},
-                (n/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}))));
+            const share=shares[i]??'All shares',month=summaryYear?null:period;
+            return el('tr',{},el('th',{scope:'row'},share),values.map((n,j)=>{
+              const amount=(n/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+              return el('td',{'data-label':labels[j],class:'acct-'+(n<0?'red':['neutral','green','orange','blue'][j])},
+                j===0?amount:el('button',{type:'button','aria-haspopup':'dialog',title:'View transactions',
+                  'aria-label':[share,labels[j],month??period.slice(0,4),code,amount].join(' '),
+                  onclick:()=>shareTransactions(keys[i]??'combined',code,month,'closing',labels[j],n,[null,'income','expenses','closing'][j])},amount));
+            }));
           }
           return el('div',{class:'share-summary-wrap'},el('table',{'aria-label':code+' share summary '+(summaryYear?period.slice(0,4):period)},
             el('thead',{},el('tr',{},[code,...labels].map(s=>el('th',{scope:'col'},s)))),
