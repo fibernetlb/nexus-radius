@@ -125,7 +125,7 @@ function settingsForm(submit,perService){
     }));
     serviceTable.classList.toggle('has-group-limits',groups.length>0);
     serviceHead.replaceChildren(el('tr',{},...[
-      ...['Service','Enabled','Daily FUP','Threshold %','Consecutive days','Peak start','Peak end']
+      ...['Service','Enable','Daily FUP','Threshold %','Consecutive days','Peak start','Peak end']
         .map(label=>label==='Service'?el('th',{scope:'col','aria-sort':'ascending'},sortService):el('th',{scope:'col'},label)),
       ...groups.map(group=>el('th',{scope:'col',title:group.name+' group abuse speed'},group.name+' (Kbit/s)',group.pending?el('small',{style:{display:'block'}},'Pending NAS support'):null,costs.get(group.id)))
     ]));
