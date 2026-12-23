@@ -848,9 +848,9 @@ export async function showExpenses({main,request,toast}){
           ...(total!==expected?[el('p',{role:'status'},'Transactions changed. Refresh Accounting to update totals.')]:[]),
           table({rows:items,emptyText:month?'No transactions this month.':'No transactions this year.',columns:[
             {key:'day',label:'Date'},
-            {key:'label',label:income?'Reseller':'Payee'},
-            {key:'detail',label:income?'Payment method':'Expense details',render:r=>r.detail.replaceAll('_',' ')},
-            ...(income?[{key:wallet,label:'Split',render:r=>r[wallet]==null?'':r[wallet]/100+'%'}]:[]),
+            {key:'label',label:income?'Received from':'Payee'},
+            {key:'detail',label:'Details',render:r=>r.detail.replaceAll('_',' ')},
+            ...(income?[{key:wallet,label:'Split',render:r=>r[wallet]==null||/^(loan|repay):/.test(r.source)?'':r[wallet]/100+'%'}]:[]),
             {key:'cents',label:'Amount',align:'right',render:r=>el('strong',{class:income?'acct-green':'acct-orange'},money(Math.abs(r.cents),currency))}
           ]}));
       }catch(e){body.replaceChildren(el('p',{role:'alert'},e.message))}
@@ -886,7 +886,7 @@ export async function showExpenses({main,request,toast}){
           ['Closing',b.opening+b.income-b.paid,'blue'],[b.balance<0?'Current shortfall':'Current balance',b.balance,'green']],code);
       }),...[...codes].map(code=>shareYear(key,code)),panel(section+' · '+period,table({rows,rowKey:r=>r.source,search:'Search statement',emptyText:'No entries for this month.',columns:[
         {key:'day',label:'Date'},{key:'label',label:'Reseller / payee'},{key:'detail',label:'Method / expense'},
-        {key:'revision',label:'Split',render:r=>r.cents>0?r[key]/100+'%':'—'},
+        {key:'revision',label:'Split',render:r=>r.cents>0&&!/^(loan|repay):/.test(r.source)?r[key]/100+'%':'—'},
         {key:'cents',label:'Amount',render:r=>el('strong',{class:r.cents<0?'acct-red':'acct-green'},money(r.cents,r.currency))}]})),
         rule?panel('Unpaid bills · '+period,table({rows:d.rows.filter(r=>!r.paid_on),rowKey:r=>r.id,search:'Find a bill',emptyText:'No outstanding bills for this month.',columns:[
           {key:'due',label:'Due'},{key:'payee',label:'Payee'},{key:'category',label:'Category'},{key:'cents',label:'Amount',render:r=>money(r.cents,r.currency)},
@@ -909,12 +909,53 @@ export async function showExpenses({main,request,toast}){
           {key:'paid_on',label:'Paid on'},{key:'payee',label:'Supplier'},{key:'description',label:'Description'},{key:'period',label:'Bill month'},
           {key:'cents',label:'Paid',render:r=>money(r.cents,r.currency)}]})));
     }
-    const icons=new Map([[cashTab,'receipt'],...shares.map(label=>[label,'wallet']),['All','grid'],['Overview','chart'],['Suppliers','briefcase'],['Bandwidth types','network'],
+    function loanForm(loan){
+      const id=crypto.randomUUID(),code=loan?.currency||currency;
+      const name=el('input',{required:true,maxlength:120});
+      const share=el('select',{required:true},el('option',{value:''},'Choose share'),shares.map((s,i)=>el('option',{value:keys[i],selected:keys[i]===loan?.wallet},s)));
+      const date=el('input',{type:'date',required:true,min:loan?.day||'2000-01-01',max:today,value:today});
+      const amount=el('input',{type:'number',required:true,min:'0.01',step:'0.01',max:(loan?.remaining??1e11)/100});
+      const preview=el('strong',{'aria-live':'polite',style:{gridColumn:'1 / -1'}});
+      const refresh=()=>{
+        const value=Math.round(amount.valueAsNumber*100);
+        const debit=!loan;
+        const start=balances.find(b=>b.wallet===share.value&&b.currency===code)?.balance??0;
+        const end=start+(debit?-value:value);
+        preview.className=end<0?'acct-red':'acct-green';
+        preview.textContent=share.value&&value>0?shares[keys.indexOf(share.value)]+' · '+money(start,code)+' → '+money(end,code)+(end<0?' · Shortfall':''):'';
+      };
+      share.onchange=amount.oninput=refresh;
+      open(loan?'Record repayment · '+loan.label:'Add debt',[
+        ...(loan?[el('strong',{},'Remaining '+money(loan.remaining,code))]:[field('Name',name)]),
+        field('Share',share),field('Amount in '+code,amount),field('Date',date),preview,
+        el('small',{},loan?'Credits this share. No money is transferred.':'Deducts money already lent from this share. No money is transferred.')],loan?'Record repayment':'Save debt',
+        ()=>({id,day:date.value,cents:Math.round(amount.valueAsNumber*100),wallet:share.value,split_revision:rule.revision,
+          ...(loan?{action:'repay',loan:loan.id,remaining:loan.remaining}:{action:'loan',direction:'Lent',label:name.value,currency:code})}));
+    }
+    function loansPanel(){
+      const walletName=r=>shares[keys.indexOf(r.wallet)];
+      return el('div',{},!rule?splitBar():null,panel('Debts · All dates',
+        rule?button('Add debt',()=>loanForm(),{variant:'primary'}):el('p',{},'Set share percentages before creating a loan.'),
+        el('p',{},'Money lent reduces the selected share. Repayments credit the share you select. Neither changes operating profit.'),
+        table({rows:d.loans||[],search:'Search debts',emptyText:'No debts recorded.',columns:[
+          {key:'day',label:'Date'},{key:'label',label:'Name'},
+          {key:'wallet',label:'Share',value:walletName},
+          {key:'principal',label:'Amount lent',render:r=>money(r.principal,r.currency)},
+          {key:'payments',label:'Repaid',render:r=>button(money(r.principal-r.remaining,r.currency),()=>{
+            const modal=dialog('Repayments · '+r.label,table({rows:r.payments,rowKey:v=>v.source,emptyText:'No repayments yet.',columns:[
+              {key:'day',label:'Date'},{key:'wallet',label:'Share',value:walletName},{key:'cents',label:'Amount',render:v=>money(Math.abs(v.cents),r.currency)}]}),{onClose:()=>modal.remove()});
+            host.append(modal);modal.showModal();
+          })},
+          {key:'remaining',label:'Remaining',render:r=>el('strong',{},money(r.remaining,r.currency))},
+          {key:'action',label:'Actions',render:r=>r.remaining?button('Record repayment',()=>loanForm(r)):'Settled'}
+        ]})));
+    }
+    const icons=new Map([['Debts','wallet'],[cashTab,'receipt'],...shares.map(label=>[label,'wallet']),['All','grid'],['Overview','chart'],['Suppliers','briefcase'],['Bandwidth types','network'],
       ['Bandwidth prices','wallet'],[fixed,'clock'],['Categories','layers'],['Bandwidth','activity'],
       ['Company bills','receipt'],['Rent','pin'],['Salaries','users'],['Other expenses','package']]);
     const sectionTabs=labels=>labels.map(label=>({label:label===salary&&!labels.includes('All')?'Employees & salaries':label,value:label,icon:icons.get(categoryList.find(r=>r.name===label)?.category_key??label)??'ticket'}));
     const filters=tabs(sectionTabs(['All',...categories]),key=>{category=key;notice='';draw()},{value:category,className:'accounting-tabs',label:'Expense filters'});
-    const nav=tabs(sectionTabs(['Overview',cashTab,...shares,'Suppliers','Bandwidth types','Bandwidth prices',fixed,'Categories',...categories]),key=>{
+    const nav=tabs(sectionTabs(['Overview',cashTab,...shares,'Debts','Suppliers','Bandwidth types','Bandwidth prices',fixed,'Categories',...categories]),key=>{
       section=key;category=categories.includes(key)?key:'All';
       filters.select(category,false);
       notice='';
@@ -1177,6 +1218,7 @@ export async function showExpenses({main,request,toast}){
       area.classList.toggle('acct-statements',shares.includes(section)||section===cashTab);
       if(shares.includes(section)){area.replaceChildren(statement());return}
       if(section===cashTab){area.replaceChildren(cashReport());return}
+      if(section==='Debts'){area.classList.remove('accounting-prices');area.replaceChildren(loansPanel());return}
       if(section==='Categories'){area.replaceChildren(categoryPanel());return}
       area.classList.toggle('accounting-prices',section==='Bandwidth prices'||(section===fixed||staff()));
       if(section==='Bandwidth prices'){area.replaceChildren(priceList());return}

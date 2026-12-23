@@ -449,3 +449,27 @@ test('quick share periods use Monday weeks and handle year, DST and leap day bou
  assert.deepEqual(dates('2026-03-30','this-week'),['2026-03-30','2026-03-30']);
  assert.deepEqual(dates(day,'invalid'),[]);
 });
+
+test('Debts debit a single share and credit partial repayments once without changing operating results',t=>{
+ const f=fixture(t),path='/company-expenses',read=()=>f.get(path);
+ f.post(path,{action:'shares',revision:0,id:randomUUID(),bandwidth:5000,company:3000,ceo:2000});
+ const before=read().results;
+ const loan={action:'loan',id:randomUUID(),label:'Demo',day:'2031-02-08',direction:'Lent',currency:'USD',cents:15000,wallet:'company',split_revision:1};
+ assert.throws(()=>f.post(path,loan,f.a.actor),{status:403});
+ assert.throws(()=>f.post(path,{...loan,direction:'Borrowed'}),{status:400});
+ assert.throws(()=>f.post(path,{...loan,wallet:'invalid'}),{status:400});
+ f.post(path,loan);
+ assert.throws(()=>f.post(path,{...loan,wallet:'ceo'}),{status:409});
+ assert.equal(read().shares.balances[0].balance,-15000);
+ const payment={action:'repay',id:randomUUID(),loan:loan.id,wallet:'ceo',split_revision:1,remaining:15000,cents:4500,day:'2031-02-09'};
+ assert.throws(()=>f.post(path,{...payment,day:'2031-02-07'}),{status:409});
+ assert.throws(()=>f.post(path,{...payment,cents:15001}),{status:409});
+ f.post(path,payment);
+ assert.throws(()=>f.post(path,payment),{status:409});
+ assert.equal(read().loans[0].remaining,10500);
+ assert.equal(read().shares.balances.find(b=>b.wallet==='ceo').balance,4500);
+ f.post(path,{...payment,id:randomUUID(),remaining:10500,cents:10500,wallet:'company'});
+ assert.equal(read().loans[0].remaining,0);
+ assert.equal(read().loans[0].payments.length,2);
+ assert.deepEqual(read().results,before);
+});

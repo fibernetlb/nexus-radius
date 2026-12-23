@@ -85,7 +85,7 @@ function annualResults(db,period,zone,currency,actor){
   return {annual,resellerRoster,schedules:[...schedules.values()],yearIncome:[...byReseller.values()],yearExpenses:[...byCategory.values()],results:annual[Number(period.slice(5))-1].results,resellers:income.filter(r=>r.month===period)};
 }
 
-const reserved=['reseller income & internet','bandwidth share','company share','ceo share','all','overview','categories','suppliers','bandwidth types','bandwidth prices','fixed monthly payments'];
+const reserved=['debts','reseller income & internet','bandwidth share','company share','ceo share','all','overview','categories','suppliers','bandwidth types','bandwidth prices','fixed monthly payments'];
 function updateCategory(db,b,actor,fail,audit){
   const row=db.prepare('SELECT * FROM company_categories WHERE id=?').get(b.id);
   const op=b.operation;
@@ -174,6 +174,48 @@ function rates(db,currency,archived=0){
     WHERE r.currency=? AND s.archived=0 AND t.archived=0 AND r.archived=? ORDER BY s.name,t.name`).all(currency,archived);
 }
 
+// Principal movements belong in the wallet ledger, outside operating receipts and bills.
+function loanRows(db){
+  const entries=db.prepare("SELECT source,wallet,currency,cents,day,label,detail FROM company_share_entries WHERE source GLOB 'loan:*' OR source GLOB 'repay:*' ORDER BY day DESC,recorded DESC").all();
+  const loans=new Map();
+  for(const e of entries)if(e.source.startsWith('loan:')){
+    const id=e.source.slice(5);
+    loans.set(id,{...e,id,principal:Math.abs(e.cents),remaining:Math.abs(e.cents),payments:[]});
+  }
+  for(const e of entries)if(e.source.startsWith('repay:')){
+    const loan=loans.get(e.source.split(':')[1]);
+    loan.payments.push(e);
+    loan.remaining-=Math.abs(e.cents);
+  }
+  return [...loans.values()];
+}
+function postLoan(db,b,actor,fail,audit,today,currency){
+  const revision=db.prepare('SELECT max(revision) n FROM company_share_rules').get().n;
+  if(!revision||revision!==b.split_revision)fail(409,'Check share settings and reload Accounting.');
+  if(!['bandwidth','company','ceo'].includes(b.wallet)||!Number.isSafeInteger(b.cents)||b.cents<=0||b.cents>1e11||
+    !validDay(b.day)||b.day>today)fail(400,'Check the share, amount and date.');
+  const repayment=b.action==='repay';
+  if(db.prepare("SELECT 1 FROM company_share_entries WHERE source=? OR source GLOB ?").get('loan:'+b.id,'repay:*:'+b.id))fail(409,'Already recorded.');
+  let source='loan:'+b.id,label,detail,cents;
+  if(repayment){
+    const loan=loanRows(db).find(l=>l.id===b.loan);
+    if(!loan||b.day<loan.day||b.cents>loan.remaining||b.remaining!==loan.remaining)fail(409,'Check the loan date and outstanding amount. Refresh Debts.');
+    source='repay:'+loan.id+':'+b.id;
+    label=loan.label;
+    currency=loan.currency;
+    cents=b.cents;
+    detail='Debt repayment received · '+loan.day;
+  }else{
+    if(typeof b.label!=='string'||!b.label.trim()||b.label.length>120||b.direction!=='Lent'||b.currency!==currency)fail(400,'Check name, currency and loan direction.');
+    cents=-b.cents;
+    label=b.label.trim();
+    detail='Debt · Money lent';
+  }
+  db.prepare('INSERT INTO company_share_entries VALUES(?,?,?,?,?,?,?,?,?)').run(source,b.wallet,currency,cents,b.day,new Date().toISOString(),label,detail,revision);
+  audit(actor,'company.'+b.action,source+' · '+b.wallet+' · '+cents+' '+currency);
+  return {data:{ok:true}};
+}
+
 export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit,billingCurrency,dailyResetTimezone}){
   if(actor.role!=='admin'||actor.read_only||actor.admin_view||actor.reseller_id)fail(403,'Administrator access required');
   const zone=dailyResetTimezone(),currency=billingCurrency();
@@ -220,7 +262,7 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
         }
         return {data:consolidated?total:combined?{statements}:statements[wallet]};
       }
-      const items=db.prepare(`SELECT e.day,e.label,e.detail,e.cents,r.bandwidth,r.company,r.ceo
+      const items=db.prepare(`SELECT e.day,e.label,e.detail,e.cents,e.source,r.bandwidth,r.company,r.ceo
         FROM company_share_entries e LEFT JOIN company_share_rules r ON e.revision=r.revision
         WHERE e.wallet=? AND e.currency=? AND e.day BETWEEN ? AND ? AND (e.cents>0)=? AND e.cents<>0
         ORDER BY e.day DESC,e.recorded DESC,e.source`).all(wallet,currency,start,end,Number(direction==='income'));
@@ -252,11 +294,12 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
     for(const row of rows)if(row.paid_on)
       row.wallet=debit.get('bill:'+row.id+':'+period)?.wallet??null;
     const internet=paidExpenses(db,period+'-01',period+'-32').filter(r=>r.category_key==='Bandwidth');
-    return {data:{shares:shareReport(db,period),internet,...annualResults(db,period,zone,currency,actor),rows,today,period,zone,currency,categories,categoryList,
+    return {data:{loans:loanRows(db),shares:shareReport(db,period),internet,...annualResults(db,period,zone,currency,actor),rows,today,period,zone,currency,categories,categoryList,
       rates:rates(db,currency),removedRates:rates(db,currency,1),directory:db.prepare("SELECT id,kind,name,notes,revision,archived FROM company_directory ORDER BY name").all()}};
   }
   if(method!=='POST'||!b||typeof b.id!=='string'||!/^[a-f0-9-]{36}$/.test(b.id))fail(400,'Invalid expense request');
   return tx(()=>{
+    if(['loan','repay'].includes(b.action))return postLoan(db,b,actor,fail,audit,today,currency);
     if(b.action==='shares')return saveSplit(db,b,actor,fail,audit);
     if(b.action==='category')return updateCategory(db,b,actor,fail,audit);
     const keys=new Map(catalog().map(r=>[r.name,r]));
