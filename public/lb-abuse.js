@@ -26,6 +26,12 @@ export function trafficSheet(row,rows,parts,summary){
       ...summary.map(([label,...values])=>[label,...values.map(gb)])]};
 }
 
+export function trafficDatesSheet(matches){
+  return {name:'Maximum and minimum dates',amounts:true,fullPrecision:true,widths:[30,20,22,22],
+    rows:[['Traffic category','Statistic','Value (GB)','Date'],
+      ...matches.flatMap(({label,name,value,dates})=>dates.map(day=>[label,name,value/1e9,day]))]};
+}
+
 function dailyUsage(main,request,row,qualifying=false){
   const host=el('div',{'aria-live':'polite'});
   const popup=dialog('Daily usage · '+row.username,host,{className:'rf-dialog--wide',onClose:()=>popup.remove()});
@@ -45,11 +51,11 @@ function dailyUsage(main,request,row,qualifying=false){
       let report,busy=false;
       const download=button('Export Excel',async()=>{
         if(!report||busy)return;
-        const {sheet,filename}=report;
+        const {sheet,matches,filename}=report;
         busy=download.disabled=true;error.textContent='';
         try{
           const {downloadWorkbook}=await import('./accounting-xlsx.js');
-          await downloadWorkbook([sheet],filename);
+          await downloadWorkbook([sheet,trafficDatesSheet(matches)],filename);
         }catch{error.textContent='Excel export failed. Please try again.';}
         finally{busy=false;download.disabled=!report;}
       },{variant:'primary',icon:'download'});
@@ -70,7 +76,7 @@ function dailyUsage(main,request,row,qualifying=false){
         const graph=quotaCandles(rows,'daily');
         const parts=[['total','Total'],['free','Free'],['charged','Counted'],['bypass','Bypass']];
         if(rows.some(r=>r.legacy>0))parts.push(['legacy','Unsplit free + bypass']);
-        const coverage=[],averages=[],maxima=[],minima=[];
+        const coverage=[],averages=[],maxima=[],minima=[],matches=[];
         const summary=[['Total'],['Daily average'],['Maximum'],['Minimum']];
         const totals=parts.map(([key,label])=>{
           const known=rows.filter(r=>r[key]!=null);
@@ -79,6 +85,7 @@ function dailyUsage(main,request,row,qualifying=false){
           function extreme(name,value){
             if(!known.length)return el('td',{},'\u2014');
             const dates=known.filter(r=>r[key]===value).map(r=>r.day).sort();
+            matches.push({label,name,value,dates});
             const heading=name+' '+label.toLowerCase();
             const link=el('button',{type:'button',class:'lb-traffic-date',onclick:()=>{
               if(dates.length<=4)return;
@@ -98,7 +105,7 @@ function dailyUsage(main,request,row,qualifying=false){
           return el('td',{},known.length?usage(sum):'\u2014');
         });
         const name=String(row.username).replace(/[^a-zA-Z0-9_.-]/g,'_').slice(0,64);
-        report={sheet:trafficSheet(row,rows,parts,summary),filename:'Traffic-'+name+'-'+start.value+'-to-'+end.value+'.xlsx'};
+        report={matches,sheet:trafficSheet(row,rows,parts,summary),filename:'Traffic-'+name+'-'+start.value+'-to-'+end.value+'.xlsx'};
         download.disabled=busy;
         const footer=el('tfoot',{class:'lb-range-total'},el('tr',{},
           el('th',{scope:'row'},'Total'),...totals,el('td',{colspan:2},rows.length===1?'1 day':rows.length+' days')),

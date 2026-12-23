@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setImmediate} from 'node:timers/promises';
-import {showLbAbuse,trafficSheet} from '../public/lb-abuse.js';
+import {showLbAbuse,trafficSheet,trafficDatesSheet} from '../public/lb-abuse.js';
 
 // Exercise the real table, form, dialog and tab controls with a synthetic API.
 class Element {
@@ -257,4 +257,13 @@ test('daily traffic chart uses chronological days and excludes four summary rows
   const archive=new TextDecoder().decode(await writeXlsx([sheet]));
   assert.ok(archive.includes('xl/charts/chart1.xml'));
   assert.ok(!archive.includes('xl/charts/chart2.xml'));
+});
+
+test('Excel dates retain all tied days, zero readings and both statistics',()=>{
+  const sheet=trafficDatesSheet([
+    {label:'Free',name:'Minimum',value:0,dates:['2031-01-01','2031-01-03']},
+    {label:'Free',name:'Maximum',value:2e9,dates:['2031-01-02']}
+  ]);
+  assert.deepEqual(sheet.rows.slice(1),[['Free','Minimum',0,'2031-01-01'],['Free','Minimum',0,'2031-01-03'],['Free','Maximum',2,'2031-01-02']]);
+  assert.equal(trafficDatesSheet([]).rows.length,1);
 });
