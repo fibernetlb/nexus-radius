@@ -677,8 +677,25 @@ export async function showExpenses({main,request,toast}){
       host.append(popup);
       popup.showModal();
       try{
-        const {items}=await request(path+'?'+new URLSearchParams({month:month??period,scope:month?'month':'year',wallet,currency,direction}));
+        const {items,opening,closing}=await request(path+'?'+new URLSearchParams({month:month??period,scope:month?'month':'year',wallet,currency,direction}));
         if(!popup.open)return;
+        if(direction==='closing'){
+          const columns=[
+            {key:'day',label:'Date'},
+            {key:'label',label:'Reseller / payee'},
+            {key:'detail',label:'Details',render:r=>r.detail.replaceAll('_',' ')},
+            {key:'cents',label:'Transaction',align:'right',render:r=>el('strong',{class:r.cents>0?'acct-green':'acct-orange'},
+              (r.cents>0?'Income +':'Expense -')+money(Math.abs(r.cents),currency))},
+            {key:'balance',label:'Running balance',align:'right',render:r=>el('strong',{class:r.balance<0?'acct-red':'acct-blue'},
+              el('span',{class:'share-mobile-label'},'Balance '),money(r.balance,currency))}
+          ];
+          body.replaceChildren(el('div',{class:'share-bounds'},[['Opening balance',opening],['Closing balance',closing]].map(([title,n])=>
+            el('div',{},el('small',{},title),el('strong',{class:n<0?'acct-red':'acct-blue'},money(n,currency))))),
+            el('p',{},items.length+(items.length===1?' transaction':' transactions')+' | Oldest first'),
+            ...(closing!==expected?[el('p',{role:'status'},'Transactions changed. Refresh Accounting to update totals.')]:[]),
+            table({rows:items,columns:columns.map(c=>({...c,sortable:false})),emptyText:'No transactions. Opening balance carried forward.'}));
+          return;
+        }
         const total=items.reduce((sum,row)=>sum+Math.abs(row.cents),0);
         body.replaceChildren(heading(money(total,currency)),el('p',{},items.length+(items.length===1?' transaction':' transactions')),
           ...(total!==expected?[el('p',{role:'status'},'Transactions changed. Refresh Accounting to update totals.')]:[]),
@@ -707,7 +724,7 @@ export async function showExpenses({main,request,toast}){
             [...months, null].map((m,i)=>{
               const n=(m?data.months?.[i]:data)?.[field]??0;
               return el('td',{class:(m===period?'chosen ':'')+'acct-'+(n<0?'red':tone)},
-                ['income','expenses'].includes(field)?el('button',{type:'button',
+                ['income','expenses','closing'].includes(field)?el('button',{type:'button',
                   'aria-label':[section,label,m??year,money(n,code)].join(' '),title:m?'View monthly transactions':'View yearly transactions',
                   onclick:()=>shareTransactions(key,code,m,field,label,n)},fmt(n)):fmt(n));
             })))))),

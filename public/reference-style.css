@@ -842,3 +842,9 @@ html[data-dashboard-style="reference"] .rf-main table.lb-service-table :is(th,td
 .share-year td button{border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;padding:4px 2px;border-radius:4px;text-decoration:underline dotted;text-underline-offset:3px}
 .share-year td button:is(:hover,:focus-visible){background:#ffedd5;color:#853600}
 .share-details{overflow:auto;max-height:70vh}
+
+.share-bounds{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.share-bounds>div{display:grid;gap:4px;padding:10px;border:1px solid var(--rf-line);border-radius:8px;overflow-wrap:anywhere}
+.share-bounds strong{font-size:clamp(14px,2vw,19px)}
+.share-mobile-label{display:none}
+@media(max-width:700px){.share-mobile-label{display:inline}.share-details .rf-table td:has(.share-mobile-label){flex-basis:100%;text-align:right}}

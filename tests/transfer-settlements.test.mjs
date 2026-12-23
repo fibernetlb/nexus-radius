@@ -349,6 +349,22 @@ test('independent company shares allocate real receipts once and only debit reco
    }
  }
  assert.throws(()=>yearly('company','income','2031-01','USD','all'),{status:400});
+ const ledger=(month,scope='month',wallet='bandwidth',currency='USD')=>f.get(path,{month,wallet,currency,scope,direction:'closing'});
+ for(const [wallet,expected] of Object.entries(balances())){
+   const result=ledger('2031-02','month',wallet);
+   assert.deepEqual(ledger('2031-12','year',wallet),result);
+   assert.equal(result.opening,0);
+   assert.equal(result.items.length,details(wallet,'income').length+details(wallet,'expenses').length);
+   let running=0;
+   for(const row of result.items){
+     running+=row.cents;
+     assert.equal(row.balance,running);
+   }
+   assert.equal(result.closing,expected);
+   assert.deepEqual(ledger('2031-03','month',wallet),{opening:expected,closing:expected,items:[]});
+   assert.deepEqual(ledger('2032-01','year',wallet),{opening:expected,closing:expected,items:[]});
+ }
+ assert.deepEqual(ledger('2031-02','year','bandwidth','EUR'),{opening:0,closing:0,items:[]});
  const year=annual('2031-03','bandwidth');
  assert.equal(year.months.length,12);
  assert.deepEqual(year.months[1],{month:'2031-02',income:656,expenses:1200,net:-544,closing:-544});
