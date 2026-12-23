@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setImmediate} from 'node:timers/promises';
-import {showLbAbuse} from '../public/lb-abuse.js';
+import {showLbAbuse,trafficSheet} from '../public/lb-abuse.js';
 
 // Exercise the real table, form, dialog and tab controls with a synthetic API.
 class Element {
@@ -237,4 +237,13 @@ test('minimum uses independent lows across pages, ignores missing days and inclu
   assert.deepEqual(min(),['Minimum','10 GB','4 GB','5 GB','1 GB']);
   start.value='2030-12-31';start.emit('change');
   assert.deepEqual(min(),['Minimum','7 GB','1 GB','0 B','1 GB']);
+});
+
+test('traffic export preserves all days, missing readings, zeroes and precise GB',()=>{
+  const days=Array.from({length:20},(_,i)=>({day:'2031-01-'+String(i+1).padStart(2,'0'),total:i?0:null}));
+  const sheet=trafficSheet(user,days,[['total','Total']],[['Total',1],['Daily average',0.5],['Maximum',1],['Minimum',0]]);
+  assert.equal(sheet.rows.length,25);
+  assert.equal(sheet.rows[1][1],null);
+  assert.equal(sheet.rows[20][1],0);
+  assert.deepEqual(sheet.rows.slice(-4).map(r=>r[1]),[1e-9,5e-10,1e-9,0]);
 });

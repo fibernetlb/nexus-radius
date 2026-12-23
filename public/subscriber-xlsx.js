@@ -65,7 +65,7 @@ ${colors.map((_,i)=>`<xf numFmtId="49" fontId="1" fillId="${i+2}" borderId="0" x
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`;
 
-function sheetXml({rows,shareCharts=false,widths=[],header=true,amounts=false,percentages=[],readOnly=[],addOnly=[],unlocked=[]},budget){
+function sheetXml({rows,shareCharts=false,widths=[],header=true,amounts=false,fullPrecision=false,percentages=[],readOnly=[],addOnly=[],unlocked=[]},budget){
   requireValue(Array.isArray(rows)&&rows.length>0&&rows.length<=(amounts?80003:maxRows),tooBig);
   const n=rows.reduce((n,row)=>Math.max(n,row.length),0);
   requireValue(n>0&&n<=maxCols&&(budget.cells-=rows.length*n)>=0,tooBig);
@@ -85,7 +85,7 @@ function sheetXml({rows,shareCharts=false,widths=[],header=true,amounts=false,pe
       if(amounts&&!title&&typeof value==='number'){
         requireValue(Number.isFinite(value),'Invalid accounting amount.');
         const percent=percentages.includes(c);
-        line+='<c r="'+columnName(c)+(i+1)+'" s="'+(percent?7:6)+'"><v>'+(percent?value:value.toFixed(2))+'</v></c>';
+        line+='<c r="'+columnName(c)+(i+1)+'" s="'+(percent?7:fullPrecision?0:6)+'"><v>'+(percent||fullPrecision?value:value.toFixed(2))+'</v></c>';
         return;
       }
       const writable=!title&&unlocked.includes(c);

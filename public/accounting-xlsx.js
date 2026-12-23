@@ -195,7 +195,7 @@ export function downloadStatement(data){
   return downloadWorkbook(statementSheets(data),[data.share.replaceAll(' ','-'),data.period,data.currency].join('-')+'.xlsx');
 }
 
-async function downloadWorkbook(sheets,filename){
+export async function downloadWorkbook(sheets,filename){
   const bytes=await writeXlsx(sheets);
   const link=document.createElement('a');
   link.href=URL.createObjectURL(new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));

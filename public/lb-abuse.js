@@ -17,6 +17,15 @@ function usage(value,showBytes=true){
   return el('span',{title:showBytes?value.toLocaleString()+' bytes':null},(value/factor).toLocaleString(undefined,{maximumFractionDigits:3})+' '+unit);
 }
 
+export function trafficSheet(row,rows,parts,summary){
+  const gb=n=>n==null?null:n/1e9;
+  return {name:'Daily traffic',amounts:true,fullPrecision:true,percentages:[parts.length+2],
+    widths:[22,...parts.map(([,label])=>Math.max(18,label.length+10)),20,18,32],
+    rows:[['Day',...parts.map(([,label])=>label+' (GB)'),'FUP '+row.fup_level+' (GB)','Case %','Username'],
+      ...rows.map(r=>[r.day,...parts.map(([key])=>gb(r[key])),gb(r.quota_bytes),r.percent==null?null:r.percent/100,row.username]),
+      ...summary.map(([label,...values])=>[label,...values.map(gb)])]};
+}
+
 function dailyUsage(main,request,row,qualifying=false){
   const host=el('div',{'aria-live':'polite'});
   const popup=dialog('Daily usage · '+row.username,host,{className:'rf-dialog--wide',onClose:()=>popup.remove()});
@@ -32,11 +41,23 @@ function dailyUsage(main,request,row,qualifying=false){
       const dates=[...days.keys()].sort();
       const start=el('input',{type:'date',class:'rf-input',value:qualifying?row.first_day:dates[0],onchange:render});
       const end=el('input',{type:'date',class:'rf-input',value:qualifying?row.last_day:dates.at(-1),onchange:render});
-      const results=el('div');
+      const results=el('div'),error=el('div',{role:'alert',class:'rf-form-error'});
+      let report,busy=false;
+      const download=button('Export Excel',async()=>{
+        if(!report||busy)return;
+        const {sheet,filename}=report;
+        busy=download.disabled=true;error.textContent='';
+        try{
+          const {downloadWorkbook}=await import('./accounting-xlsx.js');
+          await downloadWorkbook([sheet],filename);
+        }catch{error.textContent='Excel export failed. Please try again.';}
+        finally{busy=false;download.disabled=!report;}
+      },{variant:'primary',icon:'download'});
       host.replaceChildren(el('div',{class:'lb-day-range'},el('label',{},'From',start),el('label',{},'Through',end),
-        button('Qualifying days',()=>{start.value=row.first_day;end.value=row.last_day;render();})),
+        button('Qualifying days',()=>{start.value=row.first_day;end.value=row.last_day;render();}),download),error,
         el('p',{class:'rf-message'},'Traffic covers each full recorded day. FUP % uses the saved case reading. A dash means the breakdown is unavailable.'),results);
       function render(){
+        report=null;download.disabled=true;error.textContent='';
         const a=Date.parse(start.value),b=Date.parse(end.value);
         if(!(a<=b)||b-a>365*86400000){results.textContent='Select a valid range of up to 366 days.';return;}
         const rows=[];
@@ -50,6 +71,7 @@ function dailyUsage(main,request,row,qualifying=false){
         const parts=[['total','Total'],['free','Free'],['charged','Counted'],['bypass','Bypass']];
         if(rows.some(r=>r.legacy>0))parts.push(['legacy','Unsplit free + bypass']);
         const coverage=[],averages=[],maxima=[],minima=[];
+        const summary=[['Total'],['Daily average'],['Maximum'],['Minimum']];
         const totals=parts.map(([key,label])=>{
           const known=rows.filter(r=>r[key]!=null);
           if(known.length<rows.length)coverage.push(label+' '+known.length+'/'+rows.length);
@@ -67,11 +89,17 @@ function dailyUsage(main,request,row,qualifying=false){
             return el('td',{},trafficDateHint(link,heading,dates));
           }
           const values=known.map(r=>r[key]);
-          minima.push(extreme('Minimum',Math.min(...values)));
-          maxima.push(extreme('Maximum',Math.max(...values)));
-          averages.push(el('td',{},known.length?usage(sum/known.length):'\u2014'));
+          const minimum=values.length?Math.min(...values):null,maximum=values.length?Math.max(...values):null;
+          const average=values.length?sum/values.length:null;
+          [values.length?sum:null,average,maximum,minimum].forEach((value,i)=>summary[i].push(value));
+          minima.push(extreme('Minimum',minimum));
+          maxima.push(extreme('Maximum',maximum));
+          averages.push(el('td',{},known.length?usage(average):'\u2014'));
           return el('td',{},known.length?usage(sum):'\u2014');
         });
+        const name=String(row.username).replace(/[^a-zA-Z0-9_.-]/g,'_').slice(0,64);
+        report={sheet:trafficSheet(row,rows,parts,summary),filename:'Traffic-'+name+'-'+start.value+'-to-'+end.value+'.xlsx'};
+        download.disabled=busy;
         const footer=el('tfoot',{class:'lb-range-total'},el('tr',{},
           el('th',{scope:'row'},'Total'),...totals,el('td',{colspan:2},rows.length===1?'1 day':rows.length+' days')),
           el('tr',{},el('th',{scope:'row'},'Daily average'),...averages,el('td',{colspan:2})),
