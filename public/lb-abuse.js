@@ -1,3 +1,4 @@
+import {quotaAmounts,quotaCandles} from './quota-candles.js';
 import {priceRate} from './lb-cost.js';
 import {referenceElement as el, referenceIcon, referenceHeading as heading, referenceButton as button,
   referencePanel as panel, referenceTable as table,
@@ -18,7 +19,7 @@ function usage(value){
 
 function dailyUsage(main,request,row,qualifying=false){
   const host=el('div',{'aria-live':'polite'});
-  const popup=dialog('Daily usage · '+row.username,host,{onClose:()=>popup.remove()});
+  const popup=dialog('Daily usage · '+row.username,host,{className:'rf-dialog--wide',onClose:()=>popup.remove()});
   main.append(popup);
   popup.showModal();
   async function load(){
@@ -26,27 +27,34 @@ function dailyUsage(main,request,row,qualifying=false){
     try{
       const {items,recent=[]}=await request(casePath(row)+'/days');
       if(!popup.open)return;
-      const days=new Map([...recent,...items].map(r=>[r.day,r]));
+      const days=new Map(recent.map(r=>[r.day,r]));
+      for(const item of items)days.set(item.day,{...days.get(item.day),...item});
       const dates=[...days.keys()].sort();
       const start=el('input',{type:'date',class:'rf-input',value:qualifying?row.first_day:dates[0],onchange:render});
       const end=el('input',{type:'date',class:'rf-input',value:qualifying?row.last_day:dates.at(-1),onchange:render});
       const results=el('div');
       host.replaceChildren(el('div',{class:'lb-day-range'},el('label',{},'From',start),el('label',{},'Through',end),
         button('Qualifying days',()=>{start.value=row.first_day;end.value=row.last_day;render();})),
-        el('p',{class:'rf-message'},'Case records and up to 366 recent daily readings. FUP values appear only for case records.'),results);
+        el('p',{class:'rf-message'},'Traffic covers each full recorded day. FUP % uses the saved case reading. A dash means the breakdown is unavailable.'),results);
       function render(){
         const a=Date.parse(start.value),b=Date.parse(end.value);
         if(!(a<=b)||b-a>365*86400000){results.textContent='Select a valid range of up to 366 days.';return;}
         const rows=[];
         for(let time=b;time>=a;time-=86400000){
           const day=new Date(time).toISOString().slice(0,10);
-          rows.push(days.get(day)||{day});
+          const reading=days.get(day)||{day};
+          const record={...reading,chargeable_bytes:reading.chargeable_bytes??reading.used_bytes};
+          rows.push({...record,...quotaAmounts(record)});
         }
-        results.replaceChildren(table({caption:'Daily counted usage',rows,rowKey:r=>r.day,
+        const graph=quotaCandles(rows,'daily');
+        const parts=[['total','Total'],['free','Free'],['charged','Counted'],['bypass','Bypass']];
+        if(rows.some(r=>r.legacy>0))parts.push(['legacy','Unsplit free + bypass']);
+        results.replaceChildren(...(graph?[graph]:[]),table({caption:'Daily traffic',rows,rowKey:r=>r.day,
         emptyText:'No daily records for this case.',columns:[
-          {key:'day',label:'Day'}, {...right,key:'used_bytes',label:'Counted',render:r=>r.used_bytes==null?'No record':usage(r.used_bytes)},
+          {key:'day',label:'Day'}, ...parts.map(([key,label])=>({...right,key,label,
+            render:r=>key==='charged'&&r.charged==null?'No record':usage(r[key])})),
           {...right,key:'quota_bytes',label:'FUP '+row.fup_level,render:r=>usage(r.quota_bytes)},
-          {...right,key:'percent',label:'Used',render:r=>percent(r.percent)}
+          {...right,key:'percent',label:'Case %',render:r=>percent(r.percent)}
         ]}));
       }
       render();

@@ -97,7 +97,7 @@ test('A selected case loads daily usage on demand and its reset cannot affect th
   const popup=main.find('dialog');
   assert.equal(popup.open,true);
   assert.match(popup.textContent,/FUP 2/);
-  assert.match(popup.textContent,/2031-01-029 GB6 GB150%/);
+  assert.match(popup.textContent,/9 GB.*6 GB150%/);
   popup.close();
   await click('Reset abuse');
   assert.deepEqual(calls[2],[base+'/a%2Fb/reset',{method:'POST',body:{}}]);

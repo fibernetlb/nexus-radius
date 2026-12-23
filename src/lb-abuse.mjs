@@ -349,8 +349,14 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
     const items=db.prepare(`SELECT h.day,h.quota_bytes,max(h.used_bytes,coalesce(u.chargeable_bytes,0)-h.offset_bytes) AS used_bytes
       FROM lb_abuse_days h LEFT JOIN daily_usage u ON u.subscriber_id=h.subscriber_id AND u.day=h.day AND ?
       WHERE h.case_id=? ORDER BY h.day DESC`).all(Number(row.status==='active'),id);
-    const recent=db.prepare('SELECT day,chargeable_bytes AS used_bytes FROM daily_usage WHERE subscriber_id=? ORDER BY day DESC LIMIT 366').all(row.subscriber_id);
-    return {recent,items:items.map(r=>({...r,percent:r.quota_bytes>0?r.used_bytes/r.quota_bytes*100:null}))};
+    const recent=db.prepare(`WITH selected(day) AS (
+      SELECT day FROM (SELECT day FROM daily_usage WHERE subscriber_id=? ORDER BY day DESC LIMIT 366)
+      UNION SELECT day FROM lb_abuse_days WHERE case_id=?)
+      SELECT d.day,d.chargeable_bytes,d.bypass_bytes,x.free_time_bytes,x.network_bypass_bytes
+      FROM selected JOIN daily_usage d ON d.subscriber_id=? AND d.day=selected.day
+      LEFT JOIN daily_usage_split x ON x.subscriber_id=d.subscriber_id AND x.day=d.day
+      ORDER BY d.day DESC`).all(row.subscriber_id,id,row.subscriber_id);
+    return {recent:recent.map(r=>({...r,used_bytes:r.chargeable_bytes})),items:items.map(r=>({...r,percent:r.quota_bytes>0?r.used_bytes/r.quota_bytes*100:null}))};
   }
   function reset(actor,id){
     const row=db.prepare(`SELECT c.*,s.valid_until AS current_expiry FROM lb_abuse_cases c
