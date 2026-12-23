@@ -65,20 +65,27 @@ ${colors.map((_,i)=>`<xf numFmtId="49" fontId="1" fillId="${i+2}" borderId="0" x
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`;
 
-function sheetXml({rows,brand,shareCharts=false,trafficDays=0,widths=[],header=true,amounts=false,fullPrecision=false,percentages=[],readOnly=[],addOnly=[],unlocked=[]},budget){
+function sheetXml({rows,brand,identity=[],shareCharts=false,trafficDays=0,widths=[],header=true,amounts=false,fullPrecision=false,percentages=[],readOnly=[],addOnly=[],unlocked=[]},budget){
   requireValue(Array.isArray(rows)&&rows.length>0&&rows.length<=(amounts?80003:maxRows),tooBig);
   const n=rows.reduce((n,row)=>Math.max(n,row.length),0);
   requireValue(n>0&&n<=maxCols&&(budget.cells-=rows.length*n)>=0,tooBig);
-  const offset=brand?1:0;
+  const offset=(brand?1:0)+identity.length;
   const range='A1:'+columnName(n-1)+(rows.length+offset);
   const cols=Array.from({length:n},(_,c)=>{
     const width=Number(widths[c])||Math.min(50,Math.max(18,String(rows[0][c]??'').length+8));
     return `<col min="${c+1}" max="${c+1}" width="${Math.min(100,Math.max(8,width))}" customWidth="1" style="1"/>`;
   });
   const parts=[`<worksheet xmlns="${ns}"><dimension ref="${range}"/><sheetViews><sheetView workbookViewId="0">`,
-    brand?'<pane ySplit="2" topLeftCell="A3" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A3" sqref="A3"/>':header?'<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/>':'',
+    offset?'<pane ySplit="'+(offset+1)+'" topLeftCell="A'+(offset+2)+'" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A'+(offset+2)+'" sqref="A'+(offset+2)+'"/>':header?'<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/>':'',
     '</sheetView></sheetViews><sheetFormatPr defaultRowHeight="17"/><cols>',cols.join(''),'</cols><sheetData>'];
   if(brand)parts.push('<row r="1" ht="52" customHeight="1"/>');
+  const merges=[];
+  identity.forEach(([label,value],index)=>{
+    const r=index+(brand?2:1);
+    parts.push('<row r="'+r+'" ht="20" customHeight="1"><c r="A'+r+'" s="2" t="inlineStr"><is><t>'+escapeXml(label)+'</t></is></c>'+
+      '<c r="B'+r+'" s="1" t="inlineStr"><is><t>'+escapeXml(String(value))+'</t></is></c></row>');
+    merges.push('<mergeCell ref="B'+r+':'+columnName(n-1)+r+'"/>');
+  });
   let length=0;
   rows.forEach((row,i)=>{
     const title=header&&i===0;
@@ -106,13 +113,13 @@ function sheetXml({rows,brand,shareCharts=false,trafficDays=0,widths=[],header=t
   // Optional worksheet protection prevents accidental edits. Identifiers and
   // revisions must still be checked independently of any spreadsheet styles.
   parts.push('</sheetData>',unlocked.length?'<sheetProtection sheet="1" autoFilter="0"/>':'',
-    header?`<autoFilter ref="${brand?range.replace('A1:','A2:'):range}"/>`:'',(shareCharts||trafficDays||brand)?`<drawing xmlns:r="${rel}" r:id="rId1"/>`:'','</worksheet>');
+    header?`<autoFilter ref="${range.replace('A1:','A'+(offset+1)+':')}"/>`:'',merges.length?'<mergeCells count="'+merges.length+'">'+merges.join('')+'</mergeCells>':'',(shareCharts||trafficDays||brand)?`<drawing xmlns:r="${rel}" r:id="rId1"/>`:'','</worksheet>');
   return parts.join('');
 }
 
 // Native Excel clustered bars. Cell references and caches use the same summary rows.
 function addCharts(add,relations,summary,sheets){
-  const offset=summary.brand?1:0;
+  const offset=(summary.brand?1:0)+(summary.identity?.length||0);
   const drawing='http://schemas.openxmlformats.org/drawingml/2006';
   const days=summary.trafficDays;
   if(days)requireValue(summary.name==='Daily traffic'&&Number.isInteger(days)&&days>=1&&days<=366&&summary.rows.length===days+5);

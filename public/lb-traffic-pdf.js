@@ -1,6 +1,6 @@
 // Simple vector PDF using the same data snapshot as the Excel download.
 // All streams are ASCII so string lengths equal PDF byte offsets.
-function encodePages(pages,brand){
+function encodePages(pages,brand,identityImage){
   const objects=['<< /Type /Catalog /Pages 2 0 R >>','',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>'];
@@ -8,10 +8,13 @@ function encodePages(pages,brand){
     const hex=Array.from(brand.bytes,b=>b.toString(16).padStart(2,'0')).join('')+'>';
     objects.push('<< /Type /XObject /Subtype /Image /Width 1440 /Height 192 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/ASCIIHexDecode /DCTDecode] /Length '+hex.length+' >>\nstream\n'+hex+'\nendstream');
   }
+  if(identityImage){
+    objects.push('<< /Type /XObject /Subtype /Image /Width 2124 /Height 224 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/ASCIIHexDecode /DCTDecode] /Length '+identityImage.length+' >>\nstream\n'+identityImage+'\nendstream');
+  }
   const kids=[];
   for(const content of pages){
     kids.push((objects.length+1)+' 0 R');
-    objects.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << '+(brand?'/XObject << /Brand 5 0 R >> ':'')+'/Font << /F1 3 0 R /F2 4 0 R >> >> /Contents '+(objects.length+2)+' 0 R >>');
+    objects.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << '+(brand?'/XObject << /Brand 5 0 R '+(identityImage?'/Identity 6 0 R ':'')+'>> ':'')+'/Font << /F1 3 0 R /F2 4 0 R >> >> /Contents '+(objects.length+2)+' 0 R >>');
     objects.push('<< /Length '+content.length+' >>\nstream\n'+content+'endstream');
   }
   objects[1]='<< /Type /Pages /Count '+kids.length+' /Kids ['+kids.join(' ')+'] >>';
@@ -33,6 +36,21 @@ export function trafficPdf(sheet,matches,brand){
   const rows=sheet.rows.slice(1,sheet.trafficDays+1),head=sheet.rows[0];
   const range=rows[0][0]+' to '+rows.at(-1)[0],pages=[];
   const labels=head.slice(1,-3).map(x=>x.startsWith('Unsplit')?'Unsplit':x.replace(' (GB)',''));
+  const identity=sheet.identity||[['Username',rows[0].at(-1)]];
+  let identityImage;
+  // Browser typography preserves Arabic and other names outside the built-in PDF font.
+  if(brand&&typeof document!=='undefined'&&identity.some(([,v])=>/[^\x20-\x7e]/.test(v))){
+    const canvas=document.createElement('canvas');
+    canvas.width=2124;canvas.height=224;
+    const ctx=canvas.getContext('2d');
+    ctx.fillStyle='#f2f5fa';ctx.fillRect(0,0,2124,224);
+    ctx.fillStyle='#192434';ctx.textAlign='left';
+    identity.forEach(([label,value],i)=>{
+      ctx.font='bold 34px Arial';ctx.fillText(label,28,40+i*48);
+      ctx.font='36px Arial';ctx.fillText(value,380,40+i*48,1700);
+    });
+    identityImage=Array.from(atob(canvas.toDataURL('image/jpeg',0.97).split(',')[1]),c=>c.charCodeAt(0).toString(16).padStart(2,'0')).join('')+'>';
+  }
   let y;
   function draw(op){pages[pages.length-1]+=op+'\n';}
   function rect(x,top,w,h,color){
@@ -47,10 +65,17 @@ export function trafficPdf(sheet,matches,brand){
     rect(32,28,4,36,colors[2]);
     text(46,40,'LB DETECTION     /     DAILY TRAFFIC',9,true,muted);
     text(46,61,range,16,true);
-    const user=safe(rows[0].at(-1)).replace(/\\([()\\])/g,'$1');
-    y=79;
-    for(const line of (user.length>360?user.slice(0,357)+'...':user).match(/.{1,90}/g)||['']){
-      text(46,y,line,9,true);y+=12;
+    y=74;
+    if(identityImage){
+      draw('q 531 0 0 56 32 712 cm /Identity Do Q');
+      y+=56;
+    }else{
+      for(const [label,value] of identity){
+        const lines=String(value).match(/.{1,70}/g)||['-'];
+        rect(32,y,531,14*lines.length,light);
+        text(39,y+10,label,8.5,true,muted);
+        for(const line of lines){text(127,y+10,line,9,true);y+=14;}
+      }
     }
     rect(32,801,531,1,light);
     text(32,818,'Daily traffic in decimal GB     /     A dash means no reading',8,false,muted);
@@ -116,5 +141,5 @@ export function trafficPdf(sheet,matches,brand){
     line(['Day',...labels,head.at(-3).replace(' (GB)',''),'Case %'],true);
     days.forEach((r,i)=>line([r[0],...r.slice(1,-2).map(number),r.at(-2)==null?'-':number(r.at(-2)*100)+'%'],false,i));
   }
-  return encodePages(pages,brand);
+  return encodePages(pages,brand,identityImage);
 }

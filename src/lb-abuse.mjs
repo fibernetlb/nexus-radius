@@ -344,7 +344,9 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
     return {settings:config,items};
   }
   function history(id){
-    const row=db.prepare('SELECT status,subscriber_id FROM lb_abuse_cases WHERE id=?').get(id);
+    const row=db.prepare(`SELECT c.status,c.subscriber_id,s.username,s.name AS customer_name,p.name AS service_name,r.name AS reseller_name
+      FROM lb_abuse_cases c JOIN subscribers s ON s.id=c.subscriber_id JOIN plans p ON p.id=s.plan_id
+      LEFT JOIN resellers r ON r.id=s.reseller_id WHERE c.id=?`).get(id);
     if(!row)fail(404,'Abuse case not found');
     const items=db.prepare(`SELECT h.day,h.quota_bytes,max(h.used_bytes,coalesce(u.chargeable_bytes,0)-h.offset_bytes) AS used_bytes
       FROM lb_abuse_days h LEFT JOIN daily_usage u ON u.subscriber_id=h.subscriber_id AND u.day=h.day AND ?
@@ -356,7 +358,8 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
       FROM selected JOIN daily_usage d ON d.subscriber_id=? AND d.day=selected.day
       LEFT JOIN daily_usage_split x ON x.subscriber_id=d.subscriber_id AND x.day=d.day
       ORDER BY d.day DESC`).all(row.subscriber_id,id,row.subscriber_id);
-    return {recent:recent.map(r=>({...r,used_bytes:r.chargeable_bytes})),items:items.map(r=>({...r,percent:r.quota_bytes>0?r.used_bytes/r.quota_bytes*100:null}))};
+    const {username,customer_name,service_name,reseller_name}=row;
+    return {subscriber:{username,customer_name,service_name,reseller_name},recent:recent.map(r=>({...r,used_bytes:r.chargeable_bytes})),items:items.map(r=>({...r,percent:r.quota_bytes>0?r.used_bytes/r.quota_bytes*100:null}))};
   }
   function reset(actor,id){
     const row=db.prepare(`SELECT c.*,s.valid_until AS current_expiry FROM lb_abuse_cases c

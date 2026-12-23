@@ -19,7 +19,9 @@ function usage(value,showBytes=true){
 
 export function trafficSheet(row,rows,parts,summary){
   const gb=n=>n==null?null:n/1e9;
-  return {name:'Daily traffic',trafficDays:rows.length,amounts:true,fullPrecision:true,percentages:[parts.length+2],
+  const identity=[['Username',row.username],['Customer name',row.customer_name||'-'],
+    ['Service',row.service_name||'-'],['Reseller name',row.reseller_name||'Unassigned']];
+  return {name:'Daily traffic',identity,trafficDays:rows.length,amounts:true,fullPrecision:true,percentages:[parts.length+2],
     widths:[22,...parts.map(([,label])=>Math.max(18,label.length+10)),20,18,32],
     rows:[['Day',...parts.map(([,label])=>label+' (GB)'),'FUP '+row.fup_level+' (GB)','Case %','Username'],
       ...[...rows].sort((a,b)=>a.day.localeCompare(b.day)).map(r=>[r.day,...parts.map(([key])=>gb(r[key])),gb(r.quota_bytes),r.percent==null?null:r.percent/100,row.username]),
@@ -65,7 +67,7 @@ function dailyUsage(main,request,row,qualifying=false){
   async function load(){
     host.textContent='Loading daily usage…';
     try{
-      const {items,recent=[]}=await request(casePath(row)+'/days');
+      const {items,recent=[],subscriber}=await request(casePath(row)+'/days');
       if(!popup.open)return;
       const days=new Map(recent.map(r=>[r.day,r]));
       for(const item of items)days.set(item.day,{...days.get(item.day),...item});
@@ -81,7 +83,7 @@ function dailyUsage(main,request,row,qualifying=false){
         try{
           const {downloadWorkbook}=await import('./accounting-xlsx.js');
           const brand=await reportBrand();
-          await downloadWorkbook([{...sheet,brand},{...trafficDatesSheet(matches),brand}],filename);
+          await downloadWorkbook([{...sheet,brand},{...trafficDatesSheet(matches),brand,identity:sheet.identity}],filename);
         }catch{error.textContent='Excel export failed. Please try again.';}
         finally{busy=false;download.disabled=!report;}
       },{variant:'primary',icon:'download'});
@@ -143,8 +145,8 @@ function dailyUsage(main,request,row,qualifying=false){
           averages.push(el('td',{},known.length?usage(average):'\u2014'));
           return el('td',{},known.length?usage(sum):'\u2014');
         });
-        const name=String(row.username).replace(/[^a-zA-Z0-9_.-]/g,'_').slice(0,64);
-        report={matches,sheet:trafficSheet(row,rows,parts,summary),filename:'Traffic-'+name+'-'+start.value+'-to-'+end.value+'.xlsx'};
+        const name=String(subscriber?.username||row.username).replace(/[^a-zA-Z0-9_.-]/g,'_').slice(0,64);
+        report={matches,sheet:trafficSheet({...row,...subscriber},rows,parts,summary),filename:'Traffic-'+name+'-'+start.value+'-to-'+end.value+'.xlsx'};
         download.disabled=busy;pdf.disabled=false;
         const footer=el('tfoot',{class:'lb-range-total'},el('tr',{},
           el('th',{scope:'row'},'Total'),...totals,el('td',{colspan:2},rows.length===1?'1 day':rows.length+' days')),
