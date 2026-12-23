@@ -59,7 +59,7 @@ export function shareSummaryRows(balances,code,yearly){
 export async function showExpenses({main,request,toast}){
   const path='/company-expenses', host=el('div');
   main.replaceChildren(host);
-  let fixedShare='All shares',fixedAmount=null,compareShares=false,manualComparison=false,comparisonDates=null,summaryYear=false,section='Overview',category='All',revision=0;
+  let debtShare='',fixedShare='All shares',fixedAmount=null,compareShares=false,manualComparison=false,comparisonDates=null,summaryYear=false,section='Overview',category='All',revision=0;
   const positions={expenses:{query:'',left:0,top:0},payments:{query:'',left:0,top:0}};
   const field=(title,node)=>el('label',{class:'rf-field'},title,node);
   const money=(n,c)=>c+' '+(n/100).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -912,7 +912,7 @@ export async function showExpenses({main,request,toast}){
     function loanForm(loan){
       const id=crypto.randomUUID(),code=loan?.currency||currency;
       const name=el('input',{required:true,maxlength:120});
-      const share=el('select',{required:true},el('option',{value:''},'Choose share'),shares.map((s,i)=>el('option',{value:keys[i],selected:keys[i]===loan?.wallet},s)));
+      const share=el('select',{required:true},el('option',{value:''},'Choose share'),shares.map((s,i)=>el('option',{value:keys[i],selected:keys[i]===(loan?.wallet||debtShare)},s)));
       const date=el('input',{type:'date',required:true,min:loan?.day||'2000-01-01',max:today,value:today});
       const amount=el('input',{type:'number',required:true,min:'0.01',step:'0.01',max:(loan?.remaining??1e11)/100});
       const preview=el('strong',{'aria-live':'polite',style:{gridColumn:'1 / -1'}});
@@ -934,10 +934,28 @@ export async function showExpenses({main,request,toast}){
     }
     function loansPanel(){
       const walletName=r=>shares[keys.indexOf(r.wallet)];
-      return el('div',{},!rule?splitBar():null,panel('Debts · All dates',
+      const loans=d.loans||[];
+      const selected=loans.filter(r=>!debtShare||r.wallet===debtShare);
+      const codes=[...new Set(loans.length?loans.map(r=>r.currency):[currency])];
+      const summary=panel('Debts by lending share · All dates',...codes.map(code=>{
+        const group=loans.filter(r=>r.currency===code);
+        return el('div',{class:'fixed-share-scroll debt-summary'},el('table',{'aria-label':'Debt totals '+code},
+          el('thead',{},el('tr',{},['Share · '+code,'Total lent','Total repaid','Remaining balance'].map(h=>el('th',{scope:'col'},h)))),
+          el('tbody',{},['',...keys].map(key=>{
+            const items=key?group.filter(r=>r.wallet===key):group;
+            const lent=items.reduce((a,r)=>a+r.principal,0);
+            const remaining=items.reduce((a,r)=>a+r.remaining,0);
+            const active=key===debtShare;
+            const choose=()=>{debtShare=key;renderSection()};
+            return el('tr',{class:active?'selected':''},
+              el('th',{scope:'row'},el('button',{type:'button','aria-pressed':String(active),onclick:choose},key?shares[keys.indexOf(key)]:'All shares')),
+              [lent,lent-remaining,remaining].map(n=>el('td',{},money(n,code))));
+          }))));
+      }),el('small',{style:{display:'block',padding:'8px 12px'}},'Select a share to filter debts. Repayments count toward the original debt even when credited to another share.'));
+      return el('div',{},!rule?splitBar():null,summary,panel('Debts · '+(debtShare?shares[keys.indexOf(debtShare)]:'All shares'),
         rule?button('Add debt',()=>loanForm(),{variant:'primary'}):el('p',{},'Set share percentages before creating a loan.'),
         el('p',{},'Money lent reduces the selected share. Repayments credit the share you select. Neither changes operating profit.'),
-        table({rows:d.loans||[],search:'Search debts',emptyText:'No debts recorded.',columns:[
+        table({rows:selected,search:'Search debts',emptyText:debtShare?'No debts for this share.':'No debts recorded.',columns:[
           {key:'day',label:'Date'},{key:'label',label:'Name'},
           {key:'wallet',label:'Share',value:walletName},
           {key:'principal',label:'Amount lent',render:r=>money(r.principal,r.currency)},

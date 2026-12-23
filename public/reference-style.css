@@ -975,3 +975,11 @@ html[data-dashboard-style="reference"] .accounting-prices .acct-fixed-list .rf-t
 .fixed-share-scroll td button{color:inherit;padding:5px 8px;border-radius:5px;min-width:100%;text-align:right;font-variant-numeric:tabular-nums}
 .fixed-share-scroll td button:hover,.fixed-share-scroll td button:focus-visible{background:#ffe2c4;color:#843300}
 .fixed-share-scroll td button[aria-pressed=true]{background:#222;color:white;box-shadow:inset 3px 0 #ff7900}
+
+.debt-summary td:last-child{color:#834000}
+@media(max-width:700px){
+  .debt-summary table{min-width:0;table-layout:fixed}
+  .debt-summary :is(th,td){padding:6px 3px;font-size:11px;white-space:normal;overflow-wrap:anywhere}
+  .debt-summary th:first-child{width:25%}
+  .debt-summary button{white-space:normal;text-align:left}
+}
