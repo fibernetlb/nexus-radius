@@ -1,10 +1,10 @@
 import { policyFields } from './rate-profile.mjs';
 import { IMPORTED_SERVICE_GROUPS } from './imported-service.mjs';
 
-// By default only lower existing shaping values. Preserve wire order, the actual FUP
+// Only lower existing shaping values. Preserve wire order, the actual FUP
 // stage, upload, network attributes and each NAS's queue/membership settings.
 const groupIds=new Map(IMPORTED_SERVICE_GROUPS.flatMap(([name,id])=>[[name,String(id)],[String(id),String(id)]]));
-function capAttribute(attribute, limit, groupCaps, totals, override) {
+function capAttribute(attribute, limit, groupCaps, totals) {
   const { name, value } = attribute;
   if (name === 'Mikrotik-Rate-Limit') {
     if(limit===null)return attribute;
@@ -17,7 +17,6 @@ function capAttribute(attribute, limit, groupCaps, totals, override) {
   if(totals&&!Object.hasOwn(totals,family))return attribute;
   const rates = entries.map(entry => {
     const [key, rate] = entry.split('=');
-    if(totals&&override&&key==='total')return key+'='+totals[family]+'k';
     const current = Number(rate.slice(0, -1));
     const groupLimit=(family==='QOS'||family==='QOS-FLOW')?groupCaps?.[groupIds.get(key)]:undefined;
     const ceiling=totals?.[family]??Math.min(limit??Number.POSITIVE_INFINITY,groupLimit??Number.POSITIVE_INFINITY);
@@ -49,7 +48,7 @@ export function capAbusePolicy(policy, rule) {
   if (policy.startsWith('imported:')) {
     const data = JSON.parse(policy.slice(9));
     for (const key of ['radius_attributes', 'reply_attributes'])
-      data[key] = data[key].map(a => capAttribute(a, limit, groupCaps, rule.category_limits,rule.override_total));
+      data[key] = data[key].map(a => capAttribute(a, limit, groupCaps, rule.category_limits));
     const result = 'imported:' + JSON.stringify(data);
     if (result !== policy) policyFields(result); // Validate the generated RADIUS attributes.
     return result;
@@ -69,7 +68,7 @@ export function abuseBatch(resolve) {
   return (policy, sub, plan) => {
     const rule = resolve(sub, plan);
     if (!rule) return policy;
-    const key=JSON.stringify([!!rule.override_total,rule.category_limits??null,rule.download_kbps,rule.group_download_kbps??null]);
+    const key=JSON.stringify([rule.category_limits??null,rule.download_kbps,rule.group_download_kbps??null]);
     if (!byRate.has(key)) byRate.set(key, new Map());
     const cache = byRate.get(key);
     if (!cache.has(policy)) cache.set(policy, capAbusePolicy(policy, rule));

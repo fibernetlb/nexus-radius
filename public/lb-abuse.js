@@ -71,7 +71,7 @@ function settingsForm(submit,perService){
         error.hidden=false;row.custom.focus();return;
       }
       services[row.service.id]={fup_level:Number(row.level.value),threshold_percent:Number(row.threshold.value),
-        consecutive_days:Number(row.days.value),peak_start:row.start.value,peak_end:row.end.value,override_total:row.override.checked};
+        consecutive_days:Number(row.days.value),peak_start:row.start.value,peak_end:row.end.value};
     }
     error.hidden=true;
     const group_costs=Object.fromEntries([...costs].filter(([,input])=>input.value!=='').map(([id,input])=>[id,Math.round(Number(input.value)*10000)]));
@@ -82,7 +82,7 @@ function settingsForm(submit,perService){
   }});
   node.append(error);
   const serviceSection=el('section',{class:'lb-service-limits'},
-    el('div',{class:'lb-service-limits-heading'},el('div',{},el('p',{},'Only checked services use detection and peak limits. Enter USD per Mbps to divide each service price by that cost. Leave cost blank for manual Kbit/s or leave a speed blank for no extra limit. Saving replaces previous abuse caps. Override totals lets entered group speeds exceed service and FUP totals. Item speeds stay unchanged.'))));
+    el('div',{class:'lb-service-limits-heading'},el('div',{},el('p',{},'Only checked services use detection and peak limits. Enter USD per Mbps to divide each service price by that cost. Leave cost blank for manual Kbit/s or leave a speed blank for no extra limit. Saving replaces previous abuse caps. Normal service and FUP limits still apply.'))));
   const serviceScroll=el('div',{class:'lb-service-scroll'}),serviceTable=el('table',{class:'rf-table lb-service-table'}),serviceHead=el('thead'),serviceBody=el('tbody');
   serviceTable.append(serviceHead,serviceBody);
   serviceScroll.append(serviceTable);serviceSection.append(serviceScroll);node.append(serviceSection);
@@ -100,7 +100,7 @@ function settingsForm(submit,perService){
   }
   const refreshRates=()=>serviceRows.forEach(preview);
   const updateRow=row=>{
-    const custom=row.custom.checked;row.override.disabled=!custom||row.custom.disabled;
+    const custom=row.custom.checked;
     for(const field of [row.level,row.threshold,row.days,row.start,row.end]){
       field.disabled=!custom;field.required=custom;
     }
@@ -139,9 +139,7 @@ function settingsForm(submit,perService){
       const days=input('number',{min:1,max:365,step:1,'aria-label':'Consecutive days for '+service.name});
       const start=input('time',{step:60,'aria-label':'Peak start for '+service.name});
       const end=input('time',{step:60,'aria-label':'Peak end for '+service.name});
-      const override=input('checkbox',{'aria-label':'Override group totals for '+service.name});
-      override.checked=!!saved?.override_total;
-      const row={override,outputs:new Map(),service,custom,level,threshold,days,start,end,groupSpeeds};
+      const row={outputs:new Map(),service,custom,level,threshold,days,start,end,groupSpeeds};
       const fallback=settings;
       level.value=String(saved?.fup_level??(levelsForService.includes(fallback.fup_level)?fallback.fup_level:levelsForService[0]??''));
       threshold.value=String(saved?.threshold_percent??fallback.threshold_percent??150);
@@ -165,7 +163,7 @@ function settingsForm(submit,perService){
       serviceRows.push(row);
       serviceBody.append(el('tr',{},
         el('td',{class:'lb-service-name'},service.name,service.price_cents!=null?el('small',{style:{display:'block'}},service.currency+' '+(service.price_cents/100).toFixed(2)):null),
-        el('td',{class:'lb-service-toggle'},custom,el('label',{style:{display:'block'}},override,' Override totals')),
+        el('td',{class:'lb-service-toggle'},custom),
         el('td',{},level),el('td',{},threshold),el('td',{},days),el('td',{},start),el('td',{},end),
         ...groups.map(group=>groupSpeeds.has(group.id)?el('td',{},groupSpeeds.get(group.id),row.outputs.get(group.id)):el('td',{class:'lb-service-group-unavailable','aria-label':'Not available for this service'},'—'))));
       updateRow(row);

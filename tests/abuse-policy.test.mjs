@@ -173,7 +173,6 @@ test('category costs only change CDN and International totals for both authoriza
   const expected=original.replaceAll('QOS-INTERNATIONAL;total=9000k','QOS-INTERNATIONAL;total=5200k').replaceAll('QOS-CDN;total=8000k','QOS-CDN;total=700k');
   assert.equal(cap(original,{rule}),expected);
   assert.equal(cap(original,{rule:{category_limits:{'QOS-CDN':9000}}}),original);
-  assert.equal(cap(original,{rule:{override_total:true,category_limits:{'QOS-CDN':9000}}}),original.replaceAll('QOS-CDN;total=8000k','QOS-CDN;total=9000k'));
   assert.equal(capAbusePolicy('rate:8000/1000',rule),'rate:8000/1000');
   assert.equal(capAbusePolicy(grouped(),rule),grouped().replaceAll('QOS-CDN;total=8000k','QOS-CDN;total=700k'));
 });
