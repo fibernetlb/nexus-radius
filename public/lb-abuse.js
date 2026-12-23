@@ -59,11 +59,24 @@ function dailyUsage(main,request,row,qualifying=false){
         }catch{error.textContent='Excel export failed. Please try again.';}
         finally{busy=false;download.disabled=!report;}
       },{variant:'primary',icon:'download'});
+      const pdf=button('Export PDF',async()=>{
+        if(!report||pdf.disabled)return;
+        const {sheet,matches,filename}=report;
+        pdf.disabled=true;error.textContent='';
+        try{
+          const {trafficPdf}=await import('./lb-traffic-pdf.js');
+          const url=URL.createObjectURL(new Blob([trafficPdf(sheet,matches)],{type:'application/pdf'}));
+          const link=el('a',{href:url,download:filename.replace(/xlsx$/,'pdf')});
+          document.body.append(link);
+          try{link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
+        }catch{error.textContent='PDF export failed. Please try again.';}
+        finally{pdf.disabled=!report;}
+      },{icon:'download'});
       host.replaceChildren(el('div',{class:'lb-day-range'},el('label',{},'From',start),el('label',{},'Through',end),
-        button('Qualifying days',()=>{start.value=row.first_day;end.value=row.last_day;render();}),download),error,
+        button('Qualifying days',()=>{start.value=row.first_day;end.value=row.last_day;render();}),download,pdf),error,
         el('p',{class:'rf-message'},'Traffic covers each full recorded day. FUP % uses the saved case reading. A dash means the breakdown is unavailable.'),results);
       function render(){
-        report=null;download.disabled=true;error.textContent='';
+        report=null;pdf.disabled=download.disabled=true;error.textContent='';
         const a=Date.parse(start.value),b=Date.parse(end.value);
         if(!(a<=b)||b-a>365*86400000){results.textContent='Select a valid range of up to 366 days.';return;}
         const rows=[];
@@ -106,7 +119,7 @@ function dailyUsage(main,request,row,qualifying=false){
         });
         const name=String(row.username).replace(/[^a-zA-Z0-9_.-]/g,'_').slice(0,64);
         report={matches,sheet:trafficSheet(row,rows,parts,summary),filename:'Traffic-'+name+'-'+start.value+'-to-'+end.value+'.xlsx'};
-        download.disabled=busy;
+        download.disabled=busy;pdf.disabled=false;
         const footer=el('tfoot',{class:'lb-range-total'},el('tr',{},
           el('th',{scope:'row'},'Total'),...totals,el('td',{colspan:2},rows.length===1?'1 day':rows.length+' days')),
           el('tr',{},el('th',{scope:'row'},'Daily average'),...averages,el('td',{colspan:2})),

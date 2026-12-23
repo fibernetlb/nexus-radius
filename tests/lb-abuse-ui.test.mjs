@@ -267,3 +267,16 @@ test('Excel dates retain all tied days, zero readings and both statistics',()=>{
   assert.deepEqual(sheet.rows.slice(1),[['Free','Minimum',0,'2031-01-01'],['Free','Minimum',0,'2031-01-03'],['Free','Maximum',2,'2031-01-02']]);
   assert.equal(trafficDatesSheet([]).rows.length,1);
 });
+
+test('traffic PDF paginates the full range with tied dates and summary values',async()=>{
+  const {trafficPdf}=await import('../public/lb-traffic-pdf.js');
+  const dates=Array.from({length:366},(_,i)=>new Date(Date.UTC(2024,0,1+i)).toISOString().slice(0,10));
+  const sheet=trafficSheet(user,dates.map(day=>({day,total:1e9,charged:1e9,free:0,bypass:0})),
+    ['Total','Free','Charged','Bypass'].map(k=>[k.toLowerCase(),k]),['Total','Daily average','Maximum','Minimum'].map(k=>[k,1e9,0,1e9,0]));
+  const pdf=new TextDecoder().decode(trafficPdf(sheet,[{label:'Total',name:'Maximum',dates,value:1e9}]));
+  assert.ok(pdf.startsWith('%PDF-1.4'));
+  assert.ok(pdf.includes('(Daily average)'));
+  for(const day of dates)assert.ok(pdf.includes('('+day+')'));
+  assert.ok(pdf.includes('2024-12-30   2024-12-31'));
+  assert.equal(pdf.slice(Number(pdf.split('startxref')[1].trim().split('\n')[0]),-1).slice(0,4),'xref');
+});
