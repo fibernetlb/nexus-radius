@@ -272,6 +272,8 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
     company INTEGER NOT NULL CHECK(company BETWEEN 0 AND 10000),
     ceo INTEGER NOT NULL CHECK(ceo BETWEEN 0 AND 10000),
     operator TEXT NOT NULL, CHECK(bandwidth+company+ceo=10000));
+  CREATE TABLE IF NOT EXISTS company_debt_details(
+    source TEXT PRIMARY KEY,category TEXT NOT NULL,description TEXT NOT NULL,due TEXT,method TEXT NOT NULL,revision INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS company_share_entries(
     source TEXT NOT NULL, wallet TEXT NOT NULL CHECK(wallet IN ('bandwidth','company','ceo')),
     currency TEXT NOT NULL, cents INTEGER NOT NULL, day TEXT NOT NULL, recorded TEXT NOT NULL,

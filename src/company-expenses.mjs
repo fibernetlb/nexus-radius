@@ -176,7 +176,7 @@ function rates(db,currency,archived=0){
 
 // Principal movements belong in the wallet ledger, outside operating receipts and bills.
 function loanRows(db){
-  const entries=db.prepare("SELECT source,wallet,currency,cents,day,label,detail FROM company_share_entries WHERE source GLOB 'loan:*' OR source GLOB 'repay:*' ORDER BY day DESC,recorded DESC").all();
+  const entries=db.prepare("SELECT source,wallet,currency,cents,day,label,detail,m.category,m.description,m.due,m.method,coalesce(m.revision,0) revision FROM company_share_entries LEFT JOIN company_debt_details m USING(source) WHERE source GLOB 'loan:*' OR source GLOB 'repay:*' ORDER BY day DESC,recorded DESC").all();
   const loans=new Map();
   for(const e of entries)if(e.source.startsWith('loan:')){
     const id=e.source.slice(5);
@@ -190,6 +190,19 @@ function loanRows(db){
   return [...loans.values()];
 }
 function postLoan(db,b,actor,fail,audit,today,currency){
+  function saveDetails(source,day,revision){
+    const {category='',description='',method='',due=null}=b;
+    if(typeof category!=='string'||category.length>60||typeof description!=='string'||description.length>250||
+       typeof method!=='string'||method.length>60||(due!==null&&(!validDay(due)||due<day)))fail(400,'Check debt details and due date.');
+    db.prepare('INSERT OR REPLACE INTO company_debt_details VALUES(?,?,?,?,?,?)').run(source,category.trim(),description.trim(),due,method.trim(),revision+1);
+  }
+  if(b.action==='debt-details'){
+    const loan=loanRows(db).find(l=>l.id===b.id);
+    if(!loan||loan.revision!==b.revision)fail(409,'Reload Debts before editing.');
+    saveDetails(loan.source,loan.day,loan.revision);
+    audit(actor,'company.debt.details',loan.source);
+    return {data:{ok:true}};
+  }
   const revision=db.prepare('SELECT max(revision) n FROM company_share_rules').get().n;
   if(!revision||revision!==b.split_revision)fail(409,'Check share settings and reload Accounting.');
   if(!['bandwidth','company','ceo'].includes(b.wallet)||!Number.isSafeInteger(b.cents)||b.cents<=0||b.cents>1e11||
@@ -212,6 +225,7 @@ function postLoan(db,b,actor,fail,audit,today,currency){
     detail='Debt · Money lent';
   }
   db.prepare('INSERT INTO company_share_entries VALUES(?,?,?,?,?,?,?,?,?)').run(source,b.wallet,currency,cents,b.day,new Date().toISOString(),label,detail,revision);
+  saveDetails(source,b.day,0);
   audit(actor,'company.'+b.action,source+' · '+b.wallet+' · '+cents+' '+currency);
   return {data:{ok:true}};
 }
@@ -299,7 +313,7 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
   }
   if(method!=='POST'||!b||typeof b.id!=='string'||!/^[a-f0-9-]{36}$/.test(b.id))fail(400,'Invalid expense request');
   return tx(()=>{
-    if(['loan','repay'].includes(b.action))return postLoan(db,b,actor,fail,audit,today,currency);
+    if(['loan','repay','debt-details'].includes(b.action))return postLoan(db,b,actor,fail,audit,today,currency);
     if(b.action==='shares')return saveSplit(db,b,actor,fail,audit);
     if(b.action==='category')return updateCategory(db,b,actor,fail,audit);
     const keys=new Map(catalog().map(r=>[r.name,r]));

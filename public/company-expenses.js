@@ -909,7 +909,22 @@ export async function showExpenses({main,request,toast}){
           {key:'paid_on',label:'Paid on'},{key:'payee',label:'Supplier'},{key:'description',label:'Description'},{key:'period',label:'Bill month'},
           {key:'cents',label:'Paid',render:r=>money(r.cents,r.currency)}]})));
     }
+    function debtDetails(row={}){
+      const category=el('select',{},el('option',{value:''},'Uncategorized'),[...new Set([...categories,row.category].filter(Boolean))].map(c=>el('option',{selected:c===row.category},c)));
+      const description=el('input',{maxlength:250,value:row.description||''});
+      const due=el('input',{type:'date',min:row.day||'2000-01-01',value:row.due||''});
+      const method=el('input',{maxlength:60,value:row.method||'',placeholder:'Cash, transfer…'});
+      return {fields:[field('Category',category),field('Description',description),field('Due date',due),field('Payment method',method)],
+        data:()=>({category:category.value,description:description.value,due:due.value||null,method:method.value})};
+    }
+    function editDebt(row){
+      const details=debtDetails(row);
+      open('Debt details · '+row.label,[el('strong',{},money(row.principal,row.currency)+' · '+row.day),...details.fields],
+        'Save details',()=>({action:'debt-details',id:row.id,revision:row.revision,...details.data()}));
+    }
     function loanForm(loan){
+      const details=debtDetails();
+      const remaining=el('strong',{'aria-live':'polite'});
       const id=crypto.randomUUID(),code=loan?.currency||currency;
       const name=el('input',{required:true,maxlength:120});
       const share=el('select',{required:true},el('option',{value:''},'Choose share'),shares.map((s,i)=>el('option',{value:keys[i],selected:keys[i]===(loan?.wallet||debtShare)},s)));
@@ -919,6 +934,7 @@ export async function showExpenses({main,request,toast}){
       const refresh=()=>{
         const value=Math.round(amount.valueAsNumber*100);
         const debit=!loan;
+        if(loan)remaining.textContent=value>loan.remaining?'Amount exceeds remaining balance':value>0?'Remaining after payment · '+money(loan.remaining-value,code):'';
         const start=balances.find(b=>b.wallet===share.value&&b.currency===code)?.balance??0;
         const end=start+(debit?-value:value);
         preview.className=end<0?'acct-red':'acct-green';
@@ -927,9 +943,9 @@ export async function showExpenses({main,request,toast}){
       share.onchange=amount.oninput=refresh;
       open(loan?'Record repayment · '+loan.label:'Add debt',[
         ...(loan?[el('strong',{},'Remaining '+money(loan.remaining,code))]:[field('Name',name)]),
-        field('Share',share),field('Amount in '+code,amount),field('Date',date),preview,
+        field('Share',share),field('Amount in '+code,amount),field('Date',date),...(loan?[details.fields[3],details.fields[1],remaining]:details.fields),preview,
         el('small',{},loan?'Credits this share. No money is transferred.':'Deducts money already lent from this share. No money is transferred.')],loan?'Record repayment':'Save debt',
-        ()=>({id,day:date.value,cents:Math.round(amount.valueAsNumber*100),wallet:share.value,split_revision:rule.revision,
+        ()=>({id,...details.data(),day:date.value,cents:Math.round(amount.valueAsNumber*100),wallet:share.value,split_revision:rule.revision,
           ...(loan?{action:'repay',loan:loan.id,remaining:loan.remaining}:{action:'loan',direction:'Lent',label:name.value,currency:code})}));
     }
     function loansPanel(){
@@ -955,13 +971,15 @@ export async function showExpenses({main,request,toast}){
       return el('div',{},!rule?splitBar():null,summary,panel('Debts · '+(debtShare?shares[keys.indexOf(debtShare)]:'All shares'),
         rule?button('Add debt',()=>loanForm(),{variant:'primary'}):el('p',{},'Set share percentages before creating a loan.'),
         el('p',{},'Money lent reduces the selected share. Repayments credit the share you select. Neither changes operating profit.'),
-        table({rows:selected,search:'Search debts',emptyText:debtShare?'No debts for this share.':'No debts recorded.',columns:[
-          {key:'day',label:'Date'},{key:'label',label:'Name'},
-          {key:'wallet',label:'Share',value:walletName},
+        table({className:'debt-list',rows:selected,search:'Search debts',emptyText:debtShare?'No debts for this share.':'No debts recorded.',columns:[
+          {key:'day',label:'Date'},{key:'label',label:'Name',render:r=>button(r.label,()=>editDebt(r))},
+          {key:'category',label:'Category'},{key:'description',label:'Description'},{key:'due',label:'Due date'},
+          {key:'status',label:'Status',value:r=>!r.remaining?'Settled':r.due&&r.due<today?'Overdue':r.remaining<r.principal?'Partial':'Open'},
+          {key:'method',label:'Method'},{key:'wallet',label:'Share',value:walletName},
           {key:'principal',label:'Amount lent',render:r=>money(r.principal,r.currency)},
           {key:'payments',label:'Repaid',render:r=>button(money(r.principal-r.remaining,r.currency),()=>{
             const modal=dialog('Repayments · '+r.label,table({rows:r.payments,rowKey:v=>v.source,emptyText:'No repayments yet.',columns:[
-              {key:'day',label:'Date'},{key:'wallet',label:'Share',value:walletName},{key:'cents',label:'Amount',render:v=>money(Math.abs(v.cents),r.currency)}]}),{onClose:()=>modal.remove()});
+              {key:'day',label:'Date'},{key:'wallet',label:'Share',value:walletName},{key:'method',label:'Method'},{key:'description',label:'Description'},{key:'cents',label:'Amount',render:v=>money(Math.abs(v.cents),r.currency)}]}),{onClose:()=>modal.remove()});
             host.append(modal);modal.showModal();
           })},
           {key:'remaining',label:'Remaining',render:r=>el('strong',{},money(r.remaining,r.currency))},
