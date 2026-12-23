@@ -416,6 +416,27 @@ export function createReferenceSubscribers(ctx) {
     if(!row)fail(404,'Reseller not found');
     return row;
   }
+  function subresellerUsers(actor){
+    actorCheck(actor);
+    if(actor.role!=='reseller'||!actor.reseller_id||!ctx.hasGrant?.(actor,'view_users')||!ctx.hasGrant?.(actor,'view_resellers'))
+      fail(403,'Both View Users and View Resellers are required');
+    const owners=new Map(),now=Date.now();
+    const rows=all(`SELECT s.username,s.name customer,l.name service,s.valid_until,s.reseller_id,r.name owner,
+      CASE WHEN s.status='suspended' THEN 'Stopped'
+           WHEN julianday(s.valid_until)<=julianday(?) THEN 'Expired'
+           WHEN r.status='active' AND s.status='active' AND julianday(s.valid_until)>julianday(?) THEN 'Active'
+           ELSE 'Inactive' END status
+      FROM reference_reseller_profiles p JOIN resellers r ON r.id=p.reseller_id
+      JOIN subscribers s ON s.reseller_id=r.id JOIN plans l ON l.id=s.plan_id
+      LEFT JOIN reference_subscriber_profiles u ON u.subscriber_id=s.id
+      WHERE p.parent_reseller_id=? AND p.deleted_at IS NULL AND u.archived_at IS NULL AND r.id<>?
+      ORDER BY s.username COLLATE NOCASE LIMIT 100001`,new Date(now).toISOString(),new Date(now).toISOString(),actor.reseller_id,actor.reseller_id);
+    if(rows.length>100000)fail(413,'Subreseller directory exceeds the supported size');
+    return {items:rows.map(({reseller_id,owner,...row})=>{
+      if(!owners.has(reseller_id))owners.set(reseller_id,[primaryResellerOperator(reseller_id)?.email,owner].filter(Boolean).join(' · '));
+      return {...row,reseller:owners.get(reseller_id)};
+    })};
+  }
   api.listReferenceResellers=(actor,query={})=>{
     actorCheck(actor);
     const q=queryObject(query,['permission_group']),search=(q.search??'').toLowerCase();
@@ -690,6 +711,7 @@ export function createReferenceSubscribers(ctx) {
     }
     const only=(allowed,callback)=>{if(!allowed.includes(method))fail(405,`Use ${allowed.join(' or ')} for this resource`);return callback();};
     if(path==='/users')return only(['GET','POST'],()=>respond(method==='GET'?api.listUsers(actor,query):api.createUser(actor,body),method==='POST'?201:200));
+    if(path==='/users/subresellers')return only(['GET'],()=>respond(subresellerUsers(actor)));
     if(path==='/users/directory')return only(['GET'],()=>respond(directory(actor,query)));
     if(path==='/users/export')return only(['GET'],()=>respond(api.listUsers(actor,query,{exportAll:true})));
     if(path==='/users/archived')return only(['GET'],()=>respond(api.listUsers(actor,{...query,status:'archived'})));

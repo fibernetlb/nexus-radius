@@ -1124,6 +1124,12 @@ export function createReferencePages(ctx) {
       else if(path==='/users/add')replace(main,heading('Add User'),editor('New user',await userFields(),{individualSubscriber:true,values:{line_type:'none'},submitLabel:'Review & add user',save:async values=>{const body={...values,reseller_id:actor.role==='admin'?values.reseller_id||null:actor.reseller_id};if(!body.password)delete body.password;for(const k of ['framed_ip','framed_pool','latitude','longitude'])if(body[k]===''||body[k]==null)delete body[k];if(!body.own_price)delete body.own_price_cents;const quote=await request('/user-purchase-quote',{method:'POST',body:{plan_id:body.plan_id,reseller_id:body.reseller_id,discount_percent:body.discount_percent??0,invoice_due_days:body.invoice_due_days??1,...(body.own_price?{own_price:true,own_price_cents:body.own_price_cents}:{})}});return confirmPurchase(quote,()=>request('/users',{method:'POST',body:{...body,quote_token:quote.quote_token,request_id:crypto.randomUUID()}}));},afterSave:value=>navigate('/users/edit/'+encodeURIComponent(value.user?.id||value.id))}));
       else if(/^\/users\/edit\//.test(path))await userDetail(main,decodeURIComponent(path.split('/').at(-1)),query.get('tab'));
       else if(['/settings/change-bulk','/users/add-bulk','/users/update-bulk'].includes(path))await bulkWorkspace(main,path,query,token);
+      else if(path==='/users/subresellers'){
+        const users=items(await request(path));
+        replace(main,heading('Subreseller Users'),panel('Direct subresellers · '+users.length+' users',
+          recordTable(users,['username','customer','reseller','service','status',{key:'valid_until',label:'Expiry date',filter:true,render:r=>date(r.valid_until)}],
+            {caption:'Subreseller users',search:'Search username, customer, reseller or service'})));
+      }
       else if(path==='/users/locations'){const data=await request('/users/export');replace(main,heading('Users Locations'),panel('',recordTable(items(data).filter(u=>u.latitude!=null&&u.longitude!=null),['username','name','latitude','longitude','address','region','building'])));}
       else if(path==='/report')await generatedReports(main,query);
       else if(path==='/transactions/admin-transfers')await transferPage(main,false,query);

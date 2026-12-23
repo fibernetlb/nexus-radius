@@ -178,3 +178,25 @@ test('direct parent sees admin-equivalent activity and financial aggregates only
  t.mock.timers.tick(180000);
  assert.equal(row(a.actor).online_users,0);
 });
+
+test('subreseller users directory requires both grants and exposes only direct nonarchived summaries',t=>{
+ const f=fixture(t),a=f.reseller('north'),b=f.reseller('south'),c=f.reseller('east'),d=f.reseller('west');
+ const group=f.write('/permissions/groups',{name:'Directory',permissions:['view_users','view_resellers']});
+ const patch=(r,fields)=>f.write('/resellers/'+r.id,{revision:0,...fields},'PATCH');
+ patch(a,{dashboard_group_id:group.id});
+ patch(b,{parent_reseller_id:a.id});
+ patch(c,{parent_reseller_id:b.id});
+ for(const r of [a,b,c,d])f.pending(r.id);
+ const child=f.s.listSubscribers(f.actor).find(u=>u.reseller_id===b.id);
+ const list=()=>f.get('/users/subresellers',{reseller_id:d.id},a.actor).items;
+ const rows=list();
+ assert.deepEqual(rows.map(r=>r.username),[child.username]);
+ assert.deepEqual(Object.keys(rows[0]).sort(),['customer','reseller','service','status','username','valid_until']);
+ assert.match(rows[0].reseller,/south@example.test/);
+ f.s.db.prepare('INSERT INTO reference_subscriber_profiles(subscriber_id,settings_json,archived_at,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(subscriber_id) DO UPDATE SET archived_at=excluded.archived_at').run(child.id,'{}','2030-01-01','2030-01-01','2030-01-01');
+ assert.deepEqual(list(),[]);
+ for(const permission of ['view_users','view_resellers']){
+   f.s.db.prepare("UPDATE reference_resources SET payload_json=? WHERE id=?").run(JSON.stringify({name:'Directory',permissions:[permission]}),group.id);
+   assert.throws(list,{status:403});
+ }
+});

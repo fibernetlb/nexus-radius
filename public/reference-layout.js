@@ -252,11 +252,13 @@ const resellerPages=new Map([
 ]);
 const navigationGrants=actor=>actor?.read_only?actor.permissions:actor?.navigation_permissions;
 export function groupAllows(actor,route){
+  if(route.split('?')[0]==='/users/subresellers'&&actor?.role!=='reseller')return false;
   if(!actor?.read_only&&actor?.role!=='reseller')return true;
   const url=new URL(route,'http://nexus.local'),path=url.pathname;
   if(['/account','/account/password','/settings/two-factor-auth'].includes(path))return true;
   const permissions=navigationGrants(actor);
   if(!Array.isArray(permissions))return false;
+  if(path==='/users/subresellers')return permissions.includes('view_users')&&permissions.includes('view_resellers');
   const alternative={'/resellers/list':'login_as_reseller_accounts','/money/pending':'manage_transfer_settlements','/users/archived':'manage_billing_history'}[path];
   if(!actor.read_only&&alternative&&permissions.includes(alternative))return true;
   if(!actor.read_only&&featurePages.has(path)&&permissions.includes(featurePages.get(path)))return true;
@@ -278,6 +280,7 @@ export function groupNavigation(actor){
   return sections.map(section=>({...section,items:section.items.flatMap(item=>{
     if(!item.children)return groupAllows(actor,item.path)?[{...item,adminOnly:false}]:[];
     const children=item.children.filter(c=>groupAllows(actor,c.path)&&(actor.role!=='reseller'||c.path!=='/settings/two-factor-auth')).map(c=>({...c,adminOnly:false}));
+    if(item.label==='Users'&&groupAllows(actor,'/users/subresellers'))children.splice(children[1]?.path==='/users?status=online'?2:1,0,NAV('Subreseller Users','/users/subresellers','users'));
     if(item.label==='Services'&&groupAllows(actor,'/services/table'))children.push(NAV('Table editor','/services/table'));
     return children.length?[{...item,adminOnly:false,children}]:[];
   })})).filter(section=>section.items.length);
