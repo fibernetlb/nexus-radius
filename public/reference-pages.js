@@ -1370,11 +1370,12 @@ export function createReferencePages(ctx) {
     const option=(value,label,selected=false)=>el('option',{value,selected},label);
     const owner=el('select',{'aria-label':'Subreseller'},partners.map(p=>option(p.id,[p.login,p.name].filter(Boolean).join(' · '),p.id===selected)));
     const feedback=el('span',{role:'status'}),save=button('Save all changes',submit,'primary');
-    const labels=['Service','Your cost','Custom profit (%)','Price ('+currency+')','Limit type','User limit','Sales & renewals'];
+    const labels=['Service','Your cost','Custom profit (%)','Price ('+currency+')','Profit ('+currency+')','Limit type','User limit','Sales & renewals'];
     const rows=services.map(p=>{
       const input=(label,attrs)=>el('input',{'aria-label':label+' · '+p.name,...attrs});
       const custom=input('Custom profit (%)',{type:'number',min:0,max:10000000,step:'0.01',inputmode:'decimal',
         placeholder:'Default',value:p.custom_bps==null?'':p.custom_bps/100,title:'Leave blank to use the default profit on cost. Enter 0 to sell at cost.'});
+      const amount=el('span',{class:'ss-amount',title:'Selling price minus your cost per service'});
       const price=input('Reseller price',{type:'number',min:0,step:'0.01',required:true,value:(p.price_cents/100).toFixed(2)});
       const mode=el('select',{'aria-label':'Limit type · '+p.name},option('none','No limit'),option('fixed','Fixed count'),option('percentage','Percentage'));
       mode.value=p.limit_mode||'none';
@@ -1390,9 +1391,9 @@ export function createReferencePages(ctx) {
         price.min=enabled.checked?p.cost/100:0;
       };
       update();
-      const tr=el('tr',{},[el('div',{},el('strong',{},p.name),state),money(p.cost,currency),custom,price,mode,limit,enabled]
+      const tr=el('tr',{},[el('div',{},el('strong',{},p.name),state),money(p.cost,currency),custom,price,amount,mode,limit,enabled]
         .map((v,i)=>el('td',{'data-label':labels[i]},v)));
-      const row={tr,values,initial:JSON.stringify(values()),price,limit,state,update,enabled,custom};
+      const row={tr,values,initial:JSON.stringify(values()),price,limit,state,update,enabled,custom,amount,cost:p.cost};
       tr.oninput=tr.onchange=e=>{update();if(e.target===custom)preview();else sync()};
       return row;
     });
@@ -1416,7 +1417,11 @@ export function createReferencePages(ctx) {
         control.indeterminate=count>0&&count<rows.length;
       }
       const changed=rows.filter(r=>{
-        const dirty=r.initial!==JSON.stringify(r.values());
+        const current=r.values(),gain=current.price_cents-r.cost;
+        const valid=Number.isSafeInteger(gain)&&!r.price.validity.stepMismatch;
+        r.amount.textContent=valid?money(gain,currency):'—';
+        r.amount.dataset.sign=valid&&gain!==0?(gain>0?'positive':'negative'):'neutral';
+        const dirty=r.initial!==JSON.stringify(current);
         r.tr.classList.toggle('pending',dirty);
         return dirty;
       });
