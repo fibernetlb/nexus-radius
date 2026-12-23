@@ -848,3 +848,5 @@ html[data-dashboard-style="reference"] .rf-main table.lb-service-table :is(th,td
 .share-bounds strong{font-size:clamp(14px,2vw,19px)}
 .share-mobile-label{display:none}
 @media(max-width:700px){.share-mobile-label{display:inline}.share-details .rf-table td:has(.share-mobile-label){flex-basis:100%;text-align:right}}
+
+.share-export{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin:8px 0}.share-export p{margin:0}

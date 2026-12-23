@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {accountingSheets} from '../public/accounting-xlsx.js';
+import {accountingSheets,statementSheets} from '../public/accounting-xlsx.js';
 import {writeXlsx} from '../public/subscriber-xlsx.js';
 
 test('annual export preserves inactive resellers, separate currencies, losses and cents',async()=>{
@@ -36,4 +36,18 @@ test('share sheets preserve separate currencies, wallet balances and annual carr
   assert.deepEqual(company.slice(5).map(r=>r[14]),[1.23,15,-13.77,-3.77]);
   assert.deepEqual(ceo[4].slice(2),[...Array(11).fill(11.23),-3.77,-3.77]);
   assert.ok((await writeXlsx(sheets)).length>1000);
+});
+
+test('statement export keeps negative carry, numeric cents, all pages and closing balance',async()=>{
+  const data={share:'CEO Share',currency:'USD',period:'2026-12',opening:-123,closing:-123,items:[]};
+  assert.equal(statementSheets(data)[0].rows.at(-1)[7],-1.23);
+  data.items=Array.from({length:10000},(_,i)=>({day:'2026-12-01',label:'=Text',detail:'bank_transfer',cents:i%2?-101:101,balance:i%2?-123:-22}));
+  const sheets=statementSheets(data);
+  assert.equal(sheets.length,2);
+  assert.equal(sheets[0].rows.length,10001);
+  assert.deepEqual(sheets[1].rows[2],['2026-12-01','Income','=Text','bank transfer','USD',1.01,null,-0.22]);
+  assert.deepEqual(sheets[1].rows[3].slice(5),[null,1.01,-1.23]);
+  assert.equal(sheets[0].rows.at(-1)[7],sheets[1].rows[1][7]);
+  assert.ok((await writeXlsx(sheets)).length>1000);
+  assert.throws(()=>statementSheets({...data,closing:0}),/Closing balance/);
 });

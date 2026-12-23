@@ -76,10 +76,43 @@ export function accountingSheets(d){
 }
 
 export async function downloadAccounting(d){
-  const bytes=await writeXlsx(accountingSheets(d));
+  return downloadWorkbook(accountingSheets(d),'Accounting-'+d.period.slice(0,4)+'.xlsx');
+}
+
+export function statementSheets({share,period,currency,items,opening,closing}){
+  const sheets=[];
+  let balance=opening;
+  // Reserve three rows for headings and both balances on every worksheet.
+  const limit=9998;
+  if(items.length>8*limit)throw Error('Statement exceeds Excel export capacity. Export by month instead.');
+  for(let offset=0;offset<items.length||offset===0;offset+=limit){
+    const rows=[['Date','Type','Reseller / payee','Details','Currency','Income','Expense','Running balance'],
+      [period,offset?'Carried forward':'Opening balance',share,'',currency,null,null,balance/100]];
+    let income=0,expenses=0;
+    for(const row of items.slice(offset,offset+limit)){
+      balance+=row.cents;
+      if(balance!==row.balance)throw Error('Running balance mismatch. Reopen the statement.');
+      if(row.cents>0)income+=row.cents;
+      else expenses-=row.cents;
+      rows.push([row.day,row.cents>0?'Income':'Expense',row.label,row.detail.replaceAll('_',' '),currency,
+        row.cents>0?row.cents/100:null,row.cents<0?-row.cents/100:null,balance/100]);
+    }
+    rows.push([period,offset+limit<items.length?'Carry forward':'Closing balance',share,'Sheet totals',currency,income/100,expenses/100,balance/100]);
+    sheets.push({name:share+(items.length>limit?' '+(sheets.length+1):''),amounts:true,widths:[16,22,42,38,14,18,18,23],rows});
+  }
+  if(balance!==closing)throw Error('Closing balance mismatch. Reopen the statement.');
+  return sheets;
+}
+
+export function downloadStatement(data){
+  return downloadWorkbook(statementSheets(data),[data.share.replaceAll(' ','-'),data.period,data.currency].join('-')+'.xlsx');
+}
+
+async function downloadWorkbook(sheets,filename){
+  const bytes=await writeXlsx(sheets);
   const link=document.createElement('a');
   link.href=URL.createObjectURL(new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
-  link.download='Accounting-'+d.period.slice(0,4)+'.xlsx';
+  link.download=filename;
   document.body.append(link);
   try{link.click()}finally{
     link.remove();
