@@ -77,6 +77,15 @@ export function trafficPdf(sheet,matches,brand){
         for(const line of lines){text(127,y+10,line,9,true);y+=14;}
       }
     }
+    if(sheet.rule){
+      rect(32,y,531,19,'1 0.95 0.89');
+      sheet.rule.forEach(([label,value],i)=>{
+        const x=[39,117,204,317][i];
+        text(x,y+12,label,8,true,muted);
+        text(x+[43,47,75,82][i],y+12,value,value.length>32?7:8.5,true);
+      });
+      y+=19;
+    }
     rect(32,801,531,1,light);
     text(32,818,'Daily traffic in decimal GB     /     A dash means no reading',8,false,muted);
     text(514,818,'Page '+pages.length,8,true,muted);
@@ -114,8 +123,8 @@ export function trafficPdf(sheet,matches,brand){
   });
   y+=16;
   for(let offset=0;offset<rows.length;){
-    if(y+218+18*Math.min(7,rows.length-offset)>790)page();
-    const days=rows.slice(offset,offset+Math.min(28,Math.floor((790-y-218)/18)));
+    if(y+208+18*Math.min(7,rows.length-offset)>790)page();
+    const days=rows.slice(offset,offset+Math.min(28,Math.floor((790-y-208)/18)));
     offset+=days.length;
     text(32,y+11,'Daily traffic',12,true);
     text(418,y+11,days[0][0]+' to '+days.at(-1)[0],9,true,muted);

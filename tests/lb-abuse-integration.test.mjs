@@ -65,7 +65,8 @@ test('LB uses consecutive local dates across DST, counting only chargeable bytes
   assert.deepEqual([entry.subscriber_id,entry.username,entry.first_day,entry.last_day,entry.status,entry.peak_active],
     [match.id,match.username,days[0],days[4],'active',true]);
   f.service.db.prepare('INSERT INTO daily_usage_split(subscriber_id,day,free_time_bytes,network_bypass_bytes) VALUES(?,?,?,?)').run(match.id,days[0],7000000,3000000);
-  const {items:details,recent,subscriber}=f.request(path+'/'+entry.id+'/days');
+  const {items:details,recent,subscriber,peak_hours}=f.request(path+'/'+entry.id+'/days');
+  assert.deepEqual(peak_hours,{start:'22:00',end:'02:00',timezone:'America/New_York',enabled:true});
   assert.deepEqual(subscriber,{username:'match',customer_name:'match',service_name:'Daily allowance',reseller_name:null});
   const daily=recent.find(r=>r.day===days[0]);
   assert.deepEqual([daily.chargeable_bytes,daily.bypass_bytes,daily.free_time_bytes,daily.network_bypass_bytes],[1500000,10000000,7000000,3000000]);
