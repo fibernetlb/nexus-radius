@@ -247,3 +247,14 @@ test('traffic export preserves all days, missing readings, zeroes and precise GB
   assert.equal(sheet.rows[20][1],0);
   assert.deepEqual(sheet.rows.slice(-4).map(r=>r[1]),[1e-9,5e-10,1e-9,0]);
 });
+
+test('daily traffic chart uses chronological days and excludes four summary rows',async()=>{
+  const {writeXlsx}=await import('../public/subscriber-xlsx.js');
+  const sheet=trafficSheet(user,[{day:'2031-01-02',total:0},{day:'2031-01-01'}],
+    ['total','free','charged','bypass'].map(k=>[k,k]),[['Total'],['Daily average'],['Maximum'],['Minimum']]);
+  assert.equal(sheet.trafficDays,2);
+  assert.equal(sheet.rows[1][0],'2031-01-01');
+  const archive=new TextDecoder().decode(await writeXlsx([sheet]));
+  assert.ok(archive.includes('xl/charts/chart1.xml'));
+  assert.ok(!archive.includes('xl/charts/chart2.xml'));
+});

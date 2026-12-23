@@ -19,10 +19,10 @@ function usage(value,showBytes=true){
 
 export function trafficSheet(row,rows,parts,summary){
   const gb=n=>n==null?null:n/1e9;
-  return {name:'Daily traffic',amounts:true,fullPrecision:true,percentages:[parts.length+2],
+  return {name:'Daily traffic',trafficDays:rows.length,amounts:true,fullPrecision:true,percentages:[parts.length+2],
     widths:[22,...parts.map(([,label])=>Math.max(18,label.length+10)),20,18,32],
     rows:[['Day',...parts.map(([,label])=>label+' (GB)'),'FUP '+row.fup_level+' (GB)','Case %','Username'],
-      ...rows.map(r=>[r.day,...parts.map(([key])=>gb(r[key])),gb(r.quota_bytes),r.percent==null?null:r.percent/100,row.username]),
+      ...[...rows].sort((a,b)=>a.day.localeCompare(b.day)).map(r=>[r.day,...parts.map(([key])=>gb(r[key])),gb(r.quota_bytes),r.percent==null?null:r.percent/100,row.username]),
       ...summary.map(([label,...values])=>[label,...values.map(gb)])]};
 }
 

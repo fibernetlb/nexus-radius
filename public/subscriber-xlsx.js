@@ -65,7 +65,7 @@ ${colors.map((_,i)=>`<xf numFmtId="49" fontId="1" fillId="${i+2}" borderId="0" x
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`;
 
-function sheetXml({rows,shareCharts=false,widths=[],header=true,amounts=false,fullPrecision=false,percentages=[],readOnly=[],addOnly=[],unlocked=[]},budget){
+function sheetXml({rows,shareCharts=false,trafficDays=0,widths=[],header=true,amounts=false,fullPrecision=false,percentages=[],readOnly=[],addOnly=[],unlocked=[]},budget){
   requireValue(Array.isArray(rows)&&rows.length>0&&rows.length<=(amounts?80003:maxRows),tooBig);
   const n=rows.reduce((n,row)=>Math.max(n,row.length),0);
   requireValue(n>0&&n<=maxCols&&(budget.cells-=rows.length*n)>=0,tooBig);
@@ -103,21 +103,23 @@ function sheetXml({rows,shareCharts=false,widths=[],header=true,amounts=false,fu
   // Optional worksheet protection prevents accidental edits. Identifiers and
   // revisions must still be checked independently of any spreadsheet styles.
   parts.push('</sheetData>',unlocked.length?'<sheetProtection sheet="1" autoFilter="0"/>':'',
-    header?`<autoFilter ref="${range}"/>`:'',shareCharts?`<drawing xmlns:r="${rel}" r:id="rId1"/>`:'','</worksheet>');
+    header?`<autoFilter ref="${range}"/>`:'',(shareCharts||trafficDays)?`<drawing xmlns:r="${rel}" r:id="rId1"/>`:'','</worksheet>');
   return parts.join('');
 }
 
 // Native Excel clustered bars. Cell references and caches use the same summary rows.
-function addShareCharts(add,relations,summary){
+function addCharts(add,relations,summary){
   const drawing='http://schemas.openxmlformats.org/drawingml/2006';
-  const rows=summary.rows.slice(1);
-  const specs=[['Income',4,8],['Expenses',5,11],['Closing balance',6,14]];
+  const days=summary.trafficDays;
+  if(days)requireValue(summary.name==='Daily traffic'&&Number.isInteger(days)&&days>=1&&days<=366&&summary.rows.length===days+5);
+  const rows=summary.rows.slice(1,days?days+1:undefined);
+  const specs=days?[['Daily traffic (GB)']]:[['Income',4,8],['Expenses',5,11],['Closing balance',6,14]];
   const anchors=[],links=[];
   let types='<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>';
   function reference(col,numeric){
     const type=numeric?'num':'str',letter=columnName(col);
-    const points=rows.map((row,i)=>`<c:pt idx="${i}"><c:v>${escapeXml(String(row[col]))}</c:v></c:pt>`).join('');
-    return `<c:${type}Ref><c:f>'Summary'!$${letter}$2:$${letter}$5</c:f><c:${type}Cache>${numeric?'<c:formatCode>#,##0.00</c:formatCode>':''}<c:ptCount val="4"/>${points}</c:${type}Cache></c:${type}Ref>`;
+    const points=rows.map((row,i)=>row[col]==null?'':`<c:pt idx="${i}"><c:v>${escapeXml(String(row[col]))}</c:v></c:pt>`).join('');
+    return `<c:${type}Ref><c:f>'${days?'Daily traffic':'Summary'}'!$${letter}$2:$${letter}$${rows.length+1}</c:f><c:${type}Cache>${numeric?'<c:formatCode>#,##0.00</c:formatCode>':''}<c:ptCount val="${rows.length}"/>${points}</c:${type}Cache></c:${type}Ref>`;
   }
   function series(index,col,color,label){
     return `<c:ser><c:idx val="${index}"/><c:order val="${index}"/><c:tx><c:v>${escapeXml(label)}</c:v></c:tx>
@@ -125,20 +127,20 @@ function addShareCharts(add,relations,summary){
       <c:invertIfNegative val="0"/><c:cat>${reference(0,false)}</c:cat><c:val>${reference(col,true)}</c:val></c:ser>`;
   }
   specs.forEach(([name,current,prior],i)=>{
-    const id=i+1,title=escapeXml(name+' - '+rows[0][2]);
+    const id=i+1,title=escapeXml(name+' - '+(days?rows[0][0]+' to '+rows.at(-1)[0]:rows[0][2]));
     const path='charts/chart'+id+'.xml';
     links.push(['chart','../'+path]);
     types+='<Override PartName="/xl/'+path+'" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>';
     add('xl/'+path,`<c:chartSpace xmlns:c="${drawing}/chart" xmlns:a="${drawing}/main"><c:chart>
       <c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="1400" b="1"/><a:t>${title}</a:t></a:r></a:p></c:rich></c:tx></c:title>
-      <c:plotArea><c:layout/><c:barChart><c:barDir val="bar"/><c:grouping val="clustered"/><c:varyColors val="0"/>
-      ${series(0,current,'F97316','Selected: '+rows[0][1])}${series(1,prior,'3874BC','Comparison: '+rows[0][7])}
-      <c:dLbls><c:numFmt formatCode="#,##0.00" sourceLinked="0"/><c:dLblPos val="outEnd"/><c:showVal val="1"/></c:dLbls>
+      <c:plotArea><c:layout/><c:barChart><c:barDir val="${days?'col':'bar'}"/><c:grouping val="clustered"/><c:varyColors val="0"/>
+      ${days?['29292D','109C83','FF8015','5384EF'].map((color,index)=>series(index,index+1,color,summary.rows[0][index+1])).join(''):`${series(0,current,'F97316','Selected: '+rows[0][1])}${series(1,prior,'3874BC','Comparison: '+rows[0][7])}
+      <c:dLbls><c:numFmt formatCode="#,##0.00" sourceLinked="0"/><c:dLblPos val="outEnd"/><c:showVal val="1"/></c:dLbls>`}
       <c:gapWidth val="75"/><c:overlap val="-10"/><c:axId val="1"/><c:axId val="2"/></c:barChart>
-      <c:catAx><c:axId val="1"/><c:scaling><c:orientation val="maxMin"/></c:scaling><c:axPos val="l"/><c:tickLblPos val="low"/><c:crossAx val="2"/><c:crosses val="autoZero"/></c:catAx>
-      <c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:axPos val="b"/><c:majorGridlines/><c:numFmt formatCode="#,##0" sourceLinked="0"/><c:crossAx val="1"/><c:crosses val="max"/><c:crossBetween val="between"/></c:valAx>
+      <c:catAx><c:axId val="1"/><c:scaling><c:orientation val="${days?'minMax':'maxMin'}"/></c:scaling><c:axPos val="${days?'b':'l'}"/><c:tickLblPos val="low"/><c:crossAx val="2"/><c:crosses val="autoZero"/></c:catAx>
+      <c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:axPos val="${days?'l':'b'}"/><c:majorGridlines/><c:numFmt formatCode="${days?'General':'#,##0'}" sourceLinked="0"/><c:crossAx val="1"/><c:crosses val="${days?'autoZero':'max'}"/><c:crossBetween val="between"/></c:valAx>
       </c:plotArea><c:legend><c:legendPos val="b"/><c:overlay val="0"/></c:legend><c:plotVisOnly val="0"/></c:chart></c:chartSpace>`);
-    anchors.push(`<xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${6+i*17}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+    anchors.push(`<xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${days?summary.rows.length+1:6+i*17}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
       <xdr:ext cx="7620000" cy="3333750"/><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="${id}" name="${title}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>
       <xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="${drawing}/chart"><c:chart r:id="rId${id}"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor>`);
   });
@@ -169,7 +171,7 @@ export async function writeXlsx(sheets){
   add('xl/_rels/workbook.xml.rels',relations([...sheets.map((_,i)=>['worksheet',`worksheets/sheet${i+1}.xml`]),['styles','styles.xml']]));
   add('xl/styles.xml',styles);
   const overrides=[['workbook.xml','sheet.main'],['styles.xml','styles'],...sheets.map((_,i)=>[`worksheets/sheet${i+1}.xml`,'worksheet'])];
-  const chartTypes=sheets[0].shareCharts?addShareCharts(add,relations,sheets[0]):'';
+  const chartTypes=(sheets[0].shareCharts||sheets[0].trafficDays)?addCharts(add,relations,sheets[0]):'';
   add('[Content_Types].xml',`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${overrides.map(([path,type])=>`<Override PartName="/xl/${path}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.${type}+xml"/>`).join('')}${chartTypes}</Types>`);
   return zip(parts);
 }
