@@ -1426,6 +1426,26 @@ export function createReferencePages(ctx) {
       if(sync().length&&!confirm('Discard unsaved service changes?')){owner.value=selected;return}
       navigate(path+'?reseller_id='+encodeURIComponent(owner.value));
     };
+    const profit=el('input',{type:'number',min:0,step:'0.01',required:true,placeholder:'20',inputmode:'decimal'});
+    const apply=button('Apply to all',()=>{
+      if(!profit.reportValidity())return;
+      const basisPoints=Math.round(profit.valueAsNumber*100);
+      // Round once in cents, using the original cost even on repeated applications.
+      const prices=services.map(({cost})=>{
+        const product=cost*basisPoints;
+        if(!Number.isSafeInteger(product+5000))return NaN;
+        return cost+Math.floor((product+5000)/10000);
+      });
+      const invalid=prices.findIndex(n=>!Number.isSafeInteger(n)||n>1000000000||n<0);
+      if(invalid!==-1){
+        feedback.textContent=services[invalid].name+' exceeds the price limit. Reduce the percentage.';
+        return;
+      }
+      rows.forEach((row,i)=>{row.price.value=(prices[i]/100).toFixed(2)});
+      sync();
+    });
+    profit.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();apply.click()}};
+    const pricing=el('div',{class:'ss-profit'},el('label',{},'Profit on cost (%)',profit),apply);
     const grid=el('fieldset',{},allSales(true),el('table',{'aria-label':'Subreseller service prices and limits'},
       el('thead',{},el('tr',{},labels.map((label,i)=>el('th',{scope:'col'},i===labels.length-1?allSales(false):label)))),el('tbody',{},rows.map(r=>r.tr))));
     async function submit(){
@@ -1433,7 +1453,7 @@ export function createReferencePages(ctx) {
       if(!changed.length)return;
       for(const r of changed)if(!r.price.reportValidity()||!r.limit.reportValidity())return;
       const changes=changed.map(r=>r.values());
-      grid.disabled=owner.disabled=save.disabled=true;feedback.textContent='Saving…';
+      profit.disabled=apply.disabled=grid.disabled=owner.disabled=save.disabled=true;feedback.textContent='Saving…';
       try{
         await request(path,{method:'POST',body:{reseller_id:selected,changes}});
         changed.forEach((r,i)=>{
@@ -1441,10 +1461,10 @@ export function createReferencePages(ctx) {
         });
         sync();feedback.textContent='Saved '+changed.length+' of '+rows.length+' services';
       }catch(error){feedback.textContent=error.message||'Save failed';save.disabled=false}
-      finally{grid.disabled=owner.disabled=false}
+      finally{profit.disabled=apply.disabled=grid.disabled=owner.disabled=false}
     }
     sync();
-    const toolbar=el('div',{class:'ss-toolbar'},el('label',{},'Subreseller ',owner),feedback,save);
+    const toolbar=el('div',{class:'ss-toolbar'},el('label',{},'Subreseller ',owner),rows.length?pricing:null,feedback,save);
     replace(main,title,panel({className:'ss-batch'},toolbar,rows.length?grid:message('No services available for assignment.')));
   }
   async function resellerPage(main,path) {
