@@ -49,17 +49,19 @@ function dailyUsage(main,request,row,qualifying=false){
         const graph=quotaCandles(rows,'daily');
         const parts=[['total','Total'],['free','Free'],['charged','Counted'],['bypass','Bypass']];
         if(rows.some(r=>r.legacy>0))parts.push(['legacy','Unsplit free + bypass']);
-        const coverage=[];
+        const coverage=[],averages=[];
         const totals=parts.map(([key,label])=>{
           const known=rows.filter(r=>r[key]!=null);
           if(known.length<rows.length)coverage.push(label+' '+known.length+'/'+rows.length);
           const sum=known.reduce((n,r)=>n+r[key],0);
+          averages.push(el('td',{},known.length?usage(sum/known.length):'\u2014'));
           return el('td',{},known.length?usage(sum):'\u2014');
         });
         const footer=el('tfoot',{class:'lb-range-total'},el('tr',{},
-          el('th',{scope:'row'},'Total'),...totals,el('td',{colspan:2},rows.length===1?'1 day':rows.length+' days')));
+          el('th',{scope:'row'},'Total'),...totals,el('td',{colspan:2},rows.length===1?'1 day':rows.length+' days')),
+          el('tr',{},el('th',{scope:'row'},'Daily average'),...averages,el('td',{colspan:2})));
         results.replaceChildren(...(graph?[graph]:[]),...(coverage.length?[el('p',{class:'rf-message'},
-          'Totals include recorded values only. Days with data: '+coverage.join(', ')+'.')]:[]),table({caption:'Daily traffic',footer,rows,rowKey:r=>r.day,
+          'Totals and averages use only recorded days for each column. Days with data: '+coverage.join(', ')+'.')]:[]),table({caption:'Daily traffic',footer,rows,rowKey:r=>r.day,
         emptyText:'No daily records for this case.',columns:[
           {key:'day',label:'Day'}, ...parts.map(([key,label])=>({...right,key,label,
             render:r=>key==='charged'&&r.charged==null?'No record':usage(r[key])})),

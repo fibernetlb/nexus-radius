@@ -191,3 +191,17 @@ test('range totals span pages and update with dates',async t=>{
   start.value='2031-01-20';start.emit('change');
   assert.deepEqual(totals(),['Total','4 GB','1 GB','1 GB','2 GB','1 day']);
 });
+
+test('daily averages include zero, skip gaps and use separate coverage for older records',async t=>{
+  const recent=[{day:'2031-01-01',chargeable_bytes:0,bypass_bytes:0},
+    {day:'2031-01-03',chargeable_bytes:3e9,bypass_bytes:3e9,free_time_bytes:1e9,network_bypass_bytes:2e9},
+    {day:'2031-01-04',chargeable_bytes:3e9,bypass_bytes:3e9}];
+  const {main,click}=await fixture(t,{handle:path=>path===base?{settings,items:[user]}:{items:[],recent}});
+  click('Daily usage');await setImmediate();
+  const popup=main.find('dialog');
+  const avg=()=>popup.find('tfoot').children[1].children.map(c=>c.textContent).slice(0,5);
+  assert.deepEqual(avg(),['Daily average','4 GB','500 MB','2 GB','1 GB']);
+  const start=popup.find('input');
+  start.value='2031-01-03';start.emit('change');
+  assert.deepEqual(avg(),['Daily average','6 GB','1 GB','3 GB','2 GB']);
+});
