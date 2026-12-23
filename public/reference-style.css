@@ -903,3 +903,6 @@ html[data-dashboard-style="reference"] .rf-main table.lb-service-table :is(th,td
 .share-comparison{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px}
 .share-comparison label{margin:0}
 .share-comparison .share-period[hidden]{display:none}
+
+.share-comparison-range:not([hidden]){border-left:3px solid #ff7918;padding:6px 0 0 9px;margin-bottom:6px}
+.share-comparison-range .share-quick{margin-bottom:4px}

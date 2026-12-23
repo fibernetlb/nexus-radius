@@ -872,11 +872,22 @@ export async function showExpenses({main,request,toast}){
         compareShares=compare.checked;
         renderSummary();
       }});
+      const choices=['Today','Yesterday','This week','Last week','This month','Last month','This year','Last year'];
+      const comparisonShortcuts=choices.map(name=>el('button',{type:'button',onclick:()=>{
+        comparisonDates={preset:name.toLowerCase().replace(' ','-')};
+        renderSummary();
+      }},name));
+      const compareQuick=el('div',{class:'share-quick',role:'group','aria-label':'Comparison quick dates'},comparisonShortcuts);
+      function markComparison(){
+        comparisonShortcuts.forEach((control,i)=>control.setAttribute('aria-pressed',
+          String(comparisonDates?.preset===choices[i].toLowerCase().replace(' ','-'))));
+      }
       const comparisonInput=(key,label)=>el('input',{type:'date','aria-label':label,min:'2000-01-01',max:'2099-12-31',
         required:true,value:comparisonDates?.[key]??'',oninput:()=>{
           comparisonId++;
           priorPeriod=null;
           comparisonDates=null;
+          markComparison();
           exportSummary.disabled=true;
           output.replaceChildren(el('p',{role:'status'},'Click Apply comparison to update the amounts.'));
         }});
@@ -897,7 +908,7 @@ export async function showExpenses({main,request,toast}){
       }},name));
       const modeBar=el('div',{class:'share-period',role:'group','aria-label':'Comparison type'},modes);
       const comparison=el('div',{},el('div',{class:'share-comparison'},
-        el('label',{},compare,'Compare'),modeBar),comparisonFields);
+        el('label',{},compare,'Compare'),modeBar),el('div',{class:'share-comparison-range'},compareQuick,comparisonFields));
       function invalidate(){
         comparisonId++;
         sequence++;
@@ -906,7 +917,7 @@ export async function showExpenses({main,request,toast}){
         output.replaceChildren(el('p',{role:'status'},'Choose dates and click Apply.'));
       }
       let preset='';
-      const choices=['Today','Yesterday','This week','Last week','This month','Last month','This year','Last year'];
+
       const shortcuts=choices.map(name=>{
         const key=name.toLowerCase().replace(' ','-');
         return el('button',{type:'button',onclick:()=>{
@@ -981,6 +992,12 @@ export async function showExpenses({main,request,toast}){
         highlight();
         modeBar.hidden=!compareShares;
         comparisonFields.hidden=!compareShares||!manualComparison;
+        compareQuick.parentElement.hidden=comparisonFields.hidden;
+        markComparison();
+        if(comparisonDates?.preset&&manualComparison&&compareShares){
+          from.value='';
+          through.value='';
+        }
         modes.forEach((c,i)=>c.setAttribute('aria-pressed',String(Boolean(i)===manualComparison)));
         if(custom&&!range)return;
         let prior=null,note=null,previousBounds=null;
@@ -991,12 +1008,14 @@ export async function showExpenses({main,request,toast}){
             output.replaceChildren(el('p',{role:'status'},'Select comparison dates and click Apply comparison.'));
             return;
           }
-          const dates=manualComparison?comparisonDates:automatic;
+          const selection=manualComparison?comparisonDates:automatic;
           output.replaceChildren(el('p',{role:'status'},'Comparing periods...'));
           try{
-            const result=await request(path+'?'+new URLSearchParams({scope:'range',...dates,wallet:'all',direction:'summary'}));
+            const result=await request(path+'?'+new URLSearchParams({scope:'range',...selection,wallet:'all',direction:'summary'}));
             if(requestId!==comparisonId)return;
-            previousBounds={scope:'range',start:dates.start,end:dates.end};
+            const dates={start:result.start,end:result.end};
+            if(manualComparison){from.value=dates.start;through.value=dates.end}
+            previousBounds={scope:'range',...dates};
             prior=result.balances;
             priorPeriod={custom:manualComparison,bounds:previousBounds,period:dates.start+' to '+dates.end,balances:prior};
             exportSummary.disabled=exportBlocked();
