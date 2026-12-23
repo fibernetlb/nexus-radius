@@ -412,7 +412,28 @@ export function createReferenceSubscribers(ctx) {
     if(!row)fail(404,'Reseller not found');
     return row;
   }
-  api.listReferenceResellers=(actor,query={})=>{actorCheck(actor);const q=queryObject(query,['permission_group']),search=(q.search??'').toLowerCase(),subscribers=service.listSubscribers(actor);let rows=all(`SELECT * FROM resellers${(actor.role==='admin'||ctx.hasGrant?.(actor,'manage_resellers')||ctx.hasGrant?.(actor,'login_as_reseller_accounts'))?'':' WHERE id=?'} ORDER BY name,id`,...((actor.role==='admin'||ctx.hasGrant?.(actor,'manage_resellers')||ctx.hasGrant?.(actor,'login_as_reseller_accounts'))?[]:[actor.reseller_id])).map(row=>resellerRow(actor,row,subscribers));if(q.permission_group!==undefined)choice(q.permission_group,['reseller','admin_reseller'],'permission group');rows=rows.filter(row=>!row.deleted_at&&(!q.permission_group||row.permission_group===q.permission_group)&&(!search||`${row.name} ${row.login} ${row.phone} ${row.contact_email}`.toLowerCase().includes(search)));return paginate(rows,q);};
+  api.listReferenceResellers=(actor,query={})=>{
+    actorCheck(actor);
+    const q=queryObject(query,['permission_group']),search=(q.search??'').toLowerCase();
+    if(q.permission_group!==undefined)choice(q.permission_group,['reseller','admin_reseller'],'permission group');
+    const global=actor.role==='admin'||ctx.hasGrant?.(actor,'manage_resellers')||ctx.hasGrant?.(actor,'login_as_reseller_accounts');
+    const subscribers=service.listSubscribers(actor);
+    const rows=(global?all('SELECT * FROM resellers ORDER BY name,id'):all('SELECT * FROM resellers WHERE id=?',actor.reseller_id))
+      .map(row=>resellerRow(actor,row,subscribers)).filter(row=>!row.deleted_at);
+    if(!global&&rows.length&&ctx.hasGrant?.(actor,'view_resellers')){
+      // Directory visibility does not authorize account, finance or subscriber access.
+      const children=all(`SELECT r.id,r.name,r.status,p.parent_reseller_id,
+        (SELECT count(*) FROM subscribers s WHERE s.reseller_id=r.id) total_users
+        FROM reference_reseller_profiles p JOIN resellers r ON r.id=p.reseller_id
+        WHERE p.parent_reseller_id=? AND p.deleted_at IS NULL`,actor.reseller_id);
+      for(const child of children)rows.push({...child,login:primaryResellerOperator(child.id)?.email??null,
+        permission_group:resellerProfile(child.id).settings.permission_group,directory_only:true});
+    }
+    const visible=rows.filter(row=>(!q.permission_group||row.permission_group===q.permission_group)&&
+      (!search||[row.name,row.login,row.phone,row.contact_email].join(' ').toLowerCase().includes(search)));
+    if(!global)visible.sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
+    return paginate(visible,q);
+  };
   api.getReferenceReseller=(actor,resellerId)=>{
     const row=resellerRow(actor,managedReseller(actor,resellerId));
     if((actor.role==='admin'||ctx.hasGrant?.(actor,'manage_resellers'))&&!actor.read_only){

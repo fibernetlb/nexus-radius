@@ -297,3 +297,27 @@ test('inactive, deleted, unprovisioned and disallowed resellers cannot be used f
   await entry.onclick();
   assert.deepEqual(switched,[]);
 });
+
+test('parent reseller directory is permission gated and limited to direct non-archived children',t=>{
+ const {s,call,add,patch,password,actor}=fixture(t);
+ const parent=add('parent-demo'),child=add('child-demo',{parent_reseller_id:parent.id});
+ const outside=add('outside-demo'),grandchild=add('grand-demo',{parent_reseller_id:child.id});
+ const archived=add('archived-demo',{parent_reseller_id:parent.id});
+ call('DELETE','/resellers/'+archived.id,{revision:archived.revision});
+ const who=s.login(parent.login,password).actor;
+ const list=()=>call('GET','/resellers',{},who).items;
+ assert.deepEqual(list().map(r=>r.id),[parent.id]);
+ const group=randomUUID(),at=new Date().toISOString();
+ s.db.prepare("INSERT INTO reference_resources VALUES(?,'permission_group',NULL,?,1,?,?,?,NULL)").run(group,JSON.stringify({name:'Directory',permissions:['view_resellers']}),actor.id,at,at);
+ patch(parent,{dashboard_group_id:group});
+ const rows=list();
+ assert.deepEqual(rows.map(r=>r.id).sort(),[child.id,parent.id].sort());
+ const shown=rows.find(r=>r.id===child.id);
+ assert.equal(shown.login,'child-demo');
+ assert.equal(shown.parent_reseller_id,parent.id);
+ for(const key of ['wallet','credit_limit_cents','phone','dashboard_group_id','supported'])assert.ok(!(key in shown));
+ assert.throws(()=>call('GET','/resellers/'+child.id,{},who),{status:404});
+ assert.throws(()=>patch(child,{name:'Forbidden'},who),{status:403});
+ s.db.prepare('UPDATE reference_resources SET deleted_at=? WHERE id=?').run(at,group);
+ assert.deepEqual(list().map(r=>r.id),[parent.id]);
+});
