@@ -944,3 +944,10 @@ html[data-dashboard-style="reference"] .lb-service-table .lb-quantity .lb-servic
 .rf-table .lb-range-total :is(th,td){background:#fff1de;color:#542800;border-top:2px solid #ff8500;font-weight:750;padding:8px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .rf-table .lb-range-total td{text-align:right}
 .rf-table .lb-range-total th{text-align:left}
+
+html[data-dashboard-style="reference"] .rf-main :is(.lb-service-table,.lb-match-results table) :is(input,select){
+  text-align:center;text-align-last:center;margin-inline:auto
+}
+.rf-main .lb-service-table input[type=time]::-webkit-datetime-edit{display:flex;justify-content:center}
+.rf-main .lb-service-table :is(.lb-plan-price,.lb-quantity){justify-content:center}
+.rf-main :is(.lb-service-table,.lb-match-results table) input[type=checkbox]{display:block;margin-inline:auto}
