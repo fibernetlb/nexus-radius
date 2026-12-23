@@ -960,3 +960,14 @@ html[data-dashboard-style="reference"] .accounting-prices .acct-fixed-list .rf-t
 html[data-dashboard-style="reference"] .accounting-prices .acct-fixed-list .rf-table{table-layout:auto;min-width:1160px}
 html[data-dashboard-style="reference"] .accounting-prices .acct-fixed-list .rf-table :is(th,td){white-space:nowrap;overflow-wrap:normal}
 html[data-dashboard-style="reference"] .accounting-prices .acct-fixed-list .rf-table td:is(:first-child,:nth-child(3)){white-space:normal;min-width:120px;max-width:250px;overflow-wrap:anywhere}
+
+.fixed-share-scroll{overflow-x:auto;max-width:100%}
+.fixed-share-scroll table{border-collapse:separate;border-spacing:0;width:100%;min-width:670px;font-variant-numeric:tabular-nums;font-size:13px}
+.fixed-share-scroll :is(th,td){padding:6px 12px;text-align:right;border-bottom:1px solid #e4e8ed;white-space:nowrap;background:white}
+.fixed-share-scroll th:first-child{position:sticky;left:0;text-align:left}
+.fixed-share-scroll thead th{background:#f1f4f7;color:#475569}
+.fixed-share-scroll tr.selected>*{background:#fff2e5;font-weight:700}
+.fixed-share-scroll button{background:none;color:#17476d;font:inherit;cursor:pointer;border:0;padding:3px 0}
+.fixed-share-scroll button:hover,.fixed-share-scroll button[aria-pressed=true]{color:#a64000}
+.fixed-share-scroll td:nth-child(3){color:#087550}
+.fixed-share-scroll td:last-child{color:#ae2b1e}

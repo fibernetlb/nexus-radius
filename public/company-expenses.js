@@ -59,7 +59,7 @@ export function shareSummaryRows(balances,code,yearly){
 export async function showExpenses({main,request,toast}){
   const path='/company-expenses', host=el('div');
   main.replaceChildren(host);
-  let compareShares=false,manualComparison=false,comparisonDates=null,summaryYear=false,section='Overview',category='All',revision=0;
+  let fixedShare='All shares',compareShares=false,manualComparison=false,comparisonDates=null,summaryYear=false,section='Overview',category='All',revision=0;
   const positions={expenses:{query:'',left:0,top:0},payments:{query:'',left:0,top:0}};
   const field=(title,node)=>el('label',{class:'rf-field'},title,node);
   const money=(n,c)=>c+' '+(n/100).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -654,17 +654,43 @@ export async function showExpenses({main,request,toast}){
         [el('strong',{},info),el('p',{},'Earlier months will stay in the ledger.')],'Confirm',()=>({action:'stop',id:r.id,revision:r.revision}))));
     }
     const content=el('div');
+    function billShare(r){
+      if(r.paid_on)return shares[keys.indexOf(r.wallet)]||'No debit';
+      return r.saved_wallet||rule?shares[preferredWallet(r)]:'Not configured';
+    }
+    function shareBreakdown(bills,overdue){
+      const labels=['All shares',...shares,...['No debit','Not configured'].filter(k=>bills.some(r=>billShare(r)===k))];
+      if(!labels.includes(fixedShare))fixedShare=labels[0];
+      const currencies=[...new Set(bills.length?bills.map(r=>r.currency):[currency])];
+      return panel('Fixed payments by share · '+period,...currencies.map(code=>{
+        const group=bills.filter(r=>r.currency===code);
+        const headers=['Share · '+code,'Scheduled','Paid','Outstanding','Overdue'];
+        return el('div',{class:'fixed-share-scroll'},el('table',{'aria-label':'Fixed payments by share '+code},
+          el('thead',{},el('tr',{},headers.map(label=>el('th',{scope:'col'},label)))),
+          el('tbody',{},labels.map(label=>{
+            const items=label===labels[0]?group:group.filter(r=>billShare(r)===label);
+            const sum=test=>items.reduce((n,r)=>n+(test(r)?r.cents:0),0);
+            const active=label===fixedShare;
+            const choose=()=>{fixedShare=label;draw()};
+            return el('tr',{class:active?'selected':''},
+              el('th',{scope:'row'},el('button',{type:'button','aria-pressed':String(active),onclick:choose},label)),
+              [sum(()=>true),sum(r=>r.paid_on),sum(r=>!r.paid_on),sum(overdue)].map(n=>el('td',{},money(n,code))));
+          }))));
+      }),el('small',{style:{display:'block',padding:'6px 10px'}},'Select a share to filter the list. Outstanding includes overdue payments.'));
+    }
     function draw(){
-      const rows=d.rows.filter(r=>((section!==fixed&&!staff())||r.monthly)&&(category==='All'||r.category===category));
+      const scheduled=d.rows.filter(r=>((section!==fixed&&!staff())||r.monthly)&&(category==='All'||r.category===category));
       const overdue=r=>!r.paid_on&&r.due<today;
-      const cards=[...new Set(rows.length?rows.map(r=>r.currency):[currency])].map(c=>{
+      const breakdown=section===fixed?shareBreakdown(scheduled,overdue):null;
+      const rows=breakdown&&fixedShare!=='All shares'?scheduled.filter(r=>billShare(r)===fixedShare):scheduled;
+      const cards=breakdown?[breakdown]:[...new Set(rows.length?rows.map(r=>r.currency):[currency])].map(c=>{
         const bills=rows.filter(r=>r.currency===c);
         const sum=filter=>bills.filter(filter).reduce((n,r)=>n+r.cents,0);
         return el('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(145px,1fr))',gap:'8px',margin:'12px 0'}},
           [['Scheduled',sum(()=>true)],['Paid',sum(r=>r.paid_on)],['Outstanding',sum(r=>!r.paid_on)],['Overdue',sum(overdue)]].map(([name,n])=>
             panel(name,el('strong',{style:{display:'block',padding:'10px',fontSize:'17px',color:name==='Overdue'&&n?'#b42318':name==='Paid'?'#087550':'inherit'}},money(n,c)))));
       });
-      content.replaceChildren(...cards,panel(staff()?'Employees & salaries · '+period:section===fixed?'Fixed monthly payments · '+period:'Bills due in '+period,...(notice?[el('div',{role:'status',style:{padding:'6px 12px',color:'#087550'}},notice)]:[]),table({rows,className:section===fixed?'acct-fixed-list':'',onRowClick:r=>editBill(r),search:staff()?'Search employees or roles':'Search payees or descriptions',emptyText:'No expenses scheduled for this month.',columns:[
+      content.replaceChildren(...cards,panel(staff()?'Employees & salaries · '+period:section===fixed?'Fixed monthly payments · '+period+' · '+fixedShare:'Bills due in '+period,...(notice?[el('div',{role:'status',style:{padding:'6px 12px',color:'#087550'}},notice)]:[]),table({rows,className:section===fixed?'acct-fixed-list':'',onRowClick:r=>editBill(r),search:staff()?'Search employees or roles':'Search payees or descriptions',emptyText:'No expenses scheduled for this month.',columns:[
         ...(section===fixed?[
           {key:'payee',label:'Payee'},
           {key:'category',label:'Category'},
@@ -672,8 +698,7 @@ export async function showExpenses({main,request,toast}){
           {key:'quantity',label:'Mbps',value:r=>r.pricing?r.pricing.quantity/1000:'—'},
           {key:'price',label:'Rate / Mbps',value:r=>r.pricing?r.currency+' '+r.pricing.price/10000:'—'},
           {key:'cents',label:'Amount',render:r=>el('strong',{},money(r.cents,r.currency))},
-          {key:'wallet',label:'Share',value:r=>r.paid_on?(shares[keys.indexOf(r.wallet)]||'No debit'):
-            r.saved_wallet?shares[preferredWallet(r)]:rule?shares[preferredWallet(r)]+' (default)':'Not configured'},
+          {key:'wallet',label:'Share',value:r=>billShare(r)+(!r.paid_on&&!r.saved_wallet&&rule?' (default)':'')},
           {key:'due',label:'Due date'},
           {key:'status',label:'Status',render:r=>el('strong',{style:{color:r.paid_on?'#087550':overdue(r)?'#b42318':'#704500'}},r.paid_on?'Paid':overdue(r)?'Overdue':'Pending')},
           {key:'paid_on',label:'Paid on',value:r=>r.paid_on||'—'},
