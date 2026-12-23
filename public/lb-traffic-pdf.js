@@ -1,13 +1,17 @@
 // Simple vector PDF using the same data snapshot as the Excel download.
 // All streams are ASCII so string lengths equal PDF byte offsets.
-function encodePages(pages){
+function encodePages(pages,brand){
   const objects=['<< /Type /Catalog /Pages 2 0 R >>','',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>'];
+  if(brand){
+    const hex=Array.from(brand.bytes,b=>b.toString(16).padStart(2,'0')).join('')+'>';
+    objects.push('<< /Type /XObject /Subtype /Image /Width 1440 /Height 192 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/ASCIIHexDecode /DCTDecode] /Length '+hex.length+' >>\nstream\n'+hex+'\nendstream');
+  }
   const kids=[];
   for(const content of pages){
     kids.push((objects.length+1)+' 0 R');
-    objects.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents '+(objects.length+2)+' 0 R >>');
+    objects.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << '+(brand?'/XObject << /Brand 5 0 R >> ':'')+'/Font << /F1 3 0 R /F2 4 0 R >> >> /Contents '+(objects.length+2)+' 0 R >>');
     objects.push('<< /Length '+content.length+' >>\nstream\n'+content+'endstream');
   }
   objects[1]='<< /Type /Pages /Count '+kids.length+' /Kids ['+kids.join(' ')+'] >>';
@@ -25,7 +29,7 @@ const colors=[ink,'0.04 0.59 0.48','1 0.47 0.06','0.28 0.49 0.92'];
 const number=n=>n==null?'-':n>0&&n<0.001?'<0.001':String(+n.toFixed(3));
 const safe=s=>String(s).replace(/[^\x20-\x7e]+/gu,v=>encodeURIComponent(v)).replace(/[()\\]/g,'\\$&');
 
-export function trafficPdf(sheet,matches){
+export function trafficPdf(sheet,matches,brand){
   const rows=sheet.rows.slice(1,sheet.trafficDays+1),head=sheet.rows[0];
   const range=rows[0][0]+' to '+rows.at(-1)[0],pages=[];
   const labels=head.slice(1,-3).map(x=>x.startsWith('Unsplit')?'Unsplit':x.replace(' (GB)',''));
@@ -39,6 +43,7 @@ export function trafficPdf(sheet,matches){
   }
   function page(){
     pages.push('');
+    if(brand)draw('q 270 0 0 36 293 778 cm /Brand Do Q');
     rect(32,28,4,36,colors[2]);
     text(46,40,'LB DETECTION     /     DAILY TRAFFIC',9,true,muted);
     text(46,61,range,16,true);
@@ -111,5 +116,5 @@ export function trafficPdf(sheet,matches){
     line(['Day',...labels,head.at(-3).replace(' (GB)',''),'Case %'],true);
     days.forEach((r,i)=>line([r[0],...r.slice(1,-2).map(number),r.at(-2)==null?'-':number(r.at(-2)*100)+'%'],false,i));
   }
-  return encodePages(pages);
+  return encodePages(pages,brand);
 }

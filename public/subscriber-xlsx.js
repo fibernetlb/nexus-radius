@@ -65,21 +65,24 @@ ${colors.map((_,i)=>`<xf numFmtId="49" fontId="1" fillId="${i+2}" borderId="0" x
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`;
 
-function sheetXml({rows,shareCharts=false,trafficDays=0,widths=[],header=true,amounts=false,fullPrecision=false,percentages=[],readOnly=[],addOnly=[],unlocked=[]},budget){
+function sheetXml({rows,brand,shareCharts=false,trafficDays=0,widths=[],header=true,amounts=false,fullPrecision=false,percentages=[],readOnly=[],addOnly=[],unlocked=[]},budget){
   requireValue(Array.isArray(rows)&&rows.length>0&&rows.length<=(amounts?80003:maxRows),tooBig);
   const n=rows.reduce((n,row)=>Math.max(n,row.length),0);
   requireValue(n>0&&n<=maxCols&&(budget.cells-=rows.length*n)>=0,tooBig);
-  const range='A1:'+columnName(n-1)+rows.length;
+  const offset=brand?1:0;
+  const range='A1:'+columnName(n-1)+(rows.length+offset);
   const cols=Array.from({length:n},(_,c)=>{
     const width=Number(widths[c])||Math.min(50,Math.max(18,String(rows[0][c]??'').length+8));
     return `<col min="${c+1}" max="${c+1}" width="${Math.min(100,Math.max(8,width))}" customWidth="1" style="1"/>`;
   });
   const parts=[`<worksheet xmlns="${ns}"><dimension ref="${range}"/><sheetViews><sheetView workbookViewId="0">`,
-    header?'<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/>':'',
+    brand?'<pane ySplit="2" topLeftCell="A3" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A3" sqref="A3"/>':header?'<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/>':'',
     '</sheetView></sheetViews><sheetFormatPr defaultRowHeight="17"/><cols>',cols.join(''),'</cols><sheetData>'];
+  if(brand)parts.push('<row r="1" ht="52" customHeight="1"/>');
   let length=0;
   rows.forEach((row,i)=>{
     const title=header&&i===0;
+    i+=offset;
     let line=`<row r="${i+1}"${title?' ht="27" customHeight="1"':''}>`;
     row.forEach((value,c)=>{
       if(amounts&&!title&&typeof value==='number'){
@@ -103,12 +106,13 @@ function sheetXml({rows,shareCharts=false,trafficDays=0,widths=[],header=true,am
   // Optional worksheet protection prevents accidental edits. Identifiers and
   // revisions must still be checked independently of any spreadsheet styles.
   parts.push('</sheetData>',unlocked.length?'<sheetProtection sheet="1" autoFilter="0"/>':'',
-    header?`<autoFilter ref="${range}"/>`:'',(shareCharts||trafficDays)?`<drawing xmlns:r="${rel}" r:id="rId1"/>`:'','</worksheet>');
+    header?`<autoFilter ref="${brand?range.replace('A1:','A2:'):range}"/>`:'',(shareCharts||trafficDays||brand)?`<drawing xmlns:r="${rel}" r:id="rId1"/>`:'','</worksheet>');
   return parts.join('');
 }
 
 // Native Excel clustered bars. Cell references and caches use the same summary rows.
-function addCharts(add,relations,summary){
+function addCharts(add,relations,summary,sheets){
+  const offset=summary.brand?1:0;
   const drawing='http://schemas.openxmlformats.org/drawingml/2006';
   const days=summary.trafficDays;
   if(days)requireValue(summary.name==='Daily traffic'&&Number.isInteger(days)&&days>=1&&days<=366&&summary.rows.length===days+5);
@@ -119,7 +123,7 @@ function addCharts(add,relations,summary){
   function reference(col,numeric){
     const type=numeric?'num':'str',letter=columnName(col);
     const points=rows.map((row,i)=>row[col]==null?'':`<c:pt idx="${i}"><c:v>${escapeXml(String(row[col]))}</c:v></c:pt>`).join('');
-    return `<c:${type}Ref><c:f>'${days?'Daily traffic':'Summary'}'!$${letter}$2:$${letter}$${rows.length+1}</c:f><c:${type}Cache>${numeric?'<c:formatCode>#,##0.00</c:formatCode>':''}<c:ptCount val="${rows.length}"/>${points}</c:${type}Cache></c:${type}Ref>`;
+    return `<c:${type}Ref><c:f>'${days?'Daily traffic':'Summary'}'!$${letter}$${2+offset}:$${letter}$${rows.length+1+offset}</c:f><c:${type}Cache>${numeric?'<c:formatCode>#,##0.00</c:formatCode>':''}<c:ptCount val="${rows.length}"/>${points}</c:${type}Cache></c:${type}Ref>`;
   }
   function series(index,col,color,label){
     return `<c:ser><c:idx val="${index}"/><c:order val="${index}"/><c:tx><c:v>${escapeXml(label)}</c:v></c:tx>
@@ -140,10 +144,26 @@ function addCharts(add,relations,summary){
       <c:catAx><c:axId val="1"/><c:scaling><c:orientation val="${days?'minMax':'maxMin'}"/></c:scaling><c:axPos val="${days?'b':'l'}"/><c:tickLblPos val="low"/><c:crossAx val="2"/><c:crosses val="autoZero"/></c:catAx>
       <c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:axPos val="${days?'l':'b'}"/><c:majorGridlines/><c:numFmt formatCode="${days?'General':'#,##0'}" sourceLinked="0"/><c:crossAx val="1"/><c:crosses val="${days?'autoZero':'max'}"/><c:crossBetween val="between"/></c:valAx>
       </c:plotArea><c:legend><c:legendPos val="b"/><c:overlay val="0"/></c:legend><c:plotVisOnly val="0"/></c:chart></c:chartSpace>`);
-    anchors.push(`<xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${days?summary.rows.length+1:6+i*17}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+    anchors.push(`<xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${days?summary.rows.length+1+offset:6+i*17}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
       <xdr:ext cx="7620000" cy="3333750"/><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="${id}" name="${title}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>
       <xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="${drawing}/chart"><c:chart r:id="rId${id}"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor>`);
   });
+  if(summary.brand){
+    const picture='<xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>45000</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>45000</xdr:rowOff></xdr:from>'+
+      '<xdr:ext cx="4286250" cy="571500"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="9" name="Company" descr="'+escapeXml(summary.brand.name)+'"/><xdr:cNvPicPr/></xdr:nvPicPr>'+
+      '<xdr:blipFill><a:blip r:embed="rIdIMAGE"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor>';
+    const image=['image','../media/company.jpg'];
+    add('xl/media/company.jpg',summary.brand.bytes);
+    types+='<Override PartName="/xl/media/company.jpg" ContentType="image/jpeg"/>';
+    links.push(image);
+    anchors.push(picture.replace('rIdIMAGE','rId'+links.length));
+    if(sheets[1]?.brand){
+      types+='<Override PartName="/xl/drawings/drawing2.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>';
+      add('xl/worksheets/_rels/sheet2.xml.rels',relations([['drawing','../drawings/drawing2.xml']]));
+      add('xl/drawings/drawing2.xml','<xdr:wsDr xmlns:xdr="'+drawing+'/spreadsheetDrawing" xmlns:a="'+drawing+'/main" xmlns:r="'+rel+'">'+picture.replace('rIdIMAGE','rId1')+'</xdr:wsDr>');
+      add('xl/drawings/_rels/drawing2.xml.rels',relations([image]));
+    }
+  }
   add('xl/worksheets/_rels/sheet1.xml.rels',relations([['drawing','../drawings/drawing1.xml']]));
   add('xl/drawings/drawing1.xml',`<xdr:wsDr xmlns:xdr="${drawing}/spreadsheetDrawing" xmlns:a="${drawing}/main" xmlns:c="${drawing}/chart" xmlns:r="${rel}">${anchors.join('')}</xdr:wsDr>`);
   add('xl/drawings/_rels/drawing1.xml.rels',relations(links));
@@ -155,7 +175,7 @@ export async function writeXlsx(sheets){
   requireValue(typeof CompressionStream==='function','Use an up-to-date browser to download Excel files.');
   const parts=[],budget={cells:cellLimit,bytes:xmlLimit},names=new Set();
   function add(path,data){
-    const bytes=encoder.encode(xml+data);
+    const bytes=data instanceof Uint8Array?data:encoder.encode(xml+data);
     requireValue((budget.bytes-=bytes.length)>=0,tooBig);
     parts.push([path,bytes]);
   }
@@ -171,7 +191,7 @@ export async function writeXlsx(sheets){
   add('xl/_rels/workbook.xml.rels',relations([...sheets.map((_,i)=>['worksheet',`worksheets/sheet${i+1}.xml`]),['styles','styles.xml']]));
   add('xl/styles.xml',styles);
   const overrides=[['workbook.xml','sheet.main'],['styles.xml','styles'],...sheets.map((_,i)=>[`worksheets/sheet${i+1}.xml`,'worksheet'])];
-  const chartTypes=(sheets[0].shareCharts||sheets[0].trafficDays)?addCharts(add,relations,sheets[0]):'';
+  const chartTypes=(sheets[0].shareCharts||sheets[0].trafficDays)?addCharts(add,relations,sheets[0],sheets):'';
   add('[Content_Types].xml',`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${overrides.map(([path,type])=>`<Override PartName="/xl/${path}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.${type}+xml"/>`).join('')}${chartTypes}</Types>`);
   return zip(parts);
 }

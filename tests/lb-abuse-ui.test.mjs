@@ -280,3 +280,16 @@ test('traffic PDF paginates the full range with tied dates and summary values',a
   assert.ok(pdf.includes('2024-12-30   2024-12-31'));
   assert.equal(pdf.slice(Number(pdf.split('startxref')[1].trim().split('\n')[0]),-1).slice(0,4),'xref');
 });
+
+test('branded traffic reports share a single image across pages and worksheets',async()=>{
+  const {writeXlsx}=await import('../public/subscriber-xlsx.js');
+  const {trafficPdf}=await import('../public/lb-traffic-pdf.js');
+  const brand={name:'Demo & Co',bytes:new Uint8Array([255,216,255,217])};
+  const rows=Array.from({length:31},(_,i)=>({day:'2031-01-'+String(i+1).padStart(2,'0'),total:1e9}));
+  const sheet=trafficSheet(user,rows,['total','free','charged','bypass'].map(k=>[k,k]),[['Total'],['Daily average'],['Maximum'],['Minimum']]);
+  const pdf=new TextDecoder().decode(trafficPdf(sheet,[],brand));
+  assert.equal(pdf.split('/Subtype /Image').length-1,1);
+  assert.equal(pdf.split('/Brand Do').length,pdf.split('/Type /Page ').length);
+  const archive=new TextDecoder().decode(await writeXlsx([{...sheet,brand},{...trafficDatesSheet([]),brand}]));
+  for(const path of ['xl/media/company.jpg','xl/drawings/drawing1.xml','xl/drawings/drawing2.xml','xl/charts/chart1.xml'])assert.ok(archive.includes(path));
+});

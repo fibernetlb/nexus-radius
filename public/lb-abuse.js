@@ -32,6 +32,31 @@ export function trafficDatesSheet(matches){
       ...matches.flatMap(({label,name,value,dates})=>dates.map(day=>[label,name,value/1e9,day]))]};
 }
 
+// Render the configured PNG and Unicode name locally for both document formats.
+async function reportBrand(){
+  const {dashboardLogo:logo,dashboardName}=document.documentElement.dataset;
+  const name=dashboardName?.trim()||'Nexus RADIUS';
+  const canvas=document.createElement('canvas');
+  canvas.width=1440;canvas.height=192;
+  const ctx=canvas.getContext('2d');
+  ctx.fillStyle='#fff';ctx.fillRect(0,0,1440,192);
+  let x=12;
+  if(logo?.startsWith('data:image/png;base64,')){
+    const image=new Image();
+    image.src=logo;
+    await image.decode();
+    const scale=Math.min(420/image.naturalWidth,168/image.naturalHeight);
+    const w=image.naturalWidth*scale,h=image.naturalHeight*scale;
+    ctx.drawImage(image,x,(192-h)/2,w,h);
+    x+=w+32;
+  }
+  ctx.font='bold 62px Arial, sans-serif';
+  ctx.textBaseline='middle';ctx.textAlign='left';ctx.fillStyle='#182330';
+  ctx.fillText(name,x,96,1428-x);
+  const bytes=Uint8Array.from(atob(canvas.toDataURL('image/jpeg',0.96).split(',')[1]),c=>c.charCodeAt(0));
+  return {name,bytes};
+}
+
 function dailyUsage(main,request,row,qualifying=false){
   const host=el('div',{'aria-live':'polite'});
   const popup=dialog('Daily usage · '+row.username,host,{className:'rf-dialog--wide',onClose:()=>popup.remove()});
@@ -55,7 +80,8 @@ function dailyUsage(main,request,row,qualifying=false){
         busy=download.disabled=true;error.textContent='';
         try{
           const {downloadWorkbook}=await import('./accounting-xlsx.js');
-          await downloadWorkbook([sheet,trafficDatesSheet(matches)],filename);
+          const brand=await reportBrand();
+          await downloadWorkbook([{...sheet,brand},{...trafficDatesSheet(matches),brand}],filename);
         }catch{error.textContent='Excel export failed. Please try again.';}
         finally{busy=false;download.disabled=!report;}
       },{variant:'primary',icon:'download'});
@@ -65,7 +91,7 @@ function dailyUsage(main,request,row,qualifying=false){
         pdf.disabled=true;error.textContent='';
         try{
           const {trafficPdf}=await import('./lb-traffic-pdf.js');
-          const url=URL.createObjectURL(new Blob([trafficPdf(sheet,matches)],{type:'application/pdf'}));
+          const url=URL.createObjectURL(new Blob([trafficPdf(sheet,matches,await reportBrand())],{type:'application/pdf'}));
           const link=el('a',{href:url,download:filename.replace(/xlsx$/,'pdf')});
           document.body.append(link);
           try{link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
