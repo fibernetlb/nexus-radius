@@ -482,14 +482,23 @@ export async function showExpenses({main,request,toast}){
         'Save price',()=>({action:'rate',id:row?.id??crypto.randomUUID(),revision:row?.revision??0,supplier:supplier.value,
           bandwidth:bandwidth.value,price_units:Math.round(price.valueAsNumber*10000),currency}));
     }
+    function changePriceStatus(row){
+      const action=row.archived?'Restore':'Remove';
+      open(action+' bandwidth price',[el('strong',{},row.supplier_name+' / '+row.type_name),
+        el('p',{},priceLabel(row)+' per Mbps'),el('p',{},row.archived?
+          'Use this price for new bills again?':'Hide this price from new bills? Existing bills and monthly overrides will stay unchanged.')],
+        action,()=>({action:'rate-status',id:row.id,revision:row.revision,currency,archived:!row.archived}));
+    }
     function priceList(){
       const missing=['supplier','bandwidth'].find(k=>!directory.some(r=>r.kind===k));
       if(missing)return panel('Bandwidth prices',button(missing==='supplier'?'Add supplier':'Add bandwidth type',()=>entry(missing),'primary'));
       return panel({title:'Bandwidth prices',actions:[button('Add price',()=>editPrice(),'primary')]},
-        table({rows:rates,search:'Search suppliers or types',emptyText:'Add a monthly price per Mbps for a supplier and bandwidth type.',columns:[
-          {key:'supplier_name',label:'Supplier / type',render:r=>el('div',{style:{whiteSpace:'normal',overflowWrap:'anywhere'}},r.supplier_name,el('br'),el('small',{},r.type_name))},
-          {key:'price_units',label:'Price / Mbps',render:r=>button(priceLabel(r),()=>editPrice(r),{title:'Edit price'})},
-          {key:'actions',label:'Actions',render:r=>button('Add bill',()=>add(r))}
+        table({rows:[...rates,...(d.removedRates??[])],rowKey:r=>r.id,search:'Search suppliers or types',emptyText:'Add a monthly price per Mbps for a supplier and bandwidth type.',columns:[
+          {key:'supplier_name',label:'Supplier / type',render:r=>el('div',{style:{whiteSpace:'normal',overflowWrap:'anywhere'}},r.supplier_name,el('br'),el('small',{},r.type_name),r.archived?el('div',{class:'rf-status is-warning'},'Removed'):null)},
+          {key:'price_units',label:'Price / Mbps',render:r=>r.archived?priceLabel(r):button(priceLabel(r),()=>editPrice(r),{title:'Edit price'})},
+          {key:'actions',label:'Actions',render:r=>r.archived?button('Restore',()=>changePriceStatus(r)):
+            el('div',{style:{display:'flex',gap:'5px',flexWrap:'wrap'}},button('Edit',()=>editPrice(r)),
+              button('Remove',()=>changePriceStatus(r)),button('Add bill',()=>add(r)))}
         ]}));
     }
     function add(source){
@@ -595,15 +604,19 @@ export async function showExpenses({main,request,toast}){
         el('div',{},el('small',{},title),el('strong',{style:{display:'block',fontSize:'20px',color:index===2?(value<0?'#b42318':'#087550'):'inherit'}},money(value,r.currency))))));
     const addButton=button('Add expense',()=>add(),'primary');
     const area=el('div');
-    const filters=tabs(['All',...categories],key=>{category=key;notice='';draw()},{value:category});
-    const nav=tabs(['Overview','Suppliers','Bandwidth types','Bandwidth prices',fixed,'Categories',...categories],key=>{
+    const icons=new Map([['All','grid'],['Overview','chart'],['Suppliers','briefcase'],['Bandwidth types','network'],
+      ['Bandwidth prices','wallet'],[fixed,'clock'],['Categories','layers'],['Bandwidth','activity'],
+      ['Company bills','receipt'],['Rent','pin'],['Salaries','users'],['Other expenses','package']]);
+    const sectionTabs=labels=>labels.map(label=>({label,value:label,icon:icons.get(categoryList.find(r=>r.name===label)?.category_key??label)??'ticket'}));
+    const filters=tabs(sectionTabs(['All',...categories]),key=>{category=key;notice='';draw()},{value:category,className:'accounting-tabs',label:'Expense filters'});
+    const nav=tabs(sectionTabs(['Overview','Suppliers','Bandwidth types','Bandwidth prices',fixed,'Categories',...categories]),key=>{
       section=key;category=categories.includes(key)?key:'All';
       filters.select(category,false);
       notice='';
       renderSection();
-    },{value:section,label:'Accounting sections'});
-    nav.style.flexWrap='wrap';
-    nav.style.rowGap='0';
+    },{value:section,label:'Accounting sections',className:'accounting-tabs'});
+    area.classList.add('accounting-section');
+    nav.style.rowGap='5px';
     host.replaceChildren(heading('Accounting',[picker,
       button('Export Excel',async event=>{
         const control=event.currentTarget;
@@ -625,6 +638,7 @@ export async function showExpenses({main,request,toast}){
     function renderSection(){
       addButton.querySelector('span').textContent=section===fixed?'Add fixed payment':'Add expense';
       if(section==='Categories'){area.replaceChildren(categoryPanel());return}
+      area.classList.toggle('accounting-prices',section==='Bandwidth prices');
       if(section==='Bandwidth prices'){area.replaceChildren(priceList());return}
       if(section==='Suppliers'||section==='Bandwidth types'){
         area.replaceChildren(catalog(section==='Suppliers'?'supplier':'bandwidth'));

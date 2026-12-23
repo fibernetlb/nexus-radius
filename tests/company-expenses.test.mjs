@@ -120,6 +120,17 @@ test('supplier bandwidth pricing rounds once, checks quotes and preserves existi
  assert.deepEqual(['2026-03','2026-04','2026-05'].map(m=>amounts[m].cents),[125500,187563,125500]);
  assert.equal(amounts['2026-04'].pricing.quantity,1500500);
  assert.equal(updated.annual[3].results.find(r=>r.currency===currency).expenses_cents,187564);
+ const removePrice={action:'rate-status',id:rate.id,currency,revision:2,archived:true};
+ call(removePrice);
+ assert.equal(call().rates.length,0);
+ assert.equal(call().removedRates[0].price_units,5);
+ assert.deepEqual(call(null,'2026-04').schedules.find(s=>s.id===bill.id).months,amounts);
+ assert.throws(()=>call(removePrice),{status:409});
+ assert.throws(()=>call({...rate,revision:3}),{status:409});
+ assert.throws(()=>call({...bill,id:randomUUID(),quantity_milli:10000,rate_revision:3,cents:1}),{status:409});
+ call({...removePrice,archived:false,revision:3});
+ assert.equal(call().rates[0].price_units,5);
+ assert.equal(call().rates[0].revision,4);
  const quote={...update,revision:1,price_units:15000,cents:225075};
  assert.throws(()=>call({...quote,price_units:0},'2026-04'),{status:400});
  assert.throws(()=>call({...quote,cents:225074},'2026-04'),{status:400});

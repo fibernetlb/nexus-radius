@@ -132,11 +132,11 @@ function monthlyBills(db,period,category=null,code=null){
 function validDay(s){
   return typeof s==='string'&&/^20\d\d-\d\d-\d\d$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().startsWith(s);
 }
-function rates(db,currency){
+function rates(db,currency,archived=0){
   return db.prepare(`SELECT r.*,s.name supplier_name,t.name type_name FROM company_bandwidth_rates r
     JOIN company_directory s ON s.id=r.supplier AND s.kind='supplier'
     JOIN company_directory t ON t.id=r.bandwidth AND t.kind='bandwidth'
-    WHERE r.currency=? AND s.archived=0 AND t.archived=0 ORDER BY s.name,t.name`).all(currency);
+    WHERE r.currency=? AND s.archived=0 AND t.archived=0 AND r.archived=? ORDER BY s.name,t.name`).all(currency,archived);
 }
 
 export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit,billingCurrency,dailyResetTimezone}){
@@ -169,13 +169,25 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
     }
     const rows=monthlyBills(db,period);
     return {data:{...annualResults(db,period,zone,currency,actor),rows,today,period,zone,currency,categories,categoryList,
-      rates:rates(db,currency),directory:db.prepare("SELECT id,kind,name,notes,revision,archived FROM company_directory ORDER BY name").all()}};
+      rates:rates(db,currency),removedRates:rates(db,currency,1),directory:db.prepare("SELECT id,kind,name,notes,revision,archived FROM company_directory ORDER BY name").all()}};
   }
   if(method!=='POST'||!b||typeof b.id!=='string'||!/^[a-f0-9-]{36}$/.test(b.id))fail(400,'Invalid expense request');
   return tx(()=>{
     if(b.action==='category')return updateCategory(db,b,actor,fail,audit);
     const keys=new Map(catalog().map(r=>[r.name,r]));
     const chosen=keys.get(b.category);
+    if(b.action==='rate-status'){
+      if(b.currency!==currency||typeof b.archived!=='boolean'||!Number.isSafeInteger(b.revision)||b.revision<1)
+        fail(400,'Invalid bandwidth price change');
+      const changed=db.prepare(`UPDATE company_bandwidth_rates SET archived=?,revision=revision+1
+        WHERE id=? AND currency=? AND revision=? AND archived<>?
+          AND supplier IN (SELECT id FROM company_directory WHERE kind='supplier' AND archived=0)
+          AND bandwidth IN (SELECT id FROM company_directory WHERE kind='bandwidth' AND archived=0)`)
+        .run(+b.archived,b.id,currency,b.revision,+b.archived);
+      if(!changed.changes)fail(409,'Price or supplier details changed. Refresh Accounting.');
+      audit(actor,b.archived?'company.rate.remove':'company.rate.restore',b.id);
+      return {data:{ok:true}};
+    }
     if(b.action==='rate'){
       if(b.currency!==currency||!Number.isSafeInteger(b.price_units)||b.price_units<1||b.price_units>1e13||
         !Number.isSafeInteger(b.revision)||b.revision<0||typeof b.supplier!=='string'||typeof b.bandwidth!=='string'||
@@ -183,11 +195,11 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
         !db.prepare("SELECT 1 FROM company_directory WHERE id=? AND archived=0 AND kind='bandwidth'").get(b.bandwidth))
         fail(400,'Check supplier, bandwidth type and price');
       const changed=b.revision
-        ?db.prepare('UPDATE company_bandwidth_rates SET price_units=?,revision=revision+1 WHERE id=? AND revision=? AND supplier=? AND bandwidth=? AND currency=?')
+        ?db.prepare('UPDATE company_bandwidth_rates SET price_units=?,revision=revision+1 WHERE archived=0 AND id=? AND revision=? AND supplier=? AND bandwidth=? AND currency=?')
           .run(b.price_units,b.id,b.revision,b.supplier,b.bandwidth,currency)
         :db.prepare('INSERT OR IGNORE INTO company_bandwidth_rates(id,supplier,bandwidth,currency,price_units) VALUES(?,?,?,?,?)')
           .run(b.id,b.supplier,b.bandwidth,currency,b.price_units);
-      if(!changed.changes)fail(409,'Price already exists or changed. Refresh and edit the saved price.');
+      if(!changed.changes)fail(409,'Price already exists or changed. Refresh and edit or restore the saved price.');
       audit(actor,'company.rate.'+(b.revision?'edit':'add'),b.id);
       return {data:{ok:true}};
     }

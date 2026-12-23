@@ -764,3 +764,21 @@ html[data-dashboard-style="reference"] .lb-service-table.has-group-limits thead 
 @media(max-width:700px){html[data-dashboard-style="reference"] .lb-service-table.has-group-limits .lb-service-name{min-width:124px;max-width:124px;white-space:normal}}
 
 html[data-dashboard-style="reference"] .rf-main .lb-service-table.has-group-limits{min-width:1150px}
+
+html[data-dashboard-style="reference"] .rf-tabs.accounting-tabs{display:flex;flex-wrap:wrap;gap:5px;padding:6px;background:#fff;border:1px solid #e3e6ea;border-radius:11px;margin:8px 0 12px;overflow:visible}
+html[data-dashboard-style="reference"] .accounting-tabs .rf-tab{display:inline-flex;align-items:center;justify-content:flex-start;gap:7px;border:1px solid transparent;border-radius:7px;background:transparent;color:#273246;min-height:35px;padding:5px 9px;font-size:12px;line-height:16px;white-space:normal;text-align:left;overflow-wrap:anywhere}
+html[data-dashboard-style="reference"] .accounting-tabs .rf-tab:after{display:none}
+html[data-dashboard-style="reference"] .accounting-tabs .rf-tab:hover{background:#f3f5f8}
+html[data-dashboard-style="reference"] .accounting-tabs .rf-tab[aria-selected=true]{background:#fff3e9;border-color:#ff801c;color:#15191e;font-weight:700}
+html[data-dashboard-style="reference"] .accounting-tabs .rf-tab .rf-icon{color:#2463c8!important;width:18px;height:18px;flex:none}
+html[data-dashboard-style="reference"] .accounting-tabs .rf-tab:nth-child(5n+2) .rf-icon{color:#7844bd!important}
+html[data-dashboard-style="reference"] .accounting-tabs .rf-tab:nth-child(5n+3) .rf-icon{color:#057889!important}
+html[data-dashboard-style="reference"] .accounting-tabs .rf-tab:nth-child(5n+4) .rf-icon{color:#08774d!important}
+html[data-dashboard-style="reference"] .accounting-tabs .rf-tab:nth-child(5n) .rf-icon{color:#bc3d60!important}
+@media(max-width:650px){
+html[data-dashboard-style="reference"] .rf-tabs.accounting-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+html[data-dashboard-style="reference"] .accounting-tabs .rf-tab{min-height:40px;padding:4px 6px}
+html[data-dashboard-style="reference"] .accounting-prices .rf-table{table-layout:fixed;width:100%;min-width:0}
+html[data-dashboard-style="reference"] .accounting-prices .rf-table :is(th,td){padding:5px;white-space:normal;overflow-wrap:anywhere}
+html[data-dashboard-style="reference"] .accounting-prices .rf-table .rf-button{padding:5px 7px;max-width:100%;white-space:normal}
+}
