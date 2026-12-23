@@ -271,7 +271,7 @@ function candidateProbation(staged, backupDirectory, env) {
     // Their containing seedBase remains root-only throughout their lifetime.
     makeReadableCopy(seed);
     const args = sandboxArguments({ unit: stateName, source: staged, node: NODE, args: ['/usr/local/lib/accel-radius-updater/probe-release.mjs', staged], probeSeed: seed, stateName });
-    command('/usr/bin/systemd-run', args, { timeout: 195000, quiet: true });
+    command('/usr/bin/systemd-run', args, { timeout: 375000, quiet: true });
   } finally {
     if (existsSync(alias)) {
       const actual = realpathSync(alias);

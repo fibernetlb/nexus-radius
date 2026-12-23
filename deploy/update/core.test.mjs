@@ -315,7 +315,7 @@ test('candidate sandbox reads only a bound private seed and writes its separate 
   const args = sandboxArguments({ unit: 'nexus-radius-probe-123-1', source: '/opt/.accel-radius-stage-abcdef', node: '/usr/local/bin/accel-radius-node', args: ['/usr/local/lib/accel-radius-updater/probe-release.mjs', '/opt/.accel-radius-stage-abcdef'], probeSeed: '/var/lib/nexus-radius-update-seeds/seed-Abc123', stateName: 'nexus-radius-probe-123-1' });
   assert.ok(args.includes('BindReadOnlyPaths=/var/lib/nexus-radius-update-seeds/seed-Abc123:/run/nexus-update-seed')); assert.ok(args.includes('StateDirectory=nexus-radius-probe-123-1')); assert.ok(args.includes('StateDirectoryMode=0700'));
   assert.ok(!args.some(value => /^ReadWritePaths=.*\/var\/lib\/accel-radius(?:\s|$)/.test(value)));
-  assert.ok(args.includes('RuntimeMaxSec=180'));
+  assert.ok(args.includes('RuntimeMaxSec=360'));
   assert.throws(() => sandboxArguments({ unit: 'nexus-radius-probe-123-1', source: '/opt/.accel-radius-stage-abcdef', node: '/usr/local/bin/accel-radius-node', args: [], probeSeed: '/etc', stateName: 'nexus-radius-probe-123-1' }));
 });
 test('candidate FreeRADIUS configuration rewrites only its copy to sandbox paths and identity', () => {

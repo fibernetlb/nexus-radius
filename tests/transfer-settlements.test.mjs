@@ -418,6 +418,21 @@ test('independent company shares allocate real receipts once and only debit reco
  f.post(path,payment);
  assert.equal(bill('2031-02').wallet,'company');
  assert.equal(balances().company,2912);
+ for(const monthly of [true,false]){
+   const other={...rent,monthly,id:randomUUID()};
+   f.post(path,{...other,action:'add',saved_wallet:'bandwidth'});
+   f.post(path,{...other,action:'edit',revision:0,previous_paid_on:null,saved_wallet:'company',onward:monthly});
+   const override={...payment,id:other.id,override_wallet:true,wallet:'ceo'};
+   assert.throws(()=>f.post(path,{...override,wallet:'unknown'}),{status:409});
+   f.post(path,override);
+   const paid=report().rows.find(r=>r.id===other.id);
+   assert.equal(paid.wallet,'ceo');
+   assert.equal(paid.saved_wallet,'company');
+   if(monthly)assert.equal(f.get(path,{month:'2031-03'}).rows.find(r=>r.id===other.id).saved_wallet,'company');
+   assert.throws(()=>f.post(path,override),{status:409});
+ }
+ assert.equal(balances().company,2912);
+ assert.equal(balances().ceo,62);
  assert.equal(f.get(path,{month:'2031-03'}).shares.balances.find(b=>b.wallet==='bandwidth').opening,-544);
  assert.throws(()=>f.get(path,{},f.a.actor),{status:403});
 });

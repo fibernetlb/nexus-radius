@@ -31,19 +31,20 @@ async function copyDatabase(from, to) {
 }
 async function probeHealth(env) {
   const hostname = new URL(original.PUBLIC_ORIGIN || 'https://127.0.0.1').hostname;
-  const until = Date.now() + 20000; let lastError;
+  const until = Date.now() + 120000; let lastError;
   while (Date.now() < until) {
     if (child.exitCode !== null) throw new Error('Candidate application exited before health verification.');
     try {
       await new Promise((accept, reject) => {
         const request = https.get({ hostname: '127.0.0.1', port: Number(env.PORT), path: '/healthz', ca: readFileSync(env.TLS_CERT_PATH), rejectUnauthorized: true, servername: hostname.includes(':') || /^\d+\.\d+\.\d+\.\d+$/.test(hostname) ? undefined : hostname, checkServerIdentity: (_, certificate) => checkServerIdentity(hostname, certificate), timeout: 2000 }, response => {
           let data = ''; response.on('data', chunk => { data += chunk; if (data.length > 4096) request.destroy(new Error('Oversized candidate health response.')); });
-          response.on('end', () => { try { if (response.statusCode !== 200 || JSON.parse(data).status !== 'ok') throw new Error('Candidate health response is not ready.'); accept(); } catch (error) { reject(error); } }); response.on('error', reject);
-        }); request.on('error', reject); request.on('timeout', () => request.destroy(new Error('Candidate health timed out.')));
+          response.on('end', () => { try { if (response.statusCode !== 200 || JSON.parse(data).status !== 'ok') throw Object.assign(new Error('Candidate health response is not ready.'), {code:'HEALTH_RESPONSE'}); accept(); } catch (error) { reject(error); } }); response.on('error', reject);
+        }); request.on('error', reject); request.on('timeout', () => request.destroy(Object.assign(new Error('Candidate health timed out.'), {code:'REQUEST_TIMEOUT'})));
       }); return;
     } catch (error) { lastError = error; await new Promise(accept => setTimeout(accept, 250)); }
   }
-  throw new Error('Candidate HTTPS health did not become ready.', { cause: lastError });
+  const code = /^[A-Z0-9_]{1,64}$/.test(lastError?.code || '') ? lastError.code : 'UNKNOWN';
+  throw new Error('Candidate HTTPS health did not become ready within 120 seconds (' + code + ').', { cause: lastError });
 }
 try {
   cpSync(join(seed, 'nexus.sqlite'), candidate); chmodSync(candidate, 0o600);

@@ -249,7 +249,7 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
     const rows=monthlyBills(db,period);
     // Match the bill period even when payment was recorded in a different month.
     const debit=db.prepare('SELECT wallet FROM company_share_entries WHERE source=? AND cents<0');
-    for(const row of rows)if(row.monthly&&row.paid_on)
+    for(const row of rows)if(row.paid_on)
       row.wallet=debit.get('bill:'+row.id+':'+period)?.wallet??null;
     const internet=paidExpenses(db,period+'-01',period+'-32').filter(r=>r.category_key==='Bandwidth');
     return {data:{shares:shareReport(db,period),internet,...annualResults(db,period,zone,currency,actor),rows,today,period,zone,currency,categories,categoryList,
@@ -335,7 +335,7 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
       if(!chosen||chosen.archived||!clean(b.payee,120)||typeof b.description!=='string'||b.description.length>250||
         !Number.isSafeInteger(b.cents)||b.cents<1||b.cents>1e11||b.currency!==currency||typeof b.monthly!=='boolean'||!validDay(b.due)||!b.due.startsWith(period))fail(400,'Check payee, amount, currency and due date');
       db.prepare('INSERT INTO company_bills(id,category,payee,description,cents,currency,due,monthly,created_by) VALUES(?,?,?,?,?,?,?,?,?)').run(b.id,chosen.category_key,b.payee.trim(),description.trim(),b.cents,currency,b.due,+b.monthly,actor.id);
-      if(b.monthly)saveWallet(true);
+      saveWallet(b.monthly);
     }else{
       const row=db.prepare('SELECT * FROM company_bills WHERE id=?').get(b.id);
       if(!row||period<row.due.slice(0,7)||(!row.monthly&&period!==row.due.slice(0,7))||(row.stop_month&&period>=row.stop_month))fail(409,'Expense unavailable for this month');
@@ -365,7 +365,7 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
           if(db.prepare('SELECT 1 FROM company_receipts WHERE bill=? AND period>=?').get(b.id,period))
             fail(409,'Choose a month after the last paid bill to change future payments.');
         }
-        if(row.monthly&&b.saved_wallet!==undefined){
+        if(b.saved_wallet!==undefined){
           if(current.paid_on)fail(409,'A paid bill cannot change shares');
           saveWallet(!!b.onward);
         }
@@ -376,10 +376,10 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
         if(!validDay(b.paid_on)||b.paid_on>today)fail(400,'Choose a payment date through today');
         if(!db.prepare('INSERT OR IGNORE INTO company_receipts VALUES(?,?,?,?)').run(b.id,period,b.paid_on,actor.id).changes)fail(409,'Already paid');
         if(current.saved_wallet){
-          if(b.wallet!==undefined&&b.wallet!==current.saved_wallet)fail(409,'Payment share changed. Reopen Accounting.');
+          if(b.wallet!==undefined&&b.wallet!==current.saved_wallet&&b.override_wallet!==true)fail(409,'Payment share changed. Reopen Accounting.');
           if(!db.prepare('SELECT 1 FROM company_share_rules LIMIT 1').get())fail(409,'Set share percentages before paying from a saved share.');
         }
-        debitShare(db,current.saved_wallet?{...b,wallet:current.saved_wallet}:b,current,period,fail);
+        debitShare(db,current.saved_wallet&&b.wallet===undefined?{...b,wallet:current.saved_wallet}:b,current,period,fail);
       }else if(b.action==='stop-next'){
         if(!row.monthly||!current.paid_on||b.revision!==current.revision)fail(409,'Reload this paid monthly payment.');
         if(db.prepare('SELECT 1 FROM company_receipts WHERE bill=? AND period>?').get(b.id,period))

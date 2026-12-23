@@ -413,7 +413,7 @@ export async function showExpenses({main,request,toast}){
       const recurring=(section===fixed||staff())&&r.monthly&&!selected;
       const employee=staff()&&recurring;
       const scope=recurring&&!r.paid_on?el('select',{},el('option',{value:'month'},'This month only'),el('option',{value:'onward'},'This month onward')):null;
-      const saved=r.monthly&&!r.paid_on?shareChoice(r.saved_wallet):null;
+      const saved=!r.paid_on?shareChoice(r.saved_wallet):null;
       const form=el('form',{class:'rf-form'},scope?[field('Apply changes to',scope),el('small',{},'Later monthly overrides and scheduled changes are preserved.')]:r.monthly?el('small',{},'Only this month will change.'):null,
         r.pricing&&!r.paid_on?button('Change price or quantity',()=>{modal.close();editQuantity(r,selected)}):null,
         employee?null:field('Category',kind),field(employee?'Employee name':'Payee',payee),field(employee?'Role or notes':'Description',description),field((employee?'Monthly salary in ':'Amount in ')+r.currency,amount),field('Due date',due),saved?field('Payment share',saved):null,save);
@@ -565,12 +565,13 @@ export async function showExpenses({main,request,toast}){
       const amount=el('input',{type:'number',min:'0.01',max:'1000000000',step:'0.01',required:true});
       const due=el('input',{type:'date',required:true,min:period+'-01',max:new Date(Date.UTC(+period.slice(0,4),+period.slice(5),0)).toISOString().slice(0,10),value:today.startsWith(period)?today:period+'-01'});
       const monthly=el('input',{type:'checkbox',checked:recurring||!!source||categoryList.some(c=>c.name===category&&['Bandwidth','Rent','Salaries','Company bills'].includes(c.category_key))});
+      const choiceWallet=shareChoice();
       if(staff()){
         payee.placeholder='Employee name';
         description.placeholder='Role or notes';
-        open('Add employee',[field('Employee name',payee),field('Role or notes',description),field('Monthly salary in '+currency,amount),field('First payday',due),
+        open('Add employee',[field('Employee name',payee),field('Role or notes',description),field('Monthly salary in '+currency,amount),field('First payday',due),field('Payment share',choiceWallet),
           el('small',{},'Salary repeats monthly. Record each payment separately.')],'Save employee',
-          ()=>({action:'add',id,category:salary,payee:payee.value,description:description.value,cents:Math.round(Number(amount.value)*100),currency,due:due.value,monthly:true}));
+          ()=>({action:'add',id,category:salary,payee:payee.value,description:description.value,cents:Math.round(Number(amount.value)*100),currency,due:due.value,monthly:true,saved_wallet:choiceWallet.value||null}));
         return;
       }
       const choices={};
@@ -624,14 +625,11 @@ export async function showExpenses({main,request,toast}){
       const suppliers=choice('supplier',payee,'Supplier'),types=choice('bandwidth',description,'Bandwidth type');
       const payeeField=field('Payee',payee),typeField=field('Description',description);
       refreshPrice();
-      const choiceWallet=shareChoice();
       const shareField=field('Payment share',choiceWallet);
-      monthly.onchange=()=>{shareField.hidden=!monthly.checked};
-      monthly.onchange();
       open(recurring?'Add fixed monthly payment':'Add expense',[field('Category',kind),
         ...suppliers,payeeField,...types,typeField,calculation,amountField,
         field('First due date',due),shareField,recurring?el('small',{},'Repeats monthly until stopped. Record each payment separately.'):el('label',{},monthly,' Repeat monthly until stopped')],'Save expense',
-        ()=>({action:'add',id,...(active?{rate_id:active.id,rate_revision:active.revision,quantity_milli:Math.round(quantity.valueAsNumber*1000)}:{}),category:kind.value,payee:payee.value,description:description.value,cents:Math.round(Number(amount.value)*100),currency,due:due.value,monthly:monthly.checked,...(monthly.checked&&choiceWallet.value?{saved_wallet:choiceWallet.value}:{})}));
+        ()=>({action:'add',id,...(active?{rate_id:active.id,rate_revision:active.revision,quantity_milli:Math.round(quantity.valueAsNumber*1000)}:{}),category:kind.value,payee:payee.value,description:description.value,cents:Math.round(Number(amount.value)*100),currency,due:due.value,monthly:monthly.checked,...(choiceWallet.value?{saved_wallet:choiceWallet.value}:{})}));
     }
     function actions(r){
       if((section===fixed||staff())&&r.monthly){
@@ -753,18 +751,18 @@ export async function showExpenses({main,request,toast}){
       return shares.includes(section)?shares.indexOf(section):r.category===categoryList.find(c=>c.category_key==='Bandwidth')?.name?0:1;
     }
     function paymentWallet(r){
-      if(!rule)return {field:null,data:()=>({})};
+      if(!rule)return {field:el('small',{},'Set share percentages to enable wallet payments.'),data:()=>({})};
       const preferred=preferredWallet(r);
       const select=el('select',{},shares.map((label,i)=>el('option',{value:keys[i],selected:i===preferred},label)));
-      select.disabled=!!r.saved_wallet;
+
       const preview=el('small',{'aria-live':'polite'});
       const refresh=()=>{
         const current=balances.find(b=>b.wallet===select.value&&b.currency===r.currency)?.balance??0;
-        preview.textContent=money(current,r.currency)+' → '+money(current-r.cents,r.currency)+(current<r.cents?' · Shortfall':'');
+        preview.textContent=money(current,r.currency)+' → '+money(current-r.cents,r.currency)+(current<r.cents?' · Shortfall':'')+(select.value!==keys[preferred]?' · This payment only':'');
         preview.className=current<r.cents?'acct-red':'acct-green';
       };
       select.onchange=refresh;refresh();
-      return {field:el('div',{},field('Pay from',select),preview),data:()=>({wallet:select.value,split_revision:rule.revision})};
+      return {field:el('div',{},field('Pay from',select),preview),data:()=>({wallet:select.value,split_revision:rule.revision,override_wallet:!!r.saved_wallet&&select.value!==r.saved_wallet})};
     }
     function editSplit(){
       const inputs=keys.map(k=>el('input',{type:'number',required:true,min:0,max:100,step:0.01,value:rule?rule[k]/100:''}));
