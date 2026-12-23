@@ -51,9 +51,24 @@ test('statement export keeps negative carry, numeric cents, all pages and closin
   assert.ok((await writeXlsx(sheets)).length>1000);
   const blank={opening:-55,items:[],closing:-55};
   const combined=allStatementSheets({bandwidth:blank,company:blank,ceo:data},'2026','USD');
-  assert.deepEqual(combined.map(s=>s.name),['Bandwidth Share','Company Share','CEO Share']);
-  assert.deepEqual(combined.map(s=>s.rows.length),[3,3,10003]);
-  assert.deepEqual(combined.map(s=>s.rows.at(-1)[7]),[-0.55,-0.55,-1.23]);
+  assert.deepEqual(combined.map(s=>s.name),['Summary','Bandwidth Share','Company Share','CEO Share']);
+  assert.deepEqual(combined.map(s=>s.rows.length),[5,3,3,10003]);
+  assert.deepEqual(combined.slice(1).map(s=>s.rows.at(-1)[7]),[-0.55,-0.55,-1.23]);
+  assert.deepEqual(combined[0].rows.at(-1),['All shares','2026','USD',-2.33,5050,5050,-2.33]);
   assert.ok((await writeXlsx(combined)).length>1000);
   assert.throws(()=>statementSheets({...data,closing:0}),/Closing balance/);
+});
+
+test('combined monthly summary adds cents across shares including inactive and negative balances',()=>{
+  const [summary]=allStatementSheets({
+    bandwidth:{opening:10,items:[{cents:20,balance:30,detail:'cash'}],closing:30},
+    company:{opening:0,items:[{cents:-31,balance:-31,detail:'rent'}],closing:-31},
+    ceo:{opening:2,items:[],closing:2}
+  },'2026-07','EUR');
+  assert.deepEqual(summary.rows.slice(1),[
+    ['Bandwidth Share','2026-07','EUR',0.1,0.2,0,0.3],
+    ['Company Share','2026-07','EUR',0,0,0.31,-0.31],
+    ['CEO Share','2026-07','EUR',0.02,0,0,0.02],
+    ['All shares','2026-07','EUR',0.12,0.2,0.31,0.01]
+  ]);
 });

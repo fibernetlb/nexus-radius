@@ -105,8 +105,23 @@ export function statementSheets({share,period,currency,items,opening,closing},co
 }
 
 export function allStatementSheets(statements,period,currency){
-  return [['bandwidth','Bandwidth Share'],['company','Company Share'],['ceo','CEO Share']].map(([key,share])=>
-    statementSheets({...statements[key],share,period,currency},true)[0]);
+  const rows=[['Share','Period','Currency','Opening balance','Income','Expenses','Closing balance']];
+  const totals=[0,0,0,0];
+  const details=[];
+  for(const [key,share] of [['bandwidth','Bandwidth Share'],['company','Company Share'],['ceo','CEO Share']]){
+    const statement=statements[key];
+    details.push(statementSheets({...statement,share,period,currency},true)[0]);
+    let income=0,expenses=0;
+    for(const {cents} of statement.items){
+      if(cents>0)income+=cents;
+      else expenses-=cents;
+    }
+    const amounts=[statement.opening,income,expenses,statement.closing];
+    amounts.forEach((n,i)=>{totals[i]+=n});
+    rows.push([share,period,currency,...amounts.map(n=>n/100)]);
+  }
+  rows.push(['All shares',period,currency,...totals.map(n=>n/100)]);
+  return [{name:'Summary',amounts:true,widths:[25,14,14,22,19,19,22],rows},...details];
 }
 
 export async function downloadAllStatements(statements,period,currency){

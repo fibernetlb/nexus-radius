@@ -701,7 +701,7 @@ export async function showExpenses({main,request,toast}){
               }else await downloadStatement({share:shares[keys.indexOf(wallet)],period:selected,currency,items,opening,closing});
             }catch(e){body.prepend(el('p',{role:'alert'},e.message))}
             finally{control.disabled=false}
-          },{icon:'download',title:all?'Download three Excel sheets for '+date+' in '+currency:'Download this share only'});
+          },{icon:'download',title:all?'Download summary and three share statements for '+date+' in '+currency:'Download this share only'});
           body.replaceChildren(el('div',{class:'share-bounds'},[['Opening balance',opening],['Closing balance',closing]].map(([title,n])=>
             el('div',{},el('small',{},title),el('strong',{class:n<0?'acct-red':'acct-blue'},money(n,currency))))),
             el('div',{class:'share-export'},el('p',{},items.length+(items.length===1?' transaction':' transactions')+' | Oldest first'),
