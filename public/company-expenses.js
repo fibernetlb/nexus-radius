@@ -413,14 +413,15 @@ export async function showExpenses({main,request,toast}){
       const recurring=(section===fixed||staff())&&r.monthly&&!selected;
       const employee=staff()&&recurring;
       const scope=recurring&&!r.paid_on?el('select',{},el('option',{value:'month'},'This month only'),el('option',{value:'onward'},'This month onward')):null;
+      const saved=r.monthly&&!r.paid_on?shareChoice(r.saved_wallet):null;
       const form=el('form',{class:'rf-form'},scope?[field('Apply changes to',scope),el('small',{},'Later monthly overrides and scheduled changes are preserved.')]:r.monthly?el('small',{},'Only this month will change.'):null,
         r.pricing&&!r.paid_on?button('Change price or quantity',()=>{modal.close();editQuantity(r,selected)}):null,
-        employee?null:field('Category',kind),field(employee?'Employee name':'Payee',payee),field(employee?'Role or notes':'Description',description),field((employee?'Monthly salary in ':'Amount in ')+r.currency,amount),field('Due date',due),save);
+        employee?null:field('Category',kind),field(employee?'Employee name':'Payee',payee),field(employee?'Role or notes':'Description',description),field((employee?'Monthly salary in ':'Amount in ')+r.currency,amount),field('Due date',due),saved?field('Payment share',saved):null,save);
       const wallet=paymentWallet(r);
       const receipt=el('form',{class:'rf-form'},field('Date paid',date),wallet.field,el('small',{},'Records '+money(r.cents,r.currency)+' without transferring funds.'),pay);
       const modal=dialog((employee?'Edit employee · ':recurring?'Edit fixed payment · ':'Edit expense · ')+month,el('div',{},form,r.paid_on?el('p',{},'Paid on '+r.paid_on):receipt,error),{onClose:()=>modal.remove()});
       let busy=false;
-      const changes=()=>({category:kind.value,payee:payee.value,description:description.value,cents:Math.round(Number(amount.value)*100),due:due.value});
+      const changes=()=>({...(saved&&(saved.value||null)!==r.saved_wallet?{saved_wallet:saved.value||null}:{}),category:kind.value,payee:payee.value,description:description.value,cents:Math.round(Number(amount.value)*100),due:due.value});
       async function submit(event){
         event.preventDefault();
         if(busy)return;
@@ -623,10 +624,14 @@ export async function showExpenses({main,request,toast}){
       const suppliers=choice('supplier',payee,'Supplier'),types=choice('bandwidth',description,'Bandwidth type');
       const payeeField=field('Payee',payee),typeField=field('Description',description);
       refreshPrice();
+      const choiceWallet=shareChoice();
+      const shareField=field('Payment share',choiceWallet);
+      monthly.onchange=()=>{shareField.hidden=!monthly.checked};
+      monthly.onchange();
       open(recurring?'Add fixed monthly payment':'Add expense',[field('Category',kind),
         ...suppliers,payeeField,...types,typeField,calculation,amountField,
-        field('First due date',due),recurring?el('small',{},'Repeats monthly until stopped. Record each payment separately.'):el('label',{},monthly,' Repeat monthly until stopped')],'Save expense',
-        ()=>({action:'add',id,...(active?{rate_id:active.id,rate_revision:active.revision,quantity_milli:Math.round(quantity.valueAsNumber*1000)}:{}),category:kind.value,payee:payee.value,description:description.value,cents:Math.round(Number(amount.value)*100),currency,due:due.value,monthly:monthly.checked}));
+        field('First due date',due),shareField,recurring?el('small',{},'Repeats monthly until stopped. Record each payment separately.'):el('label',{},monthly,' Repeat monthly until stopped')],'Save expense',
+        ()=>({action:'add',id,...(active?{rate_id:active.id,rate_revision:active.revision,quantity_milli:Math.round(quantity.valueAsNumber*1000)}:{}),category:kind.value,payee:payee.value,description:description.value,cents:Math.round(Number(amount.value)*100),currency,due:due.value,monthly:monthly.checked,...(monthly.checked&&choiceWallet.value?{saved_wallet:choiceWallet.value}:{})}));
     }
     function actions(r){
       if((section===fixed||staff())&&r.monthly){
@@ -668,7 +673,7 @@ export async function showExpenses({main,request,toast}){
           {key:'price',label:'Rate / Mbps',value:r=>r.pricing?r.currency+' '+r.pricing.price/10000:'—'},
           {key:'cents',label:'Amount',render:r=>el('strong',{},money(r.cents,r.currency))},
           {key:'wallet',label:'Share',value:r=>r.paid_on?(shares[keys.indexOf(r.wallet)]||'No debit'):
-            rule?shares[preferredWallet(r)]+' (default)':'Not configured'},
+            r.saved_wallet?shares[preferredWallet(r)]:rule?shares[preferredWallet(r)]+' (default)':'Not configured'},
           {key:'due',label:'Due date'},
           {key:'status',label:'Status',render:r=>el('strong',{style:{color:r.paid_on?'#087550':overdue(r)?'#b42318':'#704500'}},r.paid_on?'Paid':overdue(r)?'Overdue':'Pending')},
           {key:'paid_on',label:'Paid on',value:r=>r.paid_on||'—'},
@@ -695,13 +700,18 @@ export async function showExpenses({main,request,toast}){
     const shares=['Bandwidth Share','Company Share','CEO Share'];
     const keys=['bandwidth','company','ceo'];
     const {rule,balances,entries}=d.shares??{rule:null,balances:[],entries:[]};
+    function shareChoice(saved){
+      return el('select',{},el('option',{value:''},'Use default'),shares.map((name,i)=>el('option',{value:keys[i],selected:keys[i]===saved},name)));
+    }
     function preferredWallet(r){
+      if(r.saved_wallet)return keys.indexOf(r.saved_wallet);
       return shares.includes(section)?shares.indexOf(section):r.category===categoryList.find(c=>c.category_key==='Bandwidth')?.name?0:1;
     }
     function paymentWallet(r){
       if(!rule)return {field:null,data:()=>({})};
       const preferred=preferredWallet(r);
       const select=el('select',{},shares.map((label,i)=>el('option',{value:keys[i],selected:i===preferred},label)));
+      select.disabled=!!r.saved_wallet;
       const preview=el('small',{'aria-live':'polite'});
       const refresh=()=>{
         const current=balances.find(b=>b.wallet===select.value&&b.currency===r.currency)?.balance??0;
