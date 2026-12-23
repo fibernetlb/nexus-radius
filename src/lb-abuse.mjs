@@ -101,7 +101,7 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
           const rate=priceRate(plan,rule.group_costs?.[id])??rule.group_limits[plan?.id]?.[id];
           if(rate!=null)totals[id]=rate;
         }
-        return Object.keys(totals).length?{category_limits:totals}:null;
+        return Object.keys(totals).length?{category_limits:totals,...(selected.override_total?{override_total:true}:{})}:null;
       }
       return {download_kbps:selected.download_kbps,
         ...(selected.group_download_kbps?{group_download_kbps:selected.group_download_kbps}:{})};
@@ -167,10 +167,11 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
     for(const [id,config] of Object.entries(supplied)){
       const service=catalog.get(id);
       if(!service)fail(400,'A service limit references a service that no longer exists');
-      const allowed=['fup_level','threshold_percent','consecutive_days','peak_start','peak_end','download_kbps','group_download_kbps'];
+      const allowed=['override_total','fup_level','threshold_percent','consecutive_days','peak_start','peak_end','download_kbps','group_download_kbps'];
       if(!config||typeof config!=='object'||Array.isArray(config)||Object.keys(config).some(key=>!allowed.includes(key)))fail(400,'Invalid custom limits for '+service.name);
       if(!range(config.fup_level,1,1000)||!service.available_levels.includes(config.fup_level))fail(400,'Choose a daily FUP level configured on '+service.name);
       if(!range(config.threshold_percent,1,10000)||!range(config.consecutive_days,1,365))fail(400,'Choose a valid threshold and consecutive day count for '+service.name);
+      if(config.override_total!==undefined&&typeof config.override_total!=='boolean')fail(400,'Invalid group override');
       if(!clock.test(config.peak_start)||!clock.test(config.peak_end))fail(400,'Enter peak times as HH:MM for '+service.name);
       if(grouped&&(config.download_kbps!=null||config.group_download_kbps!=null))fail(400,'Use group limits only.');
       if(!grouped&&!range(config.download_kbps,64,1000000))fail(400,'Use 64 to 1,000,000 Kbit/s for '+service.name);
@@ -186,7 +187,7 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
           return [group.id,value];
         }));
       }
-      services[id]={fup_level:config.fup_level,threshold_percent:config.threshold_percent,consecutive_days:config.consecutive_days,
+      services[id]={...(config.override_total?{override_total:true}:{}),fup_level:config.fup_level,threshold_percent:config.threshold_percent,consecutive_days:config.consecutive_days,
         peak_start:config.peak_start,peak_end:config.peak_end,download_kbps:config.download_kbps,
         ...(group_download_kbps?{group_download_kbps}:{})};
     }
