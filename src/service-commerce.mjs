@@ -163,16 +163,21 @@ export function createServiceCommerce({ hasGrant, db, check, audit, subscriber, 
       if(data)return tx(()=>{
         authorize();
         if(!children().some(r=>r.id===data.reseller_id))fail(403,'Choose a direct subreseller');
-        if(typeof data.plan_id!=='string'||typeof data.enabled!=='boolean'||!Number.isSafeInteger(data.price_cents)
-          ||!Number.isFinite(data.limit_value)||!['none','fixed','percentage'].includes(data.limit_mode))fail(400,'Invalid service terms');
-        const d=ruleData(data),parent=terms(actor.reseller_id,d.planId);
-        if(d.enabled&&d.price<parent.price_cents)fail(400,'Price cannot be lower than your service cost');
-        const before=ruleFor(d.resellerId,d.planId),stamp=iso();
-        if(before)run('UPDATE reseller_services SET price_cents=?,currency=?,limit_mode=?,limit_value=?,enabled=?,deleted_at=NULL,updated_at=? WHERE id=? AND reseller_id=?',
-          d.price,d.code,d.mode,d.value,Number(d.enabled),stamp,before.id,d.resellerId);
-        else run('INSERT INTO reseller_services(id,reseller_id,plan_id,price_cents,currency,limit_mode,limit_value,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
-          randomId(),d.resellerId,d.planId,d.price,d.code,d.mode,d.value,Number(d.enabled),stamp,stamp);
-        audit(actor,'Subreseller service saved',JSON.stringify({plan:d.planId,price_cents:d.price,currency:d.code,enabled:d.enabled,mode:d.mode,limit:d.value}),d.resellerId);
+        const seen=new Set();
+        for(const row of data.changes??[data]){
+          if(seen.has(row.plan_id))fail(400,'Duplicate service');
+          seen.add(row.plan_id);
+          if(typeof row.plan_id!=='string'||typeof row.enabled!=='boolean'||!Number.isSafeInteger(row.price_cents)
+            ||!Number.isFinite(row.limit_value)||!['none','fixed','percentage'].includes(row.limit_mode))fail(400,'Invalid service terms');
+          const d=ruleData({...row,reseller_id:data.reseller_id}),parent=terms(actor.reseller_id,d.planId);
+          if(d.enabled&&d.price<parent.price_cents)fail(400,'Price cannot be lower than your service cost');
+          const before=ruleFor(d.resellerId,d.planId),stamp=iso();
+          if(before)run('UPDATE reseller_services SET price_cents=?,currency=?,limit_mode=?,limit_value=?,enabled=?,deleted_at=NULL,updated_at=? WHERE id=? AND reseller_id=?',
+            d.price,d.code,d.mode,d.value,Number(d.enabled),stamp,before.id,d.resellerId);
+          else run('INSERT INTO reseller_services(id,reseller_id,plan_id,price_cents,currency,limit_mode,limit_value,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+            randomId(),d.resellerId,d.planId,d.price,d.code,d.mode,d.value,Number(d.enabled),stamp,stamp);
+          audit(actor,'Subreseller service saved',JSON.stringify({plan:d.planId,price_cents:d.price,currency:d.code,enabled:d.enabled,mode:d.mode,limit:d.value}),d.resellerId);
+        }
         return {saved:true};
       });
       authorize();

@@ -663,3 +663,29 @@ html[data-pulse] .pl-services .pl-name{white-space:normal;overflow-wrap:anywhere
  html[data-pulse] .pl-shell .rf-header .rf-header-tools{gap:1px}
  html[data-pulse] .pl-shell .rf-main .rf-nas-stat{gap:3px;padding-inline:5px}
 }
+
+/* Direct subreseller service editor */
+.ss-batch .ss-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px}
+.ss-batch .ss-toolbar label{display:flex;align-items:center;gap:10px;margin-right:auto;min-width:0}
+.ss-batch .ss-toolbar span[role=status],.ss-batch td small{color:#596578;font-size:12px}
+.ss-batch fieldset{border:0;margin:0;min-width:0;padding:0;overflow:auto;max-height:65vh}
+.ss-batch table{width:100%;border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums}
+.ss-batch th,.ss-batch td{padding:7px 10px;border-bottom:1px solid #e6e8ec;text-align:left}
+.ss-batch th{position:sticky;top:0;background:#f4f6f8;color:#424e60;z-index:1}
+.ss-batch td small{display:block;margin-top:3px}
+.ss-batch tr.pending td{background:#fff4e8}
+.ss-batch select,.ss-batch input[type=number]{min-width:0;max-width:100%;padding:6px 8px;border:1px solid #ced4de;background:white;border-radius:6px;color:#152032;font:inherit}
+.ss-batch input[type=number]{width:110px}
+.ss-batch input:disabled{background:#f2f4f7;color:#758094}
+.ss-batch input[type=checkbox]{accent-color:#ff781b;width:17px;height:17px}
+.ss-batch :is(td,th):last-child{text-align:center}
+@media(max-width:760px){
+ .ss-batch .ss-toolbar label{width:100%}
+ .ss-batch .ss-toolbar button{margin-left:auto}
+ .ss-batch table,.ss-batch tbody{display:block}
+ .ss-batch thead{display:none}
+ .ss-batch tr{display:grid;grid-template-columns:1fr 1fr;border:1px solid #e1e5eb;border-radius:9px;margin:0 0 9px;overflow:hidden}
+ .ss-batch td,.ss-batch td:last-child{display:block;min-width:0;text-align:left;overflow-wrap:anywhere}
+ .ss-batch td:before{display:block;content:attr(data-label);color:#58667a;font-size:11px;margin-bottom:4px}
+ .ss-batch td select,.ss-batch td input[type=number]{width:100%;box-sizing:border-box}
+}

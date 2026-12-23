@@ -737,7 +737,14 @@ export function createReferenceSubscribers(ctx) {
     match=path.match(/^\/customers\/([^/]+)$/);if(match)return only(['GET','PATCH','DELETE'],()=>respond(method==='GET'?api.getCustomer(actor,decodeURIComponent(match[1])):method==='PATCH'?api.updateCustomer(actor,decodeURIComponent(match[1]),body):api.deleteCustomer(actor,decodeURIComponent(match[1]),body)));
     if(path==='/resellers/subservices')return only(['GET','POST'],()=>{
       actorCheck(actor);
-      if(method==='POST')keys(body,['reseller_id','plan_id','price_cents','enabled','limit_mode','limit_value'],'service field');
+      if(method==='POST'){
+        const fields=['plan_id','price_cents','enabled','limit_mode','limit_value'];
+        if(body?.changes!==undefined){
+          keys(body,['reseller_id','changes']);
+          if(!Array.isArray(body.changes)||!body.changes.length||body.changes.length>1000)fail(400,'Choose 1 to 1000 services');
+          for(const row of body.changes)keys(row,fields,'service field');
+        }else keys(body,['reseller_id',...fields],'service field');
+      }
       const result=ctx.subresellerServices(actor,method==='POST'?body:null,query.reseller_id);
       if(method==='GET')for(const p of result.partners)p.login=primaryResellerOperator(p.id)?.email??null;
       return respond(result);

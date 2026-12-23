@@ -1368,49 +1368,66 @@ export function createReferencePages(ctx) {
     const title=heading('Subreseller Services');
     if(!partners.length)return replace(main,title,message('No direct subresellers.'));
     const option=(value,label,selected=false)=>el('option',{value,selected},label);
-    const owner=el('select',{onchange:e=>navigate(path+'?reseller_id='+encodeURIComponent(e.target.value))},
-      partners.map(p=>option(p.id,[p.login,p.name].filter(Boolean).join(' · '),p.id===selected)));
-    const service=el('select',{},services.map(p=>option(p.id,p.name)));
-    const price=el('input',{type:'number',min:0,step:'0.01',required:true});
-    const mode=el('select',{},option('none','No limit'),option('fixed','Fixed user count'),option('percentage','Percentage'));
-    const limit=el('input',{type:'number',min:0,required:true});
-    const enabled=el('input',{type:'checkbox'}),info=el('small'),feedback=el('div',{role:'status'});
-    const field=(name,input)=>{
-      Object.assign(input.style,{width:'100%',minWidth:'0',boxSizing:'border-box',padding:'8px',border:'1px solid #d1d5db',borderRadius:'7px',background:'#fff',color:'#172033'});
-      return el('label',{style:{display:'grid',gap:'6px',minWidth:'0',fontWeight:'500'}},name,input);
+    const owner=el('select',{'aria-label':'Subreseller'},partners.map(p=>option(p.id,[p.login,p.name].filter(Boolean).join(' · '),p.id===selected)));
+    const feedback=el('span',{role:'status'}),save=button('Save all changes',submit,'primary');
+    const labels=['Service','Your cost','Price ('+currency+')','Limit type','User limit','Sales & renewals'];
+    const rows=services.map(p=>{
+      const input=(label,attrs)=>el('input',{'aria-label':label+' · '+p.name,...attrs});
+      const price=input('Reseller price',{type:'number',min:0,step:'0.01',required:true,value:(p.price_cents/100).toFixed(2)});
+      const mode=el('select',{'aria-label':'Limit type · '+p.name},option('none','No limit'),option('fixed','Fixed count'),option('percentage','Percentage'));
+      mode.value=p.limit_mode||'none';
+      const limit=input('User limit',{type:'number',min:0,required:true,value:p.limit_value||0});
+      const enabled=input('Allow sales and renewals',{type:'checkbox',checked:p.state!=='Blocked'});
+      const state=el('small',{},p.state);
+      const values=()=>({plan_id:p.id,price_cents:Math.round(price.valueAsNumber*100),limit_mode:mode.value,
+        limit_value:mode.value==='none'?0:limit.valueAsNumber,enabled:enabled.checked});
+      const update=()=>{
+        limit.disabled=mode.value==='none';
+        limit.max=mode.value==='percentage'?100:10000000;
+        limit.step=mode.value==='percentage'?'0.01':'1';
+        price.min=enabled.checked?p.cost/100:0;
+      };
+      update();
+      const tr=el('tr',{},[el('div',{},el('strong',{},p.name),state),money(p.cost,currency),price,mode,limit,enabled]
+        .map((v,i)=>el('td',{'data-label':labels[i]},v)));
+      const row={tr,values,initial:JSON.stringify(values()),price,limit,state,update};
+      tr.oninput=tr.onchange=()=>{update();sync()};
+      return row;
+    });
+    function sync(){
+      const changed=rows.filter(r=>{
+        const dirty=r.initial!==JSON.stringify(r.values());
+        r.tr.classList.toggle('pending',dirty);
+        return dirty;
+      });
+      save.disabled=!changed.length;
+      feedback.textContent=changed.length?changed.length+' changed':rows.length+' services';
+      return changed;
+    }
+    owner.onchange=()=>{
+      if(sync().length&&!confirm('Discard unsaved service changes?')){owner.value=selected;return}
+      navigate(path+'?reseller_id='+encodeURIComponent(owner.value));
     };
-    const grid=(...fields)=>el('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,190px),1fr))',gap:'12px',marginBottom:'14px'}},fields);
-    const box=panel('Service assignment',grid(field('Subreseller',owner),field('Service',service)));
-    replace(main,title,box);
-    if(!services.length)return box.append(message('No services available for assignment.'));
-    function updateLimit(){
-      limit.disabled=mode.value==='none';
-      limit.max=mode.value==='percentage'?100:10000000;
-      limit.step=mode.value==='percentage'?'0.01':'1';
-      if(limit.disabled)limit.value=0;
-    }
-    function load(){
-      const p=services.find(x=>x.id===service.value);
-      price.value=(p.price_cents/100).toFixed(2);
-      enabled.checked=p.state!=='Blocked';
-      mode.value=p.limit_mode||'none';limit.value=p.limit_value||0;updateLimit();
-      info.textContent=p.state+' · Your cost '+money(p.cost,currency)+' · Changes apply to future sales and renewals.';
-      feedback.replaceChildren();
-    }
-    mode.onchange=updateLimit;service.onchange=load;load();
-    const save=button('Save reseller service',async()=>{
-      if(!price.reportValidity()||!limit.reportValidity())return;
-      const body={reseller_id:selected,plan_id:service.value,enabled:enabled.checked,price_cents:Math.round(price.valueAsNumber*100),limit_mode:mode.value,limit_value:limit.valueAsNumber};
-      save.disabled=owner.disabled=service.disabled=true;
+    const grid=el('fieldset',{},el('table',{'aria-label':'Subreseller service prices and limits'},
+      el('thead',{},el('tr',{},labels.map(label=>el('th',{scope:'col'},label)))),el('tbody',{},rows.map(r=>r.tr))));
+    async function submit(){
+      const changed=sync();
+      if(!changed.length)return;
+      for(const r of changed)if(!r.price.reportValidity()||!r.limit.reportValidity())return;
+      const changes=changed.map(r=>r.values());
+      grid.disabled=owner.disabled=save.disabled=true;feedback.textContent='Saving…';
       try{
-        await request(path,{method:'POST',body});
-        Object.assign(services.find(p=>p.id===body.plan_id),{...body,state:body.enabled?'Assigned':'Blocked'});
-        load();feedback.replaceChildren(message('Service saved.'));
-      }catch(error){feedback.replaceChildren(message(error.message,'error'))}
-      finally{save.disabled=owner.disabled=service.disabled=false}
-    },'primary');
-    box.append(grid(field('Reseller price ('+currency+')',price),field('Limit type',mode),field('User limit',limit)),
-      el('label',{},enabled,' Allow sales and renewals'),el('p',{style:{margin:'10px 0',color:'#475569'}},info),save,feedback);
+        await request(path,{method:'POST',body:{reseller_id:selected,changes}});
+        changed.forEach((r,i)=>{
+          r.initial=JSON.stringify(changes[i]);r.state.textContent=changes[i].enabled?'Assigned':'Blocked';
+        });
+        sync();feedback.textContent='Saved '+changed.length+' of '+rows.length+' services';
+      }catch(error){feedback.textContent=error.message||'Save failed';save.disabled=false}
+      finally{grid.disabled=owner.disabled=false}
+    }
+    sync();
+    const toolbar=el('div',{class:'ss-toolbar'},el('label',{},'Subreseller ',owner),feedback,save);
+    replace(main,title,panel({className:'ss-batch'},toolbar,rows.length?grid:message('No services available for assignment.')));
   }
   async function resellerPage(main,path) {
     const editing=path.startsWith('/resellers/edit/');
