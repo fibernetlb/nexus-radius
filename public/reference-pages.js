@@ -186,7 +186,7 @@ export function createReferencePages(ctx) {
     document.body.append(popup);popup.showModal();
     request('/users/'+encodeURIComponent(row.id)).then(async data=>{
       if(!popup.open)return;
-      if(row.archived_at||actor.read_only){content.replaceChildren(panel('Subscriber',details(data.tabs?.info||data.user)));return;}
+      if(row.infoOnly||row.archived_at||actor.read_only){content.replaceChildren(panel('Subscriber',details(data.tabs?.info||data.user)));return;}
       const formView=await subscriberEditor({api,data,actor,currency:settings.billing_currency,
         onChangeService:()=>{popup.close();changeService(data.user);},
         onCancel:()=>popup.close(),onActions:()=>{popup.close();userActions(data.user);},
@@ -1175,7 +1175,7 @@ export function createReferencePages(ctx) {
     if(path==='/settings/services') {stopView=renderReferenceSystemControls(main,{api,actor,toast,navigate});return;}
     if(path==='/account'||path==='/account/password')return accountPage(main,path.endsWith('/password'));
     if(path==='/company-expenses'&&actor.role==='admin'&&!actor.read_only&&!actor.admin_view)return (await import('./company-expenses.js')).showExpenses({main,request,toast});
-    if(path==='/load-balance/list-reports')return showLbAbuse({main,actor,request,toast});
+    if(path==='/load-balance/list-reports')return showLbAbuse({main,actor,request,toast,onUser:row=>userProfileDialog({...row,infoOnly:true})});
     if(path.startsWith('/settings/'))return systemPage(main,path);
     replace(main,heading('Page not found'),message('Choose a page from the navigation.'),button('Open dashboard',()=>navigate('/'),{variant:'primary'}));
   }

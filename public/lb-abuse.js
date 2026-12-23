@@ -16,7 +16,7 @@ function usage(value){
   return el('span',{title:value.toLocaleString()+' bytes'},(value/factor).toLocaleString(undefined,{maximumFractionDigits:3})+' '+unit);
 }
 
-function dailyUsage(main,request,row){
+function dailyUsage(main,request,row,qualifying=false){
   const host=el('div',{'aria-live':'polite'});
   const popup=dialog('Daily usage · '+row.username,host,{onClose:()=>popup.remove()});
   main.append(popup);
@@ -24,14 +24,32 @@ function dailyUsage(main,request,row){
   async function load(){
     host.textContent='Loading daily usage…';
     try{
-      const {items}=await request(casePath(row)+'/days');
+      const {items,recent=[]}=await request(casePath(row)+'/days');
       if(!popup.open)return;
-      host.replaceChildren(table({caption:'Daily counted usage',rows:items,rowKey:r=>r.day,
+      const days=new Map([...recent,...items].map(r=>[r.day,r]));
+      const dates=[...days.keys()].sort();
+      const start=el('input',{type:'date',class:'rf-input',value:qualifying?row.first_day:dates[0],onchange:render});
+      const end=el('input',{type:'date',class:'rf-input',value:qualifying?row.last_day:dates.at(-1),onchange:render});
+      const results=el('div');
+      host.replaceChildren(el('div',{class:'lb-day-range'},el('label',{},'From',start),el('label',{},'Through',end),
+        button('Qualifying days',()=>{start.value=row.first_day;end.value=row.last_day;render();})),
+        el('p',{class:'rf-message'},'Case records and up to 366 recent daily readings. FUP values appear only for case records.'),results);
+      function render(){
+        const a=Date.parse(start.value),b=Date.parse(end.value);
+        if(!(a<=b)||b-a>365*86400000){results.textContent='Select a valid range of up to 366 days.';return;}
+        const rows=[];
+        for(let time=b;time>=a;time-=86400000){
+          const day=new Date(time).toISOString().slice(0,10);
+          rows.push(days.get(day)||{day});
+        }
+        results.replaceChildren(table({caption:'Daily counted usage',rows,rowKey:r=>r.day,
         emptyText:'No daily records for this case.',columns:[
-          {key:'day',label:'Day'}, {...right,key:'used_bytes',label:'Counted',render:r=>usage(r.used_bytes)},
+          {key:'day',label:'Day'}, {...right,key:'used_bytes',label:'Counted',render:r=>r.used_bytes==null?'No record':usage(r.used_bytes)},
           {...right,key:'quota_bytes',label:'FUP '+row.fup_level,render:r=>usage(r.quota_bytes)},
           {...right,key:'percent',label:'Used',render:r=>percent(r.percent)}
         ]}));
+      }
+      render();
     }catch{
       if(popup.open)host.replaceChildren(el('p',{role:'alert',class:'rf-form-error'},'Unable to load daily usage.'),button('Retry',load));
     }
@@ -87,6 +105,7 @@ function settingsForm(submit,perService){
   serviceTable.append(serviceHead,serviceBody);
   serviceScroll.append(serviceTable);serviceSection.append(serviceScroll);node.append(serviceSection);
   const input=(type,props={})=>el('input',{type,class:'rf-input lb-service-input',...props});
+  const quantity=(unit,...values)=>el('span',{class:'lb-quantity'},...values,el('small',{class:'lb-unit'},unit));
   function preview(row){
     for(const [id,field] of row.groupSpeeds){
       const rate=priceRate(row.service,Math.round(Number(costs.get(id).value)*10000));
@@ -118,7 +137,7 @@ function settingsForm(submit,perService){
     }},'Service ↑');
     const groups=[...new Map(catalog.flatMap(service=>service.traffic_groups||[]).map(group=>[group.id,group])).values()].sort((a,b)=>Number(!!a.pending)-Number(!!b.pending)||a.name.localeCompare(b.name));
     costs=new Map(groups.map(group=>{
-      const field=input('number',{min:0.0001,max:1000000,step:0.0001,placeholder:'USD / Mbps','aria-label':group.name+' cost in USD per Mbps'});
+      const field=input('number',{min:0.0001,max:1000000,step:0.0001,placeholder:'Cost','aria-label':group.name+' cost in USD per Mbps'});
       field.value=settings.group_costs?.[group.id]?String(settings.group_costs[group.id]/10000):'';
       field.addEventListener('input',refreshRates);
       return [group.id,field];
@@ -127,7 +146,7 @@ function settingsForm(submit,perService){
     serviceHead.replaceChildren(el('tr',{},...[
       ...['Service','Enable','Daily FUP','Threshold %','Consecutive days','Peak start','Peak end']
         .map(label=>label==='Service'?el('th',{scope:'col','aria-sort':'ascending'},sortService):el('th',{scope:'col'},label)),
-      ...groups.map(group=>el('th',{scope:'col',title:group.name+' group abuse speed'},group.name+' (Kbit/s)',group.pending?el('small',{style:{display:'block'}},'Pending NAS support'):null,costs.get(group.id)))
+      ...groups.map(group=>el('th',{scope:'col',title:group.name+' group abuse speed'},group.name,group.pending?el('small',{style:{display:'block'}},'Pending NAS support'):null,quantity('USD/Mbps',costs.get(group.id))))
     ]));
     for(const service of catalog){
       const saved=configured[service.id],levelsForService=service.available_levels||[];
@@ -150,7 +169,7 @@ function settingsForm(submit,perService){
       for(const group of groups){
         if(!availableGroups.has(group.id))continue;
         const groupSpeed=input('number',{min:64,max:1000000,step:1,class:'rf-input lb-service-input lb-service-group-speed',
-          'aria-label':group.name+' abuse speed for '+service.name});
+          'aria-label':group.name+' abuse speed in Kbit/s for '+service.name});
         const manual=savedGroups[group.id];
         groupSpeed.placeholder='No cap';
         groupSpeed.value=String(!group.pending&&oldCap?oldCap:manual??'');
@@ -162,13 +181,13 @@ function settingsForm(submit,perService){
       custom.addEventListener('change',()=>updateRow(row));
       serviceRows.push(row);
       serviceBody.append(el('tr',{},
-        el('td',{class:'lb-service-name'},service.name,service.price_cents!=null?el('small',{style:{display:'block'}},service.currency+' '+(service.price_cents/100).toFixed(2)):null),
+        el('td',{class:'lb-service-name'},service.name,service.price_cents!=null?el('small',{class:'lb-plan-price'},(service.price_cents/100).toFixed(2),el('span',{class:'lb-unit'},service.currency)):null),
         el('td',{class:'lb-service-toggle'},custom),
         el('td',{},level),el('td',{},threshold),el('td',{},days),el('td',{},start),el('td',{},end),
-        ...groups.map(group=>groupSpeeds.has(group.id)?el('td',{},groupSpeeds.get(group.id),row.outputs.get(group.id)):el('td',{class:'lb-service-group-unavailable','aria-label':'Not available for this service'},'—'))));
+        ...groups.map(group=>groupSpeeds.has(group.id)?el('td',{},quantity('Kbit/s',groupSpeeds.get(group.id),row.outputs.get(group.id))):el('td',{class:'lb-service-group-unavailable','aria-label':'Not available for this service'},'—'))));
       updateRow(row);
     }
-    serviceTable.style.minWidth=(700+groups.length*116)+'px';
+    serviceTable.style.minWidth=(690+groups.length*174)+'px';
     if(!catalog.length)serviceBody.append(el('tr',{},el('td',{colspan:String(7+groups.length),class:'lb-service-empty'},'No services are available.')));
   }
   function required(){
@@ -218,7 +237,9 @@ function lbTabs(onChange){
   select('cases',false);return{bar,select};
 }
 
-export async function showLbAbuse({main,actor,request,toast}){
+export async function showLbAbuse({main,actor,request,toast,onUser}){
+  const userLink=(r,id)=>onUser&&id?el('button',{class:'lb-user-link',type:'button','aria-haspopup':'dialog',title:'View subscriber information',
+    onclick:e=>{e.stopPropagation?.();onUser({id,username:r.username});}},r.username):el('strong',{},r.username);
   if((actor?.role!=='admin'&&!actor?.navigation_permissions?.includes('manage_lb_detection'))||actor.read_only||actor.admin_view){
     main.replaceChildren(heading('LB Detection'),el('p',{class:'rf-message'},'Only full administrators can manage abuse detection.'));
     return;
@@ -238,12 +259,12 @@ export async function showLbAbuse({main,actor,request,toast}){
   const editor=settingsForm(values=>reload({path:endpoint+'/settings',body:{...values,revision},notice:'Abuse settings saved.'}),Array.isArray(data.settings.service_catalog));
   editor.node.addEventListener('input',()=>{dirty=true;});
   const list=table({caption:'Abuse cases',search:'Search abuse cases',emptyText:'No matching abuse cases.',columns:[
-    {key:'username',label:'User',render:r=>el('strong',{},r.username)},
+    {key:'username',label:'User',render:r=>userLink(r,r.subscriber_id)},
     {key:'service_name',label:'Service',render:r=>r.service_name||''},
     {key:'status',label:'Status',value:r=>statusNames[r.status],
       render:(r,label)=>el('span',{class:'rf-status'+(r.status==='active'?' is-warning':'')},label)},
     {key:'fup_level',label:'FUP level',render:r=>'FUP '+r.fup_level},
-    {key:'threshold_percent',label:'Rule',render:r=>percent(r.threshold_percent)+' · '+duration(r.consecutive_days)},
+    {key:'threshold_percent',label:'Rule',render:r=>el('button',{type:'button',class:'lb-user-link','aria-haspopup':'dialog',title:'View daily counted traffic',onclick:()=>dailyUsage(main,request,r,true)},percent(r.threshold_percent)+' \u00b7 '+duration(r.consecutive_days))},
     {key:'first_day',label:'Qualifying days',render:r=>r.first_day===r.last_day?r.first_day:r.first_day+' – '+r.last_day},
     {key:'detected_at',label:'Detected',render:r=>date(r.detected_at)},
     {key:'valid_until',label:'Expiry',render:r=>date(r.valid_until)},
@@ -322,7 +343,7 @@ export async function showLbAbuse({main,actor,request,toast}){
         'Completed days through '+last+' · '+timezone),
         table({caption:'Matching subscribers',rows:items,selectable:true,selectOnRowClick:true,selectMatching:true,onSelectionChange:selection,
           search:'Search matching users',emptyText:'No users reached the saved threshold for every required day ending yesterday.',columns:[
-          {key:'username',label:'User'},{key:'service_name',label:'Service'},
+          {key:'username',label:'User',render:r=>userLink(r,r.id)},{key:'service_name',label:'Service'},
           {key:'fup_level',label:'FUP',render:r=>'FUP '+r.fup_level},
           {key:'threshold_percent',label:'Threshold',render:r=>percent(r.threshold_percent)},
           {key:'first',label:'Qualifying dates',render:r=>r.first===r.day?r.day:r.first+' – '+r.day},{key:'consecutive_days',label:'Days'},

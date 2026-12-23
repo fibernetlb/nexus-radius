@@ -925,3 +925,18 @@ html[data-dashboard-style="reference"] .rf-main table.lb-service-table :is(th,td
 .share-track i{position:absolute;top:0;height:100%;border-radius:2px}
 .share-track span{position:absolute;top:-2px;height:12px;width:1px;background:#8393a9}
 @media(max-width:1000px){.share-charts{grid-template-columns:1fr}.share-chart figcaption{align-items:flex-start;flex-direction:column}}
+
+.lb-service-table .lb-quantity,.lb-service-table .lb-plan-price{display:flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums}
+.lb-service-table .lb-unit{font-size:11px;font-weight:600;color:var(--rf-muted,#566478);white-space:nowrap;text-transform:none;letter-spacing:normal}
+.lb-service-table th .lb-quantity{margin-top:5px}
+html[data-dashboard-style="reference"] .lb-service-table .lb-quantity .lb-service-input{margin:0;min-width:80px;width:100%;flex:1 1 85px}
+.lb-service-table th .lb-quantity .lb-service-input{min-width:100px}
+.lb-service-table .lb-plan-price{margin-top:3px}
+
+.rf-main table.lb-service-table th:nth-child(n+8){width:173px}
+.rf-main .lb-quantity input[type=number]{appearance:textfield}
+.lb-quantity input::-webkit-inner-spin-button{appearance:none}
+.rf-main button.lb-user-link{border:0;background:transparent;color:#111;font:inherit;font-weight:650;cursor:pointer;padding:3px}
+.rf-main button.lb-user-link:is(:hover,:focus-visible){background:#fff0df;color:#963900;border-radius:4px}
+.lb-day-range{display:flex;flex-wrap:wrap;align-items:end;gap:10px}
+.lb-day-range label{display:grid;gap:4px}

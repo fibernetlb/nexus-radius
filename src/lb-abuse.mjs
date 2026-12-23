@@ -344,12 +344,13 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
     return {settings:config,items};
   }
   function history(id){
-    const row=db.prepare('SELECT status FROM lb_abuse_cases WHERE id=?').get(id);
+    const row=db.prepare('SELECT status,subscriber_id FROM lb_abuse_cases WHERE id=?').get(id);
     if(!row)fail(404,'Abuse case not found');
     const items=db.prepare(`SELECT h.day,h.quota_bytes,max(h.used_bytes,coalesce(u.chargeable_bytes,0)-h.offset_bytes) AS used_bytes
       FROM lb_abuse_days h LEFT JOIN daily_usage u ON u.subscriber_id=h.subscriber_id AND u.day=h.day AND ?
       WHERE h.case_id=? ORDER BY h.day DESC`).all(Number(row.status==='active'),id);
-    return {items:items.map(r=>({...r,percent:r.quota_bytes>0?r.used_bytes/r.quota_bytes*100:null}))};
+    const recent=db.prepare('SELECT day,chargeable_bytes AS used_bytes FROM daily_usage WHERE subscriber_id=? ORDER BY day DESC LIMIT 366').all(row.subscriber_id);
+    return {recent,items:items.map(r=>({...r,percent:r.quota_bytes>0?r.used_bytes/r.quota_bytes*100:null}))};
   }
   function reset(actor,id){
     const row=db.prepare(`SELECT c.*,s.valid_until AS current_expiry FROM lb_abuse_cases c

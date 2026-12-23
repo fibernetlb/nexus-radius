@@ -26,7 +26,7 @@ const base='/load-balance/abuse';
 const settings={revision:4,enabled:false,threshold_percent:150,consecutive_days:5,fup_level:1,available_levels:[1,3],peak_start:'',peak_end:'',download_kbps:null,timezone:'Asia/Beirut'};
 const user={id:'a/b',subscriber_id:'one',username:'active.one',detected_at:'2031-01-06T05:00:00Z',valid_until:'2031-02-05T10:00:00Z',
   status:'active',threshold_percent:150,consecutive_days:5,fup_level:2,first_day:'2031-01-01',last_day:'2031-01-05',peak_active:false};
-async function fixture(t,{actor={role:'admin'},handle}={}){
+async function fixture(t,{actor={role:'admin'},onUser,handle}={}){
   const document={createElement:t=>new Element(t),createElementNS:(_,t)=>new Element(t),createTextNode:String};
   for(const [name,value] of Object.entries({document,Node:Element})){
     const old=Object.getOwnPropertyDescriptor(globalThis,name);
@@ -40,7 +40,7 @@ async function fixture(t,{actor={role:'admin'},handle}={}){
     if(handle)return handle(path,options,data);
     assert.equal(path,base);return data;
   };
-  await showLbAbuse({main,actor,request,toast:message=>notices.push(message)});
+  await showLbAbuse({main,actor,request,onUser,toast:message=>notices.push(message)});
   return {main,calls,notices,click:label=>main.find('button',label).emit('click')};
 }
 
@@ -164,4 +164,15 @@ test('collect and select all matching users across pages skips active cases',asy
   await click('Select all matching (21)');
   await click('Add to abuse cases');
   assert.deepEqual(calls.find(([,o])=>o.method==='POST')[1].body.ids,items.slice(1).map(r=>r.id));
+});
+
+test('case links use the subscriber for info and case for daily evidence',async t=>{
+  let selected;
+  const {main,click,calls}=await fixture(t,{onUser:r=>selected=r,handle:(path,options,data)=>path===base?data:({items:[{day:'2031-01-02',used_bytes:0}]})});
+  click('active.one');
+  assert.deepEqual(selected,{id:'one',username:'active.one'});
+  click('150% \u00b7 5 days');await setImmediate();
+  assert.deepEqual(calls.slice(1),[[base+'/a%2Fb/days',{}]]);
+  assert.match(main.find('dialog').textContent,/No record/);
+  assert.match(main.find('dialog').textContent,/0 B/);
 });
