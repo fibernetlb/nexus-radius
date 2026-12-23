@@ -143,6 +143,25 @@ function monthlyBills(db,period,category=null,code=null){
     for(const row of rows){if(row.category_key==='Bandwidth')row.pricing=pricingFor(row);delete row.category_key;}
     return rows.sort((a,b)=>a.due.localeCompare(b.due));
 }
+export function shareQuickDates(today,preset){
+  const [y,m,d]=today.split('-').map(Number);
+  // UTC arithmetic is on the accounting calendar date, independent of DST.
+  const date=(year,month,day)=>new Date(Date.UTC(year,month-1,day)).toISOString().slice(0,10);
+  const offset=n=>date(y,m,d+n);
+  const monday=-((new Date(today).getUTCDay()+6)%7);
+  switch(preset){
+    case 'today':return [today,today];
+    case 'yesterday':return [offset(-1),offset(-1)];
+    case 'this-week':return [offset(monday),today];
+    case 'last-week':return [offset(monday-7),offset(monday-1)];
+    case 'this-month':return [date(y,m,1),today];
+    case 'last-month':return [date(y,m-1,1),date(y,m,0)];
+    case 'this-year':return [date(y,1,1),today];
+    case 'last-year':return [date(y-1,1,1),date(y,1,0)];
+    default:return [];
+  }
+}
+
 function validDay(s){
   return typeof s==='string'&&/^20\d\d-\d\d-\d\d$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().startsWith(s);
 }
@@ -164,16 +183,17 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
     if(query.wallet!==undefined||query.direction!==undefined){
       const {wallet,currency,direction,scope='month'}=query;
       if(!['year','month','range'].includes(scope))fail(400,'Invalid share period');
-      if(scope==='range'&&(!validDay(query.start)||!validDay(query.end)||query.start>query.end))
+      const range=query.preset===undefined?[query.start,query.end]:shareQuickDates(today,query.preset);
+      if(scope==='range'&&(!validDay(range[0])||!validDay(range[1])||range[0]>range[1]))
         fail(400,'Choose valid dates with the start on or before the end.');
-      const [start,end]=scope==='range'?[query.start,query.end]:scope==='year'?[period.slice(0,4)+'-01-01',period.slice(0,4)+'-12-31']:[period+'-01',period+'-31'];
+      const [start,end]=scope==='range'?range:scope==='year'?[period.slice(0,4)+'-01-01',period.slice(0,4)+'-12-31']:[period+'-01',period+'-31'];
       if(scope==='range'&&wallet==='all'&&direction==='summary'){
         const balances=db.prepare(`SELECT wallet,currency,
           sum(CASE WHEN day<? THEN cents ELSE 0 END) opening,
           sum(CASE WHEN day>=? AND cents>0 THEN cents ELSE 0 END) income,
           sum(CASE WHEN day>=? AND cents<0 THEN -cents ELSE 0 END) paid
           FROM company_share_entries WHERE day<=? GROUP BY wallet,currency`).all(start,start,start,end);
-        return {data:{balances}};
+        return {data:{balances,start,end}};
       }
       const wallets=['bandwidth','company','ceo'];
       const consolidated=wallet==='combined'&&direction==='closing';

@@ -406,3 +406,16 @@ test('independent company shares allocate real receipts once and only debit reco
  assert.equal(f.get(path,{month:'2031-03'}).shares.balances.find(b=>b.wallet==='bandwidth').opening,-544);
  assert.throws(()=>f.get(path,{},f.a.actor),{status:403});
 });
+
+test('quick share periods use Monday weeks and handle year, DST and leap day boundaries',async()=>{
+ const {shareQuickDates:dates}=await import('../src/company-expenses.mjs');
+ const day='2027-01-01';
+ const expected={today:[day,day],yesterday:['2026-12-31','2026-12-31'],'this-week':['2026-12-28',day],
+  'last-week':['2026-12-21','2026-12-27'],'this-month':[day,day],'last-month':['2026-12-01','2026-12-31'],
+  'this-year':[day,day],'last-year':['2026-01-01','2026-12-31']};
+ for(const [key,range] of Object.entries(expected))assert.deepEqual(dates(day,key),range);
+ assert.deepEqual(dates('2024-03-01','last-month'),['2024-02-01','2024-02-29']);
+ assert.deepEqual(dates('2026-03-29','this-week'),['2026-03-23','2026-03-29']);
+ assert.deepEqual(dates('2026-03-30','this-week'),['2026-03-30','2026-03-30']);
+ assert.deepEqual(dates(day,'invalid'),[]);
+});

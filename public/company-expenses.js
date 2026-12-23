@@ -836,20 +836,40 @@ export async function showExpenses({main,request,toast}){
         exportSummary.disabled=true;
         output.replaceChildren(el('p',{role:'status'},'Choose dates and click Apply.'));
       }
+      let preset='';
+      const choices=['Today','Yesterday','This week','Last week','This month','Last month','This year','Last year'];
+      const shortcuts=choices.map(name=>{
+        const key=name.toLowerCase().replace(' ','-');
+        return el('button',{type:'button',onclick:()=>{
+          preset=key;
+          custom=true;
+          summaryYear=false;
+          dates.hidden=true;
+          applyRange();
+        }},name);
+      });
+      const rangeLabel=el('small',{'aria-live':'polite'});
+      const quick=el('div',{class:'share-quick',role:'group','aria-label':'Quick dates'},shortcuts,rangeLabel);
+      function highlight(){
+        shortcuts.forEach((c,i)=>c.setAttribute('aria-pressed',String(choices[i].toLowerCase().replace(' ','-')===preset)));
+        controls.forEach((c,i)=>c.setAttribute('aria-pressed',String(!preset&&i===(custom?2:Number(summaryYear)))));
+        rangeLabel.textContent=preset&&activeRange?activeRange.start+' to '+activeRange.end:'';
+      }
       for(const input of [start,end])input.addEventListener('input',invalidate);
       async function applyRange(){
         invalidate();
         const id=sequence;
-        if(!start.checkValidity()||!end.checkValidity()||start.value>end.value){
+        highlight();
+        if(!preset&&(!start.checkValidity()||!end.checkValidity()||start.value>end.value)){
           output.replaceChildren(el('p',{role:'alert'},'Choose valid dates with the start on or before the end.'));
           return;
         }
-        const range={scope:'range',start:start.value,end:end.value};
+        const range=preset?{scope:'range',preset}:{scope:'range',start:start.value,end:end.value};
         output.replaceChildren(el('p',{role:'status'},'Loading share summary...'));
         try{
           const result=await request(path+'?'+new URLSearchParams({...range,wallet:'all',direction:'summary'}));
           if(sequence!==id)return;
-          activeRange=range;
+          activeRange={scope:'range',start:result.start,end:result.end};
           rangeBalances=result.balances;
           renderSummary();
         }catch(e){if(sequence===id)output.replaceChildren(el('p',{role:'alert'},e.message))}
@@ -857,6 +877,7 @@ export async function showExpenses({main,request,toast}){
       const controls=[monthLabel,period.slice(0,4),'Custom'].map((name,i)=>el('button',{type:'button',
         onclick:()=>{
           sequence++;
+          preset='';
           custom=i===2;
           dates.hidden=!custom;
           summaryYear=i===1;
@@ -885,7 +906,7 @@ export async function showExpenses({main,request,toast}){
         const selected=range?range.start+' to '+range.end:summaryYear?period.slice(0,4):period;
         exportSummary.disabled=busy||(custom&&!range);
         exportSummary.title='Download summary and all three share statements for '+selected;
-        controls.forEach((c,i)=>c.setAttribute('aria-pressed',String(i===(custom?2:Number(summaryYear)))));
+        highlight();
         if(custom&&!range)return;
         output.replaceChildren(...[...codes].map(code=>{
           const rows=shareSummaryRows(range?rangeBalances:balances,code,summaryYear);
@@ -905,7 +926,7 @@ export async function showExpenses({main,request,toast}){
         }));
       }
       renderSummary();
-      return panel({title:'Share summary',className:'share-summary',actions:el('div',{class:'share-summary-tools'},el('div',{class:'share-period',role:'group','aria-label':'Summary period'},controls),picker,exportSummary)},dates,output,el('small',{class:'share-year-note'},'Only paid expenses reduce share balances.'));
+      return panel({title:'Share summary',className:'share-summary',actions:el('div',{class:'share-summary-tools'},el('div',{class:'share-period',role:'group','aria-label':'Summary period'},controls),picker,exportSummary)},quick,dates,output,el('small',{class:'share-year-note'},'Only paid expenses reduce share balances.'));
     }
     const overview=el('div',{},
       shareSummary(),
