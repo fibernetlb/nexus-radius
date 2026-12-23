@@ -708,3 +708,7 @@ html[data-pulse] .pl-services .pl-name{white-space:normal;overflow-wrap:anywhere
 .ss-batch .ss-profit label{white-space:nowrap}
 .ss-batch td input[readonly]{background:#f5f7fa;color:#334155}
 .ss-batch .ss-profit{flex-wrap:wrap}
+
+.ss-batch input[type=number]::placeholder{font-size:12px;color:#697789}
+.ss-batch .ss-profit label{flex-basis:auto}
+@media(max-width:760px){.ss-batch td:last-child{grid-column:1/-1;display:flex;align-items:center;gap:8px}.ss-batch td:last-child:before{margin:0}}

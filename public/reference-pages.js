@@ -1370,16 +1370,18 @@ export function createReferencePages(ctx) {
     const option=(value,label,selected=false)=>el('option',{value,selected},label);
     const owner=el('select',{'aria-label':'Subreseller'},partners.map(p=>option(p.id,[p.login,p.name].filter(Boolean).join(' · '),p.id===selected)));
     const feedback=el('span',{role:'status'}),save=button('Save all changes',submit,'primary');
-    const labels=['Service','Your cost','Price ('+currency+')','Limit type','User limit','Sales & renewals'];
+    const labels=['Service','Your cost','Custom profit (%)','Price ('+currency+')','Limit type','User limit','Sales & renewals'];
     const rows=services.map(p=>{
       const input=(label,attrs)=>el('input',{'aria-label':label+' · '+p.name,...attrs});
+      const custom=input('Custom profit (%)',{type:'number',min:0,max:10000000,step:'0.01',inputmode:'decimal',
+        placeholder:'Default',value:p.custom_bps==null?'':p.custom_bps/100,title:'Leave blank to use the default profit on cost. Enter 0 to sell at cost.'});
       const price=input('Reseller price',{type:'number',min:0,step:'0.01',required:true,value:(p.price_cents/100).toFixed(2)});
       const mode=el('select',{'aria-label':'Limit type · '+p.name},option('none','No limit'),option('fixed','Fixed count'),option('percentage','Percentage'));
       mode.value=p.limit_mode||'none';
       const limit=input('User limit',{type:'number',min:0,required:true,value:p.limit_value||0});
       const enabled=input('Allow sales and renewals',{type:'checkbox',checked:p.state!=='Blocked'});
       const state=el('small',{},p.state);
-      const values=()=>({plan_id:p.id,price_cents:Math.round(price.valueAsNumber*100),limit_mode:mode.value,
+      const values=()=>({plan_id:p.id,custom_bps:custom.value===''?null:Math.round(custom.valueAsNumber*100),price_cents:Math.round(price.valueAsNumber*100),limit_mode:mode.value,
         limit_value:mode.value==='none'?0:limit.valueAsNumber,enabled:enabled.checked});
       const update=()=>{
         limit.disabled=mode.value==='none';
@@ -1388,10 +1390,10 @@ export function createReferencePages(ctx) {
         price.min=enabled.checked?p.cost/100:0;
       };
       update();
-      const tr=el('tr',{},[el('div',{},el('strong',{},p.name),state),money(p.cost,currency),price,mode,limit,enabled]
+      const tr=el('tr',{},[el('div',{},el('strong',{},p.name),state),money(p.cost,currency),custom,price,mode,limit,enabled]
         .map((v,i)=>el('td',{'data-label':labels[i]},v)));
-      const row={tr,values,initial:JSON.stringify(values()),price,limit,state,update,enabled};
-      tr.oninput=tr.onchange=()=>{update();sync()};
+      const row={tr,values,initial:JSON.stringify(values()),price,limit,state,update,enabled,custom};
+      tr.oninput=tr.onchange=e=>{update();if(e.target===custom)preview();else sync()};
       return row;
     });
     const toggles=[];
@@ -1435,8 +1437,10 @@ export function createReferencePages(ctx) {
       if(!profit.checkValidity())return false;
       const basisPoints=Math.round(profit.valueAsNumber*100);
       // Round once in cents, using the original cost even on repeated applications.
-      const prices=services.map(({cost})=>{
-        const product=cost*basisPoints;
+      if(auto.checked&&rows.some(r=>!r.custom.checkValidity()))return false;
+      const prices=services.map(({cost},i)=>{
+        const custom=rows[i].custom;
+        const product=cost*(auto.checked&&custom.value!==''?Math.round(custom.valueAsNumber*100):basisPoints);
         if(!Number.isSafeInteger(product+5000))return NaN;
         return cost+Math.floor((product+5000)/10000);
       });
@@ -1450,7 +1454,11 @@ export function createReferencePages(ctx) {
     }
     const apply=button('Apply to all',()=>{if(profit.reportValidity())calculate()});
     function preview(){
-      for(const r of rows)r.price.readOnly=auto.checked;
+      for(const r of rows){
+        r.price.readOnly=auto.checked;
+        r.custom.disabled=!auto.checked;
+        r.custom.placeholder=auto.checked&&profit.value!==''?'Default '+profit.value+'%':'Default';
+      }
       apply.hidden=auto.checked;
       sync();
       if(auto.checked)calculate();
@@ -1458,19 +1466,23 @@ export function createReferencePages(ctx) {
     auto.onchange=preview;
     profit.oninput=()=>{if(auto.checked)preview()};
     profit.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();apply.click()}};
-    const pricing=el('div',{class:'ss-profit'},el('label',{},'Profit on cost (%)',profit),apply,el('label',{},auto,'Auto-update prices'));
+    const pricing=el('div',{class:'ss-profit'},el('label',{},'Default profit on cost (%)',profit),apply,el('label',{},auto,'Auto-update prices'));
     const grid=el('fieldset',{},allSales(true),el('table',{'aria-label':'Subreseller service prices and limits'},
       el('thead',{},el('tr',{},labels.map((label,i)=>el('th',{scope:'col'},i===labels.length-1?allSales(false):label)))),el('tbody',{},rows.map(r=>r.tr))));
     async function submit(){
-      if(auto.checked&&(!profit.reportValidity()||!calculate()))return;
+      if(auto.checked&&(!profit.reportValidity()||rows.some(r=>!r.custom.reportValidity())||!calculate()))return;
       const changed=sync();
       if(!changed.length&&!ruleChanged())return;
       for(const r of changed)if(!r.price.reportValidity()||!r.limit.reportValidity())return;
-      const changes=changed.map(r=>r.values());
+      const changes=changed.map(r=>({...r.values(),...(!auto.checked?{custom_bps:null}:{})}));
       auto.disabled=profit.disabled=apply.disabled=grid.disabled=owner.disabled=save.disabled=true;feedback.textContent='Saving…';
       try{
         await request(path,{method:'POST',body:{reseller_id:selected,changes,...(ruleChanged()?{markup_bps:rate()}:{})}});
         savedRate=rate();
+        if(!auto.checked)for(const r of rows){
+          r.custom.value='';
+          r.initial=JSON.stringify({...JSON.parse(r.initial),custom_bps:null});
+        }
         changed.forEach((r,i)=>{
           r.initial=JSON.stringify(changes[i]);r.state.textContent=changes[i].enabled?'Assigned':'Blocked';
         });

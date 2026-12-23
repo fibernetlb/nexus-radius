@@ -343,6 +343,11 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
     reseller_id TEXT PRIMARY KEY REFERENCES resellers(id) ON DELETE CASCADE,
     parent_id TEXT NOT NULL REFERENCES resellers(id) ON DELETE CASCADE,
     basis_points INTEGER NOT NULL CHECK(basis_points BETWEEN 0 AND 1000000000));
+    CREATE TABLE IF NOT EXISTS subreseller_service_markups(
+      reseller_id TEXT NOT NULL REFERENCES subreseller_markups(reseller_id) ON DELETE CASCADE,
+      plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+      basis_points INTEGER NOT NULL CHECK(basis_points BETWEEN 0 AND 1000000000),
+      PRIMARY KEY(reseller_id,plan_id));
     CREATE TRIGGER IF NOT EXISTS clear_subreseller_markup AFTER UPDATE OF parent_reseller_id,deleted_at ON reference_reseller_profiles
     WHEN NEW.parent_reseller_id IS NOT OLD.parent_reseller_id OR NEW.deleted_at IS NOT NULL
     BEGIN DELETE FROM subreseller_markups WHERE reseller_id=NEW.reseller_id; END;`);

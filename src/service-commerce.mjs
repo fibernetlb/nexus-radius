@@ -165,11 +165,12 @@ export function createServiceCommerce({ hasGrant, db, check, audit, subscriber, 
       visiting.add(r.reseller_id);
       const parent=byId.get(r.parent_id);
       if(parent)apply(parent);
+      const overrides=new Map(all('SELECT plan_id,basis_points FROM subreseller_service_markups WHERE reseller_id=?',r.reseller_id).map(o=>[o.plan_id,o.basis_points]));
       for(const p of catalogue){
         const source=ruleFor(r.parent_id,p.id);
         if(source&&(source.deleted_at||!source.enabled))continue;
         const cost=source?.price_cents??p.price_cents;
-        const price=integer(cost+Number((BigInt(cost)*BigInt(r.basis_points)+5000n)/10000n),'Calculated selling price');
+        const price=integer(cost+Number((BigInt(cost)*BigInt(overrides.get(p.id)??r.basis_points)+5000n)/10000n),'Calculated selling price');
         const target=ruleFor(r.reseller_id,p.id);
         if(target){
           if(target.price_cents!==price||target.currency!==code)
@@ -218,12 +219,20 @@ export function createServiceCommerce({ hasGrant, db, check, audit, subscriber, 
             ||!Number.isFinite(row.limit_value)||!['none','fixed','percentage'].includes(row.limit_mode))fail(400,'Invalid service terms');
           const d=ruleData({...row,reseller_id:data.reseller_id}),parent=terms(actor.reseller_id,d.planId);
           if(d.enabled&&d.price<parent.price_cents)fail(400,'Price cannot be lower than your service cost');
+          if(row.custom_bps===null){
+            run('DELETE FROM subreseller_service_markups WHERE reseller_id=? AND plan_id=?',d.resellerId,d.planId);
+          }else if(row.custom_bps!==undefined){
+            if(!get('SELECT 1 FROM subreseller_markups WHERE reseller_id=? AND parent_id=?',d.resellerId,actor.reseller_id))
+              fail(400,'Enable automatic pricing and enter a default percentage first');
+            run('INSERT INTO subreseller_service_markups VALUES(?,?,?) ON CONFLICT(reseller_id,plan_id) DO UPDATE SET basis_points=excluded.basis_points',
+              d.resellerId,d.planId,integer(row.custom_bps,'Custom markup basis points'));
+          }
           const before=ruleFor(d.resellerId,d.planId),stamp=iso();
           if(before)run('UPDATE reseller_services SET price_cents=?,currency=?,limit_mode=?,limit_value=?,enabled=?,deleted_at=NULL,updated_at=? WHERE id=? AND reseller_id=?',
             d.price,d.code,d.mode,d.value,Number(d.enabled),stamp,before.id,d.resellerId);
           else run('INSERT INTO reseller_services(id,reseller_id,plan_id,price_cents,currency,limit_mode,limit_value,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
             randomId(),d.resellerId,d.planId,d.price,d.code,d.mode,d.value,Number(d.enabled),stamp,stamp);
-          audit(actor,'Subreseller service saved',JSON.stringify({plan:d.planId,price_cents:d.price,currency:d.code,enabled:d.enabled,mode:d.mode,limit:d.value}),d.resellerId);
+          audit(actor,'Subreseller service saved',JSON.stringify({plan:d.planId,custom_bps:row.custom_bps,price_cents:d.price,currency:d.code,enabled:d.enabled,mode:d.mode,limit:d.value}),d.resellerId);
         }
         refreshMarkups(null,data.reseller_id);
         return {saved:true};
@@ -232,12 +241,13 @@ export function createServiceCommerce({ hasGrant, db, check, audit, subscriber, 
       const partners=children(),id=selected??partners[0]?.id;
       if(id===undefined)return {partners,services:[]};
       if(!partners.some(r=>r.id===id))fail(403,'Choose a direct subreseller');
-      const services=all(`SELECT p.id,p.name,COALESCE(a.price_cents,p.price_cents) cost,
+      const services=all(`SELECT p.id,p.name,m.basis_points custom_bps,COALESCE(a.price_cents,p.price_cents) cost,
         COALESCE(b.price_cents,p.price_cents) price_cents,b.limit_mode,b.limit_value,
         CASE WHEN b.id IS NULL THEN 'Inherited' WHEN b.enabled=1 AND b.deleted_at IS NULL THEN 'Assigned' ELSE 'Blocked' END state
         FROM plans p LEFT JOIN reseller_services a ON a.plan_id=p.id AND a.reseller_id=?
         LEFT JOIN reseller_services b ON b.plan_id=p.id AND b.reseller_id=?
-        WHERE a.id IS NULL OR (a.enabled=1 AND a.deleted_at IS NULL) ORDER BY p.name`,actor.reseller_id,id);
+        LEFT JOIN subreseller_service_markups m ON m.plan_id=p.id AND m.reseller_id=?
+        WHERE a.id IS NULL OR (a.enabled=1 AND a.deleted_at IS NULL) ORDER BY p.name`,actor.reseller_id,id,id);
       return {partners,services,currency:billingCurrency(),selected:id,markup_bps:get('SELECT basis_points FROM subreseller_markups WHERE reseller_id=? AND parent_id=?',id,actor.reseller_id)?.basis_points??null};
     },
     listResellerServices(actor) {
