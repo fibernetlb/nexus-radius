@@ -708,7 +708,7 @@ export async function showExpenses({main,request,toast}){
         el('div',{},rule?shares.map((label,i)=>label+' '+rule[keys[i]]/100+'%').join(' · '):'Inactive · Set percentages to start with zero balances.')),
         button(rule?'Edit percentages':'Set percentages',editSplit,{variant:'primary'}));
     }
-    async function shareTransactions(wallet,currency,month,direction,label,expected,filter=null,range=null){
+    async function shareTransactions(wallet,currency,month,direction,label,expected,filter=null,range=null,comparison=null){
       const combined=wallet==='combined';
       const title=combined?'All shares':shares[keys.indexOf(wallet)];
       const income=direction==='income';
@@ -743,7 +743,7 @@ export async function showExpenses({main,request,toast}){
               const selected=range?date:month??period.slice(0,4);
               if(all){
                 const {statements}=await request(path+'?'+new URLSearchParams({...bounds,wallet:'all',currency,direction}));
-                if(popup.open)await downloadAllStatements(statements,selected,currency);
+                if(popup.open)await downloadAllStatements(statements,selected,currency,comparison);
               }else if(filter){
                 await downloadSummaryTransactions({share:title,label,period:selected,currency,items:visible,opening,closing});
               }else await downloadStatement({share:shares[keys.indexOf(wallet)],period:selected,currency,items,opening,closing});
@@ -754,7 +754,7 @@ export async function showExpenses({main,request,toast}){
             el('div',{},el('small',{},title),el('strong',{class:n<0?'acct-red':'acct-blue'},money(n,currency))))),
             ...(filtered?[el('p',{class:'share-filter-note'},el('strong',{},label+' '+money(shown,currency)), ' | Running balances include both income and expenses.')]:[]),
             el('div',{class:'share-export'},el('p',{},visible.length+(visible.length===1?' transaction':' transactions')+' | Oldest first'),
-              exportButton(false),...(filtered?[]:[exportButton(true)])),
+              exportButton(false),...(filtered||(filter&&compareShares&&!comparison)?[]:[exportButton(true)])),
             ...(shown!==expected?[el('p',{role:'status'},'Transactions changed. Refresh Accounting to update totals.')]:[]),
             table({rows:visible,columns:columns.map(c=>({...c,sortable:false})),emptyText:filtered?'No matching transactions.':'No transactions. Opening balance carried forward.'}));
           return;
@@ -856,7 +856,9 @@ export async function showExpenses({main,request,toast}){
       const end=el('input',{type:'date',value:last,min:'2000-01-01',max:'2099-12-31',required:true});
       const dates=el('div',{class:'share-dates',hidden:true},el('label',{},'From',start),el('label',{},'Through',end),
         button('Apply',applyRange),el('small',{},'Includes both dates.'));
-      let comparisonId=0;
+      let comparisonId=0,priorPeriod=null;
+      const comparisonFor=code=>priorPeriod?{period:priorPeriod.period,rows:shareSummaryRows(priorPeriod.balances,code,false)}:null;
+      const exportBlocked=()=>busy||(custom&&!activeRange)||(compareShares&&!priorPeriod);
       const compare=el('input',{type:'checkbox',checked:compareShares,onchange:()=>{
         compareShares=compare.checked;
         renderSummary();
@@ -924,21 +926,23 @@ export async function showExpenses({main,request,toast}){
       const exportSummary=button('Export Excel',async event=>{
         const control=event.currentTarget;
         const yearly=summaryYear,range=activeRange,code=picker?.value??currency;
+        const comparison=comparisonFor(code);
         busy=true;
         control.disabled=true;
         try{
           const {statements}=await request(path+'?'+new URLSearchParams({
             ...(range??{month:period,scope:yearly?'year':'month'}),wallet:'all',currency:code,direction:'closing'
           }));
-          await downloadAllStatements(statements,range?range.start+' to '+range.end:yearly?period.slice(0,4):period,code);
+          await downloadAllStatements(statements,range?range.start+' to '+range.end:yearly?period.slice(0,4):period,code,comparison);
         }catch(e){toast(e.message,true)}
-        finally{busy=false;control.disabled=custom&&!activeRange}
+        finally{busy=false;control.disabled=exportBlocked()}
       },{icon:'download'});
       async function renderSummary(){
         const requestId=++comparisonId;
         const range=activeRange;
         const selected=range?range.start+' to '+range.end:summaryYear?period.slice(0,4):period;
-        exportSummary.disabled=busy||(custom&&!range);
+        priorPeriod=null;
+        exportSummary.disabled=exportBlocked();
         exportSummary.title='Download summary and all three share statements for '+selected;
         highlight();
         if(custom&&!range)return;
@@ -950,6 +954,8 @@ export async function showExpenses({main,request,toast}){
             const result=await request(path+'?'+new URLSearchParams({scope:'range',...dates,wallet:'all',direction:'summary'}));
             if(requestId!==comparisonId)return;
             prior=result.balances;
+            priorPeriod={period:dates.start+' to '+dates.end,balances:prior};
+            exportSummary.disabled=exportBlocked();
             note=el('small',{class:'share-compare-note'},'Previous period: '+dates.start+' to '+dates.end+' | Change = selected minus previous');
           }catch(e){
             if(requestId!==comparisonId)return;
@@ -958,7 +964,7 @@ export async function showExpenses({main,request,toast}){
         }
         output.replaceChildren(...(note?[note]:[]),...[...codes].map(code=>{
           const rows=shareSummaryRows(range?rangeBalances:balances,code,summaryYear);
-          const previous=prior?shareSummaryRows(prior,code,false):null;
+          const comparison=comparisonFor(code),previous=comparison?.rows;
           function changeLine(i,j,n){
             const before=previous[i][j],delta=n-before;
             const fmt=value=>(value/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -973,7 +979,7 @@ export async function showExpenses({main,request,toast}){
               return el('td',{'data-label':labels[j],class:'acct-'+(n<0?'red':['neutral','green','orange','blue'][j])},
                 j===0?amount:el('button',{type:'button','aria-haspopup':'dialog',title:'View transactions',
                   'aria-label':[share,labels[j],selected,code,amount].join(' '),
-                  onclick:()=>shareTransactions(keys[i]??'combined',code,month,'closing',labels[j],n,[null,'income','expenses','closing'][j],range)},amount),...(j&&previous?[changeLine(i,j,n)]:[]));
+                  onclick:()=>shareTransactions(keys[i]??'combined',code,month,'closing',labels[j],n,[null,'income','expenses','closing'][j],range,comparison)},amount),...(j&&previous?[changeLine(i,j,n)]:[]));
             }));
           }
           return el('div',{class:'share-summary-wrap'},el('table',{'aria-label':code+' share summary '+selected},

@@ -111,3 +111,15 @@ test('share comparison uses calendar periods, partial periods and equal inclusiv
    assert.deepEqual(prev(null,false,{start,end},preset),{start:a,end:b});
  }
 });
+
+test('optional comparison exports signed cents and previous dates without changing detail sheets',async()=>{
+ const empty={opening:0,closing:0,items:[]};
+ const data={bandwidth:{opening:-100,closing:23,items:[{day:'2026-02-01',label:'Test',detail:'cash',cents:123,balance:23}]},company:empty,ceo:empty};
+ const before={period:'2026-01-01 to 2026-01-31',rows:[[0,153,201,-48],[0,0,0,0],[0,0,0,0],[0,153,201,-48]]};
+ const normal=allStatementSheets(data,'2026-02','USD');
+ const compared=allStatementSheets(data,'2026-02','USD',before);
+ assert.equal(normal[0].rows[0].length,7);
+ assert.deepEqual(compared.slice(1),normal.slice(1));
+ for(const i of [1,4])assert.deepEqual(compared[0].rows[i].slice(7),[before.period,1.53,-0.30,2.01,-2.01,-0.48,0.71]);
+ assert.ok((await writeXlsx(compared)).length>1000);
+});

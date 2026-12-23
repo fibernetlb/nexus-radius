@@ -104,8 +104,22 @@ export function statementSheets({share,period,currency,items,opening,closing},co
   return sheets;
 }
 
-export function allStatementSheets(statements,period,currency){
+export function allStatementSheets(statements,period,currency,comparison=null){
   const rows=[['Share','Period','Currency','Opening balance','Income','Expenses','Closing balance']];
+  const widths=[25,period.length>10?30:14,14,22,19,19,22];
+  if(comparison){
+    rows[0].push('Previous period','Previous income','Income change','Previous expenses','Expense change','Previous closing balance','Closing balance change');
+    widths.push(30,22,20,23,21,29,28);
+  }
+  function append(share,amounts){
+    const row=[share,period,currency,...amounts.map(n=>n/100)];
+    if(comparison){
+      const before=comparison.rows[rows.length-1];
+      row.push(comparison.period);
+      for(const i of [1,2,3])row.push(before[i]/100,(amounts[i]-before[i])/100);
+    }
+    rows.push(row);
+  }
   const totals=[0,0,0,0];
   const details=[];
   for(const [key,share] of [['bandwidth','Bandwidth Share'],['company','Company Share'],['ceo','CEO Share']]){
@@ -118,14 +132,14 @@ export function allStatementSheets(statements,period,currency){
     }
     const amounts=[statement.opening,income,expenses,statement.closing];
     amounts.forEach((n,i)=>{totals[i]+=n});
-    rows.push([share,period,currency,...amounts.map(n=>n/100)]);
+    append(share,amounts);
   }
-  rows.push(['All shares',period,currency,...totals.map(n=>n/100)]);
-  return [{name:'Summary',amounts:true,widths:[25,period.length>10?30:14,14,22,19,19,22],rows},...details];
+  append('All shares',totals);
+  return [{name:'Summary',amounts:true,widths,rows},...details];
 }
 
-export async function downloadAllStatements(statements,period,currency){
-  const sheets=allStatementSheets(statements,period,currency);
+export async function downloadAllStatements(statements,period,currency,comparison=null){
+  const sheets=allStatementSheets(statements,period,currency,comparison);
   try{await downloadWorkbook(sheets,'All-Shares-'+period+'-'+currency+'.xlsx')}
   catch(e){
     if(e.message.includes('Workbook too large'))throw Error('Combined workbook too large. Export shorter periods or individual shares.');
