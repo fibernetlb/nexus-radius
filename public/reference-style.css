@@ -899,3 +899,7 @@ html[data-dashboard-style="reference"] .rf-main table.lb-service-table :is(th,td
 
 .share-summary-wrap .share-difference button{align-self:flex-end;min-height:22px}
 @media(max-width:700px){.share-summary-wrap .share-difference button{align-self:flex-start;min-height:30px}}
+
+.share-comparison{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+.share-comparison label{margin:0}
+.share-comparison .share-period[hidden]{display:none}

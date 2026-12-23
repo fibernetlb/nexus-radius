@@ -113,8 +113,9 @@ export function allStatementSheets(statements,period,currency,comparison=null){
   const rows=[['Share','Period','Currency','Opening balance','Income','Expenses','Closing balance']];
   const widths=[25,period.length>10?30:14,14,22,19,19,22];
   if(comparison){
-    rows[0].push('Previous period','Previous income','Income change','Income change %','Previous expenses','Expense change','Expense change %','Previous closing balance','Closing balance change','Closing balance change %');
-    widths.push(30,22,20,22,23,21,23,29,28,31);
+    const prefix=comparison.custom?'Comparison ':'Previous ';
+    rows[0].push(prefix+'period',prefix+'income','Income change','Income change %',prefix+'expenses','Expense change','Expense change %',prefix+'closing balance','Closing balance change','Closing balance change %');
+    widths.push(30,25,20,22,26,21,23,34,28,31);
   }
   function append(share,amounts){
     const row=[share,period,currency,...amounts.map(n=>n/100)];
@@ -131,13 +132,13 @@ export function allStatementSheets(statements,period,currency,comparison=null){
     const statement=statements[key];
     if(comparison){
       const prior=comparison.statements?.[key];
-      if(!prior)throw Error('Previous statement unavailable. Refresh Accounting and retry.');
+      if(!prior)throw Error('Comparison statement unavailable. Refresh Accounting and retry.');
       const sheet=statementSheets({...prior,share,period:comparison.period,currency},true)[0];
-      sheet.name='Previous '+share;
+      sheet.name=(comparison.custom?'Comparison ':'Previous ')+share;
       const [,income,expenses,closing]=comparison.rows[previousSheets.length];
       const totals=sheet.rows.at(-1);
       if(totals[5]!==income/100||totals[6]!==expenses/100||prior.closing!==closing)
-        throw Error('Previous balances changed. Refresh Accounting and retry.');
+        throw Error('Comparison balances changed. Refresh Accounting and retry.');
       previousSheets.push(sheet);
     }
     details.push(statementSheets({...statement,share,period,currency},true)[0]);

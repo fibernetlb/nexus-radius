@@ -53,7 +53,7 @@ export function shareSummaryRows(balances,code,yearly){
 export async function showExpenses({main,request,toast}){
   const path='/company-expenses', host=el('div');
   main.replaceChildren(host);
-  let compareShares=false,summaryYear=false,section='Overview',category='All',revision=0;
+  let compareShares=false,manualComparison=false,comparisonDates=null,summaryYear=false,section='Overview',category='All',revision=0;
   const positions={expenses:{query:'',left:0,top:0},payments:{query:'',left:0,top:0}};
   const field=(title,node)=>el('label',{class:'rf-field'},title,node);
   const money=(n,c)=>c+' '+(n/100).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -866,13 +866,38 @@ export async function showExpenses({main,request,toast}){
       const dates=el('div',{class:'share-dates',hidden:true},el('label',{},'From',start),el('label',{},'Through',end),
         button('Apply',applyRange),el('small',{},'Includes both dates.'));
       let comparisonId=0,priorPeriod=null;
-      const comparisonFor=code=>priorPeriod?{bounds:priorPeriod.bounds,period:priorPeriod.period,rows:shareSummaryRows(priorPeriod.balances,code,false)}:null;
+      const comparisonFor=code=>priorPeriod?{custom:priorPeriod.custom,bounds:priorPeriod.bounds,period:priorPeriod.period,rows:shareSummaryRows(priorPeriod.balances,code,false)}:null;
       const exportBlocked=()=>busy||(custom&&!activeRange)||(compareShares&&!priorPeriod);
       const compare=el('input',{type:'checkbox',checked:compareShares,onchange:()=>{
         compareShares=compare.checked;
         renderSummary();
       }});
-      const comparison=el('div',{class:'share-comparison'},el('label',{},compare,'Compare previous period'));
+      const comparisonInput=(key,label)=>el('input',{type:'date','aria-label':label,min:'2000-01-01',max:'2099-12-31',
+        required:true,value:comparisonDates?.[key]??'',oninput:()=>{
+          comparisonId++;
+          priorPeriod=null;
+          comparisonDates=null;
+          exportSummary.disabled=true;
+          output.replaceChildren(el('p',{role:'status'},'Click Apply comparison to update the amounts.'));
+        }});
+      const from= comparisonInput('start','Comparison start'),through=comparisonInput('end','Comparison end');
+      const comparisonFields=el('div',{class:'share-dates',hidden:true},
+        el('label',{},'Compare from',from),el('label',{},'Through',through),
+        button('Apply comparison',()=>{
+          if(!from.checkValidity()||!through.checkValidity()||from.value>through.value){
+            output.replaceChildren(el('p',{role:'alert'},'Choose a valid comparison start on or before the end date.'));
+            return;
+          }
+          comparisonDates={start:from.value,end:through.value};
+          renderSummary();
+        }),el('small',{},'Includes both dates.'));
+      const modes=['Previous period','Custom dates'].map((name,i)=>el('button',{type:'button',onclick:()=>{
+        manualComparison=Boolean(i);
+        renderSummary();
+      }},name));
+      const modeBar=el('div',{class:'share-period',role:'group','aria-label':'Comparison type'},modes);
+      const comparison=el('div',{},el('div',{class:'share-comparison'},
+        el('label',{},compare,'Compare'),modeBar),comparisonFields);
       function invalidate(){
         comparisonId++;
         sequence++;
@@ -954,19 +979,28 @@ export async function showExpenses({main,request,toast}){
         exportSummary.disabled=exportBlocked();
         exportSummary.title=compareShares?'Download summary and all three shares for both periods':'Download summary and all three share statements for '+selected;
         highlight();
+        modeBar.hidden=!compareShares;
+        comparisonFields.hidden=!compareShares||!manualComparison;
+        modes.forEach((c,i)=>c.setAttribute('aria-pressed',String(Boolean(i)===manualComparison)));
         if(custom&&!range)return;
         let prior=null,note=null,previousBounds=null;
         if(compareShares){
-          const dates=previousSharePeriod(period,summaryYear,range,preset);
+          const automatic=previousSharePeriod(period,summaryYear,range,preset);
+          if(manualComparison&&!comparisonDates){
+            if(!from.value&&!through.value){from.value=automatic.start;through.value=automatic.end}
+            output.replaceChildren(el('p',{role:'status'},'Select comparison dates and click Apply comparison.'));
+            return;
+          }
+          const dates=manualComparison?comparisonDates:automatic;
           output.replaceChildren(el('p',{role:'status'},'Comparing periods...'));
           try{
             const result=await request(path+'?'+new URLSearchParams({scope:'range',...dates,wallet:'all',direction:'summary'}));
             if(requestId!==comparisonId)return;
             previousBounds={scope:'range',start:dates.start,end:dates.end};
             prior=result.balances;
-            priorPeriod={bounds:previousBounds,period:dates.start+' to '+dates.end,balances:prior};
+            priorPeriod={custom:manualComparison,bounds:previousBounds,period:dates.start+' to '+dates.end,balances:prior};
             exportSummary.disabled=exportBlocked();
-            note=el('small',{class:'share-compare-note'},'Previous period: '+dates.start+' to '+dates.end+' | Change = selected minus previous');
+            note=el('small',{class:'share-compare-note'},(manualComparison?'Comparison ':'Previous period ')+dates.start+' to '+dates.end+' | Change = selected minus comparison');
           }catch(e){
             if(requestId!==comparisonId)return;
             note=el('p',{role:'alert'},'Comparison unavailable. '+e.message);
@@ -983,12 +1017,12 @@ export async function showExpenses({main,request,toast}){
             const tone=delta===0?'neutral':(j===2?delta<0:delta>0)?'green':'red';
             const share=shares[i]??'All shares';
             return el('div',{class:'share-difference'},el('button',{
-              type:'button','aria-haspopup':'dialog',title:'Previous transactions for '+comparison.period,
-              'aria-label':[share,'Previous',labels[j],comparison.period,code,fmt(before)].join(' '),
+              type:'button','aria-haspopup':'dialog',title:'Transactions for '+comparison.period,
+              'aria-label':[share,comparison.custom?'Comparison':'Previous',labels[j],comparison.period,code,fmt(before)].join(' '),
               onclick:()=>shareTransactions(keys[i]??'combined',code,null,'closing',labels[j],before,
                 [null,'income','expenses','closing'][j],previousBounds)
-            },'Prev '+fmt(before)),
-              el('strong',{class:'acct-'+tone},'Change '+(delta>0?'+':'')+fmt(delta)+' ',el('span',{style:{whiteSpace:'nowrap'},title:ratio===null?'Previous amount was zero':'Change divided by the absolute previous amount'},'('+percent+')')));
+            },(comparison.custom?'Compare ':'Prev ')+fmt(before)),
+              el('strong',{class:'acct-'+tone},'Change '+(delta>0?'+':'')+fmt(delta)+' ',el('span',{style:{whiteSpace:'nowrap'},title:ratio===null?'Comparison amount was zero':'Change divided by the absolute comparison amount'},'('+percent+')')));
           }
           function row(values,i){
             const share=shares[i]??'All shares',month=summaryYear?null:period;

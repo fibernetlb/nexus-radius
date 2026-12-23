@@ -122,6 +122,11 @@ test('optional comparison exports signed cents and previous dates without changi
  const compared=allStatementSheets(data,'2026-02','USD',before);
  assert.equal(normal[0].rows[0].length,7);
  assert.deepEqual(compared.slice(1,4),normal.slice(1));
+ const custom=allStatementSheets(data,'2026-02','USD',{...before,custom:true});
+ assert.deepEqual(custom.slice(4).map(s=>s.name),['Comparison Bandwidth Share','Comparison Company Share','Comparison CEO Share']);
+ assert.equal(custom[0].rows[0][7],'Comparison period');
+ assert.deepEqual(custom[0].rows.slice(1),compared[0].rows.slice(1));
+ assert.ok((await writeXlsx(custom)).length>1000);
  assert.deepEqual(compared.slice(4).map(s=>s.name),['Previous Bandwidth Share','Previous Company Share','Previous CEO Share']);
  assert.deepEqual(compared[4].rows.map(r=>r[7]).slice(1),[0,1.53,-0.48,-0.48]);
  assert.equal(compared[6].rows[1][0],before.period);
