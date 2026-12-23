@@ -122,6 +122,12 @@ test('optional comparison exports signed cents and previous dates without changi
  const compared=allStatementSheets(data,'2026-02','USD',before);
  assert.equal(normal[0].rows[0].length,7);
  assert.deepEqual(compared.slice(1,4),normal.slice(1));
+ for(const [sheets,enabled] of [[normal,false],[compared,true]]){
+   const archive=new TextDecoder().decode(await writeXlsx(sheets));
+   for(const name of ['xl/drawings/drawing1.xml','xl/charts/chart1.xml','xl/charts/chart2.xml','xl/charts/chart3.xml']){
+     assert.equal(archive.includes(name),enabled);
+   }
+ }
  const custom=allStatementSheets(data,'2026-02','USD',{...before,custom:true});
  assert.deepEqual(custom.slice(4).map(s=>s.name),['Comparison Bandwidth Share','Comparison Company Share','Comparison CEO Share']);
  assert.equal(custom[0].rows[0][7],'Comparison period');

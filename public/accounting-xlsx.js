@@ -152,7 +152,7 @@ export function allStatementSheets(statements,period,currency,comparison=null){
     append(share,amounts);
   }
   append('All shares',totals);
-  return [{name:'Summary',amounts:true,percentages:comparison?[10,13,16]:[],widths,rows},...details,...previousSheets];
+  return [{name:'Summary',shareCharts:Boolean(comparison),amounts:true,percentages:comparison?[10,13,16]:[],widths,rows},...details,...previousSheets];
 }
 
 export async function downloadAllStatements(statements,period,currency,comparison=null){
