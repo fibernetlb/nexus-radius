@@ -133,6 +133,33 @@ export async function downloadAllStatements(statements,period,currency){
   }
 }
 
+export function summaryTransactionSheet({share,period,currency,label,items,opening,closing}){
+  const names={bandwidth:'Bandwidth Share',company:'Company Share',ceo:'CEO Share'};
+  const rows=[['Date','Share','Type','Reseller / payee','Details','Currency','Income','Expense','Running balance'],
+    [period,share,'Opening balance','',label,currency,null,null,opening/100]];
+  let income=0,expenses=0;
+  for(const row of items){
+    const receipt=row.cents>0;
+    if(receipt)income+=row.cents;
+    else expenses-=row.cents;
+    // Filtered statements keep the full ledger balance at each transaction.
+    rows.push([row.day,names[row.wallet]??share,receipt?'Income':'Expense',row.label,row.detail.replaceAll('_',' '),
+      currency,receipt?row.cents/100:null,receipt?null:-row.cents/100,row.balance/100]);
+  }
+  rows.push([period,share,'Closing balance','Period balance',label==='Closing balance'?'All transactions':'Balances include both income and expenses',
+    currency,income/100,expenses/100,closing/100]);
+  return {name:label,amounts:true,widths:[16,24,22,38,48,14,18,18,23],rows};
+}
+
+export async function downloadSummaryTransactions(data){
+  const filename=[data.share,data.label,data.period,data.currency].join('-').replaceAll(' ','-')+'.xlsx';
+  try{await downloadWorkbook([summaryTransactionSheet(data)],filename)}
+  catch(e){
+    if(e.message.includes('Workbook too large'))throw Error('Transaction export too large. Select a shorter period or an individual share.');
+    throw e;
+  }
+}
+
 export function downloadStatement(data){
   return downloadWorkbook(statementSheets(data),[data.share.replaceAll(' ','-'),data.period,data.currency].join('-')+'.xlsx');
 }

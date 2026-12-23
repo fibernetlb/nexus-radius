@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {accountingSheets,statementSheets,allStatementSheets} from '../public/accounting-xlsx.js';
+import {accountingSheets,statementSheets,allStatementSheets,summaryTransactionSheet} from '../public/accounting-xlsx.js';
 import {writeXlsx} from '../public/subscriber-xlsx.js';
 
 test('annual export preserves inactive resellers, separate currencies, losses and cents',async()=>{
@@ -80,4 +80,16 @@ test('dashboard separates currency and uses period opening and paid expenses',as
  {wallet:'company',currency:'USD',opening:999}];
  assert.deepEqual(shareSummaryRows(b,'EUR',false),[[0,0,0,0],[-40,20,60,-80],[5,10,0,15],[-35,30,60,-65]]);
  assert.deepEqual(shareSummaryRows(b,'EUR',true)[3],[3,215,60,158]);
+});
+
+test('filtered export keeps ledger balances across hidden receipts and pagination',async()=>{
+ const data={share:'All shares',period:'2026-04',currency:'USD',label:'Expenses',opening:-100,closing:501,
+   items:Array.from({length:21},(_,i)=>({day:'2026-04-01',wallet:'ceo',cents:-25,label:'=Text',detail:'office_rent',balance:1000-i*25}))};
+ const sheet=summaryTransactionSheet(data);
+ assert.equal(sheet.rows.length,24);
+ assert.deepEqual(sheet.rows[2],['2026-04-01','CEO Share','Expense','=Text','office rent','USD',null,0.25,10]);
+ assert.equal(sheet.rows.at(-2).at(-1),5);
+ assert.deepEqual(sheet.rows.at(-1).slice(-3),[0,5.25,5.01]);
+ assert.equal(summaryTransactionSheet({...data,items:[]}).rows.length,3);
+ assert.ok((await writeXlsx([sheet])).length>1000);
 });

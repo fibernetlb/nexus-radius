@@ -1,4 +1,4 @@
-import {accountingLabels,annualRecords,downloadAccounting,downloadStatement,downloadAllStatements} from './accounting-xlsx.js';
+import {accountingLabels,annualRecords,downloadAccounting,downloadStatement,downloadAllStatements,downloadSummaryTransactions} from './accounting-xlsx.js';
 import {referenceElement as el,referenceButton as button,referencePanel as panel,referenceHeading as heading,
   referenceDialog as dialog,referenceTabs as tabs,referenceTable as table} from './reference-layout.js';
 
@@ -717,15 +717,17 @@ export async function showExpenses({main,request,toast}){
               if(all){
                 const {statements}=await request(path+'?'+new URLSearchParams({month:month??period,scope:month?'month':'year',wallet:'all',currency,direction}));
                 if(popup.open)await downloadAllStatements(statements,selected,currency);
+              }else if(filter){
+                await downloadSummaryTransactions({share:title,label,period:selected,currency,items:visible,opening,closing});
               }else await downloadStatement({share:shares[keys.indexOf(wallet)],period:selected,currency,items,opening,closing});
             }catch(e){body.prepend(el('p',{role:'alert'},e.message))}
             finally{control.disabled=false}
-          },{icon:'download',title:all?'Download summary and three share statements for '+date+' in '+currency:'Download this share only'});
+          },{icon:'download',title:all?'Download summary and three share statements for '+date+' in '+currency:'Download all pages of the displayed transactions'});
           body.replaceChildren(el('div',{class:'share-bounds'},[['Opening balance',opening],['Closing balance',closing]].map(([title,n])=>
             el('div',{},el('small',{},title),el('strong',{class:n<0?'acct-red':'acct-blue'},money(n,currency))))),
             ...(filtered?[el('p',{class:'share-filter-note'},el('strong',{},label+' '+money(shown,currency)), ' | Running balances include both income and expenses.')]:[]),
             el('div',{class:'share-export'},el('p',{},visible.length+(visible.length===1?' transaction':' transactions')+' | Oldest first'),
-              ...(filtered?[]:combined?[exportButton(true)]:[exportButton(false),exportButton(true)])),
+              exportButton(false),...(filtered?[]:[exportButton(true)])),
             ...(shown!==expected?[el('p',{role:'status'},'Transactions changed. Refresh Accounting to update totals.')]:[]),
             table({rows:visible,columns:columns.map(c=>({...c,sortable:false})),emptyText:filtered?'No matching transactions.':'No transactions. Opening balance carried forward.'}));
           return;
