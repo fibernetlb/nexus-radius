@@ -58,9 +58,7 @@ test('Grouped peak shaping keeps matching authorization and CoA rates, FUP state
   assert.equal(fields.stage_level, 2);
   assert.equal(fields.threshold_bytes, 12000000000);
   const rates = fields.radius_attributes.map(a => a.value);
-  assert.equal(rates[0], '0k/512k');
-  assert.equal(rates[1], 'QOS;Unlimited=512k;Real=512k;WhatsApp=160k;FBCache=512k;GGCache=512k;Akamai=512k;Media=512k;Cache=512k;Online=512k');
-  assert.equal(rates[2], 'QOS-FLOW;1220=512k;1320=100k;1420=512k');
+  for(const i of [0,1,2])assert.equal(rates[i],base.radius_attributes[i].value);
   assert.equal(rates[3], 'QOS-CDN;total=512k');
   assert.equal(rates[5], 'QOS-INTERNATIONAL;total=512k');
   for (const i of [4, 6, 7]) assert.equal(rates[i], base.radius_attributes[i].value);
@@ -89,9 +87,13 @@ test('All grouped catalogue stages accept minimum, typical and maximum download 
         const capped = capAbusePolicy(original, { download_kbps });
         const [base, ...groups] = decodeServicePolicy(capped).radius_attributes;
         assert.match(base.value, /^0k\/\d+k$/);
-        assert.ok(Number(base.value.slice(3, -1)) <= download_kbps);
-        for (const group of groups) for (const [, rate] of group.value.matchAll(/=(\d+)k/g))
-          assert.ok(Number(rate) >= 64 && Number(rate) <= download_kbps);
+        const initial=decodeServicePolicy(original).radius_attributes;
+        if(initial.some(a=>/^QOS-(CDN|INTERNATIONAL);total=/.test(a.value))){
+          [base,...groups].forEach((a,i)=>{
+            const expected=initial[i].value.replace(/^(QOS-(?:CDN|INTERNATIONAL);total=)([0-9]+)k$/,(m,p,n)=>p+Math.min(+n,download_kbps)+'k');
+            assert.equal(a.value,expected);
+          });
+        }else assert.ok(Number(base.value.slice(3,-1))<=download_kbps);
         assert.equal(networkServicePolicyChanged(original, capped), false);
         assert.equal(networkServicePolicyChanged(capped, original), false);
       }
@@ -175,4 +177,12 @@ test('category costs only change CDN and International totals for both authoriza
   assert.equal(cap(original,{rule:{category_limits:{'QOS-CDN':9000}}}),original);
   assert.equal(capAbusePolicy('rate:8000/1000',rule),'rate:8000/1000');
   assert.equal(capAbusePolicy(grouped(),rule),grouped().replaceAll('QOS-CDN;total=8000k','QOS-CDN;total=700k'));
+});
+
+test('each group independently takes the lower of active FUP and abuse, retaining item and flow rates',()=>{
+  const original=grouped().replaceAll('QOS-CDN;total=8000k','QOS-CDN;total=15000k');
+  for(const rate of [10000,15000,25000]){
+    const result=capAbusePolicy(original,{category_limits:{'QOS-CDN':rate,'QOS-INTERNATIONAL':1000}});
+    assert.equal(result,original.replaceAll('QOS-CDN;total=15000k','QOS-CDN;total='+Math.min(rate,15000)+'k').replaceAll('QOS-INTERNATIONAL;total=2000k','QOS-INTERNATIONAL;total=1000k'));
+  }
 });

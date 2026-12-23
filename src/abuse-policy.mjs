@@ -47,8 +47,10 @@ export function capAbusePolicy(policy, rule) {
   }
   if (policy.startsWith('imported:')) {
     const data = JSON.parse(policy.slice(9));
+    const grouped=data.radius_attributes.some(a=>a.name==='Cisco-AVPair'&&/^QOS-(CDN|INTERNATIONAL);total=/.test(a.value));
+    const totals=rule.category_limits??(grouped?{'QOS-CDN':limit,'QOS-INTERNATIONAL':limit}:null);
     for (const key of ['radius_attributes', 'reply_attributes'])
-      data[key] = data[key].map(a => capAttribute(a, limit, groupCaps, rule.category_limits));
+      data[key] = data[key].map(a => capAttribute(a, totals?null:limit, groupCaps, totals));
     const result = 'imported:' + JSON.stringify(data);
     if (result !== policy) policyFields(result); // Validate the generated RADIUS attributes.
     return result;

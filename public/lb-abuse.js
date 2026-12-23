@@ -82,7 +82,7 @@ function settingsForm(submit,perService){
   }});
   node.append(error);
   const serviceSection=el('section',{class:'lb-service-limits'},
-    el('div',{class:'lb-service-limits-heading'},el('div',{},el('p',{},'Only checked services use detection and peak limits. Enter USD per Mbps to divide each service price by that cost. Leave cost blank for manual Kbit/s or leave a speed blank for no extra limit. Saving replaces previous abuse caps. Normal service and FUP limits still apply.'))));
+    el('div',{class:'lb-service-limits-heading'},el('div',{},el('p',{},'Only checked services use detection and peak limits. Enter USD per Mbps to divide each service price by that cost. Leave cost blank for manual Kbit/s or leave a speed blank for no extra limit. Saving replaces previous abuse caps. The lower of the active service or FUP total and the abuse rate wins for each group. Item and per-flow speeds stay unchanged.'))));
   const serviceScroll=el('div',{class:'lb-service-scroll'}),serviceTable=el('table',{class:'rf-table lb-service-table'}),serviceHead=el('thead'),serviceBody=el('tbody');
   serviceTable.append(serviceHead,serviceBody);
   serviceScroll.append(serviceTable);serviceSection.append(serviceScroll);node.append(serviceSection);
