@@ -1,4 +1,4 @@
-import {accountingLabels,annualRecords,downloadAccounting,downloadStatement} from './accounting-xlsx.js';
+import {accountingLabels,annualRecords,downloadAccounting,downloadStatement,downloadAllStatements} from './accounting-xlsx.js';
 import {referenceElement as el,referenceButton as button,referencePanel as panel,referenceHeading as heading,
   referenceDialog as dialog,referenceTabs as tabs,referenceTable as table} from './reference-layout.js';
 
@@ -689,16 +689,23 @@ export async function showExpenses({main,request,toast}){
             {key:'balance',label:'Running balance',align:'right',render:r=>el('strong',{class:r.balance<0?'acct-red':'acct-blue'},
               el('span',{class:'share-mobile-label'},'Balance '),money(r.balance,currency))}
           ];
+          const exportButton=all=>button(all?'Export all 3 shares':'Export Excel',async event=>{
+            const control=event.currentTarget;
+            control.disabled=true;
+            body.querySelector('[role=alert]')?.remove();
+            try{
+              const selected=month??period.slice(0,4);
+              if(all){
+                const {statements}=await request(path+'?'+new URLSearchParams({month:month??period,scope:month?'month':'year',wallet:'all',currency,direction}));
+                if(popup.open)await downloadAllStatements(statements,selected,currency);
+              }else await downloadStatement({share:shares[keys.indexOf(wallet)],period:selected,currency,items,opening,closing});
+            }catch(e){body.prepend(el('p',{role:'alert'},e.message))}
+            finally{control.disabled=false}
+          },{icon:'download',title:all?'Download three Excel sheets for '+date+' in '+currency:'Download this share only'});
           body.replaceChildren(el('div',{class:'share-bounds'},[['Opening balance',opening],['Closing balance',closing]].map(([title,n])=>
             el('div',{},el('small',{},title),el('strong',{class:n<0?'acct-red':'acct-blue'},money(n,currency))))),
             el('div',{class:'share-export'},el('p',{},items.length+(items.length===1?' transaction':' transactions')+' | Oldest first'),
-              button('Export Excel',async event=>{
-                const control=event.currentTarget;
-                control.disabled=true;
-                try{await downloadStatement({share:shares[keys.indexOf(wallet)],period:month??period.slice(0,4),currency,items,opening,closing})}
-                catch(e){body.querySelector('[role=alert]')?.remove();body.prepend(el('p',{role:'alert'},e.message))}
-                finally{control.disabled=false}
-              },{icon:'download',title:'Export all statement transactions and running balances'})),
+              exportButton(false),exportButton(true)),
             ...(closing!==expected?[el('p',{role:'status'},'Transactions changed. Refresh Accounting to update totals.')]:[]),
             table({rows:items,columns:columns.map(c=>({...c,sortable:false})),emptyText:'No transactions. Opening balance carried forward.'}));
           return;

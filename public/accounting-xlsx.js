@@ -79,12 +79,12 @@ export async function downloadAccounting(d){
   return downloadWorkbook(accountingSheets(d),'Accounting-'+d.period.slice(0,4)+'.xlsx');
 }
 
-export function statementSheets({share,period,currency,items,opening,closing}){
+export function statementSheets({share,period,currency,items,opening,closing},combined=false){
   const sheets=[];
   let balance=opening;
   // Reserve three rows for headings and both balances on every worksheet.
-  const limit=9998;
-  if(items.length>8*limit)throw Error('Statement exceeds Excel export capacity. Export by month instead.');
+  const limit=combined?80000:9998;
+  if(items.length>(combined?limit:8*limit))throw Error('Statement exceeds Excel export capacity. Export by month instead.');
   for(let offset=0;offset<items.length||offset===0;offset+=limit){
     const rows=[['Date','Type','Reseller / payee','Details','Currency','Income','Expense','Running balance'],
       [period,offset?'Carried forward':'Opening balance',share,'',currency,null,null,balance/100]];
@@ -102,6 +102,20 @@ export function statementSheets({share,period,currency,items,opening,closing}){
   }
   if(balance!==closing)throw Error('Closing balance mismatch. Reopen the statement.');
   return sheets;
+}
+
+export function allStatementSheets(statements,period,currency){
+  return [['bandwidth','Bandwidth Share'],['company','Company Share'],['ceo','CEO Share']].map(([key,share])=>
+    statementSheets({...statements[key],share,period,currency},true)[0]);
+}
+
+export async function downloadAllStatements(statements,period,currency){
+  const sheets=allStatementSheets(statements,period,currency);
+  try{await downloadWorkbook(sheets,'All-Shares-'+period+'-'+currency+'.xlsx')}
+  catch(e){
+    if(e.message.includes('Workbook too large'))throw Error('Combined workbook too large. Export shorter periods or individual shares.');
+    throw e;
+  }
 }
 
 export function downloadStatement(data){

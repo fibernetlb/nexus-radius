@@ -66,7 +66,7 @@ ${colors.map((_,i)=>`<xf numFmtId="49" fontId="1" fillId="${i+2}" borderId="0" x
 </styleSheet>`;
 
 function sheetXml({rows,widths=[],header=true,amounts=false,readOnly=[],addOnly=[],unlocked=[]},budget){
-  requireValue(Array.isArray(rows)&&rows.length>0&&rows.length<=maxRows,tooBig);
+  requireValue(Array.isArray(rows)&&rows.length>0&&rows.length<=(amounts?80003:maxRows),tooBig);
   const n=rows.reduce((n,row)=>Math.max(n,row.length),0);
   requireValue(n>0&&n<=maxCols&&(budget.cells-=rows.length*n)>=0,tooBig);
   const range='A1:'+columnName(n-1)+rows.length;
