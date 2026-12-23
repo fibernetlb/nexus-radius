@@ -93,3 +93,13 @@ test('a complete edit rejects policies too large for an authenticated CoA packet
  assert.ok(settings.base.custom.every(a=>Buffer.byteLength(a.value)<=247));
  assert.throws(()=>editImportedService(existing,{service_settings:settings}),/4096-byte CoA packet/);
 });
+
+test('FUP group totals respect the base cap without rewriting item or flow speeds',()=>{
+ const existing=plan(),settings=copy(existing.service_settings);
+ const stage=settings.daily_fup[0],total=stage.custom.find(a=>a.value.startsWith('QOS-CDN;'));
+ total.value='QOS-CDN;total=15000k';
+ assert.throws(()=>editImportedService(existing,{service_settings:settings}),/FUP 1.*CDN requested 15000.*10000.*5000/);
+ total.value='QOS-CDN;total=9000k';
+ const saved=editImportedService(existing,{service_settings:settings});
+ assert.deepEqual(saved.service_settings.daily_fup[0].custom,stage.custom);
+});

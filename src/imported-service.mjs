@@ -327,6 +327,15 @@ export function editImportedService(existingPlan, input) {
     if (levels.has(stage.level) || (i && (daily_fup[i - 1].threshold_bytes >= stage.threshold_bytes || daily_fup[i - 1].level >= stage.level))) error('Daily FUP levels and thresholds must be unique and increase together');
     levels.add(stage.level);
   }
+  const totals = stage => new Map(stage.custom.flatMap(a=>{
+    const match=/^QOS-(CDN|INTERNATIONAL);total=([0-9]+)k$/i.exec(a.value);
+    return match?[[match[1],Number(match[2])]]:[];
+  }));
+  const maximum=totals(base);
+  for(const stage of daily_fup)for(const [group,rate] of totals(stage)){
+    const cap=maximum.get(group);
+    if(cap&&rate>cap)error(name+' / FUP '+stage.level+' / '+group+' requested '+rate+' Kbit/s, main cap '+cap+' Kbit/s, excess '+(rate-cap)+' Kbit/s');
+  }
   const service_settings = { ...clone(existing), billing, quota, base, daily_fup };
   const first = daily_fup[0] ?? base;
   return { name, price_cents, currency, cycle_days: unit === 'month' ? Math.min(366, count * 30) : Math.min(366, count), daily_quota_bytes: daily_fup[0]?.threshold_bytes ?? 0, down_kbps: base.download_kbps, up_kbps: 0, fup_down_kbps: first.download_kbps, fup_up_kbps: 0, international_kbps: international(base), fup_international_kbps: international(first), source_host: existingPlan.source_host, source_id: existingPlan.source_id, source_hash: existingPlan.source_hash, service_settings, local_edited: true };
