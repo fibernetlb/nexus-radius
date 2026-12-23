@@ -67,5 +67,26 @@ export function shareReport(db,period){
     FROM company_share_entries GROUP BY wallet,currency`).all(start,start,end,start,end);
   const entries=db.prepare(`SELECT e.*,r.bandwidth,r.company,r.ceo FROM company_share_entries e
     JOIN company_share_rules r ON r.revision=e.revision WHERE day BETWEEN ? AND ? ORDER BY day DESC,recorded DESC,source`).all(start,end);
+  const year=period.slice(0,4);
+  const activity=db.prepare(`SELECT wallet,currency,substr(day,1,7) month,
+    sum(CASE WHEN cents>0 THEN cents ELSE 0 END) income,
+    sum(CASE WHEN cents<0 THEN -cents ELSE 0 END) expenses
+    FROM company_share_entries WHERE day BETWEEN ? AND ? GROUP BY wallet,currency,month`)
+    .all(year+'-01-01',year+'-12-31');
+  for(const b of balances){
+    const byMonth=new Map(activity.filter(a=>a.wallet===b.wallet&&a.currency===b.currency).map(a=>[a.month,a]));
+    let closing=b.opening;
+    for(const a of byMonth.values())if(a.month<period)closing-=a.income-a.expenses;
+    const totals={opening:closing,income:0,expenses:0};
+    const months=Array.from({length:12},(_,index)=>{
+      const month=year+'-'+String(index+1).padStart(2,'0');
+      const {income=0,expenses=0}=byMonth.get(month)??{};
+      totals.income+=income;
+      totals.expenses+=expenses;
+      closing+=income-expenses;
+      return {month,income,expenses,net:income-expenses,closing};
+    });
+    b.year={months,...totals,net:totals.income-totals.expenses,closing};
+  }
   return {rule:currentSplit(db),balances,entries};
 }

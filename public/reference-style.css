@@ -825,3 +825,16 @@ html[data-dashboard-style="reference"] .rf-main table.lb-service-table :is(th,td
  .acct-statements .rf-table td:nth-child(2):not(:last-child){font-weight:600}
  .acct-statements .acct-split{scroll-margin-top:65px}
 }
+
+.share-year{overflow-x:auto;max-width:100%}
+.share-year table{border-collapse:separate;border-spacing:0;width:100%;font-variant-numeric:tabular-nums}
+.share-year :is(th,td){font-size:12px;text-align:right;padding:9px 7px;border-bottom:1px solid var(--rf-line);white-space:nowrap}
+.share-year thead th,.share-year tr>:last-child{background:#f1f5f9;color:#253751;font-weight:700}
+.share-year tr>:first-child{position:sticky;left:0;background:#fff;text-align:left;color:#243044;box-shadow:1px 0 var(--rf-line)}
+.share-year tr:last-child>*{font-weight:750;background:#eef5ff}
+.share-year tr>.chosen{background:#fff1e4}
+.share-year tr>.acct-red{color:#b42318}
+.share-year th button{border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;padding:3px}
+.share-year th button:hover{color:#a34200;text-decoration:underline}
+.share-year-note{display:block;padding:8px 12px;color:#506076}
+@media(max-width:700px){.share-year tr>:first-child{white-space:normal;min-width:85px}}

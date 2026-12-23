@@ -669,6 +669,25 @@ export async function showExpenses({main,request,toast}){
         el('div',{},rule?shares.map((label,i)=>label+' '+rule[keys[i]]/100+'%').join(' · '):'Inactive · Set percentages to start with zero balances.')),
         button(rule?'Edit percentages':'Set percentages',editSplit,{variant:'primary'}));
     }
+    function shareYear(key,code){
+      const year=period.slice(0,4);
+      const data=balances.find(b=>b.wallet===key&&b.currency===code)?.year??{};
+      const months=d.annual.map(r=>r.month);
+      const fmt=n=>((n??0)/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+      const headings=months.map((m,i)=>el('th',{scope:'col',class:m===period?'chosen':''},
+        el('button',{type:'button',title:'View '+m+' statement',onclick:()=>load(m).catch(e=>toast(e.message,true))},
+          new Date(+year,i,1).toLocaleString('en',{month:'short'}))));
+      const rows=[['Income','income','green'],['Expenses','expenses','orange'],['Net change','net','blue'],['Remaining balance','closing','blue']];
+      return panel(section+' · '+year+' · '+code,
+        el('div',{class:'share-year',tabindex:0},el('table',{'aria-label':section+' yearly statement '+year+' '+code},
+          el('thead',{},el('tr',{},el('th',{scope:'col'},code),headings,el('th',{scope:'col'},'Year total'))),
+          el('tbody',{},rows.map(([label,field,tone])=>el('tr',{},el('th',{scope:'row'},label),
+            [...months, null].map((m,i)=>{
+              const n=(m?data.months?.[i]:data)?.[field]??0;
+              return el('td',{class:(m===period?'chosen ':'')+'acct-'+(n<0?'red':tone)},fmt(n));
+            })))))),
+        el('small',{class:'share-year-note'},'Opening balance '+money(data.opening??0,code)+' · Remaining balance carries forward. The final column shows the closing balance from recorded payments.'));
+    }
     function statement(){
       const key=keys[shares.indexOf(section)],rows=entries.filter(r=>r.wallet===key);
       const codes=new Set([currency,...balances.filter(b=>b.wallet===key).map(b=>b.currency)]);
@@ -676,7 +695,7 @@ export async function showExpenses({main,request,toast}){
         const b=balances.find(r=>r.wallet===key&&r.currency===code)??{balance:0,income:0,paid:0,opening:0};
         return metrics([['Opening',b.opening,'blue'],['Allocated',b.income,'green'],['Payments',b.paid,'orange'],
           ['Closing',b.opening+b.income-b.paid,'blue'],[b.balance<0?'Current shortfall':'Current balance',b.balance,'green']],code);
-      }),panel(section+' · '+period,table({rows,rowKey:r=>r.source,search:'Search statement',emptyText:'No entries for this month.',columns:[
+      }),...[...codes].map(code=>shareYear(key,code)),panel(section+' · '+period,table({rows,rowKey:r=>r.source,search:'Search statement',emptyText:'No entries for this month.',columns:[
         {key:'day',label:'Date'},{key:'label',label:'Reseller / payee'},{key:'detail',label:'Method / expense'},
         {key:'revision',label:'Split',render:r=>r.cents>0?r[key]/100+'%':'—'},
         {key:'cents',label:'Amount',render:r=>el('strong',{class:r.cents<0?'acct-red':'acct-green'},money(r.cents,r.currency))}]})),
