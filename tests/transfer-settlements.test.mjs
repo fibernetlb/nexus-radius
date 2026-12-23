@@ -327,6 +327,17 @@ test('independent company shares allocate real receipts once and only debit reco
  assert.equal(report().internet.length,1);
  assert.deepEqual(balances(),{bandwidth:-544,company:3012,ceo:262});
  const annual=(month,wallet)=>f.get(path,{month}).shares.balances.find(b=>b.wallet===wallet).year;
+ const details=(wallet,direction,month='2031-02',currency='USD')=>f.get(path,{month,wallet,direction,currency}).items;
+ for(const [wallet,total] of Object.entries({bandwidth:656,company:3012,ceo:262})){
+   assert.equal(details(wallet,'income').reduce((sum,r)=>sum+r.cents,0),total);
+ }
+ assert.deepEqual(details('bandwidth','expenses').map(r=>[r.day,r.label,r.cents]),[['2031-02-10','ISP',-1200]]);
+ assert.deepEqual(details('company','expenses'),[]);
+ assert.deepEqual(details('bandwidth','income','2031-03'),[]);
+ assert.deepEqual(details('bandwidth','income','2031-02','EUR'),[]);
+ assert.throws(()=>details('other','income'),{status:400});
+ assert.throws(()=>details('company','net'),{status:400});
+ assert.throws(()=>f.get(path,{month:'2031-02',wallet:'company',direction:'income',currency:'USD'},f.a.actor),{status:403});
  const year=annual('2031-03','bandwidth');
  assert.equal(year.months.length,12);
  assert.deepEqual(year.months[1],{month:'2031-02',income:656,expenses:1200,net:-544,closing:-544});

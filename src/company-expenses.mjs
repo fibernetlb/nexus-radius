@@ -161,6 +161,16 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
   if(typeof period!=='string'||!validDay(period+'-01'))fail(400,'Invalid month');
   const catalog=()=>db.prepare('SELECT * FROM company_categories ORDER BY rowid').all();
   if(method==='GET'){
+    if(query.wallet!==undefined||query.direction!==undefined){
+      const {wallet,currency,direction}=query;
+      if(!['bandwidth','company','ceo'].includes(wallet)||!['income','expenses'].includes(direction)||
+        typeof currency!=='string'||!/^[A-Z]{3}$/.test(currency))fail(400,'Invalid share statement filter');
+      const items=db.prepare(`SELECT e.day,e.label,e.detail,e.cents,r.bandwidth,r.company,r.ceo
+        FROM company_share_entries e LEFT JOIN company_share_rules r ON e.revision=r.revision
+        WHERE e.wallet=? AND e.currency=? AND e.day BETWEEN ? AND ? AND (e.cents>0)=? AND e.cents<>0
+        ORDER BY e.day DESC,e.recorded DESC,e.source`).all(wallet,currency,period+'-01',period+'-31',Number(direction==='income'));
+      return {data:{items}};
+    }
     const categoryList=catalog(),categories=categoryList.filter(r=>!r.archived).map(r=>r.name);
     if(query.reseller!==undefined){
       if(typeof query.reseller!=='string'||!query.reseller||query.reseller.length>128||

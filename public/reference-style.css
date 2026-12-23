@@ -838,3 +838,7 @@ html[data-dashboard-style="reference"] .rf-main table.lb-service-table :is(th,td
 .share-year th button:hover{color:#a34200;text-decoration:underline}
 .share-year-note{display:block;padding:8px 12px;color:#506076}
 @media(max-width:700px){.share-year tr>:first-child{white-space:normal;min-width:85px}}
+
+.share-year td button{border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;padding:4px 2px;border-radius:4px;text-decoration:underline dotted;text-underline-offset:3px}
+.share-year td button:is(:hover,:focus-visible){background:#ffedd5;color:#853600}
+.share-details{overflow:auto;max-height:70vh}

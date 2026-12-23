@@ -669,6 +669,28 @@ export async function showExpenses({main,request,toast}){
         el('div',{},rule?shares.map((label,i)=>label+' '+rule[keys[i]]/100+'%').join(' · '):'Inactive · Set percentages to start with zero balances.')),
         button(rule?'Edit percentages':'Set percentages',editSplit,{variant:'primary'}));
     }
+    async function shareTransactions(wallet,currency,month,direction,label,expected){
+      const income=direction==='income';
+      const date=new Date(+month.slice(0,4),+month.slice(5)-1,1).toLocaleString('en',{month:'long',year:'numeric'});
+      const body=el('div',{class:'share-details acct-statements'},'Loading transactions...');
+      const popup=dialog(section+' \u00b7 '+label+' \u00b7 '+date,body,{className:'rf-dialog--wide',onClose:()=>popup.remove()});
+      host.append(popup);
+      popup.showModal();
+      try{
+        const {items}=await request(path+'?'+new URLSearchParams({month,wallet,currency,direction}));
+        if(!popup.open)return;
+        const total=items.reduce((sum,row)=>sum+Math.abs(row.cents),0);
+        body.replaceChildren(heading(money(total,currency)),el('p',{},items.length+(items.length===1?' transaction':' transactions')),
+          ...(total!==expected?[el('p',{role:'status'},'Transactions changed. Refresh Accounting to update totals.')]:[]),
+          table({rows:items,emptyText:'No transactions this month.',columns:[
+            {key:'day',label:'Date'},
+            {key:'label',label:income?'Reseller':'Payee'},
+            {key:'detail',label:income?'Payment method':'Expense details',render:r=>r.detail.replaceAll('_',' ')},
+            ...(income?[{key:wallet,label:'Split',render:r=>r[wallet]==null?'':r[wallet]/100+'%'}]:[]),
+            {key:'cents',label:'Amount',align:'right',render:r=>el('strong',{class:income?'acct-green':'acct-orange'},money(Math.abs(r.cents),currency))}
+          ]}));
+      }catch(e){body.replaceChildren(el('p',{role:'alert'},e.message))}
+    }
     function shareYear(key,code){
       const year=period.slice(0,4);
       const data=balances.find(b=>b.wallet===key&&b.currency===code)?.year??{};
@@ -684,7 +706,10 @@ export async function showExpenses({main,request,toast}){
           el('tbody',{},rows.map(([label,field,tone])=>el('tr',{},el('th',{scope:'row'},label),
             [...months, null].map((m,i)=>{
               const n=(m?data.months?.[i]:data)?.[field]??0;
-              return el('td',{class:(m===period?'chosen ':'')+'acct-'+(n<0?'red':tone)},fmt(n));
+              return el('td',{class:(m===period?'chosen ':'')+'acct-'+(n<0?'red':tone)},
+                m&&['income','expenses'].includes(field)?el('button',{type:'button',
+                  'aria-label':[section,label,m,money(n,code)].join(' '),title:'View transactions',
+                  onclick:()=>shareTransactions(key,code,m,field,label,n)},fmt(n)):fmt(n));
             })))))),
         el('small',{class:'share-year-note'},'Opening balance '+money(data.opening??0,code)+' · Remaining balance carries forward. The final column shows the closing balance from recorded payments.'));
     }
