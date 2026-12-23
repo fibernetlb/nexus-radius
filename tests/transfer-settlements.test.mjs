@@ -383,6 +383,14 @@ test('independent company shares allocate real receipts once and only debit reco
  assert.deepEqual(ledger('2032-01','year','combined'),{opening:2730,closing:2730,items:[]});
  assert.throws(()=>details('all','income'),{status:400});
  assert.throws(()=>f.get(path,{wallet:'all',direction:'closing',currency:'USD'},f.a.actor),{status:403});
+ const range=(start,end,direction='summary',wallet='all')=>f.get(path,{scope:'range',start,end,direction,wallet,currency:'USD'});
+ const single=range('2031-02-10','2031-02-10','closing','bandwidth');
+ assert.equal(single.items.filter(r=>r.cents<0)[0].cents,-1200);
+ assert.equal(range('2031-02-10','2031-02-10').balances.find(r=>r.wallet==='bandwidth').paid,1200);
+ assert.equal(range('2031-03-01','2032-01-02').balances.find(r=>r.wallet==='bandwidth').opening,-544);
+ assert.deepEqual(range('2030-12-31','2031-02-28','closing','combined'),combined);
+ assert.throws(()=>range('2031-02-29','2031-03-01'),{status:400});
+ assert.throws(()=>range('2031-02-11','2031-02-10'),{status:400});
  const year=annual('2031-03','bandwidth');
  assert.equal(year.months.length,12);
  assert.deepEqual(year.months[1],{month:'2031-02',income:656,expenses:1200,net:-544,closing:-544});

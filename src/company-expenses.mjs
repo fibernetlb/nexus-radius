@@ -163,8 +163,18 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
   if(method==='GET'){
     if(query.wallet!==undefined||query.direction!==undefined){
       const {wallet,currency,direction,scope='month'}=query;
-      if(!['year','month'].includes(scope))fail(400,'Invalid share period');
-      const [start,end]=scope==='year'?[period.slice(0,4)+'-01-01',period.slice(0,4)+'-12-31']:[period+'-01',period+'-31'];
+      if(!['year','month','range'].includes(scope))fail(400,'Invalid share period');
+      if(scope==='range'&&(!validDay(query.start)||!validDay(query.end)||query.start>query.end))
+        fail(400,'Choose valid dates with the start on or before the end.');
+      const [start,end]=scope==='range'?[query.start,query.end]:scope==='year'?[period.slice(0,4)+'-01-01',period.slice(0,4)+'-12-31']:[period+'-01',period+'-31'];
+      if(scope==='range'&&wallet==='all'&&direction==='summary'){
+        const balances=db.prepare(`SELECT wallet,currency,
+          sum(CASE WHEN day<? THEN cents ELSE 0 END) opening,
+          sum(CASE WHEN day>=? AND cents>0 THEN cents ELSE 0 END) income,
+          sum(CASE WHEN day>=? AND cents<0 THEN -cents ELSE 0 END) paid
+          FROM company_share_entries WHERE day<=? GROUP BY wallet,currency`).all(start,start,start,end);
+        return {data:{balances}};
+      }
       const wallets=['bandwidth','company','ceo'];
       const consolidated=wallet==='combined'&&direction==='closing';
       const combined=(wallet==='all'||consolidated)&&direction==='closing';

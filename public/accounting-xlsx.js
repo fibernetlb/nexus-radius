@@ -98,7 +98,7 @@ export function statementSheets({share,period,currency,items,opening,closing},co
         row.cents>0?row.cents/100:null,row.cents<0?-row.cents/100:null,balance/100]);
     }
     rows.push([period,offset+limit<items.length?'Carry forward':'Closing balance',share,'Sheet totals',currency,income/100,expenses/100,balance/100]);
-    sheets.push({name:share+(items.length>limit?' '+(sheets.length+1):''),amounts:true,widths:[16,22,42,38,14,18,18,23],rows});
+    sheets.push({name:share+(items.length>limit?' '+(sheets.length+1):''),amounts:true,widths:[period.length>10?30:16,22,42,38,14,18,18,23],rows});
   }
   if(balance!==closing)throw Error('Closing balance mismatch. Reopen the statement.');
   return sheets;
@@ -121,7 +121,7 @@ export function allStatementSheets(statements,period,currency){
     rows.push([share,period,currency,...amounts.map(n=>n/100)]);
   }
   rows.push(['All shares',period,currency,...totals.map(n=>n/100)]);
-  return [{name:'Summary',amounts:true,widths:[25,14,14,22,19,19,22],rows},...details];
+  return [{name:'Summary',amounts:true,widths:[25,period.length>10?30:14,14,22,19,19,22],rows},...details];
 }
 
 export async function downloadAllStatements(statements,period,currency){
@@ -148,7 +148,7 @@ export function summaryTransactionSheet({share,period,currency,label,items,openi
   }
   rows.push([period,share,'Closing balance','Period balance',label==='Closing balance'?'All transactions':'Balances include both income and expenses',
     currency,income/100,expenses/100,closing/100]);
-  return {name:label,amounts:true,widths:[16,24,22,38,48,14,18,18,23],rows};
+  return {name:label,amounts:true,widths:[period.length>10?30:16,24,22,38,48,14,18,18,23],rows};
 }
 
 export async function downloadSummaryTransactions(data){

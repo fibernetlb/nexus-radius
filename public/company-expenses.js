@@ -682,17 +682,18 @@ export async function showExpenses({main,request,toast}){
         el('div',{},rule?shares.map((label,i)=>label+' '+rule[keys[i]]/100+'%').join(' · '):'Inactive · Set percentages to start with zero balances.')),
         button(rule?'Edit percentages':'Set percentages',editSplit,{variant:'primary'}));
     }
-    async function shareTransactions(wallet,currency,month,direction,label,expected,filter=null){
+    async function shareTransactions(wallet,currency,month,direction,label,expected,filter=null,range=null){
       const combined=wallet==='combined';
       const title=combined?'All shares':shares[keys.indexOf(wallet)];
       const income=direction==='income';
-      const date=!month?period.slice(0,4):new Date(+month.slice(0,4),+month.slice(5)-1,1).toLocaleString('en',{month:'long',year:'numeric'});
+      const bounds=range??{month:month??period,scope:month?'month':'year'};
+      const date=range?range.start+' to '+range.end:!month?period.slice(0,4):new Date(+month.slice(0,4),+month.slice(5)-1,1).toLocaleString('en',{month:'long',year:'numeric'});
       const body=el('div',{class:'share-details acct-statements'},'Loading transactions...');
       const popup=dialog(title+' \u00b7 '+label+' \u00b7 '+date,body,{className:'rf-dialog--wide',onClose:()=>popup.remove()});
       host.append(popup);
       popup.showModal();
       try{
-        const {items,opening,closing}=await request(path+'?'+new URLSearchParams({month:month??period,scope:month?'month':'year',wallet,currency,direction}));
+        const {items,opening,closing}=await request(path+'?'+new URLSearchParams({...bounds,wallet,currency,direction}));
         if(!popup.open)return;
         if(direction==='closing'){
           const filtered=filter==='income'||filter==='expenses';
@@ -713,9 +714,9 @@ export async function showExpenses({main,request,toast}){
             control.disabled=true;
             body.querySelector('[role=alert]')?.remove();
             try{
-              const selected=month??period.slice(0,4);
+              const selected=range?date:month??period.slice(0,4);
               if(all){
-                const {statements}=await request(path+'?'+new URLSearchParams({month:month??period,scope:month?'month':'year',wallet:'all',currency,direction}));
+                const {statements}=await request(path+'?'+new URLSearchParams({...bounds,wallet:'all',currency,direction}));
                 if(popup.open)await downloadAllStatements(statements,selected,currency);
               }else if(filter){
                 await downloadSummaryTransactions({share:title,label,period:selected,currency,items:visible,opening,closing});
@@ -823,45 +824,88 @@ export async function showExpenses({main,request,toast}){
       const output=el('div',{'aria-live':'polite'});
       const labels=['Opening balance','Income','Expenses','Closing balance'];
       const monthLabel=new Date(+period.slice(0,4),+period.slice(5)-1,1).toLocaleString('en',{month:'short',year:'numeric'});
-      const controls=[monthLabel,period.slice(0,4)].map((name,i)=>el('button',{type:'button',
-        onclick:()=>{summaryYear=Boolean(i);renderSummary()}},name));
+      let custom=false,activeRange=null,rangeBalances=[],sequence=0,busy=false;
+      const start=el('input',{type:'date',value:period+'-01',min:'2000-01-01',max:'2099-12-31',required:true});
+      const last=new Date(Date.UTC(+period.slice(0,4),+period.slice(5),0)).toISOString().slice(0,10);
+      const end=el('input',{type:'date',value:last,min:'2000-01-01',max:'2099-12-31',required:true});
+      const dates=el('div',{class:'share-dates',hidden:true},el('label',{},'From',start),el('label',{},'Through',end),
+        button('Apply',applyRange),el('small',{},'Includes both dates.'));
+      function invalidate(){
+        sequence++;
+        activeRange=null;
+        exportSummary.disabled=true;
+        output.replaceChildren(el('p',{role:'status'},'Choose dates and click Apply.'));
+      }
+      for(const input of [start,end])input.addEventListener('input',invalidate);
+      async function applyRange(){
+        invalidate();
+        const id=sequence;
+        if(!start.checkValidity()||!end.checkValidity()||start.value>end.value){
+          output.replaceChildren(el('p',{role:'alert'},'Choose valid dates with the start on or before the end.'));
+          return;
+        }
+        const range={scope:'range',start:start.value,end:end.value};
+        output.replaceChildren(el('p',{role:'status'},'Loading share summary...'));
+        try{
+          const result=await request(path+'?'+new URLSearchParams({...range,wallet:'all',direction:'summary'}));
+          if(sequence!==id)return;
+          activeRange=range;
+          rangeBalances=result.balances;
+          renderSummary();
+        }catch(e){if(sequence===id)output.replaceChildren(el('p',{role:'alert'},e.message))}
+      }
+      const controls=[monthLabel,period.slice(0,4),'Custom'].map((name,i)=>el('button',{type:'button',
+        onclick:()=>{
+          sequence++;
+          custom=i===2;
+          dates.hidden=!custom;
+          summaryYear=i===1;
+          activeRange=null;
+          renderSummary();
+          if(custom)applyRange();
+        }},name));
       const codes=new Set([currency,...balances.map(b=>b.currency)]);
       const picker=codes.size>1?el('select',{'aria-label':'Share export currency'},
         [...codes].map(code=>el('option',{value:code},code))):null;
       const exportSummary=button('Export Excel',async event=>{
         const control=event.currentTarget;
-        const yearly=summaryYear,code=picker?.value??currency;
+        const yearly=summaryYear,range=activeRange,code=picker?.value??currency;
+        busy=true;
         control.disabled=true;
         try{
           const {statements}=await request(path+'?'+new URLSearchParams({
-            month:period,scope:yearly?'year':'month',wallet:'all',currency:code,direction:'closing'
+            ...(range??{month:period,scope:yearly?'year':'month'}),wallet:'all',currency:code,direction:'closing'
           }));
-          await downloadAllStatements(statements,yearly?period.slice(0,4):period,code);
+          await downloadAllStatements(statements,range?range.start+' to '+range.end:yearly?period.slice(0,4):period,code);
         }catch(e){toast(e.message,true)}
-        finally{control.disabled=false}
+        finally{busy=false;control.disabled=custom&&!activeRange}
       },{icon:'download'});
       function renderSummary(){
-        exportSummary.title='Download summary and all three share statements for '+(summaryYear?period.slice(0,4):monthLabel);
-        controls.forEach((c,i)=>c.setAttribute('aria-pressed',String(Boolean(i)===summaryYear)));
+        const range=activeRange;
+        const selected=range?range.start+' to '+range.end:summaryYear?period.slice(0,4):period;
+        exportSummary.disabled=busy||(custom&&!range);
+        exportSummary.title='Download summary and all three share statements for '+selected;
+        controls.forEach((c,i)=>c.setAttribute('aria-pressed',String(i===(custom?2:Number(summaryYear)))));
+        if(custom&&!range)return;
         output.replaceChildren(...[...codes].map(code=>{
-          const rows=shareSummaryRows(balances,code,summaryYear);
+          const rows=shareSummaryRows(range?rangeBalances:balances,code,summaryYear);
           function row(values,i){
             const share=shares[i]??'All shares',month=summaryYear?null:period;
             return el('tr',{},el('th',{scope:'row'},share),values.map((n,j)=>{
               const amount=(n/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
               return el('td',{'data-label':labels[j],class:'acct-'+(n<0?'red':['neutral','green','orange','blue'][j])},
                 j===0?amount:el('button',{type:'button','aria-haspopup':'dialog',title:'View transactions',
-                  'aria-label':[share,labels[j],month??period.slice(0,4),code,amount].join(' '),
-                  onclick:()=>shareTransactions(keys[i]??'combined',code,month,'closing',labels[j],n,[null,'income','expenses','closing'][j])},amount));
+                  'aria-label':[share,labels[j],selected,code,amount].join(' '),
+                  onclick:()=>shareTransactions(keys[i]??'combined',code,month,'closing',labels[j],n,[null,'income','expenses','closing'][j],range)},amount));
             }));
           }
-          return el('div',{class:'share-summary-wrap'},el('table',{'aria-label':code+' share summary '+(summaryYear?period.slice(0,4):period)},
+          return el('div',{class:'share-summary-wrap'},el('table',{'aria-label':code+' share summary '+selected},
             el('thead',{},el('tr',{},[code,...labels].map(s=>el('th',{scope:'col'},s)))),
             el('tbody',{},rows.slice(0,3).map(row)),el('tfoot',{},row(rows[3],3))));
         }));
       }
       renderSummary();
-      return panel({title:'Share summary',className:'share-summary',actions:el('div',{class:'share-summary-tools'},el('div',{class:'share-period',role:'group','aria-label':'Summary period'},controls),picker,exportSummary)},output,el('small',{class:'share-year-note'},'Only paid expenses reduce share balances.'));
+      return panel({title:'Share summary',className:'share-summary',actions:el('div',{class:'share-summary-tools'},el('div',{class:'share-period',role:'group','aria-label':'Summary period'},controls),picker,exportSummary)},dates,output,el('small',{class:'share-year-note'},'Only paid expenses reduce share balances.'));
     }
     const overview=el('div',{},
       shareSummary(),
