@@ -365,13 +365,14 @@ export async function showExpenses({main,request,toast}){
       const save=button('Save changes',null,{type:'submit',variant:'primary'});
       const date=input({type:'date',value:today,max:today,required:true});
       const pay=button('Mark as paid',null,{type:'submit'});
-      const recurring=section===fixed&&r.monthly&&!selected;
+      const recurring=(section===fixed||staff())&&r.monthly&&!selected;
+      const employee=staff()&&recurring;
       const scope=recurring&&!r.paid_on?el('select',{},el('option',{value:'month'},'This month only'),el('option',{value:'onward'},'This month onward')):null;
       const form=el('form',{class:'rf-form'},scope?[field('Apply changes to',scope),el('small',{},'Later monthly overrides and scheduled changes are preserved.')]:r.monthly?el('small',{},'Only this month will change.'):null,
         r.pricing&&!r.paid_on?button('Change price or quantity',()=>{modal.close();editQuantity(r,selected)}):null,
-        field('Category',kind),field('Payee',payee),field('Description',description),field('Amount in '+r.currency,amount),field('Due date',due),save);
+        employee?null:field('Category',kind),field(employee?'Employee name':'Payee',payee),field(employee?'Role or notes':'Description',description),field((employee?'Monthly salary in ':'Amount in ')+r.currency,amount),field('Due date',due),save);
       const receipt=el('form',{class:'rf-form'},field('Date paid',date),el('small',{},'Records '+money(r.cents,r.currency)+' without transferring funds.'),pay);
-      const modal=dialog((recurring?'Edit fixed payment · ':'Edit expense · ')+month,el('div',{},form,r.paid_on?el('p',{},'Paid on '+r.paid_on):receipt,error),{onClose:()=>modal.remove()});
+      const modal=dialog((employee?'Edit employee · ':recurring?'Edit fixed payment · ':'Edit expense · ')+month,el('div',{},form,r.paid_on?el('p',{},'Paid on '+r.paid_on):receipt,error),{onClose:()=>modal.remove()});
       let busy=false;
       const changes=()=>({category:kind.value,payee:payee.value,description:description.value,cents:Math.round(Number(amount.value)*100),due:due.value});
       async function submit(event){
@@ -419,6 +420,8 @@ export async function showExpenses({main,request,toast}){
     }
     const fixed='Fixed monthly payments';
     const categoryList=d.categoryList??categories.map(name=>({name,category_key:name}));
+    const salary=categoryList.find(c=>c.category_key==='Salaries'&&!c.archived)?.name;
+    const staff=()=>!!salary&&section===salary;
     const bandwidth=categoryList.find(c=>c.category_key==='Bandwidth'&&!c.archived)?.name;
     function editCategory(row,operation=row?'edit':'add'){
       const name=el('input',{required:true,maxlength:60,value:row?.name??'',placeholder:'Expense category'});
@@ -504,7 +507,7 @@ export async function showExpenses({main,request,toast}){
         ]}));
     }
     function add(source){
-      const recurring=section===fixed;
+      const recurring=(section===fixed||staff());
       if(!categories.length){editCategory();return}
       if(source&&!bandwidth){toast('Restore the bandwidth category in Categories first.',true);return}
       const chosen=source?bandwidth:category;
@@ -515,6 +518,14 @@ export async function showExpenses({main,request,toast}){
       const amount=el('input',{type:'number',min:'0.01',max:'1000000000',step:'0.01',required:true});
       const due=el('input',{type:'date',required:true,min:period+'-01',max:new Date(Date.UTC(+period.slice(0,4),+period.slice(5),0)).toISOString().slice(0,10),value:today.startsWith(period)?today:period+'-01'});
       const monthly=el('input',{type:'checkbox',checked:recurring||!!source||categoryList.some(c=>c.name===category&&['Bandwidth','Rent','Salaries','Company bills'].includes(c.category_key))});
+      if(staff()){
+        payee.placeholder='Employee name';
+        description.placeholder='Role or notes';
+        open('Add employee',[field('Employee name',payee),field('Role or notes',description),field('Monthly salary in '+currency,amount),field('First payday',due),
+          el('small',{},'Salary repeats monthly. Record each payment separately.')],'Save employee',
+          ()=>({action:'add',id,category:salary,payee:payee.value,description:description.value,cents:Math.round(Number(amount.value)*100),currency,due:due.value,monthly:true}));
+        return;
+      }
       const choices={};
       const quantity=el('input',{type:'number',min:'0.001',step:'0.001',max:'1000000000',placeholder:'Enter Mbps'});
       const unit=el('strong'),total=el('strong',{style:{fontSize:'20px',color:'#087550'}});
@@ -572,12 +583,12 @@ export async function showExpenses({main,request,toast}){
         ()=>({action:'add',id,...(active?{rate_id:active.id,rate_revision:active.revision,quantity_milli:Math.round(quantity.valueAsNumber*1000)}:{}),category:kind.value,payee:payee.value,description:description.value,cents:Math.round(Number(amount.value)*100),currency,due:due.value,monthly:monthly.checked}));
     }
     function actions(r){
-      if(section===fixed){
+      if((section===fixed||staff())&&r.monthly){
         const next=period.slice(5)==='12'?String(Number(period.slice(0,4))+1)+'-01':period.slice(0,5)+String(Number(period.slice(5))+1).padStart(2,'0');
         const stop=r.paid_on?next:period;
         return el('div',{style:{display:'flex',gap:'5px',flexWrap:'wrap'}},
-          button('Edit',()=>editBill(r)),button('Remove',()=>open('Remove fixed payment',[el('strong',{},r.payee+' · '+money(r.cents,r.currency)),
-            el('p',{},'Stop this payment from '+stop+' onward? Earlier months and recorded payments are preserved.')],
+          button('Edit',()=>editBill(r)),button('Remove',()=>open(staff()?'Remove employee':'Remove fixed payment',[el('strong',{},r.payee+' · '+money(r.cents,r.currency)),
+            el('p',{},(staff()?'End this employee’s salary from ':'Stop this payment from ')+stop+' onward? Earlier months and recorded payments are preserved.')],
             'Remove',()=>({action:r.paid_on?'stop-next':'stop',id:r.id,revision:r.revision}))),
           r.paid_on?el('small',{},r.paid_on):button('Record payment',()=>editBill(r)));
       }
@@ -592,7 +603,7 @@ export async function showExpenses({main,request,toast}){
     }
     const content=el('div');
     function draw(){
-      const rows=d.rows.filter(r=>(section!==fixed||r.monthly)&&(category==='All'||r.category===category));
+      const rows=d.rows.filter(r=>((section!==fixed&&!staff())||r.monthly)&&(category==='All'||r.category===category));
       const overdue=r=>!r.paid_on&&r.due<today;
       const cards=[...new Set(rows.length?rows.map(r=>r.currency):[currency])].map(c=>{
         const bills=rows.filter(r=>r.currency===c);
@@ -601,10 +612,10 @@ export async function showExpenses({main,request,toast}){
           [['Scheduled',sum(()=>true)],['Paid',sum(r=>r.paid_on)],['Outstanding',sum(r=>!r.paid_on)],['Overdue',sum(overdue)]].map(([name,n])=>
             panel(name,el('strong',{style:{display:'block',padding:'10px',fontSize:'17px',color:name==='Overdue'&&n?'#b42318':name==='Paid'?'#087550':'inherit'}},money(n,c)))));
       });
-      content.replaceChildren(...cards,panel(section===fixed?'Fixed monthly payments · '+period:'Bills due in '+period,...(notice?[el('div',{role:'status',style:{padding:'6px 12px',color:'#087550'}},notice)]:[]),table({rows,onRowClick:r=>editBill(r),search:'Search payees or descriptions',emptyText:'No expenses scheduled for this month.',columns:[
-        ...(section===fixed?[
-          {key:'payee',label:'Payment',render:r=>el('div',{style:{whiteSpace:'normal',overflowWrap:'anywhere'}},el('strong',{},r.payee),el('br'),el('small',{},r.category+' · '+r.due),r.description?el('div',{},r.description):null)},
-          {key:'cents',label:'Amount',render:r=>el('div',{},el('strong',{},money(r.cents,r.currency)),el('br'),el('small',{style:{color:r.paid_on?'#087550':overdue(r)?'#b42318':'#704500'}},r.paid_on?'Paid':overdue(r)?'Overdue':'Pending'))},
+      content.replaceChildren(...cards,panel(staff()?'Employees & salaries · '+period:section===fixed?'Fixed monthly payments · '+period:'Bills due in '+period,...(notice?[el('div',{role:'status',style:{padding:'6px 12px',color:'#087550'}},notice)]:[]),table({rows,onRowClick:r=>editBill(r),search:staff()?'Search employees or roles':'Search payees or descriptions',emptyText:'No expenses scheduled for this month.',columns:[
+        ...((section===fixed||staff())?[
+          {key:'payee',label:staff()?'Employee':'Payment',render:r=>el('div',{style:{whiteSpace:'normal',overflowWrap:'anywhere'}},el('strong',{},r.payee),el('br'),el('small',{},r.category+' · '+r.due),r.description?el('div',{},r.description):null)},
+          {key:'cents',label:staff()?'Salary':'Amount',render:r=>el('div',{},el('strong',{},money(r.cents,r.currency)),el('br'),el('small',{style:{color:r.paid_on?'#087550':overdue(r)?'#b42318':'#704500'}},r.paid_on?'Paid':overdue(r)?'Overdue':'Pending'))},
           {key:'paid_on',label:'Actions',render:actions}
         ]:[
         {key:'due',label:'Due date'},{key:'payee',label:'Payee',render:r=>button(r.payee+' ↗',()=>editBill(r),{'aria-haspopup':'dialog'})},{key:'category',label:'Category'},{key:'description',label:'Description',render:r=>r.pricing&&!r.paid_on?
@@ -623,7 +634,7 @@ export async function showExpenses({main,request,toast}){
     const icons=new Map([['All','grid'],['Overview','chart'],['Suppliers','briefcase'],['Bandwidth types','network'],
       ['Bandwidth prices','wallet'],[fixed,'clock'],['Categories','layers'],['Bandwidth','activity'],
       ['Company bills','receipt'],['Rent','pin'],['Salaries','users'],['Other expenses','package']]);
-    const sectionTabs=labels=>labels.map(label=>({label,value:label,icon:icons.get(categoryList.find(r=>r.name===label)?.category_key??label)??'ticket'}));
+    const sectionTabs=labels=>labels.map(label=>({label:label===salary&&!labels.includes('All')?'Employees & salaries':label,value:label,icon:icons.get(categoryList.find(r=>r.name===label)?.category_key??label)??'ticket'}));
     const filters=tabs(sectionTabs(['All',...categories]),key=>{category=key;notice='';draw()},{value:category,className:'accounting-tabs',label:'Expense filters'});
     const nav=tabs(sectionTabs(['Overview','Suppliers','Bandwidth types','Bandwidth prices',fixed,'Categories',...categories]),key=>{
       section=key;category=categories.includes(key)?key:'All';
@@ -652,9 +663,9 @@ export async function showExpenses({main,request,toast}){
       ]})),
       );
     function renderSection(){
-      addButton.querySelector('span').textContent=section===fixed?'Add fixed payment':'Add expense';
+      addButton.querySelector('span').textContent=staff()?'Add employee':section===fixed?'Add fixed payment':'Add expense';
       if(section==='Categories'){area.replaceChildren(categoryPanel());return}
-      area.classList.toggle('accounting-prices',section==='Bandwidth prices'||section===fixed);
+      area.classList.toggle('accounting-prices',section==='Bandwidth prices'||(section===fixed||staff()));
       if(section==='Bandwidth prices'){area.replaceChildren(priceList());return}
       if(section==='Suppliers'||section==='Bandwidth types'){
         area.replaceChildren(catalog(section==='Suppliers'?'supplier':'bandwidth'));

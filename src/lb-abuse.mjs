@@ -29,7 +29,7 @@ CREATE INDEX IF NOT EXISTS lb_abuse_evidence ON lb_abuse_days(case_id,day);
 
 const root='/load-balance/abuse';
 const clock=/^([01]\d|2[0-3]):[0-5]\d$/;
-const fields=['revision','enabled','fup_level','threshold_percent','consecutive_days','peak_start','peak_end','download_kbps','services','group_costs','group_limits'];
+const fields=['service_only','revision','enabled','fup_level','threshold_percent','consecutive_days','peak_start','peak_end','download_kbps','services','group_costs','group_limits'];
 const shift=(day,delta)=>new Date(Date.parse(day+'T00:00:00Z')+delta*86400000).toISOString().slice(0,10);
 const iso=ms=>new Date(ms).toISOString();
 const thresholdMet=(used,quota,percent)=>quota>0&&used>0&&BigInt(used)*100n>=BigInt(quota)*BigInt(percent);
@@ -91,6 +91,7 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
     const rule=decodeRule(record);
     if(!rule.enabled)return null;
     return (sub,plan)=>{
+      if(rule.service_only&&!rule.services[plan?.id])return null;
       const selected=rule.services?.[plan?.id]?{...rule,...rule.services[plan.id]}:rule;
       const caseExpiry=active.get(sub.id)?.valid_until;
       if(!peak(selected,now)||Date.parse(sub.valid_until)<=now||!caseExpiry||Date.parse(caseExpiry)<=now)return null;
@@ -126,6 +127,12 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
     const old=read.get(),revision=old?.revision??0;
     if(Object.keys(body).some(k=>!fields.includes(k)))fail(400,'Unknown abuse setting');
     if(body.revision!==revision)fail(409,'Settings changed. Reload before saving.');
+    if(body.service_only===true){
+      if(!body.services||!body.group_limits)fail(400,'Missing service settings');
+      const first=Object.values(body.services)[0];
+      body={...body,enabled:Object.keys(body.services).length>0,threshold_percent:150,consecutive_days:5,
+        fup_level:first?.fup_level??1,peak_start:first?.peak_start??'',peak_end:first?.peak_end??''};
+    }
     const {enabled,threshold_percent,consecutive_days,peak_start,peak_end,fup_level=1}=body;
     const grouped=body.group_limits!==undefined;
     const download_kbps=body.download_kbps===''?null:body.download_kbps??null;
@@ -183,9 +190,9 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
         peak_start:config.peak_start,peak_end:config.peak_end,download_kbps:config.download_kbps,
         ...(group_download_kbps?{group_download_kbps}:{})};
     }
-    const rule={enabled,threshold_percent,consecutive_days,fup_level,download_kbps,peak_start,peak_end,services,group_costs:costs,...(grouped?{group_limits:limits}:{})};
+    const rule={...(body.service_only?{service_only:true}:{}),enabled,threshold_percent,consecutive_days,fup_level,download_kbps,peak_start,peak_end,services,group_costs:costs,...(grouped?{group_limits:limits}:{})};
     const start=today(Date.now());
-    const detectionProfile=value=>JSON.stringify({enabled:value.enabled,threshold_percent:value.threshold_percent,
+    const detectionProfile=value=>JSON.stringify({service_only:!!value.service_only,enabled:value.enabled,threshold_percent:value.threshold_percent,
       consecutive_days:value.consecutive_days,fup_level:value.fup_level,
       services:Object.fromEntries(Object.entries(value.services??{}).sort(([a],[b])=>a.localeCompare(b))
         .map(([id,config])=>[id,{fup_level:config.fup_level,threshold_percent:config.threshold_percent,consecutive_days:config.consecutive_days}]))});
@@ -257,6 +264,7 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
       AND NOT EXISTS(SELECT 1 FROM lb_abuse_cases c WHERE c.subscriber_id=s.id AND c.status='active')
       ORDER BY s.username`).all(last,iso(now));
     for(const user of users){
+      if(rule.service_only&&!rule.services[user.plan_id])continue;
       if(selected&&!selected.has(user.id))continue;
       const {fup_level,threshold_percent,consecutive_days}=rule.services?.[user.plan_id]??rule;
       if(!limits.has(fup_level))limits.set(fup_level,quotaDisplay(db,null,fup_level));
@@ -316,7 +324,7 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
       const {current_expiry,...data}=row;
       if(data.status==='active'&&!isOpen(row,now))data.status='expired';
       const selected=config.services?.[row.plan_id]?{...config,...config.services[row.plan_id]}:config;
-      return {...data,peak_active:data.status==='active'&&peak(selected,now)};
+      return {...data,peak_active:data.status==='active'&&(!config.service_only||!!config.services[row.plan_id])&&peak(selected,now)};
     });
     return {settings:config,items};
   }

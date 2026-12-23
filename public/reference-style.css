@@ -782,3 +782,25 @@ html[data-dashboard-style="reference"] .accounting-prices .rf-table{table-layout
 html[data-dashboard-style="reference"] .accounting-prices .rf-table :is(th,td){padding:5px;white-space:normal;overflow-wrap:anywhere}
 html[data-dashboard-style="reference"] .accounting-prices .rf-table .rf-button{padding:5px 7px;max-width:100%;white-space:normal}
 }
+
+/* Fit the actual panel, including when the navigation is open. */
+.lb-service-limits{container-type:inline-size;min-width:0;width:100%}
+html[data-dashboard-style="reference"] .rf-main .lb-service-table.lb-service-table{
+ width:100%;min-width:0;table-layout:fixed
+}
+html[data-dashboard-style="reference"] .rf-main .lb-service-table :is(th,td,.lb-service-input){
+ min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;box-sizing:border-box
+}
+@container (min-width:0px){
+ .lb-service-limits .lb-service-scroll{max-height:none}
+ .rf-main table.lb-service-table :is(thead,tbody),.rf-main table.lb-service-table{display:block}
+ .rf-main .lb-service-table tr{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(122px,100%),1fr));align-items:end;border-bottom:2px solid var(--rf-line)}
+ .rf-main .lb-service-table tr :is(th,td){display:block;position:static;height:auto;padding:6px;max-width:none;border:none}
+ .rf-main .lb-service-table thead th:nth-child(n+2):nth-child(-n+7){display:none}
+ .rf-main .lb-service-table td[data-limit]::before{content:attr(data-limit);display:block;font-size:11px;font-weight:600;color:var(--rf-muted);margin-bottom:4px}
+ .rf-main .lb-service-table .lb-service-name{align-self:center}
+}
+@container (min-width:0px){
+ html[data-dashboard-style="reference"] .rf-main table.lb-service-table :is(tr,td,th,thead,tbody){height:auto!important;max-height:none!important}
+ html[data-dashboard-style="reference"] .lb-service-scroll{max-height:none}
+}

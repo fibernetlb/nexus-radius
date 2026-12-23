@@ -346,4 +346,12 @@ test('USD group costs follow current service price without changing manual limit
   assert.equal(resolve(user,{...plan,price_cents:1500}).category_limits['QOS-INTERNATIONAL'],6000);
   f.save({...base,revision:1,group_costs:{}});
   assert.deepEqual(engine.policyBatch(Date.parse('2030-03-08T23:00:00Z'))(user,plan),{category_limits:group_limits[plan.id]});
+  const services={[plan.id]:{fup_level:1,threshold_percent:150,consecutive_days:1,peak_start:'20:00',peak_end:'23:59'}};
+  f.save({...base,revision:2,service_only:true,services});
+  const enabled=engine.policyBatch(Date.parse('2030-03-08T23:00:00Z'));
+  assert.deepEqual(enabled(user,plan),{category_limits:group_limits[plan.id]});
+  assert.equal(enabled(user,{...plan,id:'unchecked'}),null);
+  f.save({...base,revision:3,service_only:true,services:{}});
+  assert.equal(f.report().settings.enabled,false);
+  assert.equal(engine.policyBatch(Date.parse('2030-03-08T23:00:00Z')),null);
 });
