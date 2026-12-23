@@ -946,13 +946,14 @@ export async function showExpenses({main,request,toast}){
         exportSummary.title='Download summary and all three share statements for '+selected;
         highlight();
         if(custom&&!range)return;
-        let prior=null,note=null;
+        let prior=null,note=null,previousBounds=null;
         if(compareShares){
           const dates=previousSharePeriod(period,summaryYear,range,preset);
           output.replaceChildren(el('p',{role:'status'},'Comparing periods...'));
           try{
             const result=await request(path+'?'+new URLSearchParams({scope:'range',...dates,wallet:'all',direction:'summary'}));
             if(requestId!==comparisonId)return;
+            previousBounds={scope:'range',start:dates.start,end:dates.end};
             prior=result.balances;
             priorPeriod={period:dates.start+' to '+dates.end,balances:prior};
             exportSummary.disabled=exportBlocked();
@@ -971,7 +972,13 @@ export async function showExpenses({main,request,toast}){
             const percent=ratio===null?'N/A':ratio.toLocaleString('en-US',{style:'percent',minimumFractionDigits:2,maximumFractionDigits:2,signDisplay:'exceptZero'});
             const fmt=value=>(value/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
             const tone=delta===0?'neutral':(j===2?delta<0:delta>0)?'green':'red';
-            return el('div',{class:'share-difference'},el('span',{},'Prev '+fmt(before)),
+            const share=shares[i]??'All shares';
+            return el('div',{class:'share-difference'},el('button',{
+              type:'button','aria-haspopup':'dialog',title:'Previous transactions for '+comparison.period,
+              'aria-label':[share,'Previous',labels[j],comparison.period,code,fmt(before)].join(' '),
+              onclick:()=>shareTransactions(keys[i]??'combined',code,null,'closing',labels[j],before,
+                [null,'income','expenses','closing'][j],previousBounds)
+            },'Prev '+fmt(before)),
               el('strong',{class:'acct-'+tone},'Change '+(delta>0?'+':'')+fmt(delta)+' ',el('span',{style:{whiteSpace:'nowrap'},title:ratio===null?'Previous amount was zero':'Change divided by the absolute previous amount'},'('+percent+')')));
           }
           function row(values,i){

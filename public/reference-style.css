@@ -896,3 +896,6 @@ html[data-dashboard-style="reference"] .rf-main table.lb-service-table :is(th,td
 .share-difference{display:flex;flex-direction:column;gap:2px;font-size:12px;font-weight:400;color:var(--rf-muted,#64748b)}
 .share-summary-wrap td:has(.share-difference){vertical-align:top}
 @media(max-width:700px){.share-summary-wrap td:has(.share-difference){white-space:normal;overflow-wrap:anywhere;min-width:0}}
+
+.share-summary-wrap .share-difference button{align-self:flex-end;min-height:22px}
+@media(max-width:700px){.share-summary-wrap .share-difference button{align-self:flex-start;min-height:30px}}
