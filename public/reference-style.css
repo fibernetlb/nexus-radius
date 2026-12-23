@@ -889,3 +889,10 @@ html[data-dashboard-style="reference"] .rf-main table.lb-service-table :is(th,td
 .share-quick button[aria-pressed=true]{background:#ff7918;color:#141414;border-color:transparent;font-weight:600}
 .share-quick small{margin-left:auto;font-variant-numeric:tabular-nums}
 @media(max-width:600px){.share-quick{display:grid;grid-template-columns:repeat(4,1fr)}.share-quick button{font-size:12px;padding:8px 0}.share-quick small{grid-column:1/-1}.share-quick small:empty{display:none}}
+
+.share-comparison label{display:inline-flex;align-items:center;gap:6px;font-weight:600;cursor:pointer;margin:0 0 8px}
+.share-comparison input[type=checkbox]{accent-color:#ff7918;width:16px;height:16px;margin:0}
+.share-compare-note{display:block;margin-bottom:8px}
+.share-difference{display:flex;flex-direction:column;gap:2px;font-size:12px;font-weight:400;color:var(--rf-muted,#64748b)}
+.share-summary-wrap td:has(.share-difference){vertical-align:top}
+@media(max-width:700px){.share-summary-wrap td:has(.share-difference){white-space:normal;overflow-wrap:anywhere;min-width:0}}

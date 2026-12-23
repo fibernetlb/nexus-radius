@@ -93,3 +93,21 @@ test('filtered export keeps ledger balances across hidden receipts and paginatio
  assert.equal(summaryTransactionSheet({...data,items:[]}).rows.length,3);
  assert.ok((await writeXlsx([sheet])).length>1000);
 });
+
+test('share comparison uses calendar periods, partial periods and equal inclusive custom ranges',async()=>{
+ const {previousSharePeriod:prev}=await import('../public/company-expenses.js');
+ assert.deepEqual(prev('2024-03',false),{start:'2024-02-01',end:'2024-02-29'});
+ assert.deepEqual(prev('2024-03',true),{start:'2023-01-01',end:'2023-12-31'});
+ for(const [preset,start,end,a,b] of [
+ ['this-month','2024-03-01','2024-03-31','2024-02-01','2024-02-29'],
+ ['this-month','2026-01-01','2026-01-08','2025-12-01','2025-12-08'],
+ ['this-year','2024-01-01','2024-02-29','2023-01-01','2023-02-28'],
+ ['this-week','2026-12-21','2026-12-23','2026-12-14','2026-12-16'],
+ ['last-week','2026-12-14','2026-12-20','2026-12-07','2026-12-13'],
+ ['last-month','2026-02-01','2026-02-28','2026-01-01','2026-01-31'],
+ ['last-year','2025-01-01','2025-12-31','2024-01-01','2024-12-31'],
+ ['today','2026-01-01','2026-01-01','2025-12-31','2025-12-31'],
+ ['','2026-01-01','2026-01-03','2025-12-29','2025-12-31']]){
+   assert.deepEqual(prev(null,false,{start,end},preset),{start:a,end:b});
+ }
+});

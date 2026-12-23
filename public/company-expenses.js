@@ -11,6 +11,32 @@ export function annualTotals(months){
   return {income_cents,expenses_cents,profit_cents:income_cents-expenses_cents};
 }
 
+export function previousSharePeriod(period,yearly,range,preset=''){
+  const iso=ms=>new Date(ms).toISOString().slice(0,10);
+  const day=86400000;
+  const start=range?.start??(yearly?period.slice(0,4)+'-01-01':period+'-01');
+  const [y,m]=start.split('-').map(Number);
+  const current=Date.parse(start);
+  const end=range?.end??iso(Date.UTC(y,yearly?12:m,0));
+  let from,to=iso(current-day);
+  if(range&&['this-week','this-month','this-year'].includes(preset)){
+    const [,month,date]=end.split('-').map(Number);
+    if(preset==='this-week'){
+      from=iso(current-7*day);
+      to=iso(Date.parse(end)-7*day);
+    }else{
+      const year=preset==='this-year';
+      from=iso(Date.UTC(year?y-1:y,year?0:m-2,1));
+      const targetMonth=year?month-1:m-2,targetYear=year?y-1:y;
+      to=iso(Math.min(Date.UTC(targetYear,targetMonth,date),Date.UTC(targetYear,targetMonth+1,0)));
+    }
+  }else if(!range||preset==='last-month'||preset==='last-year'){
+    const annual=range?preset==='last-year':yearly;
+    from=iso(Date.UTC(annual?y-1:y,annual?0:m-2,1));
+  }else from=iso(current-(Date.parse(end)-current+day));
+  return {start:from,end:to};
+}
+
 export function shareSummaryRows(balances,code,yearly){
   const totals=[0,0,0,0];
   const rows=['bandwidth','company','ceo'].map(wallet=>{
@@ -27,7 +53,7 @@ export function shareSummaryRows(balances,code,yearly){
 export async function showExpenses({main,request,toast}){
   const path='/company-expenses', host=el('div');
   main.replaceChildren(host);
-  let summaryYear=false,section='Overview',category='All',revision=0;
+  let compareShares=false,summaryYear=false,section='Overview',category='All',revision=0;
   const positions={expenses:{query:'',left:0,top:0},payments:{query:'',left:0,top:0}};
   const field=(title,node)=>el('label',{class:'rf-field'},title,node);
   const money=(n,c)=>c+' '+(n/100).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -830,7 +856,14 @@ export async function showExpenses({main,request,toast}){
       const end=el('input',{type:'date',value:last,min:'2000-01-01',max:'2099-12-31',required:true});
       const dates=el('div',{class:'share-dates',hidden:true},el('label',{},'From',start),el('label',{},'Through',end),
         button('Apply',applyRange),el('small',{},'Includes both dates.'));
+      let comparisonId=0;
+      const compare=el('input',{type:'checkbox',checked:compareShares,onchange:()=>{
+        compareShares=compare.checked;
+        renderSummary();
+      }});
+      const comparison=el('div',{class:'share-comparison'},el('label',{},compare,'Compare previous period'));
       function invalidate(){
+        comparisonId++;
         sequence++;
         activeRange=null;
         exportSummary.disabled=true;
@@ -901,15 +934,38 @@ export async function showExpenses({main,request,toast}){
         }catch(e){toast(e.message,true)}
         finally{busy=false;control.disabled=custom&&!activeRange}
       },{icon:'download'});
-      function renderSummary(){
+      async function renderSummary(){
+        const requestId=++comparisonId;
         const range=activeRange;
         const selected=range?range.start+' to '+range.end:summaryYear?period.slice(0,4):period;
         exportSummary.disabled=busy||(custom&&!range);
         exportSummary.title='Download summary and all three share statements for '+selected;
         highlight();
         if(custom&&!range)return;
-        output.replaceChildren(...[...codes].map(code=>{
+        let prior=null,note=null;
+        if(compareShares){
+          const dates=previousSharePeriod(period,summaryYear,range,preset);
+          output.replaceChildren(el('p',{role:'status'},'Comparing periods...'));
+          try{
+            const result=await request(path+'?'+new URLSearchParams({scope:'range',...dates,wallet:'all',direction:'summary'}));
+            if(requestId!==comparisonId)return;
+            prior=result.balances;
+            note=el('small',{class:'share-compare-note'},'Previous period: '+dates.start+' to '+dates.end+' | Change = selected minus previous');
+          }catch(e){
+            if(requestId!==comparisonId)return;
+            note=el('p',{role:'alert'},'Comparison unavailable. '+e.message);
+          }
+        }
+        output.replaceChildren(...(note?[note]:[]),...[...codes].map(code=>{
           const rows=shareSummaryRows(range?rangeBalances:balances,code,summaryYear);
+          const previous=prior?shareSummaryRows(prior,code,false):null;
+          function changeLine(i,j,n){
+            const before=previous[i][j],delta=n-before;
+            const fmt=value=>(value/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+            const tone=delta===0?'neutral':(j===2?delta<0:delta>0)?'green':'red';
+            return el('div',{class:'share-difference'},el('span',{},'Prev '+fmt(before)),
+              el('strong',{class:'acct-'+tone},'Change '+(delta>0?'+':'')+fmt(delta)));
+          }
           function row(values,i){
             const share=shares[i]??'All shares',month=summaryYear?null:period;
             return el('tr',{},el('th',{scope:'row'},share),values.map((n,j)=>{
@@ -917,7 +973,7 @@ export async function showExpenses({main,request,toast}){
               return el('td',{'data-label':labels[j],class:'acct-'+(n<0?'red':['neutral','green','orange','blue'][j])},
                 j===0?amount:el('button',{type:'button','aria-haspopup':'dialog',title:'View transactions',
                   'aria-label':[share,labels[j],selected,code,amount].join(' '),
-                  onclick:()=>shareTransactions(keys[i]??'combined',code,month,'closing',labels[j],n,[null,'income','expenses','closing'][j],range)},amount));
+                  onclick:()=>shareTransactions(keys[i]??'combined',code,month,'closing',labels[j],n,[null,'income','expenses','closing'][j],range)},amount),...(j&&previous?[changeLine(i,j,n)]:[]));
             }));
           }
           return el('div',{class:'share-summary-wrap'},el('table',{'aria-label':code+' share summary '+selected},
@@ -926,7 +982,7 @@ export async function showExpenses({main,request,toast}){
         }));
       }
       renderSummary();
-      return panel({title:'Share summary',className:'share-summary',actions:el('div',{class:'share-summary-tools'},el('div',{class:'share-period',role:'group','aria-label':'Summary period'},controls),picker,exportSummary)},quick,dates,output,el('small',{class:'share-year-note'},'Only paid expenses reduce share balances.'));
+      return panel({title:'Share summary',className:'share-summary',actions:el('div',{class:'share-summary-tools'},el('div',{class:'share-period',role:'group','aria-label':'Summary period'},controls),picker,exportSummary)},quick,dates,comparison,output,el('small',{class:'share-year-note'},'Only paid expenses reduce share balances.'));
     }
     const overview=el('div',{},
       shareSummary(),
