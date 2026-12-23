@@ -59,7 +59,7 @@ export function shareSummaryRows(balances,code,yearly){
 export async function showExpenses({main,request,toast}){
   const path='/company-expenses', host=el('div');
   main.replaceChildren(host);
-  let fixedShare='All shares',compareShares=false,manualComparison=false,comparisonDates=null,summaryYear=false,section='Overview',category='All',revision=0;
+  let fixedShare='All shares',fixedAmount=null,compareShares=false,manualComparison=false,comparisonDates=null,summaryYear=false,section='Overview',category='All',revision=0;
   const positions={expenses:{query:'',left:0,top:0},payments:{query:'',left:0,top:0}};
   const field=(title,node)=>el('label',{class:'rf-field'},title,node);
   const money=(n,c)=>c+' '+(n/100).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -658,31 +658,51 @@ export async function showExpenses({main,request,toast}){
       if(r.paid_on)return shares[keys.indexOf(r.wallet)]||'No debit';
       return r.saved_wallet||rule?shares[preferredWallet(r)]:'Not configured';
     }
-    function shareBreakdown(bills,overdue){
+    const fixedTests={Scheduled:()=>true,Paid:r=>!!r.paid_on,Outstanding:r=>!r.paid_on,Overdue:r=>!r.paid_on&&r.due<today};
+    function shareBreakdown(bills){
       const labels=['All shares',...shares,...['No debit','Not configured'].filter(k=>bills.some(r=>billShare(r)===k))];
-      if(!labels.includes(fixedShare))fixedShare=labels[0];
+      if(!labels.includes(fixedShare)){fixedShare=labels[0];fixedAmount=null}
       const currencies=[...new Set(bills.length?bills.map(r=>r.currency):[currency])];
+      if(fixedAmount&&!currencies.includes(fixedAmount.code))fixedAmount=null;
       return panel('Fixed payments by share · '+period,...currencies.map(code=>{
         const group=bills.filter(r=>r.currency===code);
-        const headers=['Share · '+code,'Scheduled','Paid','Outstanding','Overdue'];
+        const headers=['Share · '+code,...Object.keys(fixedTests)];
         return el('div',{class:'fixed-share-scroll'},el('table',{'aria-label':'Fixed payments by share '+code},
           el('thead',{},el('tr',{},headers.map(label=>el('th',{scope:'col'},label)))),
           el('tbody',{},labels.map(label=>{
             const items=label===labels[0]?group:group.filter(r=>billShare(r)===label);
             const sum=test=>items.reduce((n,r)=>n+(test(r)?r.cents:0),0);
-            const active=label===fixedShare;
-            const choose=()=>{fixedShare=label;draw()};
+            const active=label===fixedShare&&(!fixedAmount||fixedAmount.code===code);
+            const choose=status=>{
+              const positions=Array.from(content.querySelectorAll('.fixed-share-scroll'),node=>node.scrollLeft);
+              fixedShare=label;
+              fixedAmount=status?{status,code}:null;
+              draw();
+              content.querySelectorAll('.fixed-share-scroll').forEach((node,i)=>{node.scrollLeft=positions[i];
+                const selected=node.querySelector('td button[aria-pressed=true]');
+                if(selected){
+                  const left=node.getBoundingClientRect().left+node.querySelector('th').offsetWidth;
+                  const right=node.getBoundingClientRect().right;
+                  const box=selected.getBoundingClientRect();
+                  if(box.left<left||box.right>right)node.scrollLeft+=(box.left+box.right-left-right)/2;
+                }});
+            };
             return el('tr',{class:active?'selected':''},
-              el('th',{scope:'row'},el('button',{type:'button','aria-pressed':String(active),onclick:choose},label)),
-              [sum(()=>true),sum(r=>r.paid_on),sum(r=>!r.paid_on),sum(overdue)].map(n=>el('td',{},money(n,code))));
+              el('th',{scope:'row'},el('button',{type:'button','aria-pressed':String(active&&!fixedAmount),onclick:()=>choose(null)},label)),
+              Object.entries(fixedTests).map(([status,test])=>{
+                const amount=money(sum(test),code);
+                return el('td',{},el('button',{type:'button','aria-label':[label,status,amount].join(' · '),
+                  'aria-pressed':String(active&&fixedAmount?.status===status),onclick:()=>choose(status)},amount));
+              }));
           }))));
-      }),el('small',{style:{display:'block',padding:'6px 10px'}},'Select a share to filter the list. Outstanding includes overdue payments.'));
+      }),el('small',{style:{display:'block',padding:'6px 10px'}},'Select an amount to filter payments. Select a share name to see all its payments. Outstanding includes overdue payments.'));
     }
     function draw(){
       const scheduled=d.rows.filter(r=>((section!==fixed&&!staff())||r.monthly)&&(category==='All'||r.category===category));
       const overdue=r=>!r.paid_on&&r.due<today;
-      const breakdown=section===fixed?shareBreakdown(scheduled,overdue):null;
-      const rows=breakdown&&fixedShare!=='All shares'?scheduled.filter(r=>billShare(r)===fixedShare):scheduled;
+      const breakdown=section===fixed?shareBreakdown(scheduled):null;
+      const rows=breakdown?scheduled.filter(r=>(fixedShare==='All shares'||billShare(r)===fixedShare)&&
+        (!fixedAmount||(r.currency===fixedAmount.code&&fixedTests[fixedAmount.status](r)))):scheduled;
       const cards=breakdown?[breakdown]:[...new Set(rows.length?rows.map(r=>r.currency):[currency])].map(c=>{
         const bills=rows.filter(r=>r.currency===c);
         const sum=filter=>bills.filter(filter).reduce((n,r)=>n+r.cents,0);
@@ -690,7 +710,7 @@ export async function showExpenses({main,request,toast}){
           [['Scheduled',sum(()=>true)],['Paid',sum(r=>r.paid_on)],['Outstanding',sum(r=>!r.paid_on)],['Overdue',sum(overdue)]].map(([name,n])=>
             panel(name,el('strong',{style:{display:'block',padding:'10px',fontSize:'17px',color:name==='Overdue'&&n?'#b42318':name==='Paid'?'#087550':'inherit'}},money(n,c)))));
       });
-      content.replaceChildren(...cards,panel(staff()?'Employees & salaries · '+period:section===fixed?'Fixed monthly payments · '+period+' · '+fixedShare:'Bills due in '+period,...(notice?[el('div',{role:'status',style:{padding:'6px 12px',color:'#087550'}},notice)]:[]),table({rows,className:section===fixed?'acct-fixed-list':'',onRowClick:r=>editBill(r),search:staff()?'Search employees or roles':'Search payees or descriptions',emptyText:'No expenses scheduled for this month.',columns:[
+      content.replaceChildren(...cards,panel(staff()?'Employees & salaries · '+period:section===fixed?'Fixed monthly payments · '+period+' · '+fixedShare+(fixedAmount?' · '+fixedAmount.status+' · '+fixedAmount.code:''):'Bills due in '+period,...(notice?[el('div',{role:'status',style:{padding:'6px 12px',color:'#087550'}},notice)]:[]),table({rows,className:section===fixed?'acct-fixed-list':'',onRowClick:r=>editBill(r),search:staff()?'Search employees or roles':'Search payees or descriptions',emptyText:breakdown?'No fixed payments match this selection.':'No expenses scheduled for this month.',columns:[
         ...(section===fixed?[
           {key:'payee',label:'Payee'},
           {key:'category',label:'Category'},

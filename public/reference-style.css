@@ -971,3 +971,7 @@ html[data-dashboard-style="reference"] .accounting-prices .acct-fixed-list .rf-t
 .fixed-share-scroll button:hover,.fixed-share-scroll button[aria-pressed=true]{color:#a64000}
 .fixed-share-scroll td:nth-child(3){color:#087550}
 .fixed-share-scroll td:last-child{color:#ae2b1e}
+
+.fixed-share-scroll td button{color:inherit;padding:5px 8px;border-radius:5px;min-width:100%;text-align:right;font-variant-numeric:tabular-nums}
+.fixed-share-scroll td button:hover,.fixed-share-scroll td button:focus-visible{background:#ffe2c4;color:#843300}
+.fixed-share-scroll td button[aria-pressed=true]{background:#222;color:white;box-shadow:inset 3px 0 #ff7900}
