@@ -154,3 +154,27 @@ test('one reseller row despite extra operators and separate unpaid balances acro
   assert.deepEqual(rows[0].outstanding_by_currency.map(({amount,...row})=>row),expected);
   assert.deepEqual(f.get('/resellers').items[0].outstanding_by_currency,expected);
 });
+
+test('direct parent sees admin-equivalent activity and financial aggregates only',t=>{
+ const f=fixture(t),a=f.reseller('alpha'),b=f.reseller('bravo');
+ const group=f.write('/permissions/groups',{name:'Directory',permissions:['view_resellers']});
+ f.write('/resellers/'+a.id,{revision:0,dashboard_group_id:group.id},'PATCH');
+ f.write('/resellers/'+b.id,{revision:0,parent_reseller_id:a.id,credit_limit_cents:2500},'PATCH');
+ f.walletPurchase(b.id);
+ const user=f.s.listSubscribers(f.actor).find(u=>u.reseller_id===b.id);
+ f.pending(b.id);
+ const nas=f.s.createNas(f.actor,{name:'Edge',ip:'192.0.2.10',exporter_ip:'192.0.2.10',secret:randomUUID()});
+ f.s.recordRadiusPostAuth({nas_ip:nas.ip,username_hex:Buffer.from(user.username).toString('hex'),reply_code:'Access-Accept'});
+ const packet={'NAS-IP-Address':nas.ip,'User-Name':user.username,'Acct-Session-Id':'sample','Acct-Status-Type':'Start','Framed-IP-Address':'100.64.0.3'};
+ f.s.accounting(Object.fromEntries(Object.entries(packet).map(([k,v])=>[k,{value:[v]}])));
+ const row=actor=>f.get('/resellers',{},actor).items.find(r=>r.id===b.id);
+ const shown=row(a.actor),admin=row(f.actor);
+ for(const key of ['active_users','online_users','credit_limit_cents','credit_limit_currency','wallet','outstanding_by_currency'])assert.deepEqual(shown[key],admin[key],key);
+ assert.equal(shown.active_users,1);
+ assert.equal(shown.online_users,1);
+ assert.equal(shown.credit_limit_cents,2500);
+ assert.equal(shown.wallet[0].balance_cents,4000);
+ assert.equal(shown.outstanding_by_currency[0].amount_cents,1000);
+ t.mock.timers.tick(180000);
+ assert.equal(row(a.actor).online_users,0);
+});

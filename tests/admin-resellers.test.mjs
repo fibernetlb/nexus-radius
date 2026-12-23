@@ -315,7 +315,7 @@ test('parent reseller directory is permission gated and limited to direct non-ar
  const shown=rows.find(r=>r.id===child.id);
  assert.equal(shown.login,'child-demo');
  assert.equal(shown.parent_reseller_id,parent.id);
- for(const key of ['wallet','credit_limit_cents','phone','dashboard_group_id','supported'])assert.ok(!(key in shown));
+ for(const key of ['contact_email','address','password_hash','phone','dashboard_group_id','supported'])assert.ok(!(key in shown));
  assert.throws(()=>call('GET','/resellers/'+child.id,{},who),{status:404});
  assert.throws(()=>patch(child,{name:'Forbidden'},who),{status:403});
  s.db.prepare('UPDATE reference_resources SET deleted_at=? WHERE id=?').run(at,group);

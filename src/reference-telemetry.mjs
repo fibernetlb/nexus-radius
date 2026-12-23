@@ -4,7 +4,7 @@ import {indexLiveTraffic,summarizeNasTraffic} from './live-traffic.mjs';
 import {quotaDisplay} from './quota-display.mjs';
 const HOUR=3600000,DAY=86400000,MAX=Number.MAX_SAFE_INTEGER;
 const failDefault=(status,message)=>{throw Object.assign(new Error(message),{status});};
-const TRAFFIC_FRESH_SECONDS=180;
+export const TRAFFIC_FRESH_SECONDS=180;
 // Display only. Use the most recent accepted session's own accounting
 // timestamp, independently of traffic samples and of the browser clock.
 export function uptimeSnapshot(session,at){

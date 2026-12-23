@@ -1,6 +1,7 @@
 import {creditShares} from './company-shares.mjs';
 import { creditLimit } from './reseller-credit.mjs';
-import { uptimeSnapshot } from './reference-telemetry.mjs';
+import {localAdmission} from './accounting-recovery.mjs';
+import { uptimeSnapshot, TRAFFIC_FRESH_SECONDS } from './reference-telemetry.mjs';
 import { createSubscriberDirectory, resellerUsernames } from './subscriber-directory.mjs';
 import { createBulkProfiles } from './bulk-profiles.mjs';
 import { createSelectionGroups } from './selection-groups.mjs';
@@ -381,12 +382,15 @@ export function createReferenceSubscribers(ctx) {
     if(!canLoginAs(core,p,op))return null;
     return {id:op.id,login:op.email,revision:p.revision};
   };
+  function outstandingPurchases(id){
+    return all(`SELECT i.currency,SUM(i.amount_cents) amount_cents FROM invoices i JOIN subscribers s ON s.id=i.subscriber_id
+      WHERE s.reseller_id=? AND i.status='pending' GROUP BY i.currency ORDER BY i.currency`,id);
+  }
   function resellerRow(actor,core,subscribers=service.listSubscribers(actor)){
     const p=resellerProfile(core.id),operator=primaryResellerOperator(core.id),users=subscribers.filter(row=>row.reseller_id===core.id);
     p.settings.skip_transfer_approval=p.settings.skip_transfer_approval_confirmed===true&&p.settings.skip_transfer_approval===true;
     delete p.settings.skip_transfer_approval_confirmed;
-    const outstanding=all(`SELECT i.currency,SUM(i.amount_cents) amount_cents FROM invoices i JOIN subscribers s ON s.id=i.subscriber_id
-      WHERE s.reseller_id=? AND i.status='pending' GROUP BY i.currency ORDER BY i.currency`,core.id);
+    const outstanding=outstandingPurchases(core.id);
     return{...core,login:operator?.email??null,parent_reseller_id:p.parent_reseller_id,...p.settings,revision:p.revision,metadata_updated_at:p.updated_at,deleted_at:p.deleted_at,total_users:users.length,outstanding_by_currency:outstanding,active_users:users.filter(row=>row.active).length,online_users:users.filter(row=>row.online).length,wallet:walletSummary('reseller',core.id),service_access_default:'inherit_global',supported:{status:true,hierarchy:true,service_assignments:true,credit_limit_enforcement:service.invoiceCycleSettings?.()?.allow_reseller_credit===true,discount:false,monthly_account:false,payment_agents:false,skip_transfer_approval:!!settlements.policy('transfer'),no_paid_freetime:false,vlans:false,nas_ips:false,login_as:(actor.role==='admin'||!!ctx.hasGrant?.(actor,'login_as_reseller_accounts'))&&!actor.read_only&&canLoginAs(core,p,operator)},help:{account_flags:'Service credit applies in its configured currency. Skip approval applies only to administrator top-ups when funding on approval is enabled.',permission_group:'Directory classification only; operator authorization remains the existing reseller role.'}};}
   function applyResellerServices(actor,resellerId,data,parentId){let entries=data.services??[];const mode=data.service_mode??'empty';choice(mode,['empty','parent','defaults'],'initial service mode');if(!Array.isArray(entries)||entries.length>1000)fail(400,'Supply at most1000 service assignments');if(mode==='parent'){if(!parentId)fail(400,'Choose a parent before copying service assignments');if(entries.length)fail(400,'Choose explicit assignments or copy the parent, not both');entries=all('SELECT plan_id,price_cents,limit_mode,limit_value,enabled FROM reseller_services WHERE reseller_id=? AND deleted_at IS NULL',parentId).map(row=>({...row,enabled:!!row.enabled}));}
     const seen=new Set();for(const entry of entries){keys(entry,['plan_id','price_cents','limit_mode','limit_value','enabled']);if(seen.has(entry.plan_id))fail(400,'A service may appear only once');seen.add(entry.plan_id);const existing=get('SELECT id FROM reseller_services WHERE reseller_id=? AND plan_id=?',resellerId,entry.plan_id);if(existing)service.updateResellerService(actor,existing.id,entry);else service.createResellerService(actor,{...entry,reseller_id:resellerId});}
@@ -420,14 +424,33 @@ export function createReferenceSubscribers(ctx) {
     const subscribers=service.listSubscribers(actor);
     const rows=(global?all('SELECT * FROM resellers ORDER BY name,id'):all('SELECT * FROM resellers WHERE id=?',actor.reseller_id))
       .map(row=>resellerRow(actor,row,subscribers)).filter(row=>!row.deleted_at);
-    if(!global&&rows.length&&ctx.hasGrant?.(actor,'view_resellers')){
-      // Directory visibility does not authorize account, finance or subscriber access.
-      const children=all(`SELECT r.id,r.name,r.status,p.parent_reseller_id,
-        (SELECT count(*) FROM subscribers s WHERE s.reseller_id=r.id) total_users
+    if(actor.role==='reseller'&&actor.reseller_id&&rows.length&&(global||ctx.hasGrant?.(actor,'view_resellers'))){
+      // Only return aggregate figures for direct children. Never expose their subscribers or ledger.
+      const now=Date.now(),stamp=new Date(now).toISOString();
+      const children=all(`WITH online AS (
+        SELECT DISTINCT t.subscriber_id FROM sessions t JOIN nas n ON n.id=t.nas_id
+        WHERE t.ended_at IS NULL AND n.deleted_at IS NULL AND ${localAdmission()}
+          AND t.last_seen>? AND t.last_seen<=? AND strftime('%Y-%m-%dT%H:%M:%fZ',t.last_seen)=t.last_seen
+      )
+      SELECT r.id,r.name,r.status,p.parent_reseller_id,count(s.id) total_users,
+        count(CASE WHEN r.status='active' AND s.status='active' AND julianday(s.valid_until)>julianday(?) THEN 1 END) active_users,
+        count(o.subscriber_id) online_users
         FROM reference_reseller_profiles p JOIN resellers r ON r.id=p.reseller_id
-        WHERE p.parent_reseller_id=? AND p.deleted_at IS NULL`,actor.reseller_id);
-      for(const child of children)rows.push({...child,login:primaryResellerOperator(child.id)?.email??null,
-        permission_group:resellerProfile(child.id).settings.permission_group,directory_only:true});
+        LEFT JOIN subscribers s ON s.reseller_id=r.id LEFT JOIN online o ON o.subscriber_id=s.id
+        WHERE p.parent_reseller_id=? AND p.deleted_at IS NULL GROUP BY r.id`,
+        new Date(now-TRAFFIC_FRESH_SECONDS*1000).toISOString(),stamp,stamp,actor.reseller_id);
+      const existing=global?new Map(rows.map(row=>[row.id,row])):null;
+      for(const child of children){
+        if(global){
+          const row=existing.get(child.id);
+          if(row)Object.assign(row,child);
+          continue;
+        }
+        const {permission_group,credit_limit_cents,credit_limit_currency}=resellerProfile(child.id).settings;
+        rows.push({...child,login:primaryResellerOperator(child.id)?.email??null,permission_group,
+          credit_limit_cents,credit_limit_currency,wallet:walletSummary('reseller',child.id),
+          outstanding_by_currency:outstandingPurchases(child.id),directory_only:true});
+      }
     }
     const visible=rows.filter(row=>(!q.permission_group||row.permission_group===q.permission_group)&&
       (!search||[row.name,row.login,row.phone,row.contact_email].join(' ').toLowerCase().includes(search)));
