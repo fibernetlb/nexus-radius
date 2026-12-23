@@ -231,6 +231,9 @@ test('minimum uses independent lows across pages, ignores missing days and inclu
   assert.deepEqual(min(),['Minimum','7 GB','1 GB','0 B','1 GB']);
   const start=popup.find('input');
   start.value='2031-01-03';start.emit('change');
+  const foot=popup.find('tfoot');
+  assert.match(foot.children[3].children[4].find('button')['aria-label'],/Minimum bypass.*2031-01-03/);
+  assert.match(foot.children[2].children[1].find('button')['aria-label'],/Maximum total.*2031-01-04.*13 more/);
   assert.deepEqual(min(),['Minimum','10 GB','4 GB','5 GB','1 GB']);
   start.value='2030-12-31';start.emit('change');
   assert.deepEqual(min(),['Minimum','7 GB','1 GB','0 B','1 GB']);

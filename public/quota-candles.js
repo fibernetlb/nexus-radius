@@ -116,6 +116,12 @@ export function quotaHint(target,row,heading='Daily quota'){
   target.classList.toggle('qc-hint',true);
   return attachBreakdown(target,heading,entries,countedAllowance(used,limit,label),label);
 }
+export function trafficDateHint(target,heading,dates){
+  target.classList.toggle('qc-hint',true);
+  const summary=dates.slice(0,4).join(', ')+(dates.length>4?' and '+(dates.length-4)+' more. Open for all dates.':'');
+  target.setAttribute('aria-label',heading+', '+target.textContent+', '+summary);
+  return attachBreakdown(target,heading,[],summary);
+}
 function attachBreakdown(link,heading,entries,subtitle,label,activate){
   let tip;
   function hide(){

@@ -951,3 +951,7 @@ html[data-dashboard-style="reference"] .rf-main :is(.lb-service-table,.lb-match-
 .rf-main .lb-service-table input[type=time]::-webkit-datetime-edit{display:flex;justify-content:center}
 .rf-main .lb-service-table :is(.lb-plan-price,.lb-quantity){justify-content:center}
 .rf-main :is(.lb-service-table,.lb-match-results table) input[type=checkbox]{display:block;margin-inline:auto}
+
+.rf-table .lb-range-total button.lb-traffic-date{font:inherit;color:inherit;background:none;border:none;padding:0;cursor:help}
+.rf-table .lb-range-total button.lb-traffic-date:is(:hover,:focus-visible){color:#a94200;background:#ffecd4}
+.lb-traffic-date .qc-base{padding:0;border:0;margin:0}

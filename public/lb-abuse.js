@@ -1,4 +1,4 @@
-import {quotaAmounts,quotaCandles} from './quota-candles.js';
+import {quotaAmounts,quotaCandles,trafficDateHint} from './quota-candles.js';
 import {priceRate} from './lb-cost.js';
 import {referenceElement as el, referenceIcon, referenceHeading as heading, referenceButton as button,
   referencePanel as panel, referenceTable as table,
@@ -11,10 +11,10 @@ const duration=n=>n+(n===1?' day':' days');
 const statusNames={active:'Abuse',expired:'Expired',reset:'Reset'};
 const right={align:'right',filter:false};
 
-function usage(value){
+function usage(value,showBytes=true){
   if(value==null)return '—';
   const [factor,unit]=value>=1e9?[1e9,'GB']:value>=1e6?[1e6,'MB']:value>=1e3?[1e3,'KB']:[1,'B'];
-  return el('span',{title:value.toLocaleString()+' bytes'},(value/factor).toLocaleString(undefined,{maximumFractionDigits:3})+' '+unit);
+  return el('span',{title:showBytes?value.toLocaleString()+' bytes':null},(value/factor).toLocaleString(undefined,{maximumFractionDigits:3})+' '+unit);
 }
 
 function dailyUsage(main,request,row,qualifying=false){
@@ -54,9 +54,21 @@ function dailyUsage(main,request,row,qualifying=false){
           const known=rows.filter(r=>r[key]!=null);
           if(known.length<rows.length)coverage.push(label+' '+known.length+'/'+rows.length);
           const sum=known.reduce((n,r)=>n+r[key],0);
+          function extreme(name,value){
+            if(!known.length)return el('td',{},'\u2014');
+            const dates=known.filter(r=>r[key]===value).map(r=>r.day).sort();
+            const heading=name+' '+label.toLowerCase();
+            const link=el('button',{type:'button',class:'lb-traffic-date',onclick:()=>{
+              if(dates.length<=4)return;
+              const all=dialog(heading+' - '+row.username,el('div',{},usage(value),el('ul',{},dates.map(day=>el('li',{},day)))),
+                {onClose:()=>all.remove()});
+              popup.append(all);all.showModal();
+            }},usage(value,false));
+            return el('td',{},trafficDateHint(link,heading,dates));
+          }
           const values=known.map(r=>r[key]);
-          minima.push(el('td',{},values.length?usage(Math.min(...values)):'\u2014'));
-          maxima.push(el('td',{},values.length?usage(Math.max(...values)):'\u2014'));
+          minima.push(extreme('Minimum',Math.min(...values)));
+          maxima.push(extreme('Maximum',Math.max(...values)));
           averages.push(el('td',{},known.length?usage(sum/known.length):'\u2014'));
           return el('td',{},known.length?usage(sum):'\u2014');
         });
