@@ -825,9 +825,24 @@ export async function showExpenses({main,request,toast}){
       const monthLabel=new Date(+period.slice(0,4),+period.slice(5)-1,1).toLocaleString('en',{month:'short',year:'numeric'});
       const controls=[monthLabel,period.slice(0,4)].map((name,i)=>el('button',{type:'button',
         onclick:()=>{summaryYear=Boolean(i);renderSummary()}},name));
+      const codes=new Set([currency,...balances.map(b=>b.currency)]);
+      const picker=codes.size>1?el('select',{'aria-label':'Share export currency'},
+        [...codes].map(code=>el('option',{value:code},code))):null;
+      const exportSummary=button('Export Excel',async event=>{
+        const control=event.currentTarget;
+        const yearly=summaryYear,code=picker?.value??currency;
+        control.disabled=true;
+        try{
+          const {statements}=await request(path+'?'+new URLSearchParams({
+            month:period,scope:yearly?'year':'month',wallet:'all',currency:code,direction:'closing'
+          }));
+          await downloadAllStatements(statements,yearly?period.slice(0,4):period,code);
+        }catch(e){toast(e.message,true)}
+        finally{control.disabled=false}
+      },{icon:'download'});
       function renderSummary(){
+        exportSummary.title='Download summary and all three share statements for '+(summaryYear?period.slice(0,4):monthLabel);
         controls.forEach((c,i)=>c.setAttribute('aria-pressed',String(Boolean(i)===summaryYear)));
-        const codes=new Set([currency,...balances.map(b=>b.currency)]);
         output.replaceChildren(...[...codes].map(code=>{
           const rows=shareSummaryRows(balances,code,summaryYear);
           function row(values,i){
@@ -846,7 +861,7 @@ export async function showExpenses({main,request,toast}){
         }));
       }
       renderSummary();
-      return panel({title:'Share summary',className:'share-summary',actions:el('div',{class:'share-period',role:'group','aria-label':'Summary period'},controls)},output,el('small',{class:'share-year-note'},'Only paid expenses reduce share balances.'));
+      return panel({title:'Share summary',className:'share-summary',actions:el('div',{class:'share-summary-tools'},el('div',{class:'share-period',role:'group','aria-label':'Summary period'},controls),picker,exportSummary)},output,el('small',{class:'share-year-note'},'Only paid expenses reduce share balances.'));
     }
     const overview=el('div',{},
       shareSummary(),
