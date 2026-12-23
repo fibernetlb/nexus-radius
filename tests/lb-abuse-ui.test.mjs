@@ -205,3 +205,17 @@ test('daily averages include zero, skip gaps and use separate coverage for older
   start.value='2031-01-03';start.emit('change');
   assert.deepEqual(avg(),['Daily average','6 GB','1 GB','3 GB','2 GB']);
 });
+
+test('maximum uses independent daily peaks across pages and follows the range',async t=>{
+  const recent=Array.from({length:20},(_,i)=>({day:'2031-01-'+String(i+1).padStart(2,'0'),
+    chargeable_bytes:i===0?9e9:0,bypass_bytes:i===1?8e9:i===2?7e9:0,
+    free_time_bytes:i===1?8e9:0,network_bypass_bytes:i===2?7e9:0}));
+  const {main,click}=await fixture(t,{handle:path=>path===base?{settings,items:[user]}:{items:[],recent}});
+  click('Daily usage');await setImmediate();
+  const popup=main.find('dialog');
+  const max=()=>popup.find('tfoot').children[2].children.map(c=>c.textContent).slice(0,5);
+  assert.deepEqual(max(),['Maximum','9 GB','8 GB','9 GB','7 GB']);
+  const start=popup.find('input');
+  start.value='2031-01-03';start.emit('change');
+  assert.deepEqual(max(),['Maximum','7 GB','0 B','0 B','7 GB']);
+});
