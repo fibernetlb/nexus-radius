@@ -1112,6 +1112,7 @@ export function createReferencePages(ctx) {
               ()=>token===generation&&uptime.isConnected);
         }
       }
+      else if(path==='/resellers/subservices')await subservices(main,path,query);
       else if(serviceRoutes[path]||/^\/services\/edit\//.test(path))await legacy(serviceRoutes[path]||'service-edit',main,/^\/services\/edit\//.test(path)?new URLSearchParams({id:decodeURIComponent(path.split('/').at(-1))}):query);
       else if(path==='/nases'){stopView=()=>nases.destroy();await nases.render(main,query);}
       else if(path==='/radius-logs'){stopView=()=>radiusLogs.destroy();await radiusLogs.render(main,query);}
@@ -1360,6 +1361,56 @@ export function createReferencePages(ctx) {
     };
     const create=button('Create backup',e=>withBusy(e.currentTarget,async()=>{const result=await request('/settings/backups/create',{method:'POST',body:{request_id:crypto.randomUUID()}});toast(result.state==='ready'?'Database snapshot created and checked':`Database snapshot state: ${result.state}`,result.state==='failed');refresh();}),{variant:'primary',disabled:!data.capabilities.create});
     replace(main,heading('Database Backups',[create]),tabs(data.tabs,show,{label:'Backup sections'}),content);show('Backups');
+  }
+  async function subservices(main,path,query){
+    const id=query.get('reseller_id'),data=await request(path+(id?'?reseller_id='+encodeURIComponent(id):''));
+    const {partners,services,currency,selected}=data;
+    const title=heading('Subreseller Services');
+    if(!partners.length)return replace(main,title,message('No direct subresellers.'));
+    const option=(value,label,selected=false)=>el('option',{value,selected},label);
+    const owner=el('select',{onchange:e=>navigate(path+'?reseller_id='+encodeURIComponent(e.target.value))},
+      partners.map(p=>option(p.id,[p.login,p.name].filter(Boolean).join(' · '),p.id===selected)));
+    const service=el('select',{},services.map(p=>option(p.id,p.name)));
+    const price=el('input',{type:'number',min:0,step:'0.01',required:true});
+    const mode=el('select',{},option('none','No limit'),option('fixed','Fixed user count'),option('percentage','Percentage'));
+    const limit=el('input',{type:'number',min:0,required:true});
+    const enabled=el('input',{type:'checkbox'}),info=el('small'),feedback=el('div',{role:'status'});
+    const field=(name,input)=>{
+      Object.assign(input.style,{width:'100%',minWidth:'0',boxSizing:'border-box',padding:'8px',border:'1px solid #d1d5db',borderRadius:'7px',background:'#fff',color:'#172033'});
+      return el('label',{style:{display:'grid',gap:'6px',minWidth:'0',fontWeight:'500'}},name,input);
+    };
+    const grid=(...fields)=>el('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,190px),1fr))',gap:'12px',marginBottom:'14px'}},fields);
+    const box=panel('Service assignment',grid(field('Subreseller',owner),field('Service',service)));
+    replace(main,title,box);
+    if(!services.length)return box.append(message('No services available for assignment.'));
+    function updateLimit(){
+      limit.disabled=mode.value==='none';
+      limit.max=mode.value==='percentage'?100:10000000;
+      limit.step=mode.value==='percentage'?'0.01':'1';
+      if(limit.disabled)limit.value=0;
+    }
+    function load(){
+      const p=services.find(x=>x.id===service.value);
+      price.value=(p.price_cents/100).toFixed(2);
+      enabled.checked=p.state!=='Blocked';
+      mode.value=p.limit_mode||'none';limit.value=p.limit_value||0;updateLimit();
+      info.textContent=p.state+' · Your cost '+money(p.cost,currency)+' · Changes apply to future sales and renewals.';
+      feedback.replaceChildren();
+    }
+    mode.onchange=updateLimit;service.onchange=load;load();
+    const save=button('Save reseller service',async()=>{
+      if(!price.reportValidity()||!limit.reportValidity())return;
+      const body={reseller_id:selected,plan_id:service.value,enabled:enabled.checked,price_cents:Math.round(price.valueAsNumber*100),limit_mode:mode.value,limit_value:limit.valueAsNumber};
+      save.disabled=owner.disabled=service.disabled=true;
+      try{
+        await request(path,{method:'POST',body});
+        Object.assign(services.find(p=>p.id===body.plan_id),{...body,state:body.enabled?'Assigned':'Blocked'});
+        load();feedback.replaceChildren(message('Service saved.'));
+      }catch(error){feedback.replaceChildren(message(error.message,'error'))}
+      finally{save.disabled=owner.disabled=service.disabled=false}
+    },'primary');
+    box.append(grid(field('Reseller price ('+currency+')',price),field('Limit type',mode),field('User limit',limit)),
+      el('label',{},enabled,' Allow sales and renewals'),el('p',{style:{margin:'10px 0',color:'#475569'}},info),save,feedback);
   }
   async function resellerPage(main,path) {
     const editing=path.startsWith('/resellers/edit/');

@@ -237,6 +237,7 @@ const featurePages=new Map([
  ]
 ]);
 const resellerPages=new Map([
+ ['/resellers/subservices','manage_subreseller_services'],
  ['/nases','manage_nas'],['/settings/backups','manage_backups'],['/updates','manage_updates'],
  ['/settings/services','manage_system_services'],['/settings/network','view_network_settings'],
  ['/settings/domains','manage_domains'],['/settings/preferences','manage_preferences'],
@@ -280,6 +281,7 @@ export function groupNavigation(actor){
   return sections.map(section=>({...section,items:section.items.flatMap(item=>{
     if(!item.children)return groupAllows(actor,item.path)?[{...item,adminOnly:false}]:[];
     const children=item.children.filter(c=>groupAllows(actor,c.path)&&(actor.role!=='reseller'||c.path!=='/settings/two-factor-auth')).map(c=>({...c,adminOnly:false}));
+    if(item.label==='Resellers'&&actor.role==='reseller'&&groupAllows(actor,'/resellers/subservices'))children.push(NAV('Subreseller Services','/resellers/subservices','layers'));
     if(item.label==='Users'&&groupAllows(actor,'/users/subresellers'))children.splice(children[1]?.path==='/users?status=online'?2:1,0,NAV('Subreseller Users','/users/subresellers','users'));
     if(item.label==='Services'&&groupAllows(actor,'/services/table'))children.push(NAV('Table editor','/services/table'));
     return children.length?[{...item,adminOnly:false,children}]:[];

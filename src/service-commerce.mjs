@@ -153,6 +153,40 @@ export function createServiceCommerce({ hasGrant, db, check, audit, subscriber, 
   const api = {
     assertSale, effectiveTerms: terms,
     decoratePlan(actor, p) { const effective = terms(actor.role === 'reseller' ? actor.reseller_id : null, p.id, { enforce: false }); return { ...p, effective_price_cents: effective.price_cents, effective_currency: effective.currency, reseller_enabled: effective.allowed }; },
+    subresellerServices(actor, data, selected) {
+      const authorize=()=>{
+        check(actor);
+        if(!hasGrant?.(actor,'manage_subreseller_services'))fail(403,'Subreseller service permission required');
+      };
+      const children=()=>all(`SELECT r.id,r.name FROM reference_reseller_profiles p JOIN resellers r ON r.id=p.reseller_id
+        WHERE p.parent_reseller_id=? AND p.deleted_at IS NULL AND r.id<>? ORDER BY r.name,r.id`,actor.reseller_id,actor.reseller_id);
+      if(data)return tx(()=>{
+        authorize();
+        if(!children().some(r=>r.id===data.reseller_id))fail(403,'Choose a direct subreseller');
+        if(typeof data.plan_id!=='string'||typeof data.enabled!=='boolean'||!Number.isSafeInteger(data.price_cents)
+          ||!Number.isFinite(data.limit_value)||!['none','fixed','percentage'].includes(data.limit_mode))fail(400,'Invalid service terms');
+        const d=ruleData(data),parent=terms(actor.reseller_id,d.planId);
+        if(d.enabled&&d.price<parent.price_cents)fail(400,'Price cannot be lower than your service cost');
+        const before=ruleFor(d.resellerId,d.planId),stamp=iso();
+        if(before)run('UPDATE reseller_services SET price_cents=?,currency=?,limit_mode=?,limit_value=?,enabled=?,deleted_at=NULL,updated_at=? WHERE id=? AND reseller_id=?',
+          d.price,d.code,d.mode,d.value,Number(d.enabled),stamp,before.id,d.resellerId);
+        else run('INSERT INTO reseller_services(id,reseller_id,plan_id,price_cents,currency,limit_mode,limit_value,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+          randomId(),d.resellerId,d.planId,d.price,d.code,d.mode,d.value,Number(d.enabled),stamp,stamp);
+        audit(actor,'Subreseller service saved',JSON.stringify({plan:d.planId,price_cents:d.price,currency:d.code,enabled:d.enabled,mode:d.mode,limit:d.value}),d.resellerId);
+        return {saved:true};
+      });
+      authorize();
+      const partners=children(),id=selected??partners[0]?.id;
+      if(id===undefined)return {partners,services:[]};
+      if(!partners.some(r=>r.id===id))fail(403,'Choose a direct subreseller');
+      const services=all(`SELECT p.id,p.name,COALESCE(a.price_cents,p.price_cents) cost,
+        COALESCE(b.price_cents,p.price_cents) price_cents,b.limit_mode,b.limit_value,
+        CASE WHEN b.id IS NULL THEN 'Inherited' WHEN b.enabled=1 AND b.deleted_at IS NULL THEN 'Assigned' ELSE 'Blocked' END state
+        FROM plans p LEFT JOIN reseller_services a ON a.plan_id=p.id AND a.reseller_id=?
+        LEFT JOIN reseller_services b ON b.plan_id=p.id AND b.reseller_id=?
+        WHERE a.id IS NULL OR (a.enabled=1 AND a.deleted_at IS NULL) ORDER BY p.name`,actor.reseller_id,id);
+      return {partners,services,currency:billingCurrency(),selected:id};
+    },
     listResellerServices(actor) {
       check(actor); return all(`SELECT a.*,r.name reseller_name,p.name plan_name,p.price_cents cost_cents,p.currency cost_currency FROM reseller_services a JOIN resellers r ON r.id=a.reseller_id JOIN plans p ON p.id=a.plan_id WHERE 1=1${(actor.role === 'admin'||hasGrant?.(actor,'manage_reseller_services')) ? '' : ' AND a.reseller_id=?'} ORDER BY r.name,p.name`, ...((actor.role === 'admin'||hasGrant?.(actor,'manage_reseller_services')) ? [] : [actor.reseller_id])).map(resellerRuleRow);
     },

@@ -1113,6 +1113,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   }
   const referenceContext={hasGrant,db,get,all,run,tx,check,audit,service,box,iso,randomId,fail,dbPath,timezone,activeNasSession,liveTrafficClient,nasApiChanged:()=>liveTrafficClient?.invalidate(),projectActor:actor=>referenceAccess.projectActor(actor),trafficActor:actor=>referenceAccess.projectActor(actor),operationKey:encryptionKey,version,flowCollectorPort,telemetryEnabled:true,timerInstalled:()=>systemMaintenanceTimer!==null,purchaseServiceInvoice:args=>referencePurchases.purchaseServiceInvoice(args),purchaseBulkUsers:args=>referencePurchases.bulkUsers(args)};
   referenceContext.disconnectSessions=recovery.disconnect;
+  referenceContext.subresellerServices=commerce.subresellerServices;
   referenceContext.assertSale=commerce.assertSale;
   referenceContext.plan=plan;
   referenceContext.currentQuotaDay=at=>planDay(null,at);

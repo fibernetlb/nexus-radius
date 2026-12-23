@@ -735,6 +735,13 @@ export function createReferenceSubscribers(ctx) {
     match=path.match(/^\/line-requests\/([^/]+)\/(approve|reject|withdraw)$/);if(match)return only(['POST'],()=>respond(api.decideLineRequest(actor,decodeURIComponent(match[1]),match[2],body)));
     if(path==='/customers')return only(['GET','POST'],()=>respond(method==='GET'?api.listCustomers(actor,query):api.createCustomer(actor,body),method==='POST'?201:200));
     match=path.match(/^\/customers\/([^/]+)$/);if(match)return only(['GET','PATCH','DELETE'],()=>respond(method==='GET'?api.getCustomer(actor,decodeURIComponent(match[1])):method==='PATCH'?api.updateCustomer(actor,decodeURIComponent(match[1]),body):api.deleteCustomer(actor,decodeURIComponent(match[1]),body)));
+    if(path==='/resellers/subservices')return only(['GET','POST'],()=>{
+      actorCheck(actor);
+      if(method==='POST')keys(body,['reseller_id','plan_id','price_cents','enabled','limit_mode','limit_value'],'service field');
+      const result=ctx.subresellerServices(actor,method==='POST'?body:null,query.reseller_id);
+      if(method==='GET')for(const p of result.partners)p.login=primaryResellerOperator(p.id)?.email??null;
+      return respond(result);
+    });
     if(path==='/resellers/admin-list')return only(['GET'],()=>respond(api.listReferenceResellers(actor,{...query,permission_group:'admin_reseller'})));
     if(path==='/resellers')return only(['GET','POST'],()=>respond(method==='GET'?api.listReferenceResellers(actor,query):api.createReferenceReseller(actor,body),method==='POST'?201:200));
     match=path.match(/^\/resellers\/([^/]+)$/);if(match)return only(['GET','PATCH','DELETE'],()=>respond(method==='GET'?api.getReferenceReseller(actor,decodeURIComponent(match[1])):method==='PATCH'?api.updateReferenceReseller(actor,decodeURIComponent(match[1]),body):api.deleteReferenceReseller(actor,decodeURIComponent(match[1]),body)));

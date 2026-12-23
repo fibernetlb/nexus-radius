@@ -200,3 +200,32 @@ test('subreseller users directory requires both grants and exposes only direct n
    assert.throws(list,{status:403});
  }
 });
+
+test('delegated service terms are isolated to current direct children and available plans',t=>{
+ const f=fixture(t),a=f.reseller('father'),b=f.reseller('child'),c=f.reseller('grandchild'),d=f.reseller('outside');
+ const patch=(r,fields)=>f.write('/resellers/'+r.id,{revision:0,...fields},'PATCH');
+ patch(b,{parent_reseller_id:a.id});patch(c,{parent_reseller_id:b.id});
+ const path='/resellers/subservices',list=(id=b.id)=>f.get(path,{reseller_id:id},a.actor);
+ const save=(overrides={})=>f.s.referenceRequest({actor:a.actor,path,method:'POST',query:{},body:{reseller_id:b.id,plan_id:f.plan.id,enabled:true,price_cents:1250,limit_mode:'fixed',limit_value:3,...overrides}});
+ assert.throws(()=>save(),{status:403});
+ const group=f.write('/permissions/groups',{name:'Branch services',permissions:['manage_subreseller_services']});
+ patch(a,{dashboard_group_id:group.id});
+ assert.deepEqual(list().partners.map(x=>x.id),[b.id]);
+ for(const r of [a,c,d]){
+   assert.throws(()=>save({reseller_id:r.id}),{status:403});
+   assert.throws(()=>list(r.id),{status:403});
+ }
+ assert.throws(()=>save({price_cents:999}),{status:400});
+ assert.throws(()=>save({limit_mode:'percentage',limit_value:101}),{status:400});
+ save();
+ const rule=()=>f.s.listResellerServices(f.actor).find(x=>x.reseller_id===b.id);
+ assert.equal(rule().price_cents,1250);assert.equal(rule().limit_value,3);
+ assert.throws(()=>f.s.updateResellerService(a.actor,rule().id,{price_cents:1}),{status:403});
+ save({limit_mode:'percentage',limit_value:50});
+ assert.equal(rule().limit_mode,'percentage');assert.equal(rule().limit_value,50);
+ save({enabled:false});assert.equal(rule().enabled,false);
+ f.s.createResellerService(f.actor,{reseller_id:a.id,plan_id:f.plan.id,enabled:false});
+ assert.equal(list().services.length,0);assert.throws(()=>save(),{status:403});
+ f.s.db.prepare('UPDATE reference_resources SET deleted_at=? WHERE id=?').run(new Date().toISOString(),group.id);
+ assert.throws(()=>list(),{status:403});
+});
