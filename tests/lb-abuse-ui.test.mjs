@@ -219,3 +219,19 @@ test('maximum uses independent daily peaks across pages and follows the range',a
   start.value='2031-01-03';start.emit('change');
   assert.deepEqual(max(),['Maximum','7 GB','0 B','0 B','7 GB']);
 });
+
+test('minimum uses independent lows across pages, ignores missing days and includes zero',async t=>{
+  const recent=Array.from({length:20},(_,i)=>({day:'2031-01-'+String(i+1).padStart(2,'0'),
+    chargeable_bytes:i===0?0:5e9,bypass_bytes:i===1?4e9:i===2?5e9:7e9,
+    free_time_bytes:i===1?1e9:4e9,network_bypass_bytes:i===2?1e9:3e9}));
+  const {main,click}=await fixture(t,{handle:path=>path===base?{settings,items:[user]}:{items:[],recent}});
+  click('Daily usage');await setImmediate();
+  const popup=main.find('dialog');
+  const min=()=>popup.find('tfoot').children[3].children.map(c=>c.textContent).slice(0,5);
+  assert.deepEqual(min(),['Minimum','7 GB','1 GB','0 B','1 GB']);
+  const start=popup.find('input');
+  start.value='2031-01-03';start.emit('change');
+  assert.deepEqual(min(),['Minimum','10 GB','4 GB','5 GB','1 GB']);
+  start.value='2030-12-31';start.emit('change');
+  assert.deepEqual(min(),['Minimum','7 GB','1 GB','0 B','1 GB']);
+});
