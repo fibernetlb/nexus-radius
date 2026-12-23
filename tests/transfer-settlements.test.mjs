@@ -338,6 +338,17 @@ test('independent company shares allocate real receipts once and only debit reco
  assert.throws(()=>details('other','income'),{status:400});
  assert.throws(()=>details('company','net'),{status:400});
  assert.throws(()=>f.get(path,{month:'2031-02',wallet:'company',direction:'income',currency:'USD'},f.a.actor),{status:403});
+ const yearly=(wallet,direction,month='2031-12',currency='USD',scope='year')=>f.get(path,{month,wallet,direction,currency,scope}).items;
+ for(const wallet of ['bandwidth','company','ceo']){
+   for(const direction of ['income','expenses']){
+     const items=yearly(wallet,direction);
+     assert.deepEqual(items,details(wallet,direction));
+     assert.equal(items.reduce((sum,r)=>sum+Math.abs(r.cents),0),annual('2031-12',wallet)[direction]);
+     assert.deepEqual(yearly(wallet,direction,'2032-01'),[]);
+     assert.deepEqual(yearly(wallet,direction,'2031-01','EUR'),[]);
+   }
+ }
+ assert.throws(()=>yearly('company','income','2031-01','USD','all'),{status:400});
  const year=annual('2031-03','bandwidth');
  assert.equal(year.months.length,12);
  assert.deepEqual(year.months[1],{month:'2031-02',income:656,expenses:1200,net:-544,closing:-544});
