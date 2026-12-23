@@ -119,8 +119,9 @@ function monthlyBills(db,period,category=null,code=null){
       coalesce(e.description,b.description) description,coalesce(e.cents,b.cents) cents,b.currency,
       coalesce(e.due,b.due) due,b.monthly,r.paid_on,coalesce(e.revision,0) revision
       FROM company_bills b LEFT JOIN company_receipts r ON r.bill=b.id AND r.period=?
-      LEFT JOIN company_bill_edits e ON e.bill=b.id AND e.period=? AND e.revision=(
-        SELECT max(revision) FROM company_bill_edits WHERE bill=b.id AND period=?)
+      LEFT JOIN company_bill_edits e ON e.rowid=(
+        SELECT v.rowid FROM company_bill_edits v WHERE v.bill=b.id AND v.period<=?
+          AND (v.period=? OR v.recurring=1) ORDER BY v.period DESC,v.revision DESC LIMIT 1)
       JOIN company_categories c ON c.category_key=coalesce(e.category,b.category)
       WHERE substr(b.due,1,7)<=? AND (b.monthly=1 OR substr(b.due,1,7)=?) AND (b.stop_month IS NULL OR b.stop_month>?)
       AND (? IS NULL OR (c.name=? AND b.currency=?)) ORDER BY payee`)
@@ -258,7 +259,7 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
         const cents=bandwidthCents(price,q);
         if(cents<1||cents>1e11||cents!==b.cents)fail(400,'Check the monthly payment');
         const description=bandwidthDescription(rate.type,q,current.currency,price);
-        db.prepare('INSERT INTO company_bill_edits VALUES(?,?,?,?,?,?,?,?,?,?)').run(b.id,period,current.revision+1,
+        db.prepare('INSERT INTO company_bill_edits VALUES(?,?,?,?,?,?,?,?,?,?,0)').run(b.id,period,current.revision+1,
           keys.get(current.category).category_key,current.payee,description,cents,current.due,actor.id,new Date().toISOString());
       }else if(b.action==='edit'){
         if(!chosen||(chosen.archived&&current.category!==b.category)||typeof b.payee!=='string'||!b.payee.trim()||b.payee.length>120||
@@ -266,17 +267,31 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
           !validDay(b.due)||!b.due.startsWith(period))fail(400,'Check expense fields and keep the due date in this month');
         if(current.paid_on!==b.previous_paid_on)fail(409,'Payment status changed. Reload Accounting.');
         if(current.paid_on&&b.cents!==current.cents)fail(409,'Paid amounts cannot be changed');
-        db.prepare('INSERT INTO company_bill_edits VALUES(?,?,?,?,?,?,?,?,?,?)').run(b.id,period,current.revision+1,
-          chosen.category_key,b.payee.trim(),b.description.trim(),b.cents,b.due,actor.id,new Date().toISOString());
+        if(b.onward!==undefined&&typeof b.onward!=='boolean')fail(400,'Invalid payment scope');
+        if(b.onward){
+          if(!row.monthly)fail(400,'Only fixed monthly payments can repeat.');
+          if(db.prepare('SELECT 1 FROM company_receipts WHERE bill=? AND period>=?').get(b.id,period))
+            fail(409,'Choose a month after the last paid bill to change future payments.');
+        }
+        const next=b.onward?db.prepare('SELECT coalesce(max(revision),0)+1 n FROM company_bill_edits WHERE bill=?').get(b.id).n:current.revision+1;
+        db.prepare('INSERT INTO company_bill_edits VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(b.id,period,next,
+          chosen.category_key,b.payee.trim(),b.description.trim(),b.cents,b.due,actor.id,new Date().toISOString(),b.onward?1:0);
       }else if(b.action==='pay'){
         if(!validDay(b.paid_on)||b.paid_on>today)fail(400,'Choose a payment date through today');
         if(!db.prepare('INSERT OR IGNORE INTO company_receipts VALUES(?,?,?,?)').run(b.id,period,b.paid_on,actor.id).changes)fail(409,'Already paid');
+      }else if(b.action==='stop-next'){
+        if(!row.monthly||!current.paid_on||b.revision!==current.revision)fail(409,'Reload this paid monthly payment.');
+        if(db.prepare('SELECT 1 FROM company_receipts WHERE bill=? AND period>?').get(b.id,period))
+          fail(409,'Select the last paid month before removing this payment.');
+        const next=db.prepare("SELECT strftime('%Y-%m',?,'+1 month') m").get(period+'-01').m;
+        if(row.stop_month===next)fail(409,'This payment already stops next month.');
+        db.prepare('UPDATE company_bills SET stop_month=? WHERE id=?').run(next,b.id);
       }else if(b.action==='stop'){
         if(db.prepare('SELECT 1 FROM company_receipts WHERE bill=? AND period>=?').get(b.id,period))fail(409,'Choose a month after the last paid bill');
         db.prepare('UPDATE company_bills SET stop_month=? WHERE id=?').run(period,b.id);
       }else fail(400,'Invalid action');
     }
-    audit(actor,'company.expense.'+b.action,b.id+' · '+period);
+    audit(actor,'company.expense.'+b.action+(b.action==='edit'&&b.onward?'.onward':''),b.id+' · '+period);
     return {data:{ok:true}};
   });
 }

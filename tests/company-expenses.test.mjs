@@ -168,3 +168,26 @@ test('expense category lifecycle preserves recurring bills, history and totals',
  assert.ok(call().categories.includes('Diesel'));
  assert.equal(call().yearExpenses.find(c=>c.name==='Diesel').cents,25200);
 });
+
+test('fixed monthly changes preserve prior bills, later overrides and paid receipts',t=>{
+ const password=randomUUID(),s=createService({adminEmail:'fixed-admin',adminPassword:password,encryptionKey:randomBytes(32).toString('hex'),timezone:'UTC'});
+ t.after(()=>s.close());
+ const actor=s.login('fixed-admin',password).actor,id=randomUUID();
+ const call=(month,body)=>s.referenceRequest({actor,path:'/company-expenses',method:body?'POST':'GET',query:{month},body}).data;
+ const bill={id,category:'Rent',payee:'Office',monthly:true,description:'',cents:30000,currency:call('2024-01').currency,due:'2024-01-31'};
+ call('2024-01',{...bill,action:'add'});
+ const edit={...bill,revision:0,previous_paid_on:null,action:'edit',cents:40000,due:'2024-03-31',onward:true};
+ call('2024-05',{...edit,onward:false,cents:45000,due:'2024-05-01'});
+ call('2024-03',edit);
+ assert.throws(()=>call('2024-03',edit),{status:409});
+ assert.equal(call('2024-02').rows[0].cents,30000);
+ assert.equal(call('2024-04').rows[0].due,'2024-04-30');
+ assert.equal(call('2024-05').rows[0].cents,45000);
+ const june=call('2024-06').rows[0];
+ assert.equal(june.cents,40000);
+ call('2024-06',{action:'pay',id,revision:june.revision,paid_on:'2024-06-01'});
+ assert.throws(()=>call('2024-04',{...edit,due:'2024-04-10',revision:june.revision}),/last paid/);
+ call('2024-06',{action:'stop-next',id,revision:june.revision});
+ assert.equal(call('2024-06').rows[0].paid_on,'2024-06-01');
+ assert.equal(call('2024-07').rows.length,0);
+});
