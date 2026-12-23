@@ -264,7 +264,7 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
     });
     previousDay=day;
   }
-  function collect(selected,automatic=false,now=Date.now()){
+  function collect(selected,automatic=false,now=Date.now(),includeActive=false){
     const record=read.get(),rule=decodeRule(record),day=today(now),items=[],limits=new Map();
     const last=shift(day,-1);
     const usage=db.prepare(`SELECT day,chargeable_bytes FROM daily_usage
@@ -276,8 +276,8 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
       LEFT JOIN reference_subscriber_profiles r ON r.subscriber_id=s.id
       WHERE s.status='active' AND s.valid_until>? AND r.archived_at IS NULL
       AND NOT coalesce(json_extract(r.settings_json,'$.line_cancelled'),0)
-      AND NOT EXISTS(SELECT 1 FROM lb_abuse_cases c WHERE c.subscriber_id=s.id AND c.status='active')
-      ORDER BY s.username`).all(last,iso(now));
+      AND (? OR NOT EXISTS(SELECT 1 FROM lb_abuse_cases c WHERE c.subscriber_id=s.id AND c.status='active'))
+      ORDER BY s.username`).all(last,iso(now),Number(includeActive));
     for(const user of users){
       if(rule.service_only&&!rule.services[user.plan_id])continue;
       if(selected&&!selected.has(user.id))continue;
@@ -362,9 +362,46 @@ export function createLbAbuse({hasGrant,db,tx,fail,audit,dailyResetTimezone,plan
     audit(actor,'LB abuse reset',row.subscriber_id+' · '+id);
     return row.subscriber_id;
   }
+  function rebuild(actor,body){
+    const result=tx(()=>{
+      const record=read.get(),now=Date.now();
+      if(!record||record.revision!==body.revision)fail(409,'Reload saved settings before rebuilding.');
+      const matches=decodeRule(record).enabled?collect(null,true,now,true).items:[];
+      const pending=new Map(matches.map(m=>[m.id,m]));
+      const previous=current.all(),ids=new Set(previous.map(r=>r.subscriber_id));
+      const update=db.prepare('UPDATE lb_abuse_cases SET first_day=?,last_day=?,fup_level=?,threshold_percent=?,consecutive_days=? WHERE id=?');
+      const evidence=db.prepare(`INSERT INTO lb_abuse_days(subscriber_id,day,generation,quota_bytes,used_bytes,offset_bytes,case_id)
+        SELECT subscriber_id,day,?,?,chargeable_bytes,0,? FROM daily_usage WHERE subscriber_id=? AND day BETWEEN ? AND ?
+        ON CONFLICT(subscriber_id,day) DO UPDATE SET quota_bytes=excluded.quota_bytes,used_bytes=excluded.used_bytes,
+        generation=excluded.generation,case_id=excluded.case_id,offset_bytes=0
+        WHERE lb_abuse_days.case_id IS NULL OR lb_abuse_days.case_id=excluded.case_id`);
+      let removed=0;
+      for(const row of previous){
+        const m=pending.get(row.subscriber_id);
+        pending.delete(row.subscriber_id);
+        refresh.run(row.id);
+        if(!m||!isOpen(row,now)){
+          close.run(isOpen(row,now)?'reset':'expired',today(now),iso(now),row.id);
+          removed++;
+          continue;
+        }
+        update.run(m.first,m.day,m.fup_level,m.threshold_percent,m.consecutive_days,row.id);
+        if(evidence.run(record.generation,m.quota,row.id,m.id,m.first,m.day).changes!==m.consecutive_days)
+          fail(409,'Conflicting case history. No changes saved.');
+      }
+      const added=openMatches(actor,record,[...pending.values()],now);
+      for(const id of added)ids.add(id);
+      const counts={added:added.length,removed,active:previous.length-removed+added.length};
+      audit(actor,'LB abuse list rebuilt',JSON.stringify({...counts,revision:record.revision}));
+      return {ids:[...ids],counts};
+    });
+    if(result.ids.length)reconcile(result.ids);
+    return result.counts;
+  }
   function handle({actor,path,method,body={}}){
     if((actor?.role!=='admin'&&!hasGrant?.(actor,'manage_lb_detection'))||actor.read_only||actor.admin_view)fail(403,'Full administrator access required');
     if(!body||typeof body!=='object'||Array.isArray(body))fail(400,'Expected an object');
+    if(path===root+'/rebuild'&&method==='POST')return {data:rebuild(actor,body)};
     if(path===root+'/matches'&&method==='POST')return {data:addMatches(actor,body)};
     if(path===root+'/matches'&&method==='GET')return {data:collect()};
     if(path===root&&method==='GET')return {data:reports()};

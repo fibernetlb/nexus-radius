@@ -357,3 +357,16 @@ test('USD group costs follow current service price without changing manual limit
   assert.equal(f.report().settings.enabled,false);
   assert.equal(engine.policyBatch(Date.parse('2030-03-08T23:00:00Z')),null);
 });
+
+test('rebuild retains matches, adds newly qualified cases and releases nonmatches using saved settings',t=>{
+ const f=fixture(t),a=f.customer('first'),b=f.customer('second'),c=f.customer('third');
+ f.usage(a,'2030-03-07',2000000);f.usage(b,'2030-03-07');
+ f.save({consecutive_days:1});f.save({revision:1,threshold_percent:180,consecutive_days:1});
+ f.usage(c,'2030-03-07',2000000);
+ const rebuild=revision=>f.request(path+'/rebuild',{revision});
+ assert.throws(()=>rebuild(1),{status:409});
+ assert.deepEqual(rebuild(2),{added:1,removed:1,active:2});
+ assert.deepEqual(rebuild(2),{added:0,removed:0,active:2});
+ assert.equal(f.report().items.find(r=>r.subscriber_id===b.id).status,'reset');
+ assert.equal(f.report().items.find(r=>r.subscriber_id===a.id).threshold_percent,180);
+});

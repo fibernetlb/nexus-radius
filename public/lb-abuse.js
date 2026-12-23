@@ -168,10 +168,7 @@ function settingsForm(submit,perService){
         ...groups.map(group=>groupSpeeds.has(group.id)?el('td',{},groupSpeeds.get(group.id),row.outputs.get(group.id)):el('td',{class:'lb-service-group-unavailable','aria-label':'Not available for this service'},'—'))));
       updateRow(row);
     }
-    const labels=Array.from(serviceHead.children[0].children,cell=>cell.textContent);
-    for(const tr of serviceBody.children)Array.from(tr.children).forEach((cell,i)=>{
-      if(i)cell.setAttribute('data-limit',labels[i]);
-    });
+    serviceTable.style.minWidth=(700+groups.length*116)+'px';
     if(!catalog.length)serviceBody.append(el('tr',{},el('td',{colspan:String(7+groups.length),class:'lb-service-empty'},'No services are available.')));
   }
   function required(){
@@ -277,7 +274,8 @@ export async function showLbAbuse({main,actor,request,toast}){
     let committed=false;
     try{
       if(path){
-        await request(path,{method:'POST',body});
+        const response=await request(path,{method:'POST',body});
+        if(path===endpoint+'/rebuild')notice=response.active+' active, '+response.added+' added, '+response.removed+' removed. Peak schedules apply.';
         committed=true;
         if(path===endpoint+'/settings')dirty=false;
         toast?.(notice);
@@ -336,7 +334,13 @@ export async function showLbAbuse({main,actor,request,toast}){
     }catch(e){error.hidden=false;error.textContent=e.message||'Unable to collect users.';}
     finally{busy=false;collect.disabled=refresh.disabled=restore.disabled=false;editor.lock(false);}
   });
-  const settings=panel({title:'Service-specific limits',actions:[collect,restore]},editor.node,
+  const rebuild=button('Rebuild list & apply speeds',()=>{
+    if(busy)return;
+    if(dirty){error.hidden=false;error.textContent='Save or reload your settings first.';return;}
+    if(!window.confirm('Rebuild from saved rules through yesterday? Nonmatches will be reset and can start a new streak tomorrow. Matching users will receive peak limits during their scheduled hours.'))return;
+    return reload({path:endpoint+'/rebuild',body:{revision}});
+  },{variant:'primary'});
+  const settings=panel({title:'Service-specific limits',actions:[collect,restore,rebuild]},editor.node,
     el('p',{class:'rf-message',style:{marginTop:'12px'}},'Only counted traffic qualifies. Peak hours can cross midnight. The limit repeats until expiry or reset. After a reset, a new streak can start tomorrow.'));
   settings.hidden=true;
   const nav=lbTabs(key=>{cases.hidden=refresh.hidden=key!=='cases';settings.hidden=key!=='settings';});
