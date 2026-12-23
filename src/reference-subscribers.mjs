@@ -1,3 +1,4 @@
+import {creditShares} from './company-shares.mjs';
 import { creditLimit } from './reseller-credit.mjs';
 import { uptimeSnapshot } from './reference-telemetry.mjs';
 import { createSubscriberDirectory, resellerUsernames } from './subscriber-directory.mjs';
@@ -476,6 +477,7 @@ export function createReferenceSubscribers(ctx) {
       {...entry,type:row.kind==='withdrawal'?'withdrawal':'transfer_out'});
     if(row.to_reseller_id)append(actor,walletOwner(actor,'reseller',row.to_reseller_id),row.currency,row.amount_cents,{...entry,type:'transfer_in'});
     run('UPDATE reference_money_transfers SET posted_at=? WHERE id=?',iso(),row.id);
+    creditShares(db,row.id);
     return settlements.read(actor,row.id);
   }
   api.createTransfer=(actor,data,kind='transfer')=>{actorCheck(actor);keys(data,['from_reseller_id','to_reseller_id','reseller_id','amount_cents','confirm_amount_cents','currency','method','payment_status','comment','request_id']);const amount=integer(data.amount_cents,'Amount in cents',1,MAX_MONEY);if(data.confirm_amount_cents!==amount)fail(400,'Confirmation amount must match exactly');const code=currencyValue(data.currency),method=choice(data.method??'cash',TRANSFER_METHODS,'transfer method'),payment=choice(data.payment_status??(actor.role==='admin'?'paid':'not_paid'),['paid','not_paid'],'payment status'),comment=text(data.comment??'','Comment',1000,true);let from=kind==='withdrawal'?(data.reseller_id??data.from_reseller_id??actor.reseller_id):data.from_reseller_id??null,to=kind==='withdrawal'?null:data.to_reseller_id??data.reseller_id??actor.reseller_id;

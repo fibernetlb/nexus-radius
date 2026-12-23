@@ -1,3 +1,4 @@
+import {creditShares} from './company-shares.mjs';
 // Original transfers remain the source for historical paid/not-paid records.
 // These receipts represent newly recorded payments only.
 export const TRANSFER_SETTLEMENTS_SCHEMA = `
@@ -103,6 +104,7 @@ export function createTransferSettlements(ctx){
       (id,transfer_id,operator_id,request_id,kind,amount_cents,currency,method,reference,comment,created_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,?)`,id,transfer.id,actor.id,values.request_id,values.kind,values.amount_cents,
       transfer.currency,values.method,values.reference??null,values.comment??'',values.created_at);
+    if(values.kind==='collection')creditShares(db,transfer.id,id);
     return id;
   }
 

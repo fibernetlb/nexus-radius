@@ -371,7 +371,8 @@ export async function showExpenses({main,request,toast}){
       const form=el('form',{class:'rf-form'},scope?[field('Apply changes to',scope),el('small',{},'Later monthly overrides and scheduled changes are preserved.')]:r.monthly?el('small',{},'Only this month will change.'):null,
         r.pricing&&!r.paid_on?button('Change price or quantity',()=>{modal.close();editQuantity(r,selected)}):null,
         employee?null:field('Category',kind),field(employee?'Employee name':'Payee',payee),field(employee?'Role or notes':'Description',description),field((employee?'Monthly salary in ':'Amount in ')+r.currency,amount),field('Due date',due),save);
-      const receipt=el('form',{class:'rf-form'},field('Date paid',date),el('small',{},'Records '+money(r.cents,r.currency)+' without transferring funds.'),pay);
+      const wallet=paymentWallet(r);
+      const receipt=el('form',{class:'rf-form'},field('Date paid',date),wallet.field,el('small',{},'Records '+money(r.cents,r.currency)+' without transferring funds.'),pay);
       const modal=dialog((employee?'Edit employee · ':recurring?'Edit fixed payment · ':'Edit expense · ')+month,el('div',{},form,r.paid_on?el('p',{},'Paid on '+r.paid_on):receipt,error),{onClose:()=>modal.remove()});
       let busy=false;
       const changes=()=>({category:kind.value,payee:payee.value,description:description.value,cents:Math.round(Number(amount.value)*100),due:due.value});
@@ -384,7 +385,7 @@ export async function showExpenses({main,request,toast}){
           return;
         }
         busy=save.disabled=pay.disabled=true;
-        const body={id:r.id,revision:r.revision,...(paying?{action:'pay',paid_on:date.value}:{action:'edit',previous_paid_on:r.paid_on,...(scope?{onward:scope.value==='onward'}:{}),...values})};
+        const body={id:r.id,revision:r.revision,...(paying?{action:'pay',...wallet.data(),paid_on:date.value}:{action:'edit',previous_paid_on:r.paid_on,...(scope?{onward:scope.value==='onward'}:{}),...values})};
         try{await request(path+'?month='+month,{method:'POST',body})}
         catch(e){busy=save.disabled=pay.disabled=false;error.textContent=e.message;return}
         modal.close();
@@ -596,8 +597,9 @@ export async function showExpenses({main,request,toast}){
       const info=r.payee+' · '+money(r.cents,r.currency)+' · Due '+r.due;
       return el('div',{},button('Record payment',()=>{
         const date=el('input',{type:'date',value:today,max:today,required:true});
-        open('Record payment',[el('strong',{},info),field('Date paid',date),el('small',{},'Records a payment already made. No funds will be transferred.')],
-          'Confirm payment',()=>({action:'pay',id:r.id,revision:r.revision,paid_on:date.value}));
+        const wallet=paymentWallet(r);
+        open('Record payment',[el('strong',{},info),field('Date paid',date),wallet.field,el('small',{},'Records a payment already made. No funds will be transferred.')],
+          'Confirm payment',()=>({action:'pay',...wallet.data(),id:r.id,revision:r.revision,paid_on:date.value}));
       }),button(r.monthly?'Stop':'Cancel',()=>open(r.monthly?'Stop from '+period+' onward?':'Cancel this expense?',
         [el('strong',{},info),el('p',{},'Earlier months will stay in the ledger.')],'Confirm',()=>({action:'stop',id:r.id,revision:r.revision}))));
     }
@@ -631,12 +633,80 @@ export async function showExpenses({main,request,toast}){
         el('div',{},el('small',{},title),el('strong',{style:{display:'block',fontSize:'20px',color:index===2?(value<0?'#b42318':'#087550'):'inherit'}},money(value,r.currency))))));
     const addButton=button('Add expense',()=>add(),'primary');
     const area=el('div');
-    const icons=new Map([['All','grid'],['Overview','chart'],['Suppliers','briefcase'],['Bandwidth types','network'],
+    const cashTab='Reseller income & internet';
+    const shares=['Bandwidth Share','Company Share','CEO Share'];
+    const keys=['bandwidth','company','ceo'];
+    const {rule,balances,entries}=d.shares??{rule:null,balances:[],entries:[]};
+    function paymentWallet(r){
+      if(!rule)return {field:null,data:()=>({})};
+      const preferred=shares.includes(section)?shares.indexOf(section):r.category===categoryList.find(c=>c.category_key==='Bandwidth')?.name?0:1;
+      const select=el('select',{},shares.map((label,i)=>el('option',{value:keys[i],selected:i===preferred},label)));
+      const preview=el('small',{'aria-live':'polite'});
+      const refresh=()=>{
+        const current=balances.find(b=>b.wallet===select.value&&b.currency===r.currency)?.balance??0;
+        preview.textContent=money(current,r.currency)+' → '+money(current-r.cents,r.currency)+(current<r.cents?' · Shortfall':'');
+        preview.className=current<r.cents?'acct-red':'acct-green';
+      };
+      select.onchange=refresh;refresh();
+      return {field:el('div',{},field('Pay from',select),preview),data:()=>({wallet:select.value,split_revision:rule.revision})};
+    }
+    function editSplit(){
+      const inputs=keys.map(k=>el('input',{type:'number',required:true,min:0,max:100,step:0.01,value:rule?rule[k]/100:''}));
+      const total=el('strong',{'aria-live':'polite'});
+      const units=()=>inputs.map(i=>Math.round(Number(i.value)*100));
+      function refresh(){
+        const sum=units().reduce((n,v)=>n+v,0);
+        total.textContent='Total '+(sum/100).toFixed(2)+'% · must equal 100%';
+        total.className=sum===10000?'acct-green':'acct-red';
+      }
+      inputs.forEach(i=>i.oninput=refresh);refresh();
+      const id=crypto.randomUUID();
+      open('Reseller receipt split',[el('p',{style:{gridColumn:'1 / -1'}},rule?'New percentages apply to future receipts. Previous entries stay unchanged.':'Wallets start at zero. Only new receipts are split, before expenses.'),
+        ...inputs.map((input,i)=>field(shares[i]+' (%)',input)),total],'Save percentages',()=>({id,action:'shares',revision:rule?.revision??0,...Object.fromEntries(units().map((v,i)=>[keys[i],v]))}));
+    }
+    function splitBar(){
+      return el('div',{class:'acct-split'},el('div',{},el('strong',{},'Reseller receipt split'),
+        el('div',{},rule?shares.map((label,i)=>label+' '+rule[keys[i]]/100+'%').join(' · '):'Inactive · Set percentages to start with zero balances.')),
+        button(rule?'Edit percentages':'Set percentages',editSplit,{variant:'primary'}));
+    }
+    function statement(){
+      const key=keys[shares.indexOf(section)],rows=entries.filter(r=>r.wallet===key);
+      const codes=new Set([currency,...balances.filter(b=>b.wallet===key).map(b=>b.currency)]);
+      return el('div',{},splitBar(),...[...codes].map(code=>{
+        const b=balances.find(r=>r.wallet===key&&r.currency===code)??{balance:0,income:0,paid:0,opening:0};
+        return metrics([['Opening',b.opening,'blue'],['Allocated',b.income,'green'],['Payments',b.paid,'orange'],
+          ['Closing',b.opening+b.income-b.paid,'blue'],[b.balance<0?'Current shortfall':'Current balance',b.balance,'green']],code);
+      }),panel(section+' · '+period,table({rows,rowKey:r=>r.source,search:'Search statement',emptyText:'No entries for this month.',columns:[
+        {key:'day',label:'Date'},{key:'label',label:'Reseller / payee'},{key:'detail',label:'Method / expense'},
+        {key:'revision',label:'Split',render:r=>r.cents>0?r[key]/100+'%':'—'},
+        {key:'cents',label:'Amount',render:r=>el('strong',{class:r.cents<0?'acct-red':'acct-green'},money(r.cents,r.currency))}]})),
+        rule?panel('Unpaid bills · '+period,table({rows:d.rows.filter(r=>!r.paid_on),rowKey:r=>r.id,search:'Find a bill',emptyText:'No outstanding bills for this month.',columns:[
+          {key:'due',label:'Due'},{key:'payee',label:'Payee'},{key:'category',label:'Category'},{key:'cents',label:'Amount',render:r=>money(r.cents,r.currency)},
+          {key:'pay',label:'Action',render:r=>button('Record payment',()=>editBill(r))}]})):null);
+    }
+    function metrics(entries,code){
+      return el('div',{class:'accounting-metrics'},entries.map(([label,amount,tone])=>el('div',{class:'acct-'+(amount<0?'red':tone)},
+        el('small',{},label),el('strong',{},money(amount,code)))));
+    }
+    function cashReport(){
+      const paid=d.internet??[];
+      const codes=new Set([currency,...d.resellers.map(r=>r.currency),...paid.map(r=>r.currency)]);
+      return el('div',{},splitBar(),...[...codes].map(code=>{
+        const sum=rows=>rows.filter(r=>r.currency===code).reduce((n,r)=>n+r.cents,0);
+        const income=sum(d.resellers),internet=sum(paid);
+        return metrics([['Reseller receipts',income,'green'],['Internet paid',internet,'orange'],['After internet',income-internet,'blue']],code);
+      }),panel('Reseller receipts · '+period,table({rows:d.resellers,onRowClick:monthlyPayments,search:'Search resellers',rowKey:r=>r.id+'-'+r.currency,
+        columns:[{key:'name',label:'Reseller',render:r=>button(r.name+' ↗',()=>monthlyPayments(r))},{key:'payments',label:'Payments'},{key:'cents',label:'Received',render:r=>money(r.cents,r.currency)}]})),
+        panel('Internet payments · '+period,table({rows:paid,search:'Search suppliers',rowKey:r=>r.bill+r.period,columns:[
+          {key:'paid_on',label:'Paid on'},{key:'payee',label:'Supplier'},{key:'description',label:'Description'},{key:'period',label:'Bill month'},
+          {key:'cents',label:'Paid',render:r=>money(r.cents,r.currency)}]})));
+    }
+    const icons=new Map([[cashTab,'receipt'],...shares.map(label=>[label,'wallet']),['All','grid'],['Overview','chart'],['Suppliers','briefcase'],['Bandwidth types','network'],
       ['Bandwidth prices','wallet'],[fixed,'clock'],['Categories','layers'],['Bandwidth','activity'],
       ['Company bills','receipt'],['Rent','pin'],['Salaries','users'],['Other expenses','package']]);
     const sectionTabs=labels=>labels.map(label=>({label:label===salary&&!labels.includes('All')?'Employees & salaries':label,value:label,icon:icons.get(categoryList.find(r=>r.name===label)?.category_key??label)??'ticket'}));
     const filters=tabs(sectionTabs(['All',...categories]),key=>{category=key;notice='';draw()},{value:category,className:'accounting-tabs',label:'Expense filters'});
-    const nav=tabs(sectionTabs(['Overview','Suppliers','Bandwidth types','Bandwidth prices',fixed,'Categories',...categories]),key=>{
+    const nav=tabs(sectionTabs(['Overview',cashTab,...shares,'Suppliers','Bandwidth types','Bandwidth prices',fixed,'Categories',...categories]),key=>{
       section=key;category=categories.includes(key)?key:'All';
       filters.select(category,false);
       notice='';
@@ -664,6 +734,9 @@ export async function showExpenses({main,request,toast}){
       );
     function renderSection(){
       addButton.querySelector('span').textContent=staff()?'Add employee':section===fixed?'Add fixed payment':'Add expense';
+      area.classList.toggle('acct-statements',shares.includes(section)||section===cashTab);
+      if(shares.includes(section)){area.replaceChildren(statement());return}
+      if(section===cashTab){area.replaceChildren(cashReport());return}
       if(section==='Categories'){area.replaceChildren(categoryPanel());return}
       area.classList.toggle('accounting-prices',section==='Bandwidth prices'||(section===fixed||staff()));
       if(section==='Bandwidth prices'){area.replaceChildren(priceList());return}

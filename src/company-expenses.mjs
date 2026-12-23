@@ -1,3 +1,4 @@
+import {saveSplit,debitShare,shareReport} from './company-shares.mjs';
 import {resellerUsernames} from './subscriber-directory.mjs';
 import {nextQuotaMidnight} from './billing-term.mjs';
 
@@ -13,6 +14,18 @@ const receiptsSql=`WITH receipts AS (
         AND t.status='approved' AND t.payment_status='paid' AND t.posted_at>=? AND t.posted_at<?
         AND NOT EXISTS(SELECT 1 FROM reference_transfer_funding f WHERE f.transfer_id=t.id)
     )`;
+// Report cash by the payment date, even when it differs from the bill period.
+function paidExpenses(db,from,until){
+  return db.prepare(`SELECT r.bill,r.period,r.paid_on,coalesce(e.payee,b.payee) payee,
+    coalesce(e.description,b.description) description,coalesce(e.cents,b.cents) cents,b.currency,
+    c.name category,c.category_key
+    FROM company_receipts r JOIN company_bills b ON b.id=r.bill
+    LEFT JOIN company_bill_edits e ON e.rowid=(SELECT x.rowid FROM company_bill_edits x
+      WHERE x.bill=r.bill AND x.period<=r.period AND (x.period=r.period OR x.recurring=1)
+      ORDER BY x.period DESC,x.revision DESC LIMIT 1)
+    JOIN company_categories c ON c.category_key=coalesce(e.category,b.category)
+    WHERE r.paid_on>=? AND r.paid_on<? ORDER BY r.paid_on DESC,r.bill`).all(from,until);
+}
 function monthStart(year,index,zone){
   return nextQuotaMidnight(new Date(Date.UTC(year,index,0)).toISOString().slice(0,10),zone);
 }
@@ -72,7 +85,7 @@ function annualResults(db,period,zone,currency,actor){
   return {annual,resellerRoster,schedules:[...schedules.values()],yearIncome:[...byReseller.values()],yearExpenses:[...byCategory.values()],results:annual[Number(period.slice(5))-1].results,resellers:income.filter(r=>r.month===period)};
 }
 
-const reserved=['all','overview','categories','suppliers','bandwidth types','bandwidth prices','fixed monthly payments'];
+const reserved=['reseller income & internet','bandwidth share','company share','ceo share','all','overview','categories','suppliers','bandwidth types','bandwidth prices','fixed monthly payments'];
 function updateCategory(db,b,actor,fail,audit){
   const row=db.prepare('SELECT * FROM company_categories WHERE id=?').get(b.id);
   const op=b.operation;
@@ -169,11 +182,13 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
       return {data:{items,today}};
     }
     const rows=monthlyBills(db,period);
-    return {data:{...annualResults(db,period,zone,currency,actor),rows,today,period,zone,currency,categories,categoryList,
+    const internet=paidExpenses(db,period+'-01',period+'-32').filter(r=>r.category_key==='Bandwidth');
+    return {data:{shares:shareReport(db,period),internet,...annualResults(db,period,zone,currency,actor),rows,today,period,zone,currency,categories,categoryList,
       rates:rates(db,currency),removedRates:rates(db,currency,1),directory:db.prepare("SELECT id,kind,name,notes,revision,archived FROM company_directory ORDER BY name").all()}};
   }
   if(method!=='POST'||!b||typeof b.id!=='string'||!/^[a-f0-9-]{36}$/.test(b.id))fail(400,'Invalid expense request');
   return tx(()=>{
+    if(b.action==='shares')return saveSplit(db,b,actor,fail,audit);
     if(b.action==='category')return updateCategory(db,b,actor,fail,audit);
     const keys=new Map(catalog().map(r=>[r.name,r]));
     const chosen=keys.get(b.category);
@@ -279,6 +294,7 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
       }else if(b.action==='pay'){
         if(!validDay(b.paid_on)||b.paid_on>today)fail(400,'Choose a payment date through today');
         if(!db.prepare('INSERT OR IGNORE INTO company_receipts VALUES(?,?,?,?)').run(b.id,period,b.paid_on,actor.id).changes)fail(409,'Already paid');
+        debitShare(db,b,current,period,fail);
       }else if(b.action==='stop-next'){
         if(!row.monthly||!current.paid_on||b.revision!==current.revision)fail(409,'Reload this paid monthly payment.');
         if(db.prepare('SELECT 1 FROM company_receipts WHERE bill=? AND period>?').get(b.id,period))

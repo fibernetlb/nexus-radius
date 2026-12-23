@@ -261,6 +261,22 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
     bill TEXT NOT NULL REFERENCES company_bills(id),period TEXT NOT NULL, revision INTEGER NOT NULL,
     category TEXT NOT NULL,payee TEXT NOT NULL,description TEXT NOT NULL,cents INTEGER NOT NULL CHECK(cents>0),
     due TEXT NOT NULL,edited_by TEXT NOT NULL,edited_at TEXT NOT NULL,PRIMARY KEY(bill,period,revision));
+  CREATE TABLE IF NOT EXISTS company_share_rules(
+    revision INTEGER PRIMARY KEY, request_id TEXT UNIQUE NOT NULL, started TEXT NOT NULL,
+    bandwidth INTEGER NOT NULL CHECK(bandwidth BETWEEN 0 AND 10000),
+    company INTEGER NOT NULL CHECK(company BETWEEN 0 AND 10000),
+    ceo INTEGER NOT NULL CHECK(ceo BETWEEN 0 AND 10000),
+    operator TEXT NOT NULL, CHECK(bandwidth+company+ceo=10000));
+  CREATE TABLE IF NOT EXISTS company_share_entries(
+    source TEXT NOT NULL, wallet TEXT NOT NULL CHECK(wallet IN ('bandwidth','company','ceo')),
+    currency TEXT NOT NULL, cents INTEGER NOT NULL, day TEXT NOT NULL, recorded TEXT NOT NULL,
+    label TEXT NOT NULL, detail TEXT NOT NULL, revision INTEGER NOT NULL REFERENCES company_share_rules(revision),
+    PRIMARY KEY(source,wallet));
+  CREATE TRIGGER IF NOT EXISTS company_share_no_update BEFORE UPDATE ON company_share_entries
+    BEGIN SELECT RAISE(ABORT,'Posted share entries are immutable'); END;
+  CREATE TRIGGER IF NOT EXISTS company_share_no_delete BEFORE DELETE ON company_share_entries
+    BEGIN SELECT RAISE(ABORT,'Posted share entries are immutable'); END;
+  CREATE INDEX IF NOT EXISTS company_share_day ON company_share_entries(day,wallet);
   CREATE TABLE IF NOT EXISTS company_receipts(
     bill TEXT NOT NULL REFERENCES company_bills(id), period TEXT NOT NULL,
     paid_on TEXT NOT NULL, recorded_by TEXT NOT NULL, PRIMARY KEY(bill,period));
