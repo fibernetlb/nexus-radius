@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {accountingSheets,statementSheets,allStatementSheets,summaryTransactionSheet} from '../public/accounting-xlsx.js';
+import {shareChangeRatio,accountingSheets,statementSheets,allStatementSheets,summaryTransactionSheet} from '../public/accounting-xlsx.js';
 import {writeXlsx} from '../public/subscriber-xlsx.js';
 
 test('annual export preserves inactive resellers, separate currencies, losses and cents',async()=>{
@@ -120,6 +120,21 @@ test('optional comparison exports signed cents and previous dates without changi
  const compared=allStatementSheets(data,'2026-02','USD',before);
  assert.equal(normal[0].rows[0].length,7);
  assert.deepEqual(compared.slice(1),normal.slice(1));
- for(const i of [1,4])assert.deepEqual(compared[0].rows[i].slice(7),[before.period,1.53,-0.30,2.01,-2.01,-0.48,0.71]);
+ for(const i of [1,4])assert.deepEqual(compared[0].rows[i].slice(7),[before.period,1.53,-0.30,-30/153,2.01,-2.01,-1,-0.48,0.71,71/48]);
  assert.ok((await writeXlsx(compared)).length>1000);
+});
+
+test('percentage changes use absolute baselines and combined amounts',()=>{
+ assert.equal(shareChangeRatio(-30,-60),0.5);
+ assert.equal(shareChangeRatio(-90,-60),-0.5);
+ assert.equal(shareChangeRatio(20,0),null);
+ assert.equal(shareChangeRatio(0,0),0);
+ const record=cents=>({opening:0,items:[{cents,balance:cents,detail:'cash'}],closing:cents});
+ const [sheet]=allStatementSheets({bandwidth:record(300),company:record(100),ceo:record(100)},'2026','USD',
+   {period:'2025',rows:[[0,100,0,100],[0,300,0,300],[0,0,0,0],[0,400,0,400]]});
+ assert.deepEqual(sheet.percentages,[10,13,16]);
+ assert.equal(sheet.rows[3][10],'N/A');
+ assert.equal(sheet.rows[4][10],0.25);
+ assert.equal(sheet.rows[4][13],0);
+ assert.equal(sheet.rows[4][16],0.25);
 });

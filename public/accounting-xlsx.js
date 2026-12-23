@@ -104,19 +104,24 @@ export function statementSheets({share,period,currency,items,opening,closing},co
   return sheets;
 }
 
+export function shareChangeRatio(current,previous){
+  if(previous===0)return current===0?0:null;
+  return (current-previous)/Math.abs(previous);
+}
+
 export function allStatementSheets(statements,period,currency,comparison=null){
   const rows=[['Share','Period','Currency','Opening balance','Income','Expenses','Closing balance']];
   const widths=[25,period.length>10?30:14,14,22,19,19,22];
   if(comparison){
-    rows[0].push('Previous period','Previous income','Income change','Previous expenses','Expense change','Previous closing balance','Closing balance change');
-    widths.push(30,22,20,23,21,29,28);
+    rows[0].push('Previous period','Previous income','Income change','Income change %','Previous expenses','Expense change','Expense change %','Previous closing balance','Closing balance change','Closing balance change %');
+    widths.push(30,22,20,22,23,21,23,29,28,31);
   }
   function append(share,amounts){
     const row=[share,period,currency,...amounts.map(n=>n/100)];
     if(comparison){
       const before=comparison.rows[rows.length-1];
       row.push(comparison.period);
-      for(const i of [1,2,3])row.push(before[i]/100,(amounts[i]-before[i])/100);
+      for(const i of [1,2,3])row.push(before[i]/100,(amounts[i]-before[i])/100,shareChangeRatio(amounts[i],before[i])??'N/A');
     }
     rows.push(row);
   }
@@ -135,7 +140,7 @@ export function allStatementSheets(statements,period,currency,comparison=null){
     append(share,amounts);
   }
   append('All shares',totals);
-  return [{name:'Summary',amounts:true,widths,rows},...details];
+  return [{name:'Summary',amounts:true,percentages:comparison?[10,13,16]:[],widths,rows},...details];
 }
 
 export async function downloadAllStatements(statements,period,currency,comparison=null){

@@ -1,4 +1,4 @@
-import {accountingLabels,annualRecords,downloadAccounting,downloadStatement,downloadAllStatements,downloadSummaryTransactions} from './accounting-xlsx.js';
+import {shareChangeRatio,accountingLabels,annualRecords,downloadAccounting,downloadStatement,downloadAllStatements,downloadSummaryTransactions} from './accounting-xlsx.js';
 import {referenceElement as el,referenceButton as button,referencePanel as panel,referenceHeading as heading,
   referenceDialog as dialog,referenceTabs as tabs,referenceTable as table} from './reference-layout.js';
 
@@ -967,10 +967,12 @@ export async function showExpenses({main,request,toast}){
           const comparison=comparisonFor(code),previous=comparison?.rows;
           function changeLine(i,j,n){
             const before=previous[i][j],delta=n-before;
+            const ratio=shareChangeRatio(n,before);
+            const percent=ratio===null?'N/A':ratio.toLocaleString('en-US',{style:'percent',minimumFractionDigits:2,maximumFractionDigits:2,signDisplay:'exceptZero'});
             const fmt=value=>(value/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
             const tone=delta===0?'neutral':(j===2?delta<0:delta>0)?'green':'red';
             return el('div',{class:'share-difference'},el('span',{},'Prev '+fmt(before)),
-              el('strong',{class:'acct-'+tone},'Change '+(delta>0?'+':'')+fmt(delta)));
+              el('strong',{class:'acct-'+tone},'Change '+(delta>0?'+':'')+fmt(delta)+' ',el('span',{style:{whiteSpace:'nowrap'},title:ratio===null?'Previous amount was zero':'Change divided by the absolute previous amount'},'('+percent+')')));
           }
           function row(values,i){
             const share=shares[i]??'All shares',month=summaryYear?null:period;
