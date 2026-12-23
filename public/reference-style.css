@@ -906,3 +906,22 @@ html[data-dashboard-style="reference"] .rf-main table.lb-service-table :is(th,td
 
 .share-comparison-range:not([hidden]){border-left:3px solid #ff7918;padding:6px 0 0 9px;margin-bottom:6px}
 .share-comparison-range .share-quick{margin-bottom:4px}
+
+.share-chart{margin:10px 0 16px;font-variant-numeric:tabular-nums}
+.share-chart figcaption,.share-chart figcaption span{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.share-chart figcaption{gap:6px 18px;font-size:12px;margin-bottom:10px}
+.share-chart figcaption strong{font-size:14px;margin-right:auto}
+.share-chart figcaption i{width:16px;height:9px;border-radius:3px}
+.share-chart .selected-bar{background:#f97316}
+.share-chart .compare-bar{background:#3874bc}
+.share-charts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.share-charts section{border:1px solid var(--rf-line);border-radius:10px;overflow:hidden}
+.share-charts h3{font-size:14px;margin:0;padding:10px 12px;background:#809abb12}
+.share-pair{display:grid;gap:3px;padding:6px 12px;font-size:12px;border-top:1px solid var(--rf-line)}
+.share-pair:last-child{background:#ff821010;font-weight:650}
+.share-bar{display:grid;grid-template-columns:minmax(0,1fr) max(25%,10ch);align-items:center;gap:8px;text-align:right;line-height:1.25}
+.share-bar>span{overflow-wrap:anywhere}
+.share-track{position:relative;height:8px;background:#8198b51a;border-radius:2px}
+.share-track i{position:absolute;top:0;height:100%;border-radius:2px}
+.share-track span{position:absolute;top:-2px;height:12px;width:1px;background:#8393a9}
+@media(max-width:1000px){.share-charts{grid-template-columns:1fr}.share-chart figcaption{align-items:flex-start;flex-direction:column}}

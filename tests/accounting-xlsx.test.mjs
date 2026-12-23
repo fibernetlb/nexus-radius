@@ -150,3 +150,13 @@ test('percentage changes use absolute baselines and combined amounts',()=>{
  assert.equal(sheet.rows[4][13],0);
  assert.equal(sheet.rows[4][16],0.25);
 });
+
+test('share comparison bars align both periods and draw deficits left of zero',async()=>{
+ const {shareBarScale}=await import('../public/company-expenses.js');
+ const scale=shareBarScale([-200,300,0]);
+ assert.equal(scale.zero,40);
+ assert.deepEqual(scale.bar(-200),{left:0,width:40});
+ assert.deepEqual(scale.bar(300),{left:40,width:60});
+ assert.deepEqual(shareBarScale([0,0]).bar(0),{left:0,width:0});
+ assert.equal(shareBarScale([-500,-200]).zero,100);
+});

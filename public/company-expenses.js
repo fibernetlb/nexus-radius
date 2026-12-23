@@ -11,6 +11,12 @@ export function annualTotals(months){
   return {income_cents,expenses_cents,profit_cents:income_cents-expenses_cents};
 }
 
+export function shareBarScale(values){
+  const min=Math.min(0,...values),max=Math.max(0,...values);
+  const span=max-min||1;
+  return {zero:(0-min)*100/span,bar:n=>({left:(Math.min(0,n)-min)*100/span,width:Math.abs(n)*100/span})};
+}
+
 export function previousSharePeriod(period,yearly,range,preset=''){
   const iso=ms=>new Date(ms).toISOString().slice(0,10);
   const day=86400000;
@@ -982,6 +988,30 @@ export async function showExpenses({main,request,toast}){
         }catch(e){toast(e.message,true)}
         finally{busy=false;control.disabled=exportBlocked()}
       },{icon:'download'});
+      function comparisonGraph(rows,previous,code,selected,other){
+        const periods=[selected,other];
+        const fmt=n=>(n/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+        return el('figure',{class:'share-chart'},
+          el('figcaption',{},el('strong',{},'Share comparison \u00b7 '+code),
+            ...periods.map((period,i)=>el('span',{},el('i',{class:i?'compare-bar':'selected-bar'}),
+              (i?'Comparison \u00b7 ':'Selected \u00b7 ')+period))),
+          el('div',{class:'share-charts'},[1,2,3].map(j=>{
+            const scale=shareBarScale([...rows,...previous].map(row=>row[j]));
+            return el('section',{},el('h3',{},labels[j]),rows.map((row,i)=>{
+              const name=shares[i]??'All shares';
+              return el('div',{class:'share-pair'},el('b',{},name),
+                [row[j],previous[i][j]].map((n,k)=>{
+                  const bar=scale.bar(n);
+                  const text=[name,labels[j],k?'Comparison':'Selected',periods[k],code,fmt(n)].join(' ');
+                  return el('div',{class:'share-bar',role:'img','aria-label':text,title:text},
+                    el('div',{class:'share-track'},
+                      el('i',{class:k?'compare-bar':'selected-bar',style:{left:bar.left+'%',width:bar.width+'%'}}),
+                      el('span',{style:{left:scale.zero+'%'}})),
+                    el('span',{class:n<0?'acct-red':''},fmt(n)));
+                }));
+            }));
+          })));
+      }
       async function renderSummary(){
         const requestId=++comparisonId;
         const range=activeRange;
@@ -1053,9 +1083,10 @@ export async function showExpenses({main,request,toast}){
                   onclick:()=>shareTransactions(keys[i]??'combined',code,month,'closing',labels[j],n,[null,'income','expenses','closing'][j],range,comparison)},amount),...(j&&previous?[changeLine(i,j,n)]:[]));
             }));
           }
-          return el('div',{class:'share-summary-wrap'},el('table',{'aria-label':code+' share summary '+selected},
+          const summaryTable=el('div',{class:'share-summary-wrap'},el('table',{'aria-label':code+' share summary '+selected},
             el('thead',{},el('tr',{},[code,...labels].map(s=>el('th',{scope:'col'},s)))),
             el('tbody',{},rows.slice(0,3).map(row)),el('tfoot',{},row(rows[3],3))));
+          return previous?el('div',{},comparisonGraph(rows,previous,code,selected,comparison.period),summaryTable):summaryTable;
         }));
       }
       renderSummary();
