@@ -739,7 +739,7 @@ export async function showExpenses({main,request,toast}){
         control.disabled=true;
         try{await downloadAccounting(d)}catch(e){toast(e.message,true)}
         finally{control.disabled=false}
-      },{icon:'download',title:'Download all three yearly tables for '+period.slice(0,4)}),
+      },{icon:'download',title:'Download all six yearly tables for '+period.slice(0,4)}),
       addButton]),nav,area);
     const overview=el('div',{},
       ...yearChart(d,editBill,resume),

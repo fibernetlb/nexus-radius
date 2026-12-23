@@ -58,7 +58,21 @@ export function accountingSheets(d){
       append(profit,[label,code],results.map(r=>r?.[key]??0));
     }
   }
-  return [payments,expenses,profit];
+  function shareSheet(wallet,name){
+    const target=sheet(name,['Measure'],[25,13]);
+    const balances=(d.shares?.balances??[]).filter(b=>b.wallet===wallet);
+    for(const code of new Set([d.currency,...balances.map(b=>b.currency)])){
+      const statement=balances.find(b=>b.currency===code)?.year;
+      const byMonth=new Map(statement?.months.map(m=>[m.month,m])??[]);
+      for(const [label,key] of [['Income','income'],['Expenses','expenses'],['Net change','net'],['Remaining balance','closing']]){
+        // Use the statement's year-end balance, never the sum of twelve balances.
+        target.rows.push([label,code,...months.map(m=>(byMonth.get(m)?.[key]??0)/100),(statement?.[key]??0)/100]);
+      }
+    }
+    return target;
+  }
+  return [payments,expenses,profit,shareSheet('bandwidth','Bandwidth Share'),
+    shareSheet('company','Company Share'),shareSheet('ceo','CEO Share')];
 }
 
 export async function downloadAccounting(d){
