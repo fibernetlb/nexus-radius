@@ -175,4 +175,19 @@ test('case links use the subscriber for info and case for daily evidence',async 
   assert.deepEqual(calls.slice(1),[[base+'/a%2Fb/days',{}]]);
   assert.match(main.find('dialog').textContent,/No record/);
   assert.match(main.find('dialog').textContent,/0 B/);
+  assert.match(main.find('dialog').textContent,/Counted 1\/5/);
+  assert.equal(main.find('tfoot').find('tr').children[3].textContent,'0 B');
+});
+
+test('range totals span pages and update with dates',async t=>{
+  const recent=Array.from({length:20},(_,i)=>({day:'2031-01-'+String(i+1).padStart(2,'0'),
+    chargeable_bytes:1e9,bypass_bytes:3e9,free_time_bytes:1e9,network_bypass_bytes:2e9}));
+  const {main,click}=await fixture(t,{handle:(path,options,data)=>path===base?data:{items:[],recent}});
+  click('Daily usage');await setImmediate();
+  const popup=main.find('dialog');
+  const totals=()=>popup.find('tfoot').find('tr').children.map(cell=>cell.textContent);
+  assert.deepEqual(totals(),['Total','80 GB','20 GB','20 GB','40 GB','20 days']);
+  const start=popup.find('input');
+  start.value='2031-01-20';start.emit('change');
+  assert.deepEqual(totals(),['Total','4 GB','1 GB','1 GB','2 GB','1 day']);
 });
