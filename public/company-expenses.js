@@ -11,10 +11,23 @@ export function annualTotals(months){
   return {income_cents,expenses_cents,profit_cents:income_cents-expenses_cents};
 }
 
+export function shareSummaryRows(balances,code,yearly){
+  const totals=[0,0,0,0];
+  const rows=['bandwidth','company','ceo'].map(wallet=>{
+    const b=balances.find(r=>r.wallet===wallet&&r.currency===code);
+    const source=yearly?b?.year:b;
+    const opening=source?.opening??0,income=source?.income??0,expenses=(yearly?source?.expenses:source?.paid)??0;
+    const values=[opening,income,expenses,opening+income-expenses];
+    values.forEach((n,i)=>{totals[i]+=n});
+    return values;
+  });
+  return [...rows,totals];
+}
+
 export async function showExpenses({main,request,toast}){
   const path='/company-expenses', host=el('div');
   main.replaceChildren(host);
-  let section='Overview',category='All',revision=0;
+  let summaryYear=false,section='Overview',category='All',revision=0;
   const positions={expenses:{query:'',left:0,top:0},payments:{query:'',left:0,top:0}};
   const field=(title,node)=>el('label',{class:'rf-field'},title,node);
   const money=(n,c)=>c+' '+(n/100).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -797,7 +810,32 @@ export async function showExpenses({main,request,toast}){
         finally{control.disabled=false}
       },{icon:'download',title:'Download all six yearly tables for '+period.slice(0,4)}),
       addButton]),nav,area);
+    function shareSummary(){
+      const output=el('div',{'aria-live':'polite'});
+      const labels=['Opening balance','Income','Expenses','Closing balance'];
+      const monthLabel=new Date(+period.slice(0,4),+period.slice(5)-1,1).toLocaleString('en',{month:'short',year:'numeric'});
+      const controls=[monthLabel,period.slice(0,4)].map((name,i)=>el('button',{type:'button',
+        onclick:()=>{summaryYear=Boolean(i);renderSummary()}},name));
+      function renderSummary(){
+        controls.forEach((c,i)=>c.setAttribute('aria-pressed',String(Boolean(i)===summaryYear)));
+        const codes=new Set([currency,...balances.map(b=>b.currency)]);
+        output.replaceChildren(...[...codes].map(code=>{
+          const rows=shareSummaryRows(balances,code,summaryYear);
+          function row(values,i){
+            return el('tr',{},el('th',{scope:'row'},shares[i]??'All shares'),values.map((n,j)=>
+              el('td',{'data-label':labels[j],class:'acct-'+(n<0?'red':['neutral','green','orange','blue'][j])},
+                (n/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}))));
+          }
+          return el('div',{class:'share-summary-wrap'},el('table',{'aria-label':code+' share summary '+(summaryYear?period.slice(0,4):period)},
+            el('thead',{},el('tr',{},[code,...labels].map(s=>el('th',{scope:'col'},s)))),
+            el('tbody',{},rows.slice(0,3).map(row)),el('tfoot',{},row(rows[3],3))));
+        }));
+      }
+      renderSummary();
+      return panel({title:'Share summary',className:'share-summary',actions:el('div',{class:'share-period',role:'group','aria-label':'Summary period'},controls)},output,el('small',{class:'share-year-note'},'Only paid expenses reduce share balances.'));
+    }
     const overview=el('div',{},
+      shareSummary(),
       ...yearChart(d,editBill,resume),
       annualTable(d),
       annualTable(d,editBill),

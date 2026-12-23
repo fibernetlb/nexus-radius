@@ -72,3 +72,12 @@ test('combined monthly summary adds cents across shares including inactive and n
     ['All shares','2026-07','EUR',0.12,0.2,0.31,0.01]
   ]);
 });
+
+test('dashboard separates currency and uses period opening and paid expenses',async()=>{
+ const {shareSummaryRows}=await import('../public/company-expenses.js');
+ const b=[{wallet:'company',currency:'EUR',opening:-40,income:20,paid:60,year:{opening:3,income:200,expenses:60}},
+ {wallet:'ceo',currency:'EUR',opening:5,income:10,paid:0,year:{opening:0,income:15,expenses:0}},
+ {wallet:'company',currency:'USD',opening:999}];
+ assert.deepEqual(shareSummaryRows(b,'EUR',false),[[0,0,0,0],[-40,20,60,-80],[5,10,0,15],[-35,30,60,-65]]);
+ assert.deepEqual(shareSummaryRows(b,'EUR',true)[3],[3,215,60,158]);
+});
