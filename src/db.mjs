@@ -265,6 +265,14 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
     bill TEXT NOT NULL REFERENCES company_bills(id), period TEXT NOT NULL,
     paid_on TEXT NOT NULL, recorded_by TEXT NOT NULL, PRIMARY KEY(bill,period));
   ${LB_ABUSE_SCHEMA}`);
+  if(!db.prepare('PRAGMA table_info(company_directory)').all().some(c=>c.name==='archived')){
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      if(!db.prepare('PRAGMA table_info(company_directory)').all().some(c=>c.name==='archived'))
+        db.exec('ALTER TABLE company_directory ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1))');
+      db.exec('COMMIT');
+    }catch(error){if(db.isTransaction)db.exec('ROLLBACK');throw error;}
+  }
   // Expiry and delivery queries must stay bounded as the 72h flow history
   // and the midnight policy queue grow. Both indexes are additive.
   db.exec(`CREATE INDEX IF NOT EXISTS flow_batches_received ON flow_batches(received_at);

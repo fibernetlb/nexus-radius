@@ -136,7 +136,7 @@ function rates(db,currency){
   return db.prepare(`SELECT r.*,s.name supplier_name,t.name type_name FROM company_bandwidth_rates r
     JOIN company_directory s ON s.id=r.supplier AND s.kind='supplier'
     JOIN company_directory t ON t.id=r.bandwidth AND t.kind='bandwidth'
-    WHERE r.currency=? ORDER BY s.name,t.name`).all(currency);
+    WHERE r.currency=? AND s.archived=0 AND t.archived=0 ORDER BY s.name,t.name`).all(currency);
 }
 
 export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit,billingCurrency,dailyResetTimezone}){
@@ -169,7 +169,7 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
     }
     const rows=monthlyBills(db,period);
     return {data:{...annualResults(db,period,zone,currency,actor),rows,today,period,zone,currency,categories,categoryList,
-      rates:rates(db,currency),directory:db.prepare("SELECT id,kind,name,notes,revision FROM company_directory ORDER BY name").all()}};
+      rates:rates(db,currency),directory:db.prepare("SELECT id,kind,name,notes,revision,archived FROM company_directory ORDER BY name").all()}};
   }
   if(method!=='POST'||!b||typeof b.id!=='string'||!/^[a-f0-9-]{36}$/.test(b.id))fail(400,'Invalid expense request');
   return tx(()=>{
@@ -179,8 +179,8 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
     if(b.action==='rate'){
       if(b.currency!==currency||!Number.isSafeInteger(b.price_units)||b.price_units<1||b.price_units>1e13||
         !Number.isSafeInteger(b.revision)||b.revision<0||typeof b.supplier!=='string'||typeof b.bandwidth!=='string'||
-        !db.prepare("SELECT 1 FROM company_directory WHERE id=? AND kind='supplier'").get(b.supplier)||
-        !db.prepare("SELECT 1 FROM company_directory WHERE id=? AND kind='bandwidth'").get(b.bandwidth))
+        !db.prepare("SELECT 1 FROM company_directory WHERE id=? AND archived=0 AND kind='supplier'").get(b.supplier)||
+        !db.prepare("SELECT 1 FROM company_directory WHERE id=? AND archived=0 AND kind='bandwidth'").get(b.bandwidth))
         fail(400,'Check supplier, bandwidth type and price');
       const changed=b.revision
         ?db.prepare('UPDATE company_bandwidth_rates SET price_units=?,revision=revision+1 WHERE id=? AND revision=? AND supplier=? AND bandwidth=? AND currency=?')
@@ -191,14 +191,23 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
       audit(actor,'company.rate.'+(b.revision?'edit':'add'),b.id);
       return {data:{ok:true}};
     }
+    if(b.action==='directory-status'){
+      if(!['supplier','bandwidth'].includes(b.kind)||typeof b.archived!=='boolean'||!Number.isSafeInteger(b.revision)||b.revision<1)
+        fail(400,'Invalid directory change');
+      const result=db.prepare('UPDATE company_directory SET archived=?,revision=revision+1 WHERE id=? AND kind=? AND revision=? AND archived<>?')
+        .run(+b.archived,b.id,b.kind,b.revision,+b.archived);
+      if(!result.changes)fail(409,'The list changed. Refresh Accounting and try again.');
+      audit(actor,'company.'+b.kind+(b.archived?'.remove':'.restore'),b.id);
+      return {data:{ok:true}};
+    }
     if(b.action==='directory'){
       if(!['supplier','bandwidth'].includes(b.kind)||typeof b.name!=='string'||!b.name.trim()||b.name.length>120||
         typeof b.notes!=='string'||b.notes.length>250||!Number.isSafeInteger(b.revision)||b.revision<0)fail(400,'Check name and notes');
       const name=b.name.trim(),notes=b.notes.trim();
       if(db.prepare('SELECT 1 FROM company_directory WHERE kind=? AND name=? AND id<>?').get(b.kind,name,b.id))
-        fail(409,'This name is already listed');
+        fail(409,'This name is already listed. Check removed entries too.');
       const result=b.revision
-        ?db.prepare('UPDATE company_directory SET name=?,notes=?,revision=revision+1 WHERE id=? AND kind=? AND revision=?')
+        ?db.prepare('UPDATE company_directory SET name=?,notes=?,revision=revision+1 WHERE id=? AND archived=0 AND kind=? AND revision=?')
           .run(name,notes,b.id,b.kind,b.revision)
         :db.prepare('INSERT OR IGNORE INTO company_directory(id,kind,name,notes) VALUES(?,?,?,?)').run(b.id,b.kind,name,notes);
       if(!result.changes)fail(409,'The list changed. Refresh Accounting and try again.');

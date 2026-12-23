@@ -93,6 +93,18 @@ test('supplier bandwidth pricing rounds once, checks quotes and preserves existi
  assert.throws(()=>call({...bill,cents:1}),{status:400});
  assert.throws(()=>call({...bill,quantity_milli:-1}),{status:400});
  call(bill);
+ for(const [id,kind] of [[supplier,'supplier'],[bandwidth,'bandwidth']]){
+   const remove={action:'directory-status',id,kind,revision:1,archived:true};
+   call(remove);
+   assert.equal(call().rates.length,0);
+   assert.equal(call().rows[0].cents,125500);
+   assert.equal(call(null,'2026-04').rows[0].pricing.quantity,1004000);
+   assert.throws(()=>call(remove),{status:409});
+   assert.throws(()=>call({...rate,revision:1}),{status:400});
+   assert.throws(()=>call({...bill,id:randomUUID()}),{status:409});
+   call({...remove,archived:false,revision:2});
+   assert.equal(call().rates[0].price_units,12500);
+ }
  call({...rate,revision:1,price_units:5});
  assert.throws(()=>call({...bill,id:randomUUID()}),{status:409});
  call({...bill,id:randomUUID(),quantity_milli:10000,rate_revision:2,cents:1});

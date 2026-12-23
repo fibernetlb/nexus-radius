@@ -436,7 +436,15 @@ export async function showExpenses({main,request,toast}){
             button('Edit',()=>editCategory(r)),button(r.archived?'Restore':'Remove',()=>editCategory(r,r.archived?'restore':'remove')))}
         ]}));
     }
-    const directory=d.directory??[];
+    const allEntries=d.directory??[],directory=allEntries.filter(r=>!r.archived);
+    function changeStatus(row){
+      const action=row.archived?'Restore':'Remove';
+      const label=row.kind==='supplier'?'supplier':'bandwidth type';
+      open(action+' '+label,[el('strong',{},row.name),el('p',{},row.archived?
+        'Show this entry again? Saved prices return when both the supplier and bandwidth type are active.':
+        'Hide this entry and its prices from new bills? Existing expenses and recurring payments will continue. You can restore it later.')],
+        action,()=>({action:'directory-status',id:row.id,kind:row.kind,revision:row.revision,archived:!row.archived}));
+    }
     function entry(kind,row){
       const supplier=kind==='supplier';
       const name=el('input',{required:true,maxlength:120,value:row?.name??'',placeholder:supplier?'Company name':'Example: International transit'});
@@ -447,14 +455,17 @@ export async function showExpenses({main,request,toast}){
     function catalog(kind){
       const supplier=kind==='supplier';
       const label=supplier?'supplier':'bandwidth type';
-      const rows=directory.filter(r=>r.kind===kind);
+      const rows=allEntries.filter(r=>r.kind===kind);
       return panel({title:section,actions:[button('Add '+label,()=>entry(kind),'primary')]},
         table({rows,search:'Search '+section.toLowerCase(),emptyText:'No '+section.toLowerCase()+' yet.',columns:[
           {key:'name',label:supplier?'Supplier':'Bandwidth type',render:r=>
             el('div',{style:{whiteSpace:'normal',overflowWrap:'anywhere'}},
-              button(r.name,()=>entry(kind,r),{style:{maxWidth:'100%',height:'auto',whiteSpace:'normal'}}),
+              r.archived?el('strong',{},r.name):button(r.name,()=>entry(kind,r),{style:{maxWidth:'100%',height:'auto',whiteSpace:'normal'}}),
               el('small',{style:{display:'block',margin:'3px 0',color:'#526275'}},r.notes))},
-          {key:'actions',label:'Actions',render:r=>button('Add bill',()=>add(r))}
+          {key:'archived',label:'Status',render:r=>el('span',{class:'rf-status'+(r.archived?' is-warning':'')},r.archived?'Removed':'Active')},
+          {key:'actions',label:'Actions',render:r=>r.archived?button('Restore',()=>changeStatus(r)):
+            el('div',{style:{display:'flex',gap:'5px',flexWrap:'wrap'}},button('Edit',()=>entry(kind,r)),
+              button('Remove',()=>changeStatus(r)),button('Add bill',()=>add(r)))}
         ]}));
     }
     const rates=d.rates??[];
