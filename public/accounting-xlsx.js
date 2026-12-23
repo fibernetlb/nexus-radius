@@ -126,9 +126,20 @@ export function allStatementSheets(statements,period,currency,comparison=null){
     rows.push(row);
   }
   const totals=[0,0,0,0];
-  const details=[];
+  const details=[],previousSheets=[];
   for(const [key,share] of [['bandwidth','Bandwidth Share'],['company','Company Share'],['ceo','CEO Share']]){
     const statement=statements[key];
+    if(comparison){
+      const prior=comparison.statements?.[key];
+      if(!prior)throw Error('Previous statement unavailable. Refresh Accounting and retry.');
+      const sheet=statementSheets({...prior,share,period:comparison.period,currency},true)[0];
+      sheet.name='Previous '+share;
+      const [,income,expenses,closing]=comparison.rows[previousSheets.length];
+      const totals=sheet.rows.at(-1);
+      if(totals[5]!==income/100||totals[6]!==expenses/100||prior.closing!==closing)
+        throw Error('Previous balances changed. Refresh Accounting and retry.');
+      previousSheets.push(sheet);
+    }
     details.push(statementSheets({...statement,share,period,currency},true)[0]);
     let income=0,expenses=0;
     for(const {cents} of statement.items){
@@ -140,7 +151,7 @@ export function allStatementSheets(statements,period,currency,comparison=null){
     append(share,amounts);
   }
   append('All shares',totals);
-  return [{name:'Summary',amounts:true,percentages:comparison?[10,13,16]:[],widths,rows},...details];
+  return [{name:'Summary',amounts:true,percentages:comparison?[10,13,16]:[],widths,rows},...details,...previousSheets];
 }
 
 export async function downloadAllStatements(statements,period,currency,comparison=null){

@@ -115,11 +115,18 @@ test('share comparison uses calendar periods, partial periods and equal inclusiv
 test('optional comparison exports signed cents and previous dates without changing detail sheets',async()=>{
  const empty={opening:0,closing:0,items:[]};
  const data={bandwidth:{opening:-100,closing:23,items:[{day:'2026-02-01',label:'Test',detail:'cash',cents:123,balance:23}]},company:empty,ceo:empty};
- const before={period:'2026-01-01 to 2026-01-31',rows:[[0,153,201,-48],[0,0,0,0],[0,0,0,0],[0,153,201,-48]]};
+ const before={period:'2026-01-01 to 2026-01-31',statements:{bandwidth:{opening:0,closing:-48,items:[
+   {day:'2026-01-01',label:'Payment',detail:'cash',cents:153,balance:153},
+   {day:'2026-01-31',label:'ISP',detail:'service',cents:-201,balance:-48}]},company:empty,ceo:empty},rows:[[0,153,201,-48],[0,0,0,0],[0,0,0,0],[0,153,201,-48]]};
  const normal=allStatementSheets(data,'2026-02','USD');
  const compared=allStatementSheets(data,'2026-02','USD',before);
  assert.equal(normal[0].rows[0].length,7);
- assert.deepEqual(compared.slice(1),normal.slice(1));
+ assert.deepEqual(compared.slice(1,4),normal.slice(1));
+ assert.deepEqual(compared.slice(4).map(s=>s.name),['Previous Bandwidth Share','Previous Company Share','Previous CEO Share']);
+ assert.deepEqual(compared[4].rows.map(r=>r[7]).slice(1),[0,1.53,-0.48,-0.48]);
+ assert.equal(compared[6].rows[1][0],before.period);
+ assert.throws(()=>allStatementSheets(data,'2026-02','USD',{...before,statements:{}}),/unavailable/);
+ assert.throws(()=>allStatementSheets(data,'2026-02','USD',{...before,statements:{...before.statements,bandwidth:empty}}),/changed/);
  for(const i of [1,4])assert.deepEqual(compared[0].rows[i].slice(7),[before.period,1.53,-0.30,-30/153,2.01,-2.01,-1,-0.48,0.71,71/48]);
  assert.ok((await writeXlsx(compared)).length>1000);
 });
@@ -131,7 +138,7 @@ test('percentage changes use absolute baselines and combined amounts',()=>{
  assert.equal(shareChangeRatio(0,0),0);
  const record=cents=>({opening:0,items:[{cents,balance:cents,detail:'cash'}],closing:cents});
  const [sheet]=allStatementSheets({bandwidth:record(300),company:record(100),ceo:record(100)},'2026','USD',
-   {period:'2025',rows:[[0,100,0,100],[0,300,0,300],[0,0,0,0],[0,400,0,400]]});
+   {period:'2025',statements:{bandwidth:record(100),company:record(300),ceo:{opening:0,items:[],closing:0}},rows:[[0,100,0,100],[0,300,0,300],[0,0,0,0],[0,400,0,400]]});
  assert.deepEqual(sheet.percentages,[10,13,16]);
  assert.equal(sheet.rows[3][10],'N/A');
  assert.equal(sheet.rows[4][10],0.25);

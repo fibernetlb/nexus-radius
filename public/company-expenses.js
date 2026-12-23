@@ -708,6 +708,15 @@ export async function showExpenses({main,request,toast}){
         el('div',{},rule?shares.map((label,i)=>label+' '+rule[keys[i]]/100+'%').join(' · '):'Inactive · Set percentages to start with zero balances.')),
         button(rule?'Edit percentages':'Set percentages',editSplit,{variant:'primary'}));
     }
+    async function exportShares(statements,selected,code,comparison){
+      if(comparison){
+        const previous=await request(path+'?'+new URLSearchParams({
+          ...comparison.bounds,wallet:'all',currency:code,direction:'closing'
+        }));
+        comparison={...comparison,statements:previous.statements};
+      }
+      await downloadAllStatements(statements,selected,code,comparison);
+    }
     async function shareTransactions(wallet,currency,month,direction,label,expected,filter=null,range=null,comparison=null){
       const combined=wallet==='combined';
       const title=combined?'All shares':shares[keys.indexOf(wallet)];
@@ -743,7 +752,7 @@ export async function showExpenses({main,request,toast}){
               const selected=range?date:month??period.slice(0,4);
               if(all){
                 const {statements}=await request(path+'?'+new URLSearchParams({...bounds,wallet:'all',currency,direction}));
-                if(popup.open)await downloadAllStatements(statements,selected,currency,comparison);
+                if(popup.open)await exportShares(statements,selected,currency,comparison);
               }else if(filter){
                 await downloadSummaryTransactions({share:title,label,period:selected,currency,items:visible,opening,closing});
               }else await downloadStatement({share:shares[keys.indexOf(wallet)],period:selected,currency,items,opening,closing});
@@ -857,7 +866,7 @@ export async function showExpenses({main,request,toast}){
       const dates=el('div',{class:'share-dates',hidden:true},el('label',{},'From',start),el('label',{},'Through',end),
         button('Apply',applyRange),el('small',{},'Includes both dates.'));
       let comparisonId=0,priorPeriod=null;
-      const comparisonFor=code=>priorPeriod?{period:priorPeriod.period,rows:shareSummaryRows(priorPeriod.balances,code,false)}:null;
+      const comparisonFor=code=>priorPeriod?{bounds:priorPeriod.bounds,period:priorPeriod.period,rows:shareSummaryRows(priorPeriod.balances,code,false)}:null;
       const exportBlocked=()=>busy||(custom&&!activeRange)||(compareShares&&!priorPeriod);
       const compare=el('input',{type:'checkbox',checked:compareShares,onchange:()=>{
         compareShares=compare.checked;
@@ -933,7 +942,7 @@ export async function showExpenses({main,request,toast}){
           const {statements}=await request(path+'?'+new URLSearchParams({
             ...(range??{month:period,scope:yearly?'year':'month'}),wallet:'all',currency:code,direction:'closing'
           }));
-          await downloadAllStatements(statements,range?range.start+' to '+range.end:yearly?period.slice(0,4):period,code,comparison);
+          await exportShares(statements,range?range.start+' to '+range.end:yearly?period.slice(0,4):period,code,comparison);
         }catch(e){toast(e.message,true)}
         finally{busy=false;control.disabled=exportBlocked()}
       },{icon:'download'});
@@ -943,7 +952,7 @@ export async function showExpenses({main,request,toast}){
         const selected=range?range.start+' to '+range.end:summaryYear?period.slice(0,4):period;
         priorPeriod=null;
         exportSummary.disabled=exportBlocked();
-        exportSummary.title='Download summary and all three share statements for '+selected;
+        exportSummary.title=compareShares?'Download summary and all three shares for both periods':'Download summary and all three share statements for '+selected;
         highlight();
         if(custom&&!range)return;
         let prior=null,note=null,previousBounds=null;
@@ -955,7 +964,7 @@ export async function showExpenses({main,request,toast}){
             if(requestId!==comparisonId)return;
             previousBounds={scope:'range',start:dates.start,end:dates.end};
             prior=result.balances;
-            priorPeriod={period:dates.start+' to '+dates.end,balances:prior};
+            priorPeriod={bounds:previousBounds,period:dates.start+' to '+dates.end,balances:prior};
             exportSummary.disabled=exportBlocked();
             note=el('small',{class:'share-compare-note'},'Previous period: '+dates.start+' to '+dates.end+' | Change = selected minus previous');
           }catch(e){
