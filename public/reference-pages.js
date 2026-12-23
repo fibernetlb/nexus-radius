@@ -1390,11 +1390,29 @@ export function createReferencePages(ctx) {
       update();
       const tr=el('tr',{},[el('div',{},el('strong',{},p.name),state),money(p.cost,currency),price,mode,limit,enabled]
         .map((v,i)=>el('td',{'data-label':labels[i]},v)));
-      const row={tr,values,initial:JSON.stringify(values()),price,limit,state,update};
+      const row={tr,values,initial:JSON.stringify(values()),price,limit,state,update,enabled};
       tr.oninput=tr.onchange=()=>{update();sync()};
       return row;
     });
+    const toggles=[];
+    function allSales(mobile){
+      const control=el('input',{type:'checkbox',disabled:!rows.length,'aria-label':'Enable all services',
+        onchange:event=>{
+          for(const row of rows){
+            row.enabled.checked=event.target.checked;
+            row.update();
+          }
+          sync();
+        }});
+      toggles.push(control);
+      return el('label',{class:mobile?'ss-all ss-mobile':'ss-all'},control,mobile?'All services · Sales & renewals':'Sales & renewals');
+    }
     function sync(){
+      const count=rows.filter(r=>r.enabled.checked).length;
+      for(const control of toggles){
+        control.checked=count>0&&count===rows.length;
+        control.indeterminate=count>0&&count<rows.length;
+      }
       const changed=rows.filter(r=>{
         const dirty=r.initial!==JSON.stringify(r.values());
         r.tr.classList.toggle('pending',dirty);
@@ -1408,8 +1426,8 @@ export function createReferencePages(ctx) {
       if(sync().length&&!confirm('Discard unsaved service changes?')){owner.value=selected;return}
       navigate(path+'?reseller_id='+encodeURIComponent(owner.value));
     };
-    const grid=el('fieldset',{},el('table',{'aria-label':'Subreseller service prices and limits'},
-      el('thead',{},el('tr',{},labels.map(label=>el('th',{scope:'col'},label)))),el('tbody',{},rows.map(r=>r.tr))));
+    const grid=el('fieldset',{},allSales(true),el('table',{'aria-label':'Subreseller service prices and limits'},
+      el('thead',{},el('tr',{},labels.map((label,i)=>el('th',{scope:'col'},i===labels.length-1?allSales(false):label)))),el('tbody',{},rows.map(r=>r.tr))));
     async function submit(){
       const changed=sync();
       if(!changed.length)return;
