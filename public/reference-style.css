@@ -955,3 +955,8 @@ html[data-dashboard-style="reference"] .rf-main :is(.lb-service-table,.lb-match-
 .rf-table .lb-range-total button.lb-traffic-date{font:inherit;color:inherit;background:none;border:none;padding:0;cursor:help}
 .rf-table .lb-range-total button.lb-traffic-date:is(:hover,:focus-visible){color:#a94200;background:#ffecd4}
 .lb-traffic-date .qc-base{padding:0;border:0;margin:0}
+
+html[data-dashboard-style="reference"] .accounting-prices .acct-fixed-list .rf-table-scroll{overflow-x:auto;max-width:100%}
+html[data-dashboard-style="reference"] .accounting-prices .acct-fixed-list .rf-table{table-layout:auto;min-width:1160px}
+html[data-dashboard-style="reference"] .accounting-prices .acct-fixed-list .rf-table :is(th,td){white-space:nowrap;overflow-wrap:normal}
+html[data-dashboard-style="reference"] .accounting-prices .acct-fixed-list .rf-table td:is(:first-child,:nth-child(3)){white-space:normal;min-width:120px;max-width:250px;overflow-wrap:anywhere}

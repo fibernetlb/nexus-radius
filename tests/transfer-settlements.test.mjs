@@ -319,10 +319,12 @@ test('independent company shares allocate real receipts once and only debit reco
  const id=randomUUID();
  f.post(path,{action:'add',id,category:'Bandwidth',payee:'ISP',description:'',due:'2031-02-10',monthly:true,currency:'USD',cents:1200});
  assert.equal(report().internet.length,0);
+ assert.equal(report().rows.find(row=>row.id===id).wallet,undefined);
  const pay={action:'pay',id,revision:0,paid_on:'2031-02-10',wallet:'bandwidth',split_revision:2};
  assert.throws(()=>f.post(path,{...pay,wallet:'other'}),{status:409});
  assert.throws(()=>f.post(path,{...pay,split_revision:1}),{status:409});
  f.post(path,pay);
+ assert.equal(report().rows.find(row=>row.id===id).wallet,'bandwidth');
  assert.throws(()=>f.post(path,pay),{status:409});
  assert.equal(report().internet.length,1);
  assert.deepEqual(balances(),{bandwidth:-544,company:3012,ceo:262});

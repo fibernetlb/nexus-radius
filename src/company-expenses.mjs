@@ -245,6 +245,10 @@ export function companyExpenses({actor,method,query={},body:b},{db,tx,fail,audit
       return {data:{items,today}};
     }
     const rows=monthlyBills(db,period);
+    // Match the bill period even when payment was recorded in a different month.
+    const debit=db.prepare('SELECT wallet FROM company_share_entries WHERE source=? AND cents<0');
+    for(const row of rows)if(row.monthly&&row.paid_on)
+      row.wallet=debit.get('bill:'+row.id+':'+period)?.wallet??null;
     const internet=paidExpenses(db,period+'-01',period+'-32').filter(r=>r.category_key==='Bandwidth');
     return {data:{shares:shareReport(db,period),internet,...annualResults(db,period,zone,currency,actor),rows,today,period,zone,currency,categories,categoryList,
       rates:rates(db,currency),removedRates:rates(db,currency,1),directory:db.prepare("SELECT id,kind,name,notes,revision,archived FROM company_directory ORDER BY name").all()}};
