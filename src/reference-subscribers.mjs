@@ -740,8 +740,8 @@ export function createReferenceSubscribers(ctx) {
       if(method==='POST'){
         const fields=['plan_id','price_cents','enabled','limit_mode','limit_value'];
         if(body?.changes!==undefined){
-          keys(body,['reseller_id','changes']);
-          if(!Array.isArray(body.changes)||!body.changes.length||body.changes.length>1000)fail(400,'Choose 1 to 1000 services');
+          keys(body,['reseller_id','changes','markup_bps']);
+          if(!Array.isArray(body.changes)||(!body.changes.length&&body.markup_bps===undefined)||body.changes.length>1000)fail(400,'Choose 1 to 1000 services');
           for(const row of body.changes)keys(row,fields,'service field');
         }else keys(body,['reseller_id',...fields],'service field');
       }

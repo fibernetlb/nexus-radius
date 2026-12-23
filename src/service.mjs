@@ -399,7 +399,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
         verifyRevision();
         run(`UPDATE plans SET ${fields.map(key => key + '=?').join(',')},service_settings_json=?,edit_revision=edit_revision+1,local_override=1 WHERE id=?`, ...fields.map(key => edited[key]), JSON.stringify(settings), id);
         if (networkChanged) run(`UPDATE sessions SET force_disconnect=1 WHERE ended_at IS NULL AND ${activeNasSession()} AND subscriber_id IN (SELECT id FROM subscribers WHERE plan_id=?)`, id);
-        audit(actor, 'Service settings updated', `${edited.name}: ${serviceEditSummary(before, edited)}`.slice(0, 550));
+        commerce.refreshMarkups(id); audit(actor, 'Service settings updated', `${edited.name}: ${serviceEditSummary(before, edited)}`.slice(0, 550));
       } };
     }
     const values = validatePlan(merged);
@@ -407,7 +407,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     return { id, apply() {
       verifyRevision();
       run('UPDATE plans SET name=?,price_cents=?,currency=?,cycle_days=?,daily_quota_bytes=?,down_kbps=?,up_kbps=?,fup_down_kbps=?,fup_up_kbps=?,international_kbps=?,fup_international_kbps=?,edit_revision=edit_revision+1 WHERE id=?', ...values, id);
-      audit(actor, 'Plan updated', merged.name);
+      commerce.refreshMarkups(id); audit(actor, 'Plan updated', merged.name);
     } };
   }
   function bulkPlanError(error, id, data) {
@@ -597,7 +597,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
           }
         }
         run('INSERT INTO catalogue_imports VALUES(?,?,?,?,?,?) ON CONFLICT(source_host) DO UPDATE SET source_hash=excluded.source_hash,revision=excluded.revision,settings_json=excluded.settings_json,imported_at=excluded.imported_at,excluded_pending_drafts=excluded.excluded_pending_drafts',source.host,source.hash,source.revision==null?null:String(source.revision),JSON.stringify(normalized.settings),iso(),source.excluded_pending_drafts??0);
-        audit(actor,'Service catalogue imported',`${source.host}: ${result.created} created, ${result.updated} updated, ${result.unchanged} unchanged`);
+        commerce.refreshMarkups(); audit(actor,'Service catalogue imported',`${source.host}: ${result.created} created, ${result.updated} updated, ${result.unchanged} unchanged`);
       });
       service.reconcile();
       return {...result,plans:all('SELECT * FROM plans WHERE source_host=? ORDER BY source_id',source.host).map(planRow)};
@@ -605,7 +605,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     createPlan(actor, data) {
       check(actor, !hasGrant(actor,'manage_services')); const values = validatePlan({ ...data, currency: billingCurrency() }), id = randomId();
       policies.validatePlanPolicies({ ...data, id, service_settings: null });
-      profileTx(() => { run('INSERT INTO plans(id,name,price_cents,currency,cycle_days,daily_quota_bytes,down_kbps,up_kbps,fup_down_kbps,fup_up_kbps,international_kbps,fup_international_kbps,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', id, ...values, iso()); audit(actor, 'Plan created', values[0]); });
+      profileTx(() => { run('INSERT INTO plans(id,name,price_cents,currency,cycle_days,daily_quota_bytes,down_kbps,up_kbps,fup_down_kbps,fup_up_kbps,international_kbps,fup_international_kbps,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', id, ...values, iso()); commerce.refreshMarkups(id); audit(actor, 'Plan created', values[0]); });
       return plan(id);
     },
     updatePlan(actor, id, data) {

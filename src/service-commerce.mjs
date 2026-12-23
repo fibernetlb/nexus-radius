@@ -150,7 +150,48 @@ export function createServiceCommerce({ hasGrant, db, check, audit, subscriber, 
     else run('INSERT INTO static_ips(id,ip,name,reserved,created_at,updated_at) VALUES(?,?,?,?,?,?)', id, address, name, reserved ? 1 : 0, iso(), iso());
     return inventory(id);
   }
+  // Materialize prices for all billing readers, in parent-first order within the caller's transaction.
+  function refreshMarkups(planId=null,root=null){
+    const rules=all(`SELECT m.* FROM subreseller_markups m
+      JOIN reference_reseller_profiles p ON p.reseller_id=m.reseller_id AND p.parent_reseller_id=m.parent_id
+      WHERE p.deleted_at IS NULL`);
+    if(!rules.length)return;
+    const byId=new Map(rules.map(r=>[r.reseller_id,r])),done=new Set(),visiting=new Set();
+    const catalogue=planId?all('SELECT id,price_cents FROM plans WHERE id=?',planId):all('SELECT id,price_cents FROM plans');
+    const code=billingCurrency(),stamp=iso();
+    function apply(r){
+      if(done.has(r.reseller_id))return;
+      if(visiting.has(r.reseller_id))fail(409,'Reseller ownership cycle');
+      visiting.add(r.reseller_id);
+      const parent=byId.get(r.parent_id);
+      if(parent)apply(parent);
+      for(const p of catalogue){
+        const source=ruleFor(r.parent_id,p.id);
+        if(source&&(source.deleted_at||!source.enabled))continue;
+        const cost=source?.price_cents??p.price_cents;
+        const price=integer(cost+Number((BigInt(cost)*BigInt(r.basis_points)+5000n)/10000n),'Calculated selling price');
+        const target=ruleFor(r.reseller_id,p.id);
+        if(target){
+          if(target.price_cents!==price||target.currency!==code)
+            run('UPDATE reseller_services SET price_cents=?,currency=?,updated_at=? WHERE id=?',price,code,stamp,target.id);
+        }else run('INSERT INTO reseller_services(id,reseller_id,plan_id,price_cents,currency,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',
+          randomId(),r.reseller_id,p.id,price,code,stamp,stamp);
+      }
+      visiting.delete(r.reseller_id);done.add(r.reseller_id);
+    }
+    if(root===null){for(const rule of rules)apply(rule);return}
+    // A delegated edit only propagates down this branch.
+    const queue=[root],branch=new Set(queue);
+    for(const id of queue)for(const rule of rules){
+      if(rule.parent_id===id&&!branch.has(rule.reseller_id)){
+        branch.add(rule.reseller_id);queue.push(rule.reseller_id);
+      }
+    }
+    for(const id of byId.keys())if(!branch.has(id))byId.delete(id);
+    for(const rule of byId.values())apply(rule);
+  }
   const api = {
+    refreshMarkups,
     assertSale, effectiveTerms: terms,
     decoratePlan(actor, p) { const effective = terms(actor.role === 'reseller' ? actor.reseller_id : null, p.id, { enforce: false }); return { ...p, effective_price_cents: effective.price_cents, effective_currency: effective.currency, reseller_enabled: effective.allowed }; },
     subresellerServices(actor, data, selected) {
@@ -163,6 +204,12 @@ export function createServiceCommerce({ hasGrant, db, check, audit, subscriber, 
       if(data)return tx(()=>{
         authorize();
         if(!children().some(r=>r.id===data.reseller_id))fail(403,'Choose a direct subreseller');
+        if(data.markup_bps!==undefined){
+          if(data.markup_bps===null)run('DELETE FROM subreseller_markups WHERE reseller_id=? AND parent_id=?',data.reseller_id,actor.reseller_id);
+          else run('INSERT INTO subreseller_markups VALUES(?,?,?) ON CONFLICT(reseller_id) DO UPDATE SET parent_id=excluded.parent_id,basis_points=excluded.basis_points',
+            data.reseller_id,actor.reseller_id,integer(data.markup_bps,'Markup basis points'));
+          audit(actor,'Subreseller automatic pricing',data.markup_bps===null?'Manual':data.markup_bps/100+'% on cost',data.reseller_id);
+        }
         const seen=new Set();
         for(const row of data.changes??[data]){
           if(seen.has(row.plan_id))fail(400,'Duplicate service');
@@ -178,6 +225,7 @@ export function createServiceCommerce({ hasGrant, db, check, audit, subscriber, 
             randomId(),d.resellerId,d.planId,d.price,d.code,d.mode,d.value,Number(d.enabled),stamp,stamp);
           audit(actor,'Subreseller service saved',JSON.stringify({plan:d.planId,price_cents:d.price,currency:d.code,enabled:d.enabled,mode:d.mode,limit:d.value}),d.resellerId);
         }
+        refreshMarkups(null,data.reseller_id);
         return {saved:true};
       });
       authorize();
@@ -190,7 +238,7 @@ export function createServiceCommerce({ hasGrant, db, check, audit, subscriber, 
         FROM plans p LEFT JOIN reseller_services a ON a.plan_id=p.id AND a.reseller_id=?
         LEFT JOIN reseller_services b ON b.plan_id=p.id AND b.reseller_id=?
         WHERE a.id IS NULL OR (a.enabled=1 AND a.deleted_at IS NULL) ORDER BY p.name`,actor.reseller_id,id);
-      return {partners,services,currency:billingCurrency(),selected:id};
+      return {partners,services,currency:billingCurrency(),selected:id,markup_bps:get('SELECT basis_points FROM subreseller_markups WHERE reseller_id=? AND parent_id=?',id,actor.reseller_id)?.basis_points??null};
     },
     listResellerServices(actor) {
       check(actor); return all(`SELECT a.*,r.name reseller_name,p.name plan_name,p.price_cents cost_cents,p.currency cost_currency FROM reseller_services a JOIN resellers r ON r.id=a.reseller_id JOIN plans p ON p.id=a.plan_id WHERE 1=1${(actor.role === 'admin'||hasGrant?.(actor,'manage_reseller_services')) ? '' : ' AND a.reseller_id=?'} ORDER BY r.name,p.name`, ...((actor.role === 'admin'||hasGrant?.(actor,'manage_reseller_services')) ? [] : [actor.reseller_id])).map(resellerRuleRow);
@@ -202,7 +250,7 @@ export function createServiceCommerce({ hasGrant, db, check, audit, subscriber, 
       tx(() => {
         if (existing) run('UPDATE reseller_services SET price_cents=?,currency=?,limit_mode=?,limit_value=?,enabled=?,deleted_at=NULL,updated_at=? WHERE id=?', d.price, d.code, d.mode, d.value, d.enabled ? 1 : 0, iso(), id);
         else run('INSERT INTO reseller_services(id,reseller_id,plan_id,price_cents,currency,limit_mode,limit_value,enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)', id, d.resellerId, d.planId, d.price, d.code, d.mode, d.value, d.enabled ? 1 : 0, iso(), iso());
-        audit(actor, 'Reseller service assigned', `${plan(d.planId).name}; future invoices use the assignment price`, d.resellerId);
+        refreshMarkups(d.planId,d.resellerId); audit(actor, 'Reseller service assigned', `${plan(d.planId).name}; future invoices use the assignment price`, d.resellerId);
       }); return api.listResellerServices(actor).find(row => row.id === id);
     },
     updateResellerService(actor, id, data) {
@@ -210,7 +258,7 @@ export function createServiceCommerce({ hasGrant, db, check, audit, subscriber, 
       if ((data.reseller_id && data.reseller_id !== before.reseller_id) || (data.plan_id && data.plan_id !== before.plan_id)) fail(400, 'An existing assignment cannot change its reseller or service');
       const d = ruleData(data, before);
       const restore = before.deleted_at && (data.enabled === true || data.enabled === 1), deletedAt = restore ? null : before.deleted_at;
-      tx(() => { run('UPDATE reseller_services SET price_cents=?,currency=?,limit_mode=?,limit_value=?,enabled=?,deleted_at=?,updated_at=? WHERE id=?', d.price, d.code, d.mode, d.value, d.enabled && !deletedAt ? 1 : 0, deletedAt, iso(), id); audit(actor, restore ? 'Reseller service restored' : 'Reseller service updated', `${plan(d.planId).name}; issued invoices unchanged`, d.resellerId); });
+      tx(() => { run('UPDATE reseller_services SET price_cents=?,currency=?,limit_mode=?,limit_value=?,enabled=?,deleted_at=?,updated_at=? WHERE id=?', d.price, d.code, d.mode, d.value, d.enabled && !deletedAt ? 1 : 0, deletedAt, iso(), id); refreshMarkups(d.planId,d.resellerId); audit(actor, restore ? 'Reseller service restored' : 'Reseller service updated', `${plan(d.planId).name}; issued invoices unchanged`, d.resellerId); });
       return api.listResellerServices(actor).find(row => row.id === id);
     },
     deleteResellerService(actor, id) {
@@ -234,7 +282,7 @@ export function createServiceCommerce({ hasGrant, db, check, audit, subscriber, 
         if (operation.rule?.deleted_at) run('UPDATE reseller_services SET price_cents=?,currency=?,enabled=1,deleted_at=NULL,updated_at=? WHERE id=?', operation.price, operation.code, iso(), operation.rule.id);
         else if (operation.rule) run('UPDATE reseller_services SET price_cents=?,currency=?,updated_at=? WHERE id=?', operation.price, operation.code, iso(), operation.rule.id);
         else run('INSERT INTO reseller_services(id,reseller_id,plan_id,price_cents,currency,created_at,updated_at) VALUES(?,?,?,?,?,?,?)', randomId(), operation.resellerId, operation.planId, operation.price, operation.code, iso(), iso());
-      } audit(actor, 'Reseller prices adjusted', `${operations.length} assignments; ${amount} cents; issued invoices unchanged`); }); return { updated: operations.length };
+      } refreshMarkups(); audit(actor, 'Reseller prices adjusted', `${operations.length} assignments; ${amount} cents; issued invoices unchanged`); }); return { updated: operations.length };
     },
     listStaticPrices(actor) { check(actor); return all('SELECT * FROM static_prices WHERE deleted_at IS NULL ORDER BY months,price_cents'); },
     createStaticPrice(actor, data) {
@@ -350,7 +398,7 @@ export function createServiceCommerce({ hasGrant, db, check, audit, subscriber, 
       local.local_edits = { created_at: iso(), revision: 0 };
       const id = randomId(), fields = ['name','price_cents','currency','cycle_days','daily_quota_bytes','down_kbps','up_kbps','fup_down_kbps','fup_up_kbps','international_kbps','fup_international_kbps'];
       validatePlanPolicies({ ...edited, id, service_settings: local });
-      tx(() => { run(`INSERT INTO plans(id,${fields.join(',')},created_at,service_settings_json,local_override) VALUES(${Array(fields.length + 4).fill('?').join(',')})`, id, ...fields.map(key => edited[key]), iso(), JSON.stringify(local), 1); audit(actor, 'Service created', `${name}; independent local group profile`); });
+      tx(() => { run(`INSERT INTO plans(id,${fields.join(',')},created_at,service_settings_json,local_override) VALUES(${Array(fields.length + 4).fill('?').join(',')})`, id, ...fields.map(key => edited[key]), iso(), JSON.stringify(local), 1); refreshMarkups(id); audit(actor, 'Service created', `${name}; independent local group profile`); });
       return plan(id);
     }
   };

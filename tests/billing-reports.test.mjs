@@ -240,3 +240,36 @@ test('delegated service terms are isolated to current direct children and availa
  f.s.db.prepare('UPDATE reference_resources SET deleted_at=? WHERE id=?').run(new Date().toISOString(),group.id);
  assert.throws(()=>list(),{status:403});
 });
+
+test('automatic pricing tracks parent and catalogue costs, preserves old invoices and freezes on opt out',t=>{
+ const f=fixture(t),parent=f.reseller('base'),child=f.reseller('branch'),other=f.reseller('other');
+ const group=f.write('/permissions/groups',{name:'Pricing',permissions:['manage_subreseller_services']});
+ const patch=(r,fields)=>f.write('/resellers/'+r.id,{revision:0,...fields},'PATCH');
+ patch(parent,{dashboard_group_id:group.id});
+ for(const r of [child,other])patch(r,{parent_reseller_id:parent.id});
+ const path='/resellers/subservices';
+ const rate=(markup_bps,r=child)=>f.s.referenceRequest({actor:parent.actor,path,method:'POST',query:{},body:{reseller_id:r.id,changes:[],markup_bps}});
+ const price=(r=child)=>f.get(path,{reseller_id:r.id},parent.actor).services.find(p=>p.id===f.plan.id).price_cents;
+ assert.throws(()=>rate(-1),{status:400});
+ rate(2000);rate(0,other);
+ assert.equal(price(),1200);assert.equal(price(other),1000);
+ const invoice=f.pending(child.id);
+ assert.equal(invoice.amount_cents,1200);
+ f.s.updatePlan(f.actor,f.plan.id,{price_cents:1100});
+ assert.equal(price(),1320);assert.equal(price(other),1100);
+ const cost=f.s.createResellerService(f.actor,{reseller_id:parent.id,plan_id:f.plan.id,price_cents:1255});
+ assert.equal(price(),1506);
+ rate(1000);
+ assert.equal(price(),1381);
+ f.s.updateResellerService(f.actor,cost.id,{price_cents:1300});
+ assert.equal(price(),1430);assert.equal(f.pending(child.id).amount_cents,1430);
+ assert.equal(f.s.listInvoices(f.actor).find(i=>i.id===invoice.id).amount_cents,1200);
+ rate(null);
+ f.s.updateResellerService(f.actor,cost.id,{price_cents:1310});
+ assert.equal(price(),1430);assert.equal(price(other),1310);
+ const extra=f.s.createPlan(f.actor,{name:'New service',price_cents:775,currency:'USD',cycle_days:30,daily_quota_bytes:1000000,down_kbps:5000,up_kbps:2000,fup_down_kbps:500,fup_up_kbps:200});
+ rate(2000,other);
+ assert.equal(f.s.listResellerServices(f.actor).find(r=>r.plan_id===extra.id&&r.reseller_id===other.id).price_cents,930);
+ f.write('/resellers/'+other.id,{revision:1,parent_reseller_id:null},'PATCH');
+ assert.equal(f.s.db.prepare('SELECT COUNT(*) n FROM subreseller_markups WHERE reseller_id=?').get(other.id).n,0);
+});

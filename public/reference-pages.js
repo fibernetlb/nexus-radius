@@ -1418,17 +1418,21 @@ export function createReferencePages(ctx) {
         r.tr.classList.toggle('pending',dirty);
         return dirty;
       });
-      save.disabled=!changed.length;
-      feedback.textContent=changed.length?changed.length+' changed':rows.length+' services';
+      save.disabled=!changed.length&&!ruleChanged();
+      feedback.textContent=changed.length?changed.length+' changed':ruleChanged()?'Pricing changed':rows.length+' services';
       return changed;
     }
     owner.onchange=()=>{
-      if(sync().length&&!confirm('Discard unsaved service changes?')){owner.value=selected;return}
+      if((sync().length||ruleChanged())&&!confirm('Discard unsaved service changes?')){owner.value=selected;return}
       navigate(path+'?reseller_id='+encodeURIComponent(owner.value));
     };
-    const profit=el('input',{type:'number',min:0,step:'0.01',required:true,placeholder:'20',inputmode:'decimal'});
-    const apply=button('Apply to all',()=>{
-      if(!profit.reportValidity())return;
+    let savedRate=data.markup_bps??null;
+    const auto=el('input',{type:'checkbox',checked:savedRate!==null});
+    const profit=el('input',{type:'number',min:0,max:10000000,step:'0.01',required:true,placeholder:'20',inputmode:'decimal',value:savedRate===null?'':savedRate/100});
+    const rate=()=>auto.checked?Math.round(profit.valueAsNumber*100):null;
+    const ruleChanged=()=>savedRate!==rate();
+    function calculate(){
+      if(!profit.checkValidity())return false;
       const basisPoints=Math.round(profit.valueAsNumber*100);
       // Round once in cents, using the original cost even on repeated applications.
       const prices=services.map(({cost})=>{
@@ -1439,32 +1443,43 @@ export function createReferencePages(ctx) {
       const invalid=prices.findIndex(n=>!Number.isSafeInteger(n)||n>1000000000||n<0);
       if(invalid!==-1){
         feedback.textContent=services[invalid].name+' exceeds the price limit. Reduce the percentage.';
-        return;
+        return false;
       }
       rows.forEach((row,i)=>{row.price.value=(prices[i]/100).toFixed(2)});
+      sync();return true;
+    }
+    const apply=button('Apply to all',()=>{if(profit.reportValidity())calculate()});
+    function preview(){
+      for(const r of rows)r.price.readOnly=auto.checked;
+      apply.hidden=auto.checked;
       sync();
-    });
+      if(auto.checked)calculate();
+    }
+    auto.onchange=preview;
+    profit.oninput=()=>{if(auto.checked)preview()};
     profit.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();apply.click()}};
-    const pricing=el('div',{class:'ss-profit'},el('label',{},'Profit on cost (%)',profit),apply);
+    const pricing=el('div',{class:'ss-profit'},el('label',{},'Profit on cost (%)',profit),apply,el('label',{},auto,'Auto-update prices'));
     const grid=el('fieldset',{},allSales(true),el('table',{'aria-label':'Subreseller service prices and limits'},
       el('thead',{},el('tr',{},labels.map((label,i)=>el('th',{scope:'col'},i===labels.length-1?allSales(false):label)))),el('tbody',{},rows.map(r=>r.tr))));
     async function submit(){
+      if(auto.checked&&(!profit.reportValidity()||!calculate()))return;
       const changed=sync();
-      if(!changed.length)return;
+      if(!changed.length&&!ruleChanged())return;
       for(const r of changed)if(!r.price.reportValidity()||!r.limit.reportValidity())return;
       const changes=changed.map(r=>r.values());
-      profit.disabled=apply.disabled=grid.disabled=owner.disabled=save.disabled=true;feedback.textContent='Saving…';
+      auto.disabled=profit.disabled=apply.disabled=grid.disabled=owner.disabled=save.disabled=true;feedback.textContent='Saving…';
       try{
-        await request(path,{method:'POST',body:{reseller_id:selected,changes}});
+        await request(path,{method:'POST',body:{reseller_id:selected,changes,...(ruleChanged()?{markup_bps:rate()}:{})}});
+        savedRate=rate();
         changed.forEach((r,i)=>{
           r.initial=JSON.stringify(changes[i]);r.state.textContent=changes[i].enabled?'Assigned':'Blocked';
         });
-        sync();feedback.textContent='Saved '+changed.length+' of '+rows.length+' services';
+        sync();feedback.textContent=savedRate!==null?'Auto pricing saved':changed.length?'Saved '+changed.length+' of '+rows.length+' services':'Manual pricing saved';
       }catch(error){feedback.textContent=error.message||'Save failed';save.disabled=false}
-      finally{profit.disabled=apply.disabled=grid.disabled=owner.disabled=false}
+      finally{auto.disabled=profit.disabled=apply.disabled=grid.disabled=owner.disabled=false}
     }
-    sync();
-    const toolbar=el('div',{class:'ss-toolbar'},el('label',{},'Subreseller ',owner),rows.length?pricing:null,feedback,save);
+    preview();
+    const toolbar=el('div',{class:'ss-toolbar'},el('label',{},'Subreseller ',owner),pricing,feedback,save);
     replace(main,title,panel({className:'ss-batch'},toolbar,rows.length?grid:message('No services available for assignment.')));
   }
   async function resellerPage(main,path) {

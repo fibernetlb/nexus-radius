@@ -339,6 +339,13 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
     INSERT INTO flow_address_revisions(nas_id,revision) VALUES(NEW.nas_id,1)
     ON CONFLICT(nas_id) DO UPDATE SET revision=revision+1;
   END;`);
+  db.exec(`CREATE TABLE IF NOT EXISTS subreseller_markups(
+    reseller_id TEXT PRIMARY KEY REFERENCES resellers(id) ON DELETE CASCADE,
+    parent_id TEXT NOT NULL REFERENCES resellers(id) ON DELETE CASCADE,
+    basis_points INTEGER NOT NULL CHECK(basis_points BETWEEN 0 AND 1000000000));
+    CREATE TRIGGER IF NOT EXISTS clear_subreseller_markup AFTER UPDATE OF parent_reseller_id,deleted_at ON reference_reseller_profiles
+    WHEN NEW.parent_reseller_id IS NOT OLD.parent_reseller_id OR NEW.deleted_at IS NOT NULL
+    BEGIN DELETE FROM subreseller_markups WHERE reseller_id=NEW.reseller_id; END;`);
   if (path !== ':memory:') { try { chmodSync(path, 0o600); } catch {} }
   return db;
 }

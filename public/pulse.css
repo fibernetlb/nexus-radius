@@ -703,3 +703,8 @@ html[data-pulse] .pl-services .pl-name{white-space:normal;overflow-wrap:anywhere
  .ss-batch .ss-profit{width:100%;flex-wrap:wrap}
  .ss-batch .ss-profit label{width:auto;flex:1 1 180px}
 }
+
+.ss-batch .ss-profit [hidden]{display:none}
+.ss-batch .ss-profit label{white-space:nowrap}
+.ss-batch td input[readonly]{background:#f5f7fa;color:#334155}
+.ss-batch .ss-profit{flex-wrap:wrap}
