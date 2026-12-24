@@ -12,9 +12,9 @@ const page=(items,observed_at)=>({items,page:1,page_size:items.length,total:item
 
 // Match the primary login shown in List Resellers. Resolve once per list, even
 // when thousands of subscribers belong to a single reseller.
-export function resellerUsernames(db,actor){
+export function resellerUsernames(db,actor,global=false){
   const usernames=new Map();
-  const scoped=actor.role!=='admin';
+  const scoped=actor.role!=='admin'&&!global;
   const rows=db.prepare(`SELECT o.reseller_id,o.email FROM operators o
     WHERE o.role='reseller' AND o.reseller_id IS NOT NULL ${scoped?'AND o.reseller_id=?':''}
       AND NOT EXISTS(SELECT 1 FROM reference_operator_access a WHERE a.operator_id=o.id)
@@ -33,7 +33,7 @@ export function createSubscriberDirectory(ctx,{actorCheck,keys,defaults,full}){
   const at=Date.now(),stamp=new Date(at).toISOString(),archive=status==='archived';
   // Complex billing and policy filters continue to use their canonical logic.
   if(special.has(status)){
-   const rows=full(actor,query,{exportAll:true}).items,display=quotaDisplay(db);
+   const rows=full(actor,query,{exportAll:true,directory:true}).items,display=quotaDisplay(db);
    return page(rows.map(display?row=>Object.assign(compact(row),display(row.plan_id)):compact),stamp);
   }
   if(!supported.has(status))fail(400,'Invalid user status');
@@ -53,7 +53,8 @@ export function createSubscriberDirectory(ctx,{actorCheck,keys,defaults,full}){
   const args=[today,stamp];
   if(commonMonth)args.push(commonMonth);
   const predicates=['profile.archived_at IS '+(archive?'NOT ':'')+'NULL'];
-  if(actor.role!=='admin'){predicates.push('s.reseller_id=?');args.push(actor.reseller_id);}
+  const global=ctx.allUsersDirectory?.(actor)===true;
+  if(actor.role!=='admin'&&!global){predicates.push('s.reseller_id=?');args.push(actor.reseller_id);}
   if(status==='online'||status==='offline'){
    predicates.push('s.id '+(status==='offline'?'NOT ':'')+'IN (SELECT value FROM json_each(?))');
    args.push(JSON.stringify([...online.keys()]));
@@ -76,7 +77,7 @@ export function createSubscriberDirectory(ctx,{actorCheck,keys,defaults,full}){
     ${commonMonth?'LEFT JOIN policy_monthly_usage m ON m.subscriber_id=s.id AND m.month=?':''}
     LEFT JOIN sessions last ON last.id=(SELECT t.id FROM sessions t WHERE t.subscriber_id=s.id ORDER BY t.last_seen DESC LIMIT 1)
     WHERE ${predicates.join(' AND ')} ORDER BY s.created_at DESC,s.name LIMIT 50001`);
-  const usernames=resellerUsernames(db,actor);
+  const usernames=resellerUsernames(db,actor,global);
   const out=[];let count=0;
   for(const s of list.iterate(...args)){
    if(++count>50000)fail(413,'This user scope exceeds the supported list bound');

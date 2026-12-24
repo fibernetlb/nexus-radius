@@ -118,10 +118,10 @@ export function createRetailInvoices({db,get,all,run,service,fail,audit,iso,rand
       status:remaining===0?'paid':row.paid_cents?'partial':'pending',
       overdue:remaining>0&&Date.parse(row.due_at)<Date.now(),paid_at:remaining===0?last_payment_at??row.created_at:null};
   }
-  function summaries(actor,subscriberId=null) {
+  function summaries(actor,subscriberId=null,directoryAll=false) {
     const result=new Map();
     if(actor.read_only) return result;
-    const [where,args]=scope(actor,subscriberId);
+    const [where,args]=directoryAll&&subscriberId===null?['1=1',[]]:scope(actor,subscriberId);
     // Aggregate the receipts once per invoice first, then group remaining
     // balances by user and currency. A partial receipt never adds an invoice.
     const rows=all(`WITH balances AS (

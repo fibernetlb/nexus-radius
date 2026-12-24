@@ -372,3 +372,35 @@ test('group password reset is limited to current direct children within the pare
  patch(b,{dashboard_group_id:'',parent_reseller_id:d.id},4);
  assert.throws(()=>reset(b,{revision:5}),{status:403});
 });
+
+test('stored all-user and transfer permissions extend only their respective views and requests',t=>{
+ const f=fixture(t),a=f.reseller('manager'),b=f.reseller('independent'),who=a.actor;
+ f.pending(b.id);
+ const grants=['view_all_users','view_users','view_resellers','manage_resellers','manage_transfers','add_money','withdraw_money'];
+ const group=f.write('/permissions/groups',{name:'Regional manager',permissions:grants});
+ const users=status=>f.get('/users/directory',{status},who);
+ const targets=kind=>f.get('/money/targets',{kind},who).items.map(row=>row.id);
+ assert.equal(users('all').total,0);
+ f.write('/resellers/'+a.id,{revision:0,dashboard_group_id:group.id},'PATCH');
+ assert.equal(users('all').items[0].reseller_username,b.email);
+ assert.equal(users('new_this_month').total,1);
+ assert.equal(f.get('/users/quota-usage',{},who).total,1);
+ assert.ok(f.get('/resellers',{},who).items.some(row=>row.id===b.id));
+ assert.ok(targets('transfer').includes(b.id));
+ assert.ok(targets('withdrawal').includes(b.id));
+ f.fund(b.id);
+ const post=(path,body)=>f.s.referenceRequest({actor:who,method:'POST',path,query:{},body:{...body,request_id:randomUUID()}}).data;
+ for(const kind of ['withdrawal','transfer']){
+  const row=post('/money/'+kind+'s',{[kind==='transfer'?'to_reseller_id':'from_reseller_id']:b.id,amount_cents:100,confirm_amount_cents:100});
+  assert.equal(row.status,'pending');
+  assert.equal(row.posted_at,null);
+  assert.throws(()=>post('/money/transfers/'+row.id+'/approve',{revision:row.revision}));
+ }
+ assert.equal(f.get('/money/pending',{},who).items.filter(r=>r.request_only).length,2);
+ f.write('/permissions/groups/'+group.id,{revision:group.revision,permissions:['view_users','view_resellers','withdraw_money','add_money']},'PATCH');
+ assert.equal(users('all').total,0);
+ assert.equal(f.get('/users/quota-usage',{},who).total,0);
+ assert.deepEqual(targets('transfer'),[a.id]);
+ assert.deepEqual(targets('withdrawal'),[a.id]);
+ assert.equal(f.get('/money/pending',{},who).total,0);
+});

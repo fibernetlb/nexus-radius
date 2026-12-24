@@ -482,7 +482,7 @@ test('Debts debit a single share and credit partial repayments once without chan
 
 test('direct child requests follow directory and action grants without moving parent funds',t=>{
  const f=fixture(t),parent=f.a.actor,child=f.b.id;
- const group=f.post('/permissions/groups',{name:'Branch',permissions:['add_money','view_resellers','manage_transfers']});
+ const group=f.post('/permissions/groups',{name:'Branch',permissions:['add_money','view_resellers']});
  const patch=(id,fields)=>f.post('/resellers/'+id,{revision:0,...fields},f.admin,'PATCH');
  patch(f.a.id,{dashboard_group_id:group.id});
  patch(child,{parent_reseller_id:f.a.id});

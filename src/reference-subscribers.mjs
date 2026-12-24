@@ -148,14 +148,15 @@ export function createReferenceSubscribers(ctx) {
   api.issueRetailInvoice=retail.issue;
   api.retailTerms=(sub,plan,terms)=>retailEnabled(service,sub.reseller_id)
     ?retailTerms(service,sub,plan,terms,profile(sub.id).settings):terms;
-  api.listUsers=(actor,query={}, {exportAll=false}={})=>{
+  api.listUsers=(actor,query={}, {exportAll=false,directory=false}={})=>{
     actorCheck(actor);const q=queryObject(query),search=(q.search??'').toLowerCase();
     const statuses=['all','online','offline','active','inactive','stopped','expired','expiring_soon','new_this_month','archived','top_daily','top_monthly','pending_refill','no_pending_refill','has_freetime','has_static_ip','monthly_fup','overdue','owes_money','line_cancelled'];
     const searchFields=['username','name','address','mobile','reseller','service','fup_level','nas_port','ip','mac_address','last_activity','expiry','switch_name','created_at','device','price','balance','overdue_days','building','note','customer'];
     const status=choice(q.status??'all',statuses,'user status filter'),field=choice(q.search_by??'username',searchFields,'search field');
     if(q.reseller_id)scopedReseller(actor,q.reseller_id);if(q.line_type!==undefined)choice(q.line_type,['all','none','fiber','dsl'],'line filter');
-    const balances=retail.summaries(actor),cycle=service.invoiceCycleSettings();
-    const scope=service.displaySubscribers?service.displaySubscribers(actor):service.listSubscribers(actor);
+    const global=directory&&ctx.allUsersDirectory?.(actor)===true;
+    const balances=retail.summaries(actor,null,global),cycle=service.invoiceCycleSettings();
+    const scope=service.displaySubscribers?service.displaySubscribers(actor,Date.now(),null,global):service.listSubscribers(actor);
     if(scope.length>50000)fail(413,'This user scope exceeds the supported list bound');
     // Use only the already-authorized subscriber IDs. The two partial invoice
     // indexes are specific to different invoice kinds, so scanning pending
@@ -198,7 +199,7 @@ export function createReferenceSubscribers(ctx) {
       plans.set(planId,value);
       return value;
     }
-    const usernames=resellerUsernames(db,actor);
+    const usernames=resellerUsernames(db,actor,global);
     let rows=scope.map(core=>{
       const row=userRow(actor,core,balances,cycle,batch),last=latest.get(core.id),plan=listPlan(core.plan_id);
       row.reseller_username=usernames.get(core.reseller_id)??null;
@@ -700,11 +701,11 @@ export function createReferenceSubscribers(ctx) {
     choice(kind,['transfer','withdrawal'],'money request kind');
     if(!ctx.hasGrant?.(actor,kind==='transfer'?'add_money':'withdraw_money'))
       fail(403,'Missing money request permission');
-    const directory=ctx.hasGrant(actor,'view_resellers');
+    const directory=ctx.hasGrant(actor,'view_resellers'),global=directory&&ctx.hasGrant(actor,'manage_transfers');
     return all(`SELECT r.id,r.name FROM resellers r
       LEFT JOIN reference_reseller_profiles p ON p.reseller_id=r.id
-      WHERE r.status='active' AND p.deleted_at IS NULL AND (r.id=? OR (? AND p.parent_reseller_id=?))`,
-      actor.reseller_id,Number(directory),actor.reseller_id).map(r=>({...r,login:primaryResellerOperator(r.id)?.email??null}));
+      WHERE r.status='active' AND p.deleted_at IS NULL AND (r.id=? OR ? OR (? AND p.parent_reseller_id=?))`,
+      actor.reseller_id,Number(global),Number(directory),actor.reseller_id).map(r=>({...r,login:primaryResellerOperator(r.id)?.email??null}));
   }
   api.createTransfer=(actor,data,kind='transfer')=>{actorCheck(actor);keys(data,['from_reseller_id','to_reseller_id','reseller_id','amount_cents','confirm_amount_cents','currency','method','payment_status','comment','request_id']);const amount=integer(data.amount_cents,'Amount in cents',1,MAX_MONEY);if(data.confirm_amount_cents!==amount)fail(400,'Confirmation amount must match exactly');const code=currencyValue(data.currency),method=choice(data.method??'cash',TRANSFER_METHODS,'transfer method'),payment=choice(data.payment_status??(actor.role==='admin'?'paid':'not_paid'),['paid','not_paid'],'payment status'),comment=text(data.comment??'','Comment',1000,true);let from=kind==='withdrawal'?(data.reseller_id??data.from_reseller_id??actor.reseller_id):data.from_reseller_id??null,to=kind==='withdrawal'?null:data.to_reseller_id??data.reseller_id??actor.reseller_id;
     choice(kind,['transfer','withdrawal'],'money request kind');if(kind==='withdrawal'&&data.to_reseller_id)fail(400,'A withdrawal has no credit recipient');if(data.reseller_id!==undefined&&(kind==='withdrawal'&&data.from_reseller_id!==undefined&&data.reseller_id!==data.from_reseller_id||kind==='transfer'&&data.to_reseller_id!==undefined&&data.reseller_id!==data.to_reseller_id))fail(400,'Money request party fields disagree');
@@ -712,7 +713,7 @@ export function createReferenceSubscribers(ctx) {
     const target=kind==='withdrawal'?from:to;
     const delegated=actor.role==='reseller'&&target&&target!==actor.reseller_id;
     if(delegated){
-      if(payment!=='not_paid'||(kind==='transfer'&&from!==null))fail(403,'Only unpaid requests are allowed for direct subresellers');
+      if(payment!=='not_paid'||(kind==='transfer'&&from!==null))fail(403,'Only unpaid requests are allowed on behalf of another reseller');
     }else{
       if(from)scopedReseller(actor,from);
       if(to)scopedReseller(actor,to);
@@ -780,11 +781,12 @@ export function createReferenceSubscribers(ctx) {
       const scope=['from_reseller_id=?','to_reseller_id=?'];
       args.push(party,party);
       if(!q.reseller_id&&ctx.hasGrant?.(actor,'view_resellers')){
-        scope.push(`(requested_by=? AND EXISTS (SELECT 1 FROM reference_reseller_profiles p
-          WHERE p.parent_reseller_id=? AND p.deleted_at IS NULL AND
-          ((? AND kind='transfer' AND from_reseller_id IS NULL AND p.reseller_id=to_reseller_id)
-          OR (? AND kind='withdrawal' AND p.reseller_id=from_reseller_id))))`);
-        args.push(actor.id,party,Number(ctx.hasGrant(actor,'add_money')),Number(ctx.hasGrant(actor,'withdraw_money')));
+        scope.push(`(requested_by=? AND EXISTS (SELECT 1 FROM resellers r
+          LEFT JOIN reference_reseller_profiles p ON p.reseller_id=r.id
+          WHERE (? OR p.parent_reseller_id=?) AND p.deleted_at IS NULL AND
+          ((? AND kind='transfer' AND from_reseller_id IS NULL AND r.id=to_reseller_id)
+          OR (? AND kind='withdrawal' AND r.id=from_reseller_id))))`);
+        args.push(actor.id,Number(ctx.hasGrant(actor,'manage_transfers')),party,Number(ctx.hasGrant(actor,'add_money')),Number(ctx.hasGrant(actor,'withdraw_money')));
       }
       clauses.push('('+scope.join(' OR ')+')');
     }

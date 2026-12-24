@@ -642,9 +642,9 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       }
       return saved;
     },
-    listSubscribers(actor, now = Date.now(), subscriberId = null) {
-      check(actor); const [where, args] = scoped(actor), today = planDay(null,now), target=subscriberId===null?null:text(subscriberId,'Subscriber ID',1,128);
-      const trafficSnapshot=referenceTelemetry.currentTraffic(actor,now,target);
+    listSubscribers(actor, now = Date.now(), subscriberId = null, directory = false) {
+      check(actor); const [where, args] = directory&&allUsersDirectory(actor)?['',[]]:scoped(actor), today = planDay(null,now), target=subscriberId===null?null:text(subscriberId,'Subscriber ID',1,128);
+      const trafficSnapshot=referenceTelemetry.currentTraffic(actor,now,target,{directory});
       const lookup=batchPlanLookup(), extras=new Map();
       const credits=db.prepare(`SELECT
         (SELECT COALESCE(SUM(quota_bytes),0) FROM policy_refill_credits WHERE subscriber_id=? AND day=? AND plan_id=?) paid,
@@ -1113,7 +1113,9 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     const current=referenceAccess.projectActor(actor);
     return current?.role==='reseller'&&!current.read_only&&current.reseller_id===actor.reseller_id&&current.navigation_permissions?.includes(key)===true;
   }
-  const referenceContext={hasGrant,db,get,all,run,tx,check,audit,service,box,iso,randomId,fail,dbPath,timezone,activeNasSession,liveTrafficClient,nasApiChanged:()=>liveTrafficClient?.invalidate(),projectActor:actor=>referenceAccess.projectActor(actor),trafficActor:actor=>referenceAccess.projectActor(actor),operationKey:encryptionKey,version,flowCollectorPort,telemetryEnabled:true,timerInstalled:()=>systemMaintenanceTimer!==null,purchaseServiceInvoice:args=>referencePurchases.purchaseServiceInvoice(args),purchaseBulkUsers:args=>referencePurchases.bulkUsers(args)};
+  // List visibility is independent of permission to mutate a subscriber.
+  const allUsersDirectory=actor=>hasGrant(actor,'view_users')&&hasGrant(actor,'view_all_users');
+  const referenceContext={hasGrant,allUsersDirectory,db,get,all,run,tx,check,audit,service,box,iso,randomId,fail,dbPath,timezone,activeNasSession,liveTrafficClient,nasApiChanged:()=>liveTrafficClient?.invalidate(),projectActor:actor=>referenceAccess.projectActor(actor),trafficActor:actor=>referenceAccess.projectActor(actor),operationKey:encryptionKey,version,flowCollectorPort,telemetryEnabled:true,timerInstalled:()=>systemMaintenanceTimer!==null,purchaseServiceInvoice:args=>referencePurchases.purchaseServiceInvoice(args),purchaseBulkUsers:args=>referencePurchases.bulkUsers(args)};
   referenceContext.disconnectSessions=recovery.disconnect;
   referenceContext.subresellerServices=commerce.subresellerServices;
   referenceContext.assertSale=commerce.assertSale;
@@ -1121,7 +1123,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   referenceContext.currentQuotaDay=at=>planDay(null,at);
   referenceContext.directoryTraffic=(actor,at)=>({
     today:planDay(null,at),
-    traffic:referenceTelemetry.currentTraffic(actor,at)
+    traffic:referenceTelemetry.currentTraffic(actor,at,null,{directory:true})
   });
   referenceSubscribers=createReferenceSubscribers(referenceContext);
   const commissions=createCommissions(referenceContext);

@@ -111,7 +111,7 @@ export function createReferenceTelemetry(ctx){
  // Only accepted logins with current local accounting belong to Online.
  // PPPoE samples supply rates. Their four-second lifetime cannot add or
  // remove users from this list, even when the NAS reports matching names.
- function currentTraffic(actor,value=now(),subscriberId=null,{watch=null}={}){
+ function currentTraffic(actor,value=now(),subscriberId=null,{watch=null,directory=false}={}){
   // Internal directory/dashboard callers already have their own view gate.
   // Reproject stored identity only; the polling route adds its view_users gate.
   const at=clock(value),projected=typeof ctx.trafficActor==='function'?ctx.trafficActor(actor):currentActor(actor,'/users/online-traffic',null),current=projected??actor,allowed=Boolean(projected&&(!projected.read_only||projected.permissions.includes('view_user_graph')));
@@ -124,7 +124,8 @@ export function createReferenceTelemetry(ctx){
   const sampleId=watch===null?latest:`CASE WHEN t.subscriber_id IN (SELECT value FROM json_each(?)) THEN ${latest} END`;
   const samples=readRates?`LEFT JOIN reference_accounting_samples a ON a.id=${sampleId} AND a.subscriber_id=t.subscriber_id`:'';
   const sampleArgs=readRates&&watch!==null?[JSON.stringify([...watch])]:[];
-  const candidates=all(`SELECT t.subscriber_id id,t.framed_ip,t.id session_id,t.nas_id,n.ip nas_ip,t.acct_session_id,t.last_seen,t.session_time,t.started_at,s.username,${measurements},COALESCE(CASE WHEN json_extract(p.settings_json,'$.line_type') IN ('none','fiber','dsl') THEN json_extract(p.settings_json,'$.line_type') END,'none') line_type,p.archived_at IS NOT NULL archived FROM sessions t JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id LEFT JOIN reference_subscriber_profiles p ON p.subscriber_id=s.id ${samples} WHERE t.ended_at IS NULL AND n.deleted_at IS NULL AND ${localAdmission()} AND t.last_seen>? AND t.last_seen<=?${current.role==='admin'?'':' AND s.reseller_id=?'}${subscriberId===null?'':' AND s.id=?'} ORDER BY t.last_seen DESC,t.id DESC LIMIT 100001`,...sampleArgs,new Date(at-TRAFFIC_FRESH_SECONDS*1000).toISOString(),new Date(at).toISOString(),...(current.role==='admin'?[]:[current.reseller_id]),...(subscriberId===null?[]:[subscriberId]));
+  const global=current.role==='admin'||(directory&&ctx.allUsersDirectory?.(current));
+  const candidates=all(`SELECT t.subscriber_id id,t.framed_ip,t.id session_id,t.nas_id,n.ip nas_ip,t.acct_session_id,t.last_seen,t.session_time,t.started_at,s.username,${measurements},COALESCE(CASE WHEN json_extract(p.settings_json,'$.line_type') IN ('none','fiber','dsl') THEN json_extract(p.settings_json,'$.line_type') END,'none') line_type,p.archived_at IS NOT NULL archived FROM sessions t JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id LEFT JOIN reference_subscriber_profiles p ON p.subscriber_id=s.id ${samples} WHERE t.ended_at IS NULL AND n.deleted_at IS NULL AND ${localAdmission()} AND t.last_seen>? AND t.last_seen<=?${global?'':' AND s.reseller_id=?'}${subscriberId===null?'':' AND s.id=?'} ORDER BY t.last_seen DESC,t.id DESC LIMIT 100001`,...sampleArgs,new Date(at-TRAFFIC_FRESH_SECONDS*1000).toISOString(),new Date(at).toISOString(),...(global?[]:[current.reseller_id]),...(subscriberId===null?[]:[subscriberId]));
   if(candidates.length>100000)fail(413,'The active session scope exceeds the supported traffic read bound');
   const rows=candidates.filter(row=>Date.parse(row.last_seen)>at-TRAFFIC_FRESH_SECONDS*1000&&Date.parse(row.last_seen)<=at);
   const groups=new Map();for(const row of rows){if(!groups.has(row.id))groups.set(row.id,[]);groups.get(row.id).push(row);}
@@ -281,7 +282,7 @@ export function createReferenceTelemetry(ctx){
  // can affect an offline user, and a new day must clear yesterday's cells.
  // Do not derive chargeable bytes from sessions or live interface counters.
  function quotaUsage(current){
-  const at=clock(),today=localParts(at).day,admin=current.role==='admin'&&!current.read_only;
+  const at=clock(),today=localParts(at).day,admin=!current.read_only&&(current.role==='admin'||ctx.allUsersDirectory?.(current));
   const display=quotaDisplay(db);
   // A missing breakdown is unknown for pre-upgrade records. Keep that distinct from a measured zero.
   const items=all(`SELECT s.id,${display?'s.plan_id,':''}p.daily_quota_bytes quota_bytes,COALESCE(d.chargeable_bytes,0) used_bytes,
@@ -308,7 +309,7 @@ export function createReferenceTelemetry(ctx){
   }
   if(path==='/users/online-traffic'){
    if(method!=='GET')fail(405,'Use GET for current traffic measurements');
-   const watch=watchSelection(query),current=currentActor(actor,path,null),result=currentTraffic(current,now(),null,{watch});
+   const watch=watchSelection(query),current=currentActor(actor,path,null),result=currentTraffic(current,now(),null,{watch,directory:true});
    // Watch controls measurements independently of subscriber membership.
    if(result.allowed)ctx.liveTrafficClient?.demand?.();
    const items=[...result.bySubscriber.values()].map(({framed_ip,...row})=>row);
