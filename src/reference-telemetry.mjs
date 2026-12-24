@@ -111,19 +111,22 @@ export function createReferenceTelemetry(ctx){
  // Only accepted logins with current local accounting belong to Online.
  // PPPoE samples supply rates. Their four-second lifetime cannot add or
  // remove users from this list, even when the NAS reports matching names.
- function currentTraffic(actor,value=now(),subscriberId=null,{watch=null,directory=false}={}){
+ function currentTraffic(actor,value=now(),subscriberId=null,{watch=null,directory=false,membershipOnly=false}={}){
   // Internal directory/dashboard callers already have their own view gate.
   // Reproject stored identity only; the polling route adds its view_users gate.
   const at=clock(value),projected=typeof ctx.trafficActor==='function'?ctx.trafficActor(actor):currentActor(actor,'/users/online-traffic',null),current=projected??actor,allowed=Boolean(projected&&(!projected.read_only||projected.permissions.includes('view_user_graph')));
   const snapshot=ctx.liveTrafficClient?.snapshot(),live=Boolean(snapshot?.configured);
   // Keep every authorized session for membership, even when no rates are requested.
   // CASE skips the indexed sample lookup for sessions outside a partial selection.
-  const readRates=allowed&&(watch===null||watch.size>0);
+  const readRates=!membershipOnly&&allowed&&(watch===null||watch.size>0);
   const measurements=readRates?'a.observed_at rate_observed_at,a.elapsed_seconds rate_elapsed_seconds,a.upload_bps rate_upload_bps,a.download_bps rate_download_bps,a.counter_reset rate_counter_reset':'NULL rate_observed_at,NULL rate_elapsed_seconds,NULL rate_upload_bps,NULL rate_download_bps,NULL rate_counter_reset';
-  const latest='(SELECT id FROM reference_accounting_samples WHERE session_id=t.id ORDER BY id DESC LIMIT 1)';
+  const lookup='(SELECT id FROM reference_accounting_samples WHERE session_id=t.id ORDER BY id DESC LIMIT 1)';
+  const nasRates=live&&Boolean(snapshot.host);
+  const latest=nasRates?'CASE WHEN n.ip<>? THEN '+lookup+' END':lookup;
   const sampleId=watch===null?latest:`CASE WHEN t.subscriber_id IN (SELECT value FROM json_each(?)) THEN ${latest} END`;
   const samples=readRates?`LEFT JOIN reference_accounting_samples a ON a.id=${sampleId} AND a.subscriber_id=t.subscriber_id`:'';
   const sampleArgs=readRates&&watch!==null?[JSON.stringify([...watch])]:[];
+  if(readRates&&nasRates)sampleArgs.push(snapshot.host);
   const global=current.role==='admin'||(directory&&ctx.allUsersDirectory?.(current));
   const candidates=all(`SELECT t.subscriber_id id,t.framed_ip,t.id session_id,t.nas_id,n.ip nas_ip,t.acct_session_id,t.last_seen,t.session_time,t.started_at,s.username,${measurements},COALESCE(CASE WHEN json_extract(p.settings_json,'$.line_type') IN ('none','fiber','dsl') THEN json_extract(p.settings_json,'$.line_type') END,'none') line_type,p.archived_at IS NOT NULL archived FROM sessions t JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id LEFT JOIN reference_subscriber_profiles p ON p.subscriber_id=s.id ${samples} WHERE t.ended_at IS NULL AND n.deleted_at IS NULL AND ${localAdmission()} AND t.last_seen>? AND t.last_seen<=?${global?'':' AND s.reseller_id=?'}${subscriberId===null?'':' AND s.id=?'} ORDER BY t.last_seen DESC,t.id DESC LIMIT 100001`,...sampleArgs,new Date(at-TRAFFIC_FRESH_SECONDS*1000).toISOString(),new Date(at).toISOString(),...(global?[]:[current.reseller_id]),...(subscriberId===null?[]:[subscriberId]));
   if(candidates.length>100000)fail(413,'The active session scope exceeds the supported traffic read bound');
@@ -132,6 +135,9 @@ export function createReferenceTelemetry(ctx){
     !(proof&&row.nas_ip===snapshot.host&&proof.excluded.has(JSON.stringify([row.username,row.acct_session_id,row.framed_ip]))));
   const groups=new Map();for(const row of rows){if(!groups.has(row.id))groups.set(row.id,[]);groups.get(row.id).push(row);}
   if(proof?.positive.length&&subscriberId===null){
+   // Accounting rows take precedence. Only resolve missing usernames.
+   const covered=new Set(rows.map(r=>r.username));
+   const missing=proof.positive.filter(r=>!covered.has(r.username));
    // Limit the join to the configured NAS and the viewer's authorized subscriber scope.
    const matches=all(`WITH live AS (SELECT value->>0 username,value->>1 sid,value->>2 ip,value->>3 stamp FROM json_each(?))
      SELECT s.id,s.username,n.ip nas_ip,live.sid acct_session_id,live.ip framed_ip,live.stamp verified_at,
@@ -143,7 +149,7 @@ export function createReferenceTelemetry(ctx){
      LEFT JOIN sessions t ON t.nas_id=n.id AND t.acct_session_id=live.sid AND t.subscriber_id=s.id
        AND t.framed_ip=live.ip AND t.ended_at IS NULL
      WHERE p.archived_at IS NULL${global?'':' AND s.reseller_id=?'}`,
-     JSON.stringify(proof.positive.map(r=>[r.username,r.sid,r.ip,r.observed_at])),snapshot.host,...(global?[]:[current.reseller_id]));
+     JSON.stringify(missing.map(r=>[r.username,r.sid,r.ip,r.observed_at])),snapshot.host,...(global?[]:[current.reseller_id]));
    for(const row of matches){
     if(!['fiber','dsl'].includes(row.line_type))row.line_type='none';
     const existing=groups.get(row.id);
@@ -154,6 +160,10 @@ export function createReferenceTelemetry(ctx){
   const index=readRates&&live?indexLiveTraffic(snapshot,at):new Map();
   const bySubscriber=new Map();
   for(const[id,sessions]of groups){
+   if(membershipOnly){
+    bySubscriber.set(id,sessions[0].verified_at?{presence_source:'verified_owner'}:{});
+    continue;
+   }
    const first=sessions[0],show=allowed&&(watch===null||watch.has(id));
    const rates=live&&sessions.some(row=>row.nas_ip===snapshot.host)?summarizeNasTraffic(sessions,snapshot,at,{allowed:show,index}):summarizeAccountingIntervals(sessions,at,{allowed:show});
    if(allowed&&!show)rates.traffic.status='unavailable';

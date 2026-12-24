@@ -389,3 +389,23 @@ test('live owner display matches exact sessions and never creates accounting or 
  assert.equal(f.ref().items[0].accounting_fresh,false);
  frame.status='stale';assert.equal(online().length,0);
 });
+
+test('a warm dashboard can read during a slow owner refresh but expired proof cannot be reused',async()=>{
+ const {createPresenceReader}=await import('../src/verified-presence.mjs');
+ let now=Date.now(),finish,calls=0;
+ const snapshot=()=>({configured:true,radius_enabled:true,nas_enabled:true,nas_reachable:true,status:'live',host:'192.0.2.1',
+  observed_at:new Date(now).toISOString(),items:[]});
+ const reader=createPresenceReader({snapshot,currentSnapshot:snapshot,demand(){},
+  sources(){return ++calls===1?[]:new Promise(resolve=>{finish=resolve;});}},
+  {clock:()=>now,addresses:async()=>new Set()});
+ await reader.prepare();
+ now+=2100;
+ await reader.prepare();
+ assert.equal(calls,2);
+ assert.ok(reader.read(snapshot(),now));
+ now+=1900;
+ assert.equal(reader.read(snapshot(),now),null);
+ finish([]);
+ await reader.prepare();
+ assert.ok(reader.read(snapshot(),now));
+});

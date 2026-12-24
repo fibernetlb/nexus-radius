@@ -643,9 +643,18 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       }
       return saved;
     },
-    listSubscribers(actor, now = Date.now(), subscriberId = null, directory = false) {
+    resellerCountsInput(actor,now=Date.now()){
+      check(actor);
+      const [where,args]=scoped(actor);
+      const online=referenceTelemetry.currentTraffic(actor,now,null,{membershipOnly:true}).bySubscriber;
+      return all(`SELECT s.id,s.reseller_id,s.valid_until,s.status,r.status reseller_status
+        FROM subscribers s LEFT JOIN resellers r ON r.id=s.reseller_id WHERE 1=1${where}`,...args)
+        .map(s=>({reseller_id:s.reseller_id,online:online.has(s.id),
+          active:s.status==='active'&&Date.parse(s.valid_until)>now&&(!s.reseller_id||s.reseller_status==='active')}));
+    },
+    listSubscribers(actor, now = Date.now(), subscriberId = null, directory = false, summary=false) {
       check(actor); const [where, args] = directory&&allUsersDirectory(actor)?['',[]]:scoped(actor), today = planDay(null,now), target=subscriberId===null?null:text(subscriberId,'Subscriber ID',1,128);
-      const trafficSnapshot=referenceTelemetry.currentTraffic(actor,now,target,{directory});
+      const trafficSnapshot=referenceTelemetry.currentTraffic(actor,now,target,{directory,membershipOnly:summary});
       const lookup=batchPlanLookup(), extras=new Map();
       const credits=db.prepare(`SELECT
         (SELECT COALESCE(SUM(quota_bytes),0) FROM policy_refill_credits WHERE subscriber_id=? AND day=? AND plan_id=?) paid,
@@ -654,7 +663,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       return all(`SELECT (s.secret LIKE 'unprovisioned:%') needs_setup,s.id,s.name,s.username,s.email,s.plan_id,s.reseller_id,s.status,s.valid_until,s.created_at,s.static_ip configured_framed_ip,s.framed_pool,p.name plan_name,p.daily_quota_bytes quota_bytes,p.down_kbps,p.up_kbps,p.fup_down_kbps,p.fup_up_kbps,p.international_kbps,p.fup_international_kbps,p.currency,r.name reseller_name,r.status reseller_status,COALESCE(u.chargeable_bytes,0) used_bytes,COALESCE(u.bypass_bytes,0) bypass_bytes FROM subscribers s JOIN plans p ON p.id=s.plan_id LEFT JOIN resellers r ON r.id=s.reseller_id LEFT JOIN daily_usage u ON u.subscriber_id=s.id AND u.day=? WHERE 1=1${where}${target===null?'':' AND s.id=?'} ORDER BY s.created_at DESC,s.name`, today, ...args, ...(target===null?[]:[target])).map(s => {
         if(s.needs_setup)s.provisioning_required=true;
         delete s.needs_setup;
-        const onlineSession=trafficSnapshot.bySubscriber.get(s.id),measurement=onlineSession??summarizeAccountingIntervals([],now,{allowed:trafficSnapshot.allowed});
+        const onlineSession=trafficSnapshot.bySubscriber.get(s.id);
         const p=lookup(s.plan_id);
         if(!extras.has(p.id))extras.set(p.id,policies.getPlanExtras(actor,p.id).settings);
         const settings=extras.get(p.id);
@@ -667,6 +676,12 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
           ? {stage_level:selectImportedStage(p.service_settings,effectiveUsed).level} : null;
         const expiry = Date.parse(s.valid_until);
         const active = s.status === 'active' && expiry > now && (!s.reseller_id || s.reseller_status === 'active');
+        if(summary)return {id:s.id,plan_id:s.plan_id,plan_name:s.plan_name,created_at:s.created_at,valid_until:s.valid_until,
+          online:!!onlineSession,presence_source:onlineSession?.presence_source,active,inactive:!active,stopped:s.status==='suspended',
+          expiring_soon:active&&expiry<=now+7*86400000,new_this_month:inCurrentMonth(s.created_at,now),
+          fup:monthlyFup||(stage?stage.stage_level>0:s.quota_bytes>0&&effectiveUsed>=s.quota_bytes),
+          used_bytes:s.used_bytes,bypass_bytes:s.bypass_bytes};
+        const measurement=onlineSession??summarizeAccountingIntervals([],now,{allowed:trafficSnapshot.allowed});
         const leasedIp = lease.get(s.id,iso(now))?.ip??null;
         return { ...s, active, inactive: !active, expired: !s.valid_until || expiry <= now, stopped: s.status === 'suspended', expiring_soon: active && expiry <= now + 7 * 86400000, new_this_month: inCurrentMonth(s.created_at, now), refill_credit_bytes: credit-manualCredit, manual_credit_bytes:manualCredit, total_quota_credit_bytes:credit, effective_used_bytes: effectiveUsed, leased_framed_ip: leasedIp, monthly_fup: monthlyFup, fup: monthlyFup || (stage?stage.stage_level>0:s.quota_bytes > 0 && effectiveUsed >= s.quota_bytes), fup_level: monthlyFup ? 0 : stage?.stage_level??(s.quota_bytes > 0 && effectiveUsed >= s.quota_bytes?1:0), online: !!onlineSession, ...(onlineSession?.presence_source?{presence_source:onlineSession.presence_source,presence_observed_at:onlineSession.presence_observed_at,accounting_fresh:false,last_accounting_at:onlineSession.last_accounting_at}:{}), framed_ip: leasedIp ?? s.configured_framed_ip ?? onlineSession?.framed_ip ?? null,download_bps:measurement.download_bps,upload_bps:measurement.upload_bps,traffic:measurement.traffic };
       });
@@ -863,7 +878,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     },
     overview(actor, project = null) {
       check(actor); const now = Date.now(), generatedAt = iso(now), today = dayOf(now), trafficToday = planDay(null,now), month = today.slice(0, 7), monthStart = `${month}-01`;
-      const rows = service.listSubscribers(actor, now,null,true), [where, args] = scoped(actor), defaultCurrency = billingCurrency();
+      const rows = service.listSubscribers(actor, now,null,true,true), [where, args] = scoped(actor), defaultCurrency = billingCurrency();
       const pending = all(`SELECT i.currency,COUNT(*) invoice_count,SUM(i.amount_cents) amount_cents
         FROM invoices i JOIN subscribers s ON s.id=i.subscriber_id
         WHERE i.status='pending'${where} GROUP BY i.currency ORDER BY i.currency`, ...args);

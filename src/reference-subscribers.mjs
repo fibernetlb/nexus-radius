@@ -554,7 +554,7 @@ export function createReferenceSubscribers(ctx) {
     const q=queryObject(query,['permission_group']),search=(q.search??'').toLowerCase();
     if(q.permission_group!==undefined)choice(q.permission_group,['reseller','admin_reseller'],'permission group');
     const global=actor.role==='admin'||ctx.hasGrant?.(actor,'manage_resellers')||ctx.hasGrant?.(actor,'login_as_reseller_accounts');
-    const subscribers=service.listSubscribers(actor);
+    const subscribers=service.resellerCountsInput(actor);
     const rows=(global?all('SELECT * FROM resellers ORDER BY name,id'):all('SELECT * FROM resellers WHERE id=?',actor.reseller_id))
       .map(row=>resellerRow(actor,row,subscribers)).filter(row=>!row.deleted_at);
     if(actor.role==='reseller'&&actor.reseller_id&&rows.length&&(global||ctx.hasGrant?.(actor,'view_resellers'))){
