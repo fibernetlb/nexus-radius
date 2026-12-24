@@ -91,7 +91,6 @@ export function pulseNavigation(){
   const take=(...labels)=>labels.map(label=>{const item=items.get(label);items.delete(label);return item;});
   const [users]=take('Users');
   const userPages=[...users.children];
-  userPages.splice(1,0,NAV('Online users','/users?status=online','activity'));
   const sections=[
     {label:'',items:take('Dashboard')},
     {label:'NETWORK',items:[{...users,children:userPages},...take('Graph','Services'),
@@ -283,7 +282,7 @@ export function groupNavigation(actor){
     if(!item.children)return groupAllows(actor,item.path)?[{...item,adminOnly:false}]:[];
     const children=item.children.filter(c=>groupAllows(actor,c.path)&&(actor.role!=='reseller'||c.path!=='/settings/two-factor-auth')).map(c=>({...c,adminOnly:false}));
     if(item.label==='Resellers'&&actor.role==='reseller'&&groupAllows(actor,'/resellers/subservices'))children.push(NAV('Subreseller Services','/resellers/subservices','layers'));
-    if(item.label==='Users'&&groupAllows(actor,'/users/subresellers'))children.splice(children[1]?.path==='/users?status=online'?2:1,0,NAV('Subreseller Users','/users/subresellers','users'));
+    if(item.label==='Users'&&groupAllows(actor,'/users/subresellers'))children.splice(1,0,NAV('Subreseller Users','/users/subresellers','users'));
     if(item.label==='Services'&&groupAllows(actor,'/services/table'))children.push(NAV('Table editor','/services/table'));
     return children.length?[{...item,adminOnly:false,children}]:[];
   })})).filter(section=>section.items.length);
@@ -300,7 +299,7 @@ function pulseSidebarItem(item,administrator){
 }
 function pulseSectionTabs(sections,administrator,listen,go){
   const userIcons={
-    '/users':'users','/users?status=online':'activity','/users/locations':'pin',
+    '/users':'users','/users/locations':'pin',
     '/users/add':'addUser','/users/archived':'archive','/users/cancel-line':'cancelLine',
     '/users/bulk':'layers','/users/fup-log':'clock',
     '/users/counter-fup-log':'receipt','/users/counter-statistics':'chart'
@@ -692,8 +691,6 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   function setTheme(value) { currentTheme = value === 'dark' ? 'dark' : 'light'; document.documentElement.dataset.referenceTheme = currentTheme; themeButton.replaceChildren(referenceIcon(currentTheme === 'dark' ? 'sun' : 'moon')); themeButton.setAttribute('aria-label', currentTheme === 'dark' ? 'Light mode' : 'Dark mode'); themeButton.title = currentTheme === 'dark' ? 'Light mode' : 'Dark mode'; }
   function setRoute(value) {
     currentRoute = routePath(value); const activePath = currentRoute.split('?')[0]; let active = allRoutes.find(item => item.path === activePath) || allRoutes.filter(item => activePath.startsWith(`${item.path}/`) && item.path !== '/').sort((a, b) => b.path.length - a.path.length)[0];
-    const online=activePath==='/users'&&['1','online'].includes(new URLSearchParams(currentRoute.split('?')[1]).get('status'));
-    if(online)active=allRoutes.find(item=>item.path==='/users?status=online');
     if(activePath==='/services/table'&&administrator)active={label:'Table editor',parent:'Services',path:activePath};
     if(['/users/add-bulk','/users/update-bulk'].includes(activePath))active=allRoutes.find(item=>item.path==='/users/bulk');
     if(activePath.startsWith('/resellers/edit/'))active=allRoutes.find(item=>item.path==='/resellers/list');

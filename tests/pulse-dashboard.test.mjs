@@ -45,7 +45,7 @@ test('Pulse preserves Reference routes and admin restrictions while adding four 
   const routes=nav=>nav.flatMap(section=>section.items.flatMap(item=>item.children??[item]))
     .map(item=>[item.path,!!item.adminOnly]).sort();
   const original=structuredClone(REFERENCE_NAVIGATION);
-  const expected=[...routes(original),['/users?status=online',false],['/billing',false],['/company-expenses',true],['/updates',true]].sort();
+  const expected=[...routes(original),['/billing',false],['/company-expenses',true],['/updates',true]].sort();
   assert.deepEqual(routes(pulseNavigation()),expected);
   assert.deepEqual(REFERENCE_NAVIGATION,original);
 });

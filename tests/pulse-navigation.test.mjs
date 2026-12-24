@@ -208,12 +208,12 @@ const selected=root=>root.querySelectorAll('a').filter(a=>a['aria-current']==='p
 test('Users keeps the pinned navigation on all subscriber pages and releases it on other routes',t=>{
   const {view}=shell(t);
   const bar=activeTabs(view),links=bar.querySelectorAll('a');
-  assert.equal(links.length,10);
+  assert.equal(links.length,9);
   for(const link of links){
     view.setRoute(link.href);
     assert.equal(activeTabs(view),bar);
     assert.ok(bar.classList.contains('pl-users-tabs'));
-    assert.equal(bar.querySelectorAll('a').filter(a=>a.querySelector('svg')).length,10);
+    assert.equal(bar.querySelectorAll('a').filter(a=>a.querySelector('svg')).length,9);
     assert.deepEqual(selected(bar),[link.href]);
   }
   view.setRoute('/users/edit/example');
@@ -225,7 +225,6 @@ test('Users keeps the pinned navigation on all subscriber pages and releases it 
 });
 function expectedTabs(group){
   const paths=group.children.map(child=>child.path);
-  if(group.label==='Users')paths.push('/users?status=online');
   if(group.label==='Services')paths.push('/services/table');
   return paths.map(path=>'#ref'+path).sort();
 }
@@ -260,7 +259,7 @@ test('Changing pages retains the navigation and isolates the page from stale cal
   before.append('An old request finished');
   assert.doesNotMatch(view.element.textContent,/An old request finished/);
   assert.ok(!view.main.classList.contains('services-content'));
-  assert.deepEqual(selected(activeTabs(view)),['#ref/users?status=online']);
+  assert.deepEqual(selected(activeTabs(view)),['#ref/users']);
   view.changePage('/services');
   assert.deepEqual(selected(activeTabs(view)),['#ref/services']);
 });
@@ -271,7 +270,7 @@ test('Online users stays inside Users and highlights the parent sidebar link',t=
     view.setRoute(path);
     assert.equal(link(sidebar,'/users?status=online'),undefined);
     assert.deepEqual(selected(sidebar.querySelector('.rf-navigation')),['#ref/users']);
-    assert.deepEqual(selected(activeTabs(view)),['#ref/users?status=online']);
+    assert.deepEqual(selected(activeTabs(view)),['#ref/users']);
   }
 });
 
@@ -322,8 +321,8 @@ test('Pulse tab keys move focus without changing the selected page',t=>{
 test('Pulse resolves filters and edit pages, then clears stale tabs on standalone or unknown routes',t=>{
   const {view}=shell(t);
   for(const [route,tab] of [
-    ['/users?line_type=fiber&status=online','/users?status=online'],
-    ['/users?status=1','/users?status=online'],
+    ['/users?line_type=fiber&status=online','/users'],
+    ['/users?status=1','/users'],
     ['/users?status=offline','/users'],
     ['/resellers/edit/sample','/resellers/list'],
     ['/settings/backups','/settings/backups']
