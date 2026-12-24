@@ -110,9 +110,14 @@ test('a failed revision check keeps the dialog open without retry or false succe
   assert.equal(toasts.length+routes.length,0);
 });
 
-test('monthly schedule submits count and cancellation removes chosen tail',async t=>{
- const a=await ui(t,{billing_terms:{unit:'month',count:1}});
- a.body.querySelectorAll('input')[0].value='3';
+test('new schedule previews the selected expiry before submitting the count',async t=>{
+ const a=await ui(t,{billing_terms:{unit:'month',count:1,period_end:'February'},schedule_dates:['February','March','April']});
+ assert.match(a.body.textContent,/New projected expiryFebruary/);
+ const count=a.body.querySelectorAll('input')[0];
+ count.value='3';count.events.input();
+ assert.match(a.body.textContent,/New projected expiryApril/);
+ assert.doesNotMatch(a.body.textContent,/February/);
+ assert.equal(a.calls.length,1);
  await a.body.button('Schedule Renew').events.click();
  assert.equal(a.calls[1].body.months,3);
 });

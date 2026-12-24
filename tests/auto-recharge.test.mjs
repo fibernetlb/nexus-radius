@@ -387,3 +387,12 @@ test('extending while waiting for credit keeps retry paused',t=>{
  assert.equal(f.api.tick().paid,1);
  assert.equal(f.state().remaining,1);
 });
+
+test('new schedule preview matches saved dates across Beirut DST without a debit',t=>{
+ const f=fixture(t),state=f.state();
+ assert.equal(state.schedule_dates[0],'2027-02-05T10:00:00.000Z');
+ assert.equal(state.schedule_dates[2],'2027-04-05T09:00:00.000Z');
+ const saved=f.update({...f.schedule(state),months:3});
+ assert.deepEqual(saved.scheduled_dates,state.schedule_dates.slice(0,3));
+ assert.equal(f.balance(),5000);
+});

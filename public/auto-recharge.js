@@ -51,10 +51,11 @@ export async function openRecharge({base,user,request,confirmPurchase,details,me
   function preview(){
     const n=Number(count.value);
     if(!Number.isInteger(n)||n<1||n>max){summary.textContent='Choose 1 to '+max+'.';return;}
-    if(adding()){
-      const end=state.extension_dates?.[n-1];
+    if(adding()||(!state.enabled&&monthly)){
+      const end=(adding()?state.extension_dates:state.schedule_dates)?.[n-1];
       if(!end){summary.textContent='Reload the schedule to see the projected expiry.';return;}
-      summary.textContent=state.remaining+' + '+n+' = '+(state.remaining+n)+' scheduled renewals · '+money(state.approved_amount_cents,state.approved_currency)+' per month. No charge today.';
+      summary.textContent=adding()?state.remaining+' + '+n+' = '+(state.remaining+n)+' scheduled renewals · '+money(state.approved_amount_cents,state.approved_currency)+' per month. No charge today.':
+        n+' × '+money(state.amount_cents,state.currency)+' = '+money(n*state.amount_cents,state.currency)+' total. No charge today.';
       summary.append(el('strong',{class:'rf-extension-expiry'},'New projected expiry',el('span',{},date(end))));
       return;
     }
@@ -67,7 +68,7 @@ export async function openRecharge({base,user,request,confirmPurchase,details,me
     if (busy) return;
     const n=Number(count.value);
     if(!Number.isInteger(n)||n<1||n>max){preview();return;}
-    if(adding()&&!state.extension_dates?.[n-1]){preview();return;}
+    if((adding()&&!state.extension_dates?.[n-1])||(!state.enabled&&monthly&&!state.schedule_dates?.[n-1])){preview();return;}
     busy = true;
     error.hidden = true;
     if(operation)operation.disabled=true;
@@ -117,7 +118,7 @@ export async function openRecharge({base,user,request,confirmPurchase,details,me
     const customer = state.customer_invoice, terms = state.billing_terms;
     content.append(details({
       reseller:state.reseller_name,debit_at:date(state.valid_until),wallet_debit:format(state.amount_cents),
-      ...(terms?.period_end?{paid_through:date(terms.period_end)}:{term:terms.count+' '+terms.unit}),
+      ...(monthly?{}:terms?.period_end?{paid_through:date(terms.period_end)}:{term:terms.count+' '+terms.unit}),
       wallet_today:format(state.wallet_before_cents),estimated_balance:format(state.wallet_after_cents),
       credit_limit:format(state.credit_limit_cents),
       ...(state.credit_draw_cents ? {estimated_credit_used:format(state.credit_draw_cents)} : {}),
@@ -129,6 +130,9 @@ export async function openRecharge({base,user,request,confirmPurchase,details,me
   if(operation){
     choose();
     content.append(el('div',{class:'rf-renew-extension'},el('label',{class:'rf-field'},'Schedule action',operation),el('label',{class:'rf-field'},caption,count),summary));
+  }else if(!state.enabled&&monthly){
+    preview();
+    content.append(el('div',{class:'rf-renew-extension'},el('label',{class:'rf-field'},'Months to schedule',count),summary));
   }else if(max>1){
     preview();
     content.append(el('label',{class:'rf-field'},state.enabled?'Months to cancel':'Months to schedule',count),summary);

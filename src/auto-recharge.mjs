@@ -151,14 +151,18 @@ export function createAutoRecharge(ctx) {
   }
   // Projections contain only calendar instants. Reuse identical monthly calendars.
   const calendars=new Map();
-  function extensionDates(state){
-    if(!state.can_extend)return state;
+  function previewDates(state){
+    const terms=state.billing_terms;
+    const creating=!state.enabled&&state.eligible&&terms?.unit==='month'&&terms.count===1&&
+      (terms.service_price_cents??state.amount_cents)===state.amount_cents;
+    if(!creating&&!state.can_extend)return state;
     const key=JSON.stringify([state.valid_until,state.billing_terms]);
     if(!calendars.has(key)){
       const dates=project(state.valid_until,state.billing_terms,120);
       if(calendars.size>=64)calendars.delete(calendars.keys().next().value);
       calendars.set(key,dates);
     }
+    if(creating)return {...state,schedule_dates:calendars.get(key).slice()};
     return {...state,extension_dates:calendars.get(key).slice(state.remaining)};
   }
   function review(actor, sub) {
@@ -280,7 +284,7 @@ export function createAutoRecharge(ctx) {
     return tx(() => {
       const op = currentActor(actor);
       const sub = user(op, match[1]);
-      return { data: method === 'GET' ? extensionDates(review(op, sub)) : setEnrollment(op, sub, body) };
+      return { data: method === 'GET' ? previewDates(review(op, sub)) : setEnrollment(op, sub, body) };
     });
   }
 
