@@ -145,18 +145,20 @@ test('one due purchase preserves the noon cycle, customer invoice, wallet ledger
   assert.deepEqual(f.history(),saved);
 });
 
-test('an insufficient wallet stops once, without a second attempt after later funding', t => {
+test('insufficient funds wait for a wallet credit and retry once', t => {
   const f = fixture(t,{funds:100});
   const next=f.update(f.schedule());
   assert.equal(next.can_purchase,false);
   const history=f.history();
   f.at(next.next_at);
-  assert.equal(f.api.tick().stopped,1);
-  assert.equal(f.state().last_status,'failed_balance');
+  assert.equal(f.api.tick().waiting,1);
+  assert.equal(f.state().last_status,'waiting_funds');
+  assert.equal(f.api.tick().checked,0);
   assert.deepEqual(f.history(),history);
   f.topUp(1400);
+  assert.equal(f.api.tick().paid,1);
   assert.equal(f.api.tick().checked,0);
-  assert.equal(f.balance(),1500);
+  assert.equal(f.balance(),200);
 });
 
 test('cancellation and superseding early payment leave no collectible charge', t => {
@@ -292,4 +294,62 @@ test('automatic unused service return cancels a scheduled renewal only on confir
  assert.equal(f.state().enabled,true);
  f.ref(f.admin,'POST',path+'/actions/refund',{automatic:true,preview_token:q.preview_token,quoted_at:q.after_expiry,request_id:randomUUID()});
  assert.equal(f.db.prepare('SELECT enabled FROM auto_recharge WHERE subscriber_id=?').get(f.user.id).enabled,0);
+});
+
+test('scheduled months shorten from the end and charge only once per expiry',t=>{
+ const f=fixture(t);
+ const s=f.update({...f.schedule(),months:4});
+ assert.equal(s.scheduled_dates.at(-1),'2027-05-05T09:00:00.000Z');
+ assert.equal(f.balance(),5000);
+ const list=()=>f.ref(f.admin,'GET','/users/directory',{}, {status:'schedule_renew'}).items;
+ assert.equal(list()[0].scheduled_count,4);
+ assert.equal(f.update({enabled:false,revision:s.revision,cancel_months:2}).remaining,2);
+ f.at(s.next_at);
+ assert.equal(f.api.tick().paid,1);
+ assert.equal(f.state().remaining,1);
+ assert.equal(f.api.tick().checked,0);
+ f.at(f.state().next_at);
+ assert.equal(f.api.tick().paid,1);
+ assert.equal(f.balance(),2400);
+ assert.equal(list().length,0);
+});
+
+test('late credit retries the missed renewal only and retains next month after restart',t=>{
+ const f=fixture(t,{funds:100,persistent:true});
+ const s=f.update({...f.schedule(),months:3});
+ f.at(s.next_at);
+ assert.equal(f.api.tick().waiting,1);
+ f.reopen();
+ assert.equal(f.api.tick().checked,0);
+ f.topUp(5);
+ assert.equal(f.api.tick().waiting,1);
+ f.at('2027-01-10T12:00:00Z');
+ f.topUp(1500);
+ assert.equal(f.api.tick().paid,1);
+ assert.equal(f.balance(),1605-Math.round(1300*26/31));
+ assert.equal(f.state().remaining,2);
+ assert.equal(f.state().next_at,'2027-02-05T10:00:00.000Z');
+ assert.equal(f.api.tick().checked,0);
+});
+test('waiting renewals can be cancelled before a top-up',t=>{
+ const f=fixture(t,{funds:100});
+ for(const months of [0,1.5,121,'2'])assert.throws(()=>f.update({...f.schedule(),months}),{status:400});
+ const s=f.update({...f.schedule(),months:2});
+ f.at(s.next_at);
+ f.api.tick();
+ const revision=f.state().revision;
+ assert.throws(()=>f.update({enabled:false,revision,cancel_months:3}),{status:400});
+ f.update({enabled:false,revision,cancel_months:2});
+ f.topUp(2000);
+ assert.equal(f.api.tick().checked,0);
+ assert.equal(f.balance(),2100);
+});
+
+test('old approvals have a projected expiry without adding extra renewals',t=>{
+ const f=fixture(t);
+ f.update(f.schedule());
+ f.db.exec('DELETE FROM recharge_schedule');
+ const [row]=f.ref(f.admin,'GET','/users/directory',{}, {status:'schedule_renew'}).items;
+ assert.equal(row.scheduled_until,'2027-02-05T10:00:00.000Z');
+ assert.equal(row.scheduled_count,1);
 });

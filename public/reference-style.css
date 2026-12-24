@@ -999,3 +999,8 @@ html[data-dashboard-style="reference"] .accounting-prices .acct-fixed-list .rf-t
 
 html[data-dashboard-style="reference"] .rf-beirut-text,html[data-dashboard-style="reference"] .rf-beirut-stamp,html[data-dashboard-style="reference"] .rf-clock{white-space:pre!important;line-height:1.15!important;text-align:center;font-variant-numeric:tabular-nums;direction:ltr;unicode-bidi:isolate;vertical-align:middle}
 html[data-dashboard-style="reference"] .rf-beirut-stamp{display:inline-block!important;min-width:10ch;max-height:none!important;height:auto!important}
+
+html[data-dashboard-style=reference] .rf-user-list .rf-expiry-stack{display:grid;justify-items:center;gap:3px;max-height:none!important;height:auto!important;padding:3px 0}
+html[data-dashboard-style=reference] .rf-user-list .rf-expiry-stack .rf-scheduled-date{display:inline-flex;align-items:center;gap:4px;font-weight:650}
+html[data-dashboard-style=reference] .rf-user-list .rf-expiry-stack :is(.rf-scheduled-date,.rf-scheduled-date *,small){color:#e86100!important}
+html[data-dashboard-style=reference] .rf-scheduled-date b{background:#fff1df;border-radius:5px;padding:2px 4px}

@@ -351,6 +351,19 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
     CREATE TRIGGER IF NOT EXISTS clear_subreseller_markup AFTER UPDATE OF parent_reseller_id,deleted_at ON reference_reseller_profiles
     WHEN NEW.parent_reseller_id IS NOT OLD.parent_reseller_id OR NEW.deleted_at IS NOT NULL
     BEGIN DELETE FROM subreseller_markups WHERE reseller_id=NEW.reseller_id; END;`);
+  db.exec(`CREATE TABLE IF NOT EXISTS recharge_schedule(
+    subscriber_id TEXT PRIMARY KEY REFERENCES auto_recharge(subscriber_id) ON DELETE CASCADE,
+    dates TEXT NOT NULL, waiting INTEGER NOT NULL DEFAULT 0 CHECK(waiting IN (0,1)),
+    agreement TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS recharge_waiting ON recharge_schedule(subscriber_id) WHERE waiting=1;
+    CREATE TRIGGER IF NOT EXISTS wake_scheduled_renewals AFTER INSERT ON reference_wallet_entries
+    WHEN NEW.amount_cents>0
+    BEGIN
+      UPDATE recharge_schedule SET waiting=0 WHERE waiting=1 AND subscriber_id IN
+      (SELECT r.subscriber_id FROM auto_recharge r JOIN reference_wallet_accounts w
+       ON w.owner_kind='reseller' AND w.owner_id=r.reseller_id AND w.currency=r.currency
+       WHERE w.id=NEW.account_id AND r.enabled=1);
+    END;`);
   db.exec('CREATE INDEX IF NOT EXISTS subscriber_ppp_login ON subscribers(username COLLATE NOCASE)');
   if (path !== ':memory:') { try { chmodSync(path, 0o600); } catch {} }
   return db;

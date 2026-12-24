@@ -1,13 +1,14 @@
+import {scheduledRows} from './auto-recharge.mjs';
 import {summarizeAccountingIntervals} from './reference-telemetry.mjs';
 import {retailEnabled} from './retail-invoices.mjs';
 import {quotaDisplay} from './quota-display.mjs';
 
 // The directory is a display projection. Keep invoice histories, customer
 // logins, wallets and policy internals out of the response to ordinary lists.
-const visibleFields='id revision username name mobile plan_name reseller_name reseller_username online valid_until status inactive expired expiring_soon used_bytes quota_bytes monthly_recorded_bytes price_cents framed_ip mac_address last_activity uptime_seconds created_at address building switch_name device line_type line_id note download_bps upload_bps traffic archived archived_at provisioning_required presence_source presence_observed_at last_accounting_at accounting_fresh'.split(' ');
+const visibleFields='scheduled_count scheduled_until waiting_funds id revision username name mobile plan_name reseller_name reseller_username online valid_until status inactive expired expiring_soon used_bytes quota_bytes monthly_recorded_bytes price_cents framed_ip mac_address last_activity uptime_seconds created_at address building switch_name device line_type line_id note download_bps upload_bps traffic archived archived_at provisioning_required presence_source presence_observed_at last_accounting_at accounting_fresh'.split(' ');
 const compact=row=>Object.fromEntries(visibleFields.filter(k=>row[k]!==undefined).map(k=>[k,row[k]]));
 const special=new Set(['new_this_month','monthly_fup','overdue','owes_money','pending_refill','no_pending_refill','has_freetime']);
-const supported=new Set(['all','online','offline','active','inactive','stopped','expired','expiring_soon','archived','top_daily','top_monthly','has_static_ip','line_cancelled']);
+const supported=new Set(['schedule_renew','all','online','offline','active','inactive','stopped','expired','expiring_soon','archived','top_daily','top_monthly','has_static_ip','line_cancelled']);
 const page=(items,observed_at)=>({items,page:1,page_size:items.length,total:items.length,observed_at});
 
 // Match the primary login shown in List Resellers. Resolve once per list, even
@@ -61,6 +62,7 @@ export function createSubscriberDirectory(ctx,{actorCheck,keys,defaults,full}){
   }
   // One ordered, scoped query replaces the repeated profile, plan, wallet,
   // and session lookups previously required before the first row could render.
+  const scheduled=scheduledRows(db);
   const list=db.prepare(`SELECT s.id,s.username,s.name,s.status,s.plan_id,s.reseller_id,s.valid_until,s.created_at,s.static_ip,
     s.secret LIKE 'unprovisioned:%' needs_setup,p.name plan_name,p.price_cents,r.name reseller_name,r.status reseller_status,
     profile.settings_json,profile.revision,profile.archived_at,rs.price_cents reseller_price,
@@ -85,6 +87,7 @@ export function createSubscriberDirectory(ctx,{actorCheck,keys,defaults,full}){
    const line=profile.line_type??defaults.line_type;
    if(line_type!=='all'&&line!==line_type)continue;
    const live=online.get(s.id),rates=live??off;
+   if(status==='schedule_renew'&&!scheduled.has(s.id))continue;
    const until=Date.parse(s.valid_until),active=s.status==='active'&&until>at&&(!s.reseller_id||s.reseller_status==='active');
    const expired=!s.valid_until||until<=at,expiring_soon=active&&until<=at+7*86400000;
    if(status==='offline'&&!active)continue;
@@ -96,7 +99,7 @@ export function createSubscriberDirectory(ctx,{actorCheck,keys,defaults,full}){
    const price=profile.own_price?profile.own_price_cents:retailEnabled(service,s.reseller_id,cycles)?s.price_cents:s.reseller_price??s.price_cents;
    out.push({id:s.id,username:s.username,name:s.name,status:s.status,plan_name:s.plan_name,reseller_name:s.reseller_name,
     reseller_username:usernames.get(s.reseller_id)??null,inactive:!active,expired,expiring_soon,
-    valid_until:s.valid_until,created_at:s.created_at,used_bytes:s.used_bytes,quota_bytes:s.quota_bytes,revision:s.revision??0,
+    ...scheduled.get(s.id),valid_until:s.valid_until,created_at:s.created_at,used_bytes:s.used_bytes,quota_bytes:s.quota_bytes,revision:s.revision??0,
     ...display?.(s.plan_id),
     archived_at:s.archived_at,archived:!!s.archived_at,price_cents:price,monthly_recorded_bytes:commonMonth?s.month_usage??0:monthly.get(s.id,months.get(s.plan_id))?.chargeable_bytes??0,
     framed_ip:s.leased_ip??s.static_ip??live?.framed_ip??null,last_activity:s.last_seen??null,uptime_seconds:live?.uptime_seconds??(live?.presence_source==='verified_owner'?null:0),

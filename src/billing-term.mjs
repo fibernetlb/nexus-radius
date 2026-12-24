@@ -26,7 +26,7 @@ export function localToInstant(target, timezone) {
 // Calculate the numerator and denominator from local *dates*. A DST change
 // within a cycle must never alter the number of days quoted to a subscriber.
 const dateNumber = p => Date.UTC(p.year,p.month-1,p.day) / 86400000;
-function monthlyCycle(terms, cycle, base) {
+export function monthlyCycle(terms, cycle, base) {
   const { day = 5, expiry_time = '12:00', prorate = true } = cycle;
   if (!Number.isInteger(day) || day < 1 || day > 31 || typeof prorate !== 'boolean' ||
       typeof expiry_time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(expiry_time)) fail('Invalid monthly billing cycle.');

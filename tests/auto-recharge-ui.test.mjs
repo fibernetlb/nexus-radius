@@ -56,14 +56,14 @@ async function ui(t,changes={},reject=false) {
 
 test('active account reviews one future debit, its credit use and customer invoice before consenting', async t=>{
   const {body,calls,routes,state}=await ui(t);
-  assert.match(body.button('Schedule once').className,/primary/);
+  assert.match(body.button('Schedule Renew').className,/primary/);
   assert.ok(body.button('Review immediate renewal'));
   assert.match(body.textContent,/USD 13.00/);
   assert.match(body.textContent,/USD 12.00/);
   assert.match(body.textContent,/USD 15.00/);
   assert.ok(!body.textContent.includes(state.terms_hash));
   assert.equal(calls.length,1);
-  const click=body.button('Schedule once').events.click;
+  const click=body.button('Schedule Renew').events.click;
   await Promise.all([click(),click()]);
   assert.equal(calls.length,2);
   assert.deepEqual(calls[1],{path:'/users/sub/auto-recharge',method:'PUT',body:{revision:4,mode:'once',enabled:true,
@@ -74,7 +74,7 @@ test('active account reviews one future debit, its credit use and customer invoi
 
 test('an existing approval can be cancelled with no renewal request',async t=>{
   const {body,calls}=await ui(t,{enabled:true,approved_amount_cents:1300,approved_currency:'USD',next_at:'Expiry',terms_changed:true});
-  assert.ok(!body.button('Schedule once'));
+  assert.ok(!body.button('Schedule Renew'));
   assert.match(body.textContent,/Expiry/);
   assert.match(body.textContent,/approved terms have changed/);
   await body.button('Cancel scheduled renewal').events.click();
@@ -84,7 +84,7 @@ test('an existing approval can be cancelled with no renewal request',async t=>{
 test('a failed schedule displays the reason and offers a reviewed immediate payment',async t=>{
   const {body,calls,routes,state}=await ui(t,{eligible:false,last_status:'failed_balance'});
   assert.match(body.textContent,/available credit did not cover/);
-  assert.ok(!body.button('Schedule once'));
+  assert.ok(!body.button('Schedule Renew'));
   body.button('Review immediate renewal').events.click();
   await setImmediate();
   assert.equal(calls[2].method,'POST');
@@ -103,9 +103,22 @@ test('manual invoice users proceed directly to their ordinary purchase confirmat
 test('a failed revision check keeps the dialog open without retry or false success',async t=>{
   const {body,toasts,calls,routes}=await ui(t,{can_purchase:false},true);
   assert.match(body.textContent,/add funds before expiry/);
-  await body.button('Schedule once').events.click();
+  await body.button('Schedule Renew').events.click();
   assert.match(body.textContent,/Terms changed/);
-  assert.equal(body.button('Schedule once').disabled,false);
+  assert.equal(body.button('Schedule Renew').disabled,false);
   assert.equal(calls.length,2);
   assert.equal(toasts.length+routes.length,0);
+});
+
+test('monthly schedule submits count and cancellation removes chosen tail',async t=>{
+ const a=await ui(t,{billing_terms:{unit:'month',count:1}});
+ a.body.querySelectorAll('input')[0].value='3';
+ await a.body.button('Schedule Renew').events.click();
+ assert.equal(a.calls[1].body.months,3);
+});
+test('partial cancellation submits count',async t=>{
+ const a=await ui(t,{enabled:true,remaining:3,scheduled_dates:['A','B','C'],approved_amount_cents:1300,approved_currency:'USD'});
+ a.body.querySelectorAll('input')[0].value='2';
+ await a.body.button('Cancel scheduled renewal').events.click();
+ assert.equal(a.calls[1].body.cancel_months,2);
 });

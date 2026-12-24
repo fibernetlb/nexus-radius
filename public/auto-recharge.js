@@ -28,12 +28,28 @@ export async function openRecharge({base,user,request,confirmPurchase,details,me
 
   let d, busy = false;
   const error = el('p',{class:'rf-form-error',role:'alert',hidden:true});
+  const monthly=state.billing_terms?.unit==='month'&&state.billing_terms.count===1&&
+    (state.billing_terms.service_price_cents??state.amount_cents)===state.amount_cents;
+  const max=state.enabled?state.remaining||1:monthly?120:1;
+  const count=el('input',{type:'number',value:'1',min:1,max,step:1,'aria-label':state.enabled?'Months to cancel':'Months to schedule'});
+  const summary=el('p',{'aria-live':'polite'});
+  function preview(){
+    const n=Number(count.value);
+    if(!Number.isInteger(n)||n<1||n>max){summary.textContent='Choose 1 to '+max+'.';return;}
+    const left=max-n;
+    summary.textContent=state.enabled?(left?left+' remaining · Projected expiry '+date(state.scheduled_dates[left-1]):'Cancel the entire schedule. Current paid expiry stays unchanged.'):
+      n+' × '+money(state.amount_cents,state.currency)+' = '+money(n*state.amount_cents,state.currency)+' across '+n+' renewals.';
+  }
+  count.addEventListener('input',preview);
   async function change(enabled) {
     if (busy) return;
+    const n=Number(count.value);
+    if(!Number.isInteger(n)||n<1||n>max){preview();return;}
     busy = true;
     error.hidden = true;
     for (const control of d.querySelectorAll('button')) control.disabled = true;
     const body = {enabled,revision:state.revision};
+    if(max>1)body[enabled?'months':'cancel_months']=n;
     if (enabled) Object.assign(body,{
       mode:'once',confirm_amount_cents:state.amount_cents,currency:state.currency,plan_id:state.plan_id,
       reseller_id:state.reseller_id,expected_valid_until:state.valid_until,terms_hash:state.terms_hash
@@ -41,7 +57,7 @@ export async function openRecharge({base,user,request,confirmPurchase,details,me
     try {
       await request(endpoint,{method:'PUT',body});
       d.close();
-      toast(enabled?'One renewal scheduled for '+date(state.valid_until):'Scheduled renewal cancelled');
+      toast(enabled?'Scheduled '+n+' renewal(s) starting '+date(state.valid_until):'Cancelled '+n+' renewal(s).');
       refresh();
     } catch (e) {
       error.textContent = e.message;
@@ -61,8 +77,9 @@ export async function openRecharge({base,user,request,confirmPurchase,details,me
     content.append(details({
       reseller:state.reseller_name,scheduled_for:date(state.next_at),
       approved_debit:money(state.approved_amount_cents,state.approved_currency)
-    }),message('This renewal runs once. Paying for an immediate renewal cancels the schedule.'));
-    if (!state.eligible) content.append(message(state.unavailable_reason,'error'));
+    }),message((state.remaining||1)+' scheduled. Immediate renewal cancels the schedule. Cancellations remove the last renewals first.'));
+    if(state.last_status==='waiting_funds')content.append(message('Waiting for wallet funds. Nexus retries after a credit. No payment was taken.'));
+    else if (!state.eligible) content.append(message(state.unavailable_reason,'error'));
     else if (state.terms_changed) content.append(message('The approved terms have changed. Cancel this schedule and review the new terms to keep the renewal.','error'));
     else if (!state.can_purchase) content.append(message('The reseller needs to add funds before expiry.','error'));
     actions.push(button('Cancel scheduled renewal',()=>change(false),{variant:'danger'}));
@@ -76,9 +93,13 @@ export async function openRecharge({base,user,request,confirmPurchase,details,me
       credit_limit:format(state.credit_limit_cents),
       ...(state.credit_draw_cents ? {estimated_credit_used:format(state.credit_draw_cents)} : {}),
       ...(customer ? {customer_invoice:money(customer.total_cents,customer.currency),due_in_days:customer.due_days} : {})
-    }),message('Schedule one wallet debit at expiry. No funds are reserved today. The renewal stops if the price or terms change, or if funds and available credit fall short.'));
+    }),message('One debit at each expiry. No funds are reserved today. Insufficient funds pause renewal until a wallet credit. Changed terms stop the schedule.'));
     if (!state.can_purchase) content.append(message('The reseller needs to add funds before expiry.','error'));
-    actions.push(button('Schedule once',()=>change(true),{variant:'primary'}));
+    actions.push(button('Schedule Renew',()=>change(true),{variant:'primary'}));
+  }
+  if(max>1){
+    preview();
+    content.append(el('label',{class:'rf-field'},state.enabled?'Months to cancel':'Months to schedule',count),summary);
   }
   content.append(error);
   d = dialog('Renew '+user.username,content,{actions,onClose:()=>d.remove()});

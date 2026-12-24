@@ -2,7 +2,7 @@
 export function removeReferenceExtensions(db) {
   db.exec('PRAGMA foreign_keys=OFF');
   try {
-    db.exec('DROP TABLE IF EXISTS reseller_commissions; DROP TABLE IF EXISTS plan_changes; DROP TABLE IF EXISTS auto_recharge_receipts; DROP TABLE IF EXISTS auto_recharge; DROP TABLE IF EXISTS retail_payments; DROP TABLE IF EXISTS retail_invoices');
+    db.exec('DROP TABLE IF EXISTS reseller_commissions; DROP TABLE IF EXISTS plan_changes; DROP TRIGGER IF EXISTS wake_scheduled_renewals; DROP TABLE IF EXISTS recharge_schedule; DROP TABLE IF EXISTS auto_recharge_receipts; DROP TABLE IF EXISTS auto_recharge; DROP TABLE IF EXISTS retail_payments; DROP TABLE IF EXISTS retail_invoices');
     const rows=db.prepare("SELECT type,name FROM sqlite_master WHERE (type='table' OR type='trigger') AND name GLOB 'reference_*' ORDER BY CASE type WHEN 'trigger' THEN 0 ELSE 1 END,name").all();
     for(const row of rows)db.exec(`DROP ${row.type.toUpperCase()} "${row.name.replaceAll('"','""')}"`);
     restoreNasSchema20(db);

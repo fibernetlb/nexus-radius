@@ -37,6 +37,7 @@ async function legacy(t){
   s.db.exec(`DROP TABLE ${table}`);
  }
  // Existing sessions predate the collector revision signal on older installs.
+ s.db.exec('DROP TRIGGER wake_scheduled_renewals; DROP TABLE recharge_schedule');
  s.db.exec('DROP TRIGGER clear_subreseller_markup; DROP TABLE subreseller_service_markups; DROP TABLE subreseller_markups');
  s.db.exec('DROP TRIGGER flow_address_insert; DROP TRIGGER flow_address_move; DROP TRIGGER flow_address_time; DROP TABLE flow_address_revisions');
  s.db.exec('DROP TABLE refund_expiry_changes; DROP TABLE service_payment_periods');
@@ -48,9 +49,9 @@ async function legacy(t){
 
 test('NAS rebuild through schema 26 preserves linked history and restores all non-NAS definitions',async t=>{
  const f=await legacy(t),d=f.track(openDatabase(f.file));
- assert.equal(d.prepare('PRAGMA user_version').get().user_version,26);assert.equal(d.prepare('PRAGMA foreign_keys').get().foreign_keys,1);assert.deepEqual(d.prepare('PRAGMA foreign_key_check').all(),[]);assert.equal(tables(d).length,98);
+ assert.equal(d.prepare('PRAGMA user_version').get().user_version,26);assert.equal(d.prepare('PRAGMA foreign_keys').get().foreign_keys,1);assert.deepEqual(d.prepare('PRAGMA foreign_key_check').all(),[]);assert.equal(tables(d).length,99);
  assert.deepEqual(definitions(d,true),f.nonNasSchema);assert.deepEqual(foreignKeys(d),f.links);
- const after=records(d);
+ const after=records(d);assert.deepEqual(after.recharge_schedule,[]);
  assert.deepEqual(after.company_categories.map(r=>r.name).sort(),['Bandwidth','Company bills','Other expenses','Rent','Salaries']);
  assert.deepEqual(after.service_payment_periods,[]);assert.deepEqual(after.refund_expiry_changes,[]);
  for(const key of ['lb_abuse_days','lb_abuse_cases','lb_abuse_baseline','lb_abuse_settings'])assert.deepEqual(after[key],[]);

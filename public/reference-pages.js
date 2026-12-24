@@ -348,7 +348,7 @@ export function createReferencePages(ctx) {
     const params=new URLSearchParams({status,line_type:line}),endpoint='/users/directory?'+params;
     const host=el('div',{class:'rf-user-list'}),liveState=el('span',{class:'rf-table-status',title:ONLINE_TRAFFIC_HELP,hidden:true});
     const quotaState=el('span',{class:'rf-table-status',role:'status',hidden:true,style:{fontSize:'12px',color:'var(--rf-orange)'},title:'Daily usage comes from NetFlow. Live traffic rates do not consume quota directly.'});
-    const statuses=['all','online','offline','active','inactive','stopped','expired','expiring_soon','new_this_month','pending_refill','no_pending_refill','has_freetime','has_static_ip','monthly_fup','overdue','owes_money','line_cancelled','top_daily','top_monthly'].filter(k=>k!=='online'||groupAllows(actor,'/users?status=online'));
+    const statuses=['all','online','offline','active','inactive','stopped','expired','expiring_soon','new_this_month','schedule_renew','pending_refill','no_pending_refill','has_freetime','has_static_ip','monthly_fup','overdue','owes_money','line_cancelled','top_daily','top_monthly'].filter(k=>k!=='online'||groupAllows(actor,'/users?status=online'));
     const filters=form([
       select('status','Status',archived?[option('archived','Archived')]:statuses.map(v=>option(v,human(v))),{value:status}),
       select('line_type','Line type',['all','none','fiber','dsl'].map(v=>option(v,human(v))),{value:line})
@@ -402,7 +402,12 @@ export function createReferencePages(ctx) {
             'aria-label':'Open web interface at '+u.framed_ip+' in a new tab',onclick:event=>{event?.stopPropagation?.();deviceWebInterface(u);}},...values))
           :el('span',{class:'rf-user-address'},...values);
       }};
-    const definitions=[usernames.column,{key:'name',label:'Customer',filter:true},{key:'mobile',label:'Mobile',filter:true},{key:'plan_name',label:'Service',filter:true},{key:'reseller_username',label:'Reseller',filter:true,value:resellerLabel},onlineColumn,{key:'valid_until',label:'Expiry date',filter:true,render:u=>date(u.valid_until)},'status',usageColumn,'monthly_recorded_bytes','price_cents',addressColumn,'last_activity',
+    const definitions=[usernames.column,{key:'name',label:'Customer',filter:true},{key:'mobile',label:'Mobile',filter:true},{key:'plan_name',label:'Service',filter:true},{key:'reseller_username',label:'Reseller',filter:true,value:resellerLabel},onlineColumn,{key:'valid_until',label:'Expiry date',filter:true,liveKey:u=>[u.valid_until,u.scheduled_until,u.scheduled_count,u.waiting_funds].join('|'),
+      render:u=>!u.scheduled_count?date(u.valid_until):el('div',{class:'rf-expiry-stack'},
+        el('span',{},date(u.valid_until)),
+        el('span',{class:'rf-scheduled-date',title:'Projected expiry · '+u.scheduled_count+' renewals remaining'},
+          u.scheduled_until?date(u.scheduled_until):'Scheduled',el('b',{},'×'+u.scheduled_count)),
+        u.waiting_funds?el('small',{},'Awaiting funds'):null)},'status',usageColumn,'monthly_recorded_bytes','price_cents',addressColumn,'last_activity',
       {key:'uptime_seconds',label:'Uptime',filter:true,liveRate:true,value:u=>currentUptime(u),
         render:renderClock,searchValue:u=>formatUptime(currentUptime(u))},
       'created_at','address','building','switch_name','device','line_type','line_id','note'].map(c=>typeof c==='string'?{key:c,label:human(c.replace(/_cents$/,'')),filter:true,render:(u,v)=>/_bytes$/.test(c)?bytes(v):/_cents$/.test(c)?money(v,settings.billing_currency):/(_at|last_activity)$/.test(c)?date(v):shown(v)}:c);
@@ -490,6 +495,7 @@ export function createReferencePages(ctx) {
         reloadRows:async()=>directoryRows(await request(endpoint,{timeoutMs:8000})),onRows:next=>{
         next=next.filter(matchesStatus);
         const stable=sameTrafficDirectory(rows,next)&&rows.every((row,i)=>row.username===next[i].username&&
+          row.scheduled_count===next[i].scheduled_count&&row.scheduled_until===next[i].scheduled_until&&row.waiting_funds===next[i].waiting_funds&&
           row.valid_until===next[i].valid_until&&row.status===next[i].status&&row.inactive===next[i].inactive&&row.abuse===next[i].abuse&&
           row.framed_ip===next[i].framed_ip&&row.mac_address===next[i].mac_address&&
           row.expired===next[i].expired&&row.expiring_soon===next[i].expiring_soon&&row.abuse===next[i].abuse&&row.provisioning_required===next[i].provisioning_required&&
