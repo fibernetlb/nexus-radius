@@ -15,7 +15,7 @@ import { directionColumns, withDirections } from './flow-directions.mjs';
 import { paymentSource } from './reference-reports.mjs';
 import { initialServiceAmount, separateCustomerPrice } from './reference-purchases.mjs';
 import { createRetailInvoices, discountBps, initialRetailTerms, retailEnabled, retailTerms } from './retail-invoices.mjs';
-import { hashPassword, normalizeOperatorLogin } from './security.mjs';
+import { resellerPassword, hashPassword, normalizeOperatorLogin } from './security.mjs';
 import { normalizeIp } from './ip.mjs';
 
 // Owned by migration10. No source subscribers, credentials or balances are seeded.
@@ -557,7 +557,7 @@ export function createReferenceSubscribers(ctx) {
     return row;
   };
   api.createReferenceReseller=(actor,data)=>{
-    resellerWrite(actor,null,data);keys(data,resellerFields);const login=normalizeOperatorLogin(data.login),secret=password(data.password,'Reseller password'),name=text(data.name,'Reseller name'),settings=resellerData(data),resellerId=randomId(),parentId=parentValid(resellerId,data.parent_reseller_id??null),status=choice(data.status??'active',['active','suspended'],'reseller status');if(data.new_password!==undefined)fail(400,'Use password when creating a reseller');if(data.revision!==undefined)fail(400,'A new reseller has no revision');
+    resellerWrite(actor,null,data);keys(data,resellerFields);const login=normalizeOperatorLogin(data.login),secret=resellerPassword(data.password),name=text(data.name,'Reseller name'),settings=resellerData(data),resellerId=randomId(),parentId=parentValid(resellerId,data.parent_reseller_id??null),status=choice(data.status??'active',['active','suspended'],'reseller status');if(data.new_password!==undefined)fail(400,'Use password when creating a reseller');if(data.revision!==undefined)fail(400,'A new reseller has no revision');
     const operatorName=data.operator_name===undefined?name:text(data.operator_name,'Operator name');
     const access=data.login_status===undefined?'active':loginStatus(data.login_status);
     return tx(()=>{const now=iso();run('INSERT INTO resellers VALUES(?,?,?,?)',resellerId,name,status,now);run('INSERT INTO operators VALUES(?,?,?,?,?,?,?,?)',randomId(),'reseller',resellerId,login,operatorName,hashPassword(secret),access,now);run('INSERT INTO reference_reseller_profiles VALUES(?,?,?,?,?,?,NULL)',resellerId,parentId,JSON.stringify(settings),0,now,now);applyResellerServices(actor,resellerId,data,parentId);audit(actor,'Reseller created',name,resellerId);return api.getReferenceReseller(actor,resellerId);});
@@ -565,7 +565,7 @@ export function createReferenceSubscribers(ctx) {
   api.updateReferenceReseller=(actor,resellerId,data)=>{
     resellerWrite(actor,resellerId,data);keys(data,resellerFields);return tx(()=>{const core=managedReseller(actor,resellerId),p=resellerProfile(core.id);revision(data,p.revision);if(p.deleted_at)fail(409,'This reseller is archived');const parentId=Object.hasOwn(data,'parent_reseller_id')?parentValid(core.id,data.parent_reseller_id):p.parent_reseller_id,settings=resellerData(data,p.settings),name=data.name===undefined?core.name:text(data.name,'Reseller name'),status=choice(data.status??core.status,['active','suspended'],'reseller status');
       if(settings.credit_limit_cents<p.settings.credit_limit_cents&&walletSummary('reseller',core.id).some(row=>row.balance_cents < -settings.credit_limit_cents))fail(409,'Collect outstanding credit before lowering the limit below the current debt');
-      const op=primaryResellerOperator(core.id);if(!op)fail(409,'Reseller operator is missing');const login=data.login===undefined?op.email:normalizeOperatorLogin(data.login);if(data.password!==undefined)fail(400,'Use new_password when editing a reseller');const hash=data.new_password===undefined||data.new_password===''?op.password_hash:hashPassword(password(data.new_password,'Reseller password'));
+      const op=primaryResellerOperator(core.id);if(!op)fail(409,'Reseller operator is missing');const login=data.login===undefined?op.email:normalizeOperatorLogin(data.login);if(data.password!==undefined)fail(400,'Use new_password when editing a reseller');const hash=data.new_password===undefined||data.new_password===''?op.password_hash:hashPassword(resellerPassword(data.new_password));
       // Web access is independent of subscriber service. Authentication also checks
       // the reseller status, so lifting a suspension cannot unlock a disabled login.
       const operatorStatus=data.login_status===undefined?currentLoginStatus(op):loginStatus(data.login_status);

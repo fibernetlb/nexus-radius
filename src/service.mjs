@@ -1,7 +1,7 @@
 import { openDatabase, transaction } from './db.mjs';
 import { addDirections, directionColumns } from './flow-directions.mjs';
 import { createFlowIngest } from './flow-ingest.mjs';
-import { hashPassword, verifyPassword, secretBox, randomId, tokenHash, normalizeOperatorLogin } from './security.mjs';
+import { resellerPassword, hashPassword, verifyPassword, secretBox, randomId, tokenHash, normalizeOperatorLogin } from './security.mjs';
 import { normalizeIp, canonicalCidr, matchesCidr } from './ip.mjs';
 import { expiredPoolCIDR } from './expired-pool.mjs';
 import { abuseBatch, capAbusePolicy } from './abuse-policy.mjs';
@@ -754,7 +754,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       });
     },
     createReseller(actor, data) {
-      check(actor, !hasGrant(actor,'manage_resellers')); const name = text(data.name, 'Name'), mail = email(data.email), hash = hashPassword(password(data.password)), id = randomId();
+      check(actor, !hasGrant(actor,'manage_resellers')); const name = text(data.name, 'Name'), mail = email(data.email), hash = hashPassword(resellerPassword(data.password)), id = randomId();
       tx(() => { run('INSERT INTO resellers VALUES(?,?,?,?)', id, name, 'active', iso()); run('INSERT INTO operators VALUES(?,?,?,?,?,?,?,?)', randomId(), 'reseller', id, mail, name, hash, 'active', iso()); audit(actor, 'Reseller created', name, id); });
       return service.listResellers(actor).find(r => r.id === id);
     },

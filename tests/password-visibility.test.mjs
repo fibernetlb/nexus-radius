@@ -127,7 +127,7 @@ test('reseller profile preserves password and money when editing contact details
   assert.equal(field('credit_limit_cents').value,123.45);
   assert.equal(field('new_password').savedPassword,true);
   assert.equal(field('new_password').value,undefined);
-  assert.equal(field('new_password').props.minlength,12);
+  assert.equal(field('new_password').props.minlength,1);
   assert.deepEqual(profile.patch({new_password:'',phone:'020',credit_limit_cents:123.45}),{revision:7,phone:'020'});
   assert.deepEqual(profile.patch({credit_limit_cents:19.25}),{revision:7,credit_limit_cents:1925});
   assert.throws(()=>profile.patch({credit_limit_cents:1.234}),/decimal/);

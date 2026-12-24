@@ -154,7 +154,7 @@ test('a suspended imported login needs both an explicit enable and an actual pas
   const enabled={...form.values,login_status:'active',new_password:''};
   assert.throws(()=>form.body(enabled),/password/);
   assert.throws(()=>patch(row,{login_status:'active',new_password:''}),{status:400});
-  assert.throws(()=>patch(row,{login_status:'active',new_password:'short'}),{status:400});
+  assert.throws(()=>patch(row,{login_status:'active',new_password:'x'.repeat(1025)}),{status:400});
   assert.deepEqual(call('GET','/resellers/'+row.id),row);
   const password=randomUUID();
   const ready=patch(row,form.body({...enabled,new_password:password}));
@@ -320,4 +320,21 @@ test('parent reseller directory is permission gated and limited to direct non-ar
  assert.throws(()=>patch(child,{name:'Forbidden'},who),{status:403});
  s.db.prepare('UPDATE reference_resources SET deleted_at=? WHERE id=?').run(at,group);
  assert.deepEqual(list().map(r=>r.id),[parent.id]);
+});
+
+test('reseller login accepts short and mixed passwords without trimming or weakening admin rules',t=>{
+  const {s,add,patch,call,password}=fixture(t);
+  const row=add('single-character',{password:'4'});
+  assert.equal(s.login(row.login,'4').actor.reseller_id,row.id);
+  const next=' !ع🌍 ';
+  patch(row,{new_password:next});
+  assert.throws(()=>s.login(row.login,next.trim()),{status:401});
+  const who=s.login(row.login,next).actor;
+  const change=(current_password,new_password,actor)=>call('POST','/account/password',{current_password,new_password},actor);
+  assert.throws(()=>change(password,'a'),{status:400});
+  assert.throws(()=>change(next,'',who),{status:400});
+  change(next,'x'.repeat(1024),who);
+  const again=s.login(row.login,'x'.repeat(1024)).actor;
+  change('x'.repeat(1024),'?',again);
+  assert.equal(s.login(row.login,'?').actor.reseller_id,row.id);
 });

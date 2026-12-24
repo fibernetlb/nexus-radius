@@ -97,7 +97,7 @@ test('subscriber passwords can be deferred or one printable character, with blan
     assert.equal(s.authorize(attributes)['control:Cleartext-Password'].value[0],password);
   }
   for(const password of ['\0','\n','   ',false,1,null,'x'.repeat(257)])assert.throws(()=>s.updateSubscriber(admin,second.user.id,{password}),{status:400});
-  assert.throws(()=>s.createReseller(admin,{name:'Operator',email:'example@test.test',password:'a'}),{status:400});
+  assert.throws(()=>s.createReseller(admin,{name:'Operator',email:'example@test.test',password:'\n'}),{status:400});
   assert.equal(s.listSubscribers(admin).filter(x=>x.provisioning_required).length,1);
 });
 

@@ -1288,7 +1288,7 @@ export function createReferencePages(ctx) {
     replace(main,heading(titles[path]||human(path.split('/').at(-1))),panel('',content));
   }
   async function accountPage(main,password=false) {
-    const data=await request('/account');replace(main,heading(password?'Change password':'Edit profile'),editor(password?'Password':'Profile',password?[text('current_password','Current password',{type:'password',required:true,autocomplete:'current-password'}),text('new_password','New password',{type:'password',required:true,autocomplete:'new-password',props:{minlength:12}})]:[text('name','Name',{required:true}),text('email','Login',{required:true})],{values:password?{}:data,save:values=>request(password?'/account/password':'/account',{method:password?'POST':'PATCH',body:values}),afterSave:password?()=>location.reload():value=>{Object.assign(actor,value);refresh();}}));
+    const data=await request('/account');replace(main,heading(password?'Change password':'Edit profile'),editor(password?'Password':'Profile',password?[text('current_password','Current password',{type:'password',required:true,autocomplete:'current-password'}),text('new_password','New password',{type:'password',required:true,autocomplete:'new-password',props:actor.role==='reseller'&&!actor.read_only?{minlength:1,maxlength:1024}:{minlength:12}})]:[text('name','Name',{required:true}),text('email','Login',{required:true})],{values:password?{}:data,save:values=>request(password?'/account/password':'/account',{method:password?'POST':'PATCH',body:values}),afterSave:password?()=>location.reload():value=>{Object.assign(actor,value);refresh();}}));
   }
   async function securityPage(main) {
     const status=await request('/settings/two-factor-auth'),content=el('div');

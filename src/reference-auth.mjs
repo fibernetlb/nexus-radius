@@ -134,7 +134,7 @@ export function createReferenceAuth(ctx) {
  }
  function provePassword(op,password,at) {
   let valid=false;
-  try {valid=typeof password==='string'&&password.length>0&&password.length<=256&&verifyPassword(password,op.password_hash)===true;}catch{}
+  try {valid=typeof password==='string'&&password.length>0&&password.length<=(op.role==='reseller'?1024:256)&&verifyPassword(password,op.password_hash)===true;}catch{}
   return valid?null:rejected(op,at,'Current password is incorrect','TOTP_PASSWORD_INVALID');
  }
  function proof(op,current,body,at) {

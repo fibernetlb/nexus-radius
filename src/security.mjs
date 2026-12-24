@@ -8,6 +8,12 @@ export function normalizeOperatorLogin(value) {
   if (!valid || login.length > 254) throw Object.assign(new Error('Use a username or a valid email address.'), {status:400});
   return login;
 }
+export function resellerPassword(value) {
+  if (typeof value !== 'string' || !value.length || value.length > 1024 ||
+      /[\x00-\x1f\x7f]/.test(value) || !value.isWellFormed())
+    throw Object.assign(new Error('Use 1–1024 characters without control characters.'), {status:400});
+  return value;
+}
 export function hashPassword(password) {
   const salt = randomBytes(16).toString('hex');
   return `scrypt:${salt}:${scryptSync(password, salt, 64).toString('hex')}`;

@@ -23,7 +23,7 @@ test('administrator usernames and requested-length passwords bootstrap without c
     assert.equal(login.actor.email, 'admin');
     assert.equal(service.authenticate(login.token).id, login.actor.id);
     assert.throws(() => service.login('admin', 'wrong-password'), { status: 401 });
-    assert.throws(() => service.createReseller(login.actor, { name: 'Invalid short reseller password', email: 'short@example.test', password }), { status: 400 });
+    assert.throws(() => service.createReseller(login.actor, { name: 'Empty reseller password', email: 'short@example.test', password:'' }), { status: 400 });
     assert.throws(() => service.createReseller(login.actor, { name: 'Invalid reseller email', email: 'reseller', password: randomBytes(18).toString('base64url') }), { status: 400 });
     const resellerPassword = randomBytes(18).toString('base64url');
     const reseller = service.createReseller(login.actor, { name: 'Email reseller', email: 'reseller@example.test', password: resellerPassword });

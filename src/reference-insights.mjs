@@ -1,7 +1,7 @@
 import os from 'node:os';
 import { statfsSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { hashPassword, verifyPassword } from './security.mjs';
+import { resellerPassword, hashPassword, verifyPassword } from './security.mjs';
 import { normalizeIp } from './ip.mjs';
 import { localAdmission } from './accounting-recovery.mjs';
 
@@ -132,7 +132,8 @@ export function createReferenceInsights({get,all,run,tx,check,audit,service,fail
       check(actor);if(Object.keys(body).some(k=>!['current_password','new_password'].includes(k)))fail(400,'Unsupported password setting');
       const row=get('SELECT password_hash FROM operators WHERE id=?',actor.id);
       if(typeof body.current_password!=='string'||body.current_password.length>1024||!verifyPassword(body.current_password,row.password_hash))fail(403,'Current password is incorrect');
-      if(typeof body.new_password!=='string'||body.new_password.length<12||body.new_password.length>256)fail(400,'Use a new password of12–256 characters');
+      if(actor.role==='reseller'&&!actor.read_only)resellerPassword(body.new_password);
+      else if(typeof body.new_password!=='string'||body.new_password.length<12||body.new_password.length>256)fail(400,'Use a new password of12–256 characters');
       tx(()=>{run('UPDATE operators SET password_hash=? WHERE id=?',hashPassword(body.new_password),actor.id);run('DELETE FROM login_sessions WHERE operator_id=?',actor.id);audit(actor,'Account password changed',actor.id);});
       return {data:{changed:true,sign_in_required:true}};
     }

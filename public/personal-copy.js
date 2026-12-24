@@ -14,7 +14,7 @@ async function entryKey(address,deviceKey,context,usage){
     deviceKey,{name:'AES-GCM',length:256},false,[usage]);
 }
 export async function sealEntry(address,value,context){
-  if(typeof value!=='string'||!value||value.length>256)throw Error('Missing entry.');
+  if(typeof value!=='string'||!value||value.length>(JSON.parse(address)[2]==='reseller'?1024:256))throw Error('Missing entry.');
   const random=crypto.getRandomValues(new Uint8Array(32));
   const key=await crypto.subtle.importKey('raw',random,'HKDF',false,['deriveKey']);
   random.fill(0);

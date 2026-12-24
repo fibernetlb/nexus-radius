@@ -9,7 +9,7 @@ export function resellerProfile({rows,row=null,settings,actor}) {
   const passwordField={
     name:row?'new_password':'password',label:'Dashboard password',type:'password',
     revealPassword:true,autocomplete:'new-password',required:!row,
-    props:{minlength:12,maxlength:256},placeholder:'12 to 256 characters',
+    props:{minlength:1,maxlength:1024},placeholder:'1–1024 characters',
     ...(row?{savedPassword:row.password_configured===true}:{})
   };
   const descriptor=resellerForm({rows,row,settings,passwordField});
