@@ -38,11 +38,11 @@ test('full profile form posts only edits and leaves the current login and servic
   for(const key of ['name','email','mobile','nationality','address','region','building','cable_tag',
     'landline','line_type','line_id','tenant_name','tenant_phone','note','switch_name','collector_name',
     'device','mac_address','latitude','longitude','invoice_due_days','status','customer_id'])assert.ok(enabled(key),key);
-  assert.equal(field('password'),undefined);
-  assert.equal(initial.password,undefined);
+  assert.equal(field('password').type,'password');
+  assert.equal(initial.password,'');
   assert.equal(initial.framed_ip,'');
   assert.deepEqual(patch({}),{revision:8});
-  assert.deepEqual(patch({mobile:'0021',note:'New instructions',password:'ignored-autofill'}),{revision:8,mobile:'0021',note:'New instructions'});
+  assert.deepEqual(patch({mobile:'0021',note:'New instructions',password:''}),{revision:8,mobile:'0021',note:'New instructions'});
   assert.deepEqual(patch({latitude:null,longitude:null}),{revision:8,latitude:null,longitude:null});
 });
 
@@ -157,7 +157,8 @@ test('ordinary edits preserve the exact stored expiry and password status',()=>{
     const fields=subscriberFields({...props,plans,customers,resellers:[]});
     const value=fields.find(f=>f.name==='valid_until').value;
     const password=fields.find(f=>f.name==='password');
-    assert.equal(password,undefined);
+    assert.equal(password.savedPassword,undefined);assert.equal(password.placeholder,'••••••••');
+    assert.equal(password.value,'');
     assert.equal(new Date(value).getTime(),Date.parse(stamp));
     const patch=valid_until=>subscriberPatch({...props,values:{valid_until,mobile:'123'}});
     assert.deepEqual(patch(value),{revision:8,mobile:'123'});
@@ -166,7 +167,7 @@ test('ordinary edits preserve the exact stored expiry and password status',()=>{
     assert.throws(()=>patch('2031-12-31'),/date/i);
     assert.throws(()=>patch('bad-value'),/date/i);
     const unset=subscriberFields({...props,user:{...user,provisioning_required:true},plans,customers,resellers:[]});
-    assert.equal(unset.find(f=>f.name==='password'),undefined);
+    assert.equal(unset.find(f=>f.name==='password').placeholder,'Enter a password');
   }
 });
 

@@ -1,5 +1,5 @@
-import {personalCopy} from './personal-copy.js';
 import {referenceElement as el, referenceForm} from './reference-layout.js';
+import {personalCopy} from './personal-copy.js';
 
 const paid=user=>Date.parse(user.valid_until)>Date.now();
 const locked=(user,actor)=>actor?.role!=='admin'||actor.read_only||user.online||user.archived_at||user.line_cancelled;
@@ -57,6 +57,9 @@ export function subscriberFields({user:u,actor,plans,customers,currency='USD',re
   group('Account');
   add('username','PPP username',{required:true,disabled:locked(u,actor),autocomplete:'off',props:{maxlength:64},
     help:u.online?'Rename when offline.':actor.role!=='admin'?'Only an administrator can rename a login.':undefined});
+  add('password','PPP password',{type:'password',value:'',revealPassword:true,props:{minlength:1},autocomplete:'new-password',
+    placeholder:u.provisioning_required?'Enter a password':'••••••••',disabled:u.archived_at||u.line_cancelled,
+    help:u.provisioning_required?'PPP login is off until a password is set.':undefined});
   add('name','Full name',{required:true,props:{maxlength:120}});
   select('status','Account access',[item('active','Active'),item('suspended','Stopped')],{disabled:u.archived_at||u.line_cancelled});
   group('Service & billing');
@@ -133,6 +136,7 @@ export function subscriberPatch({user:u,actor,revision,values:v,allowCorrections
     patch.original_username=u.username;
   }
   if(!u.archived_at&&!u.line_cancelled){
+    if(v.password)patch.password=v.password;
     changed('status');
   }
   const adminEdit=canCorrect(u,actor,allowCorrections);
@@ -203,10 +207,10 @@ export async function subscriberEditor({api,data,actor,currency,onSaved,onCancel
   const form=referenceForm(fields,{className:'se-grid',actions:[note,live,discard,save],onSubmit:submit});
   const controls=form.controls;
   const control=name=>controls.get(name);
+  const afterPassword=personalCopy(control('password'),{actor,api,kind:'subscriber',id:user.id,inlineEye:true});
   const values=()=>Object.fromEntries([...controls].filter(([,c])=>!c.disabled).map(([key,c])=>
     [key,c.type==='checkbox'?c.checked:c.type==='number'?(c.value===''?null:Number(c.value)):c.value]));
   const patch=()=>subscriberPatch({user,actor,revision,values:values(),allowCorrections});
-  personalCopy(control('username'),{actor,api,kind:'subscriber',id:user.id,viewOnly:true});
   const assignment=control('reseller_id'),linked=control('customer_id');
   const choices=new Map([[user.reseller_id||'',user.customer_id||'']]);
   let currentOwner=user.reseller_id||'';
@@ -273,6 +277,8 @@ export async function subscriberEditor({api,data,actor,currency,onSaved,onCancel
       error(e.message);
       return;
     }
+    control('password').value='';
+    if(body.password)await afterPassword?.(result.user?.id,body.password);
     save.textContent='Saved';
     form.removeAttribute('aria-busy');
     onSaved(result);

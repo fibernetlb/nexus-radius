@@ -85,7 +85,7 @@ function reveal(host,opened,forget){
   box.showModal();
   close.focus();
 }
-export function personalCopy(input,{actor,api,kind,id,viewOnly=false}){
+export function personalCopy(input,{actor,api,kind,id,inlineEye=false}){
   if(!writable(actor)||!input||!globalThis.crypto?.subtle)return;
   try{if(!globalThis.indexedDB)return;}catch{return;}
   const host=input.closest('.rf-field,.field');
@@ -101,10 +101,18 @@ export function personalCopy(input,{actor,api,kind,id,viewOnly=false}){
   }
   const view=el('button',{type:'button',class:'profile-password-change pc-view',hidden:true,
     'aria-label':'Show my saved copy',title:'Show my saved copy'},referenceIcon('eye'),'My saved copy');
-  if(viewOnly){
-    const label=host.querySelector('label');
-    if(label)label.after(view);else host.append(view);
-    host.append(notice);
+  const wrapper=inlineEye&&input.closest('.password-visibility');
+  const eye=wrapper&&wrapper.querySelector('.password-visibility-button');
+  if(eye){
+    host.append(opt,notice);
+    eye.addEventListener('click',event=>{
+      if(input.value)return;
+      event.stopImmediatePropagation();
+      wrapper.hidePassword();
+      if(view.hidden)warn('No personal copy saved in this browser. Leave blank to keep the current password.');
+      else view.click();
+    },true);
+    input.addEventListener('input',()=>{if(!input.value)wrapper.hidePassword();});
   }else host.append(view,opt,notice);
   if(id){
     const address=copyAddress(actor,kind,id);
@@ -121,7 +129,6 @@ export function personalCopy(input,{actor,api,kind,id,viewOnly=false}){
       finally{view.disabled=false;}
     };
   }
-  if(viewOnly)return;
   input.addEventListener('input',()=>{
     opt.hidden=input.disabled||!input.value;
     if(opt.hidden){keep.checked=false;notice.hidden=true;}
