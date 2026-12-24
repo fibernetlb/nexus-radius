@@ -833,14 +833,31 @@ export function referenceTable({ footer, columns = [], rows = [], initialSort = 
       if(from!==column)onColumnMove(from.key,column.key);
     });
   }
+  const widthKeys=new Map();
+  function sizeCell(cell,column){
+    const variable=widthKeys.get(column.key);
+    if(variable){
+      cell.classList.toggle('rf-sized-cell',true);
+      cell.style.maxWidth='min(var('+variable+'),75vw)';
+    }
+  }
+  wrapper.setColumnWidth=(key,n)=>{
+    if(widthKeys.has(key)&&Number.isInteger(n)&&n>=6&&n<=200)table.style.setProperty(widthKeys.get(key),n+'ch');
+  };
   const sortHeaders = new Map();
   columns.forEach(column => {
     const th = el('th', { scope: 'col', ...(column.width ? { style: { width: column.width } } : {}), ...(column.sortable === false ? {} : { 'aria-sort': 'none' }) });
     if (column.sortable === false) th.append(column.label || ''); else { const button = el('button', { type: 'button', class: 'rf-sort-button', onclick: () => { ascending = sortKey === column.key ? !ascending : true; sortKey = column.key; page = 1; renderFromTop(); } }, column.label, referenceIcon('down')); th.append(button); sortHeaders.set(column.key, th); }
+    if(column.maxChars){
+      widthKeys.set(column.key,'--rf-width-'+widthKeys.size);
+      wrapper.setColumnWidth(column.key,column.maxChars);
+      sizeCell(th,column);
+    }
     if(movable(column))enableColumnMove(th,column);
     headerRow.append(th);
     filterRow.append(el('th', {}, column.filter === false ? null : el('input', { class: 'rf-input rf-column-search', type: 'search', 'aria-label': `Filter ${column.label}`, placeholder: column.filterPlaceholder || '...', oninput: e => { filters[column.key] = e.target.value.toLocaleLowerCase(); page = 1; renderFromTop(); } })));
   });
+  if(widthKeys.size)columns.forEach((c,i)=>sizeCell(filterRow.children[i+Number(selectable)],c));
   thead.append(headerRow); if (columns.some(column => column.filter === true)) thead.append(filterRow);
   table.append(thead, tbody);
   if(footer)table.append(footer);
@@ -1010,6 +1027,7 @@ export function referenceTable({ footer, columns = [], rows = [], initialSort = 
         tr.append(el('td', {class:'rf-check-column'},checkbox));
       }
       columns.forEach(column => tr.append(el('td', { class: column.className || '', ...(column.align ? { style: { textAlign: column.align } } : {}) }, column.render ? column.render(row, value(row, column)) : value(row, column) ?? '—')));
+      if(widthKeys.size)columns.forEach((c,i)=>sizeCell(tr.children[i+Number(selectable)],c));
       for(const cell of tr.children)wrapLongText(cell);
       if (rowSelection) enableRowSelection(tr,key);
       else if (onRowClick) { tr.tabIndex = 0; tr.classList.add('rf-clickable-row'); const act = e => { if (e.target.closest('button,a,input,select,textarea,label')) return; onRowClick(row); }; tr.addEventListener('click', act); tr.addEventListener('keydown', e => { if (e.target === tr && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onRowClick(row); } }); }

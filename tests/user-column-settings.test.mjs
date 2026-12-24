@@ -120,3 +120,21 @@ test('unavailable browser storage and quota failures keep edits in memory and wa
     assert.equal(warnings,1);
   }
 });
+
+test('width settings follow the key across order, hide, reload and reset',()=>{
+ const {open}=fixture(),model=open();
+ assert.equal(model.width('name'),50);
+ assert.ok(model.setWidth('name',12));
+ assert.ok(model.setWidth('mobile',65));
+ for(const n of [0,5,201,7.1,Infinity,'99'])assert.equal(model.setWidth('name',n),false);
+ assert.equal(model.setWidth('unknown',20),false);
+ model.move('name','username');
+ model.setVisible('name',false);
+ const restored=open();
+ restored.setVisible('name',true);
+ assert.equal(restored.width('name'),12);
+ assert.equal(restored.width('mobile'),65);
+ assert.equal(open({online:true}).width('name'),50);
+ restored.reset();
+ assert.equal(open().width('name'),50);
+});

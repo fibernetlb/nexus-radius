@@ -1,6 +1,6 @@
 import {referenceElement as el,referenceIcon,referenceButton as button} from './reference-layout.js';
 
-export function userColumnPicker({definitions,layout,onVisibility,onOrder}){
+export function userColumnPicker({definitions,layout,onVisibility,onOrder,onWidth}){
   const selected=el('div',{class:'rf-column-strip',role:'group','aria-label':'Visible columns in table order'});
   const hidden=el('div',{class:'rf-column-available',role:'group','aria-label':'Add columns'});
   const entries=new Map();
@@ -10,8 +10,8 @@ export function userColumnPicker({definitions,layout,onVisibility,onOrder}){
     onVisibility();
   },{variant:'quiet'});
   const element=el('div',{id:'rf-user-column-choices',class:'rf-column-options-list',role:'group','aria-label':'Columns'},
-    el('div',{class:'rf-column-guide'},el('strong',{},'Column order'),
-      el('span',{},'Use the arrows to move columns. Saved in this browser.'),reset),
+    el('div',{class:'rf-column-guide'},el('strong',{},'Column order and width'),
+      el('span',{},'Max width in characters (6–200). Use arrows to reorder. Saved in this browser.'),reset),
     selected,hidden);
 
   function move(from,to){
@@ -36,7 +36,11 @@ export function userColumnPicker({definitions,layout,onVisibility,onOrder}){
       onVisibility();
     }});
     const check=el('label',{},input,label);
-    entries.set(key,{input,check});
+    const width=el('input',{type:'number',class:'rf-column-width',min:6,max:200,step:1,inputmode:'numeric',
+      'aria-label':'Maximum width for '+label,title:'Maximum width in characters · '+label,
+      oninput:()=>{if(layout.setWidth(key,Number(width.value)))onWidth(key,Number(width.value));},
+      onchange:()=>{width.value=String(layout.width(key));}});
+    entries.set(key,{input,check,width});
   }
   function paint(){
     const focused=document.activeElement;
@@ -46,8 +50,9 @@ export function userColumnPicker({definitions,layout,onVisibility,onOrder}){
       if(!item.chip){
         item.left=arrow(column,-1);
         item.right=arrow(column,1);
-        item.chip=el('div',{class:'rf-column-chip'},item.left,item.check,item.right);
-      }else if(!item.chip.contains?.(item.check))item.chip.replaceChildren(item.left,item.check,item.right);
+        item.chip=el('div',{class:'rf-column-chip'},item.left,item.check,item.width,item.right);
+      }else if(!item.chip.contains?.(item.check))item.chip.replaceChildren(item.left,item.check,item.width,item.right);
+      item.width.value=String(layout.width(column.key));
       item.left.disabled=i===0;
       item.right.disabled=i===visible.length-1;
       item.input.checked=true;

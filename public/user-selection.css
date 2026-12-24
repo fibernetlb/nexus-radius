@@ -159,3 +159,9 @@ html :is(.rf-action-grid,.us-menu) .us-action>.us-action-icon{
  html[data-pulse] .pl-shell .rf-user-tools .rf-button{padding-inline:6px;white-space:normal}
  html[data-pulse] .pl-shell .rf-user-tools .rf-user-search .rf-button{max-width:46%}
 }
+.rf-column-chip .rf-column-width{box-sizing:border-box;width:56px;min-width:0;height:26px;padding:2px 3px;border:1px solid var(--rf-control-line);border-radius:5px;background:var(--rf-canvas);color:var(--rf-text);font:inherit;text-align:center}
+.rf-column-chip .rf-column-width:focus{outline:2px solid #f97316}
+html[data-pulse] .rf-main table.rf-table:has(.rf-sized-cell){width:max-content;min-width:0}
+html[data-pulse] .rf-main .rf-table .rf-sized-cell{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.rf-sized-cell .rf-sort-button{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:540px){.rf-column-chip{width:100%;min-width:0}.rf-column-chip label{flex:1;min-width:0;overflow:hidden}}
