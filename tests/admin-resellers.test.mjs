@@ -376,3 +376,24 @@ test('negative corrections respect each saved limit and global credit switch',t=
  }
  assert.equal(s.db.prepare("SELECT count(*) n FROM reference_wallet_entries WHERE type='balance_correction'").get().n,4);
 });
+
+test('Admin Reseller is independently editable and assigned without changing roles',t=>{
+ const {s,call,add,patch,password}=fixture(t);
+ const path='/permissions/groups', groups=call('GET',path);
+ const group=groups.items.find(g=>g.name==='Admin Reseller');
+ assert.deepEqual(group.permissions,[]);
+ assert.equal(groups.system_group.locked,true);
+ assert.notEqual(group.id,groups.system_group.id);
+ const row=add('assigned-reseller');
+ const read=()=>call('GET','/resellers/'+row.id);
+ assert.ok(!read().dashboard_group_id);
+ assert.ok(read().dashboard_groups.some(g=>g.id===group.id));
+ assert.ok(!read().dashboard_groups.some(g=>g.id===groups.system_group.id));
+ assert.throws(()=>patch(row,{dashboard_group_id:groups.system_group.id}));
+ call('PATCH',path+'/'+group.id,{revision:group.revision,permissions:['view_users']});
+ patch(row,{dashboard_group_id:group.id});
+ assert.equal(read().dashboard_group_id,group.id);
+ assert.equal(s.login('assigned-reseller',password).actor.role,'reseller');
+ assert.deepEqual(call('GET',path+'/'+group.id).permissions,['view_users']);
+ assert.deepEqual(call('GET',path).system_group,groups.system_group);
+});

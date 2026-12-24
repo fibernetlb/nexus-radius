@@ -44,8 +44,8 @@ function profileFields(currency) {
     {name:'login',label:'Username',required:true,autocomplete:'off',props:{maxlength:254}},
     {name:'parent_reseller_id',label:'Parent',type:'select',read:r=>r.parent_reseller_id || ''},
     {name:'status',label:'Status',type:'select',options:['active','suspended']},
-    {name:'permission_group',label:'Group',type:'select',options:typeOptions,
-      help:'Directory category only. Both groups have reseller permissions.'},
+    {name:'permission_group',label:'List category',type:'select',options:typeOptions,
+      help:'Used for list filters only. This grants no permissions.'},
     {name:'phone',label:'Phone',props:{maxlength:80}},
     {name:'contact_email',label:'Email',type:'email',props:{maxlength:254}},
     {name:'address',label:'Address',props:{maxlength:500}},
@@ -94,7 +94,7 @@ export function resellerForm({rows,row=null,settings,passwordField}) {
   if(row&&Array.isArray(row.dashboard_groups)){
     const options=[{value:'',label:'No group — hide all tabs'},...row.dashboard_groups.map(g=>({value:g.id,label:g.name}))];
     if(row.dashboard_group_id&&!options.some(o=>o.value===row.dashboard_group_id))options.push({value:row.dashboard_group_id,label:'Unavailable group — no tabs'});
-    fields.push({name:'dashboard_group_id',type:'select',label:'Permission group',options,help:'Controls dashboard tabs only. Refresh the reseller session after changing groups.'});
+    fields.push({name:'dashboard_group_id',type:'select',label:'Permission group',options,help:'Admin Reseller grants only selected permissions. Global permissions apply across the server.'});
   }
   const byName = Object.fromEntries(fields.map(f=>[f.name,f]));
   byName.parent_reseller_id.options = parentOptions(rows,row);

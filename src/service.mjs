@@ -1294,6 +1294,15 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     const mail = normalizeOperatorLogin(adminEmail), hash = hashPassword(password(adminPassword, 'Administrator password', 8));
     run('INSERT INTO operators VALUES(?,?,?,?,?,?,?,?)', randomId(), 'admin', null, mail, 'Administrator', hash, 'active', iso());
   }
+  // A normal editable group. Keep edits, renames and soft deletions across restarts.
+  const adminResellerGroup = 'a6a2a83c-293e-4a20-baa4-1b8737c3d203';
+  run(`INSERT INTO reference_resources(id,kind,reseller_id,payload_json,revision,created_by,created_at,updated_at)
+       SELECT ?, 'permission_group', NULL, ?, 1, id, ?, ? FROM operators
+       WHERE role='admin' AND reseller_id IS NULL AND NOT EXISTS (
+         SELECT 1 FROM reference_resources WHERE id=? OR
+           (kind='permission_group' AND lower(trim(json_extract(payload_json,'$.name')))='admin reseller')
+       ) ORDER BY created_at,id LIMIT 1`, adminResellerGroup,
+       JSON.stringify({name:'Admin Reseller',permissions:[]}), iso(), iso(), adminResellerGroup);
   if (demo && !get('SELECT id FROM plans LIMIT 1')) seedDemo();
   function seedDemo() {
     const actor = actorFields(get('SELECT * FROM operators WHERE role=\'admin\' LIMIT 1'));
