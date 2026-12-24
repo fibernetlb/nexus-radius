@@ -122,3 +122,22 @@ test('partial cancellation submits count',async t=>{
  await a.body.button('Cancel scheduled renewal').events.click();
  assert.equal(a.calls[1].body.cancel_months,2);
 });
+
+test('existing monthly renewal opens add without cancellation',async t=>{
+ const a=await ui(t,{enabled:true,can_extend:true,remaining:3,scheduled_dates:['A','B','C'],approved_amount_cents:1300,approved_currency:'USD'});
+ const count=a.body.querySelectorAll('input')[0];
+ count.value='2';count.events.input();
+ assert.match(a.body.textContent,/5 scheduled renewals/);
+ await a.body.button('Add months').events.click();
+ assert.equal(a.calls[1].body.add_months,2);
+ assert.equal(a.calls[1].body.enabled,true);
+ assert.equal(a.calls.length,2);
+});
+test('switching to cancel removes only selected months',async t=>{
+ const a=await ui(t,{enabled:true,can_extend:true,remaining:3,scheduled_dates:['A','B','C'],approved_amount_cents:1300,approved_currency:'USD'});
+ const op=a.body.querySelectorAll('select')[0];
+ op.value='cancel';op.events.change();
+ await a.body.button('Cancel scheduled renewal').events.click();
+ assert.equal(a.calls[1].body.cancel_months,1);
+ assert.equal(a.calls[1].body.enabled,false);
+});

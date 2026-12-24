@@ -1004,3 +1004,8 @@ html[data-dashboard-style=reference] .rf-user-list .rf-expiry-stack{display:grid
 html[data-dashboard-style=reference] .rf-user-list .rf-expiry-stack .rf-scheduled-date{display:inline-flex;align-items:center;gap:4px;font-weight:650}
 html[data-dashboard-style=reference] .rf-user-list .rf-expiry-stack :is(.rf-scheduled-date,.rf-scheduled-date *,small){color:#e86100!important}
 html[data-dashboard-style=reference] .rf-scheduled-date b{background:#fff1df;border-radius:5px;padding:2px 4px}
+
+.rf-renew-extension{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:10px;margin-top:16px}
+.rf-renew-extension .rf-field{display:grid;gap:5px;min-width:0;font-size:13px;font-weight:600}
+.rf-renew-extension :is(input,select){font:inherit;width:100%;min-width:0;box-sizing:border-box;border:1px solid #99a0aa88;border-radius:7px;background:transparent;color:inherit;padding:7px;height:38px}
+.rf-renew-extension p{grid-column:1/-1;margin:0;padding:10px;background:#ff810016;border-left:3px solid #ff8100;border-radius:6px;line-height:1.5;font-size:13px}

@@ -30,12 +30,31 @@ export async function openRecharge({base,user,request,confirmPurchase,details,me
   const error = el('p',{class:'rf-form-error',role:'alert',hidden:true});
   const monthly=state.billing_terms?.unit==='month'&&state.billing_terms.count===1&&
     (state.billing_terms.service_price_cents??state.amount_cents)===state.amount_cents;
-  const max=state.enabled?state.remaining||1:monthly?120:1;
+  let max=state.enabled?state.remaining||1:monthly?120:1;
   const count=el('input',{type:'number',value:'1',min:1,max,step:1,'aria-label':state.enabled?'Months to cancel':'Months to schedule'});
   const summary=el('p',{'aria-live':'polite'});
+  const operation=state.can_extend?el('select',{'aria-label':'Schedule action'},el('option',{value:'add'},'Add months'),el('option',{value:'cancel'},'Cancel months')):null;
+  const adding=()=>operation&&operation.value!=='cancel';
+  const submit=state.can_extend?button('Add months',()=>change(adding()),{variant:'primary'}):null;
+  const caption=el('span',{},'Months to add');
+  function choose(){
+    max=adding()?120-state.remaining:state.remaining;
+    count.setAttribute('max',max);
+    count.value='1';
+    caption.textContent=adding()?'Months to add':'Months to cancel';
+    count.setAttribute('aria-label',caption.textContent);
+    submit.textContent=adding()?'Add months':'Cancel scheduled renewal';
+    submit.className='rf-button rf-button--'+(adding()?'primary':'danger');
+    preview();
+  }
+  operation?.addEventListener('change',choose);
   function preview(){
     const n=Number(count.value);
     if(!Number.isInteger(n)||n<1||n>max){summary.textContent='Choose 1 to '+max+'.';return;}
+    if(adding()){
+      summary.textContent=state.remaining+' + '+n+' = '+(state.remaining+n)+' scheduled renewals · '+money(state.approved_amount_cents,state.approved_currency)+' per month. No charge today.';
+      return;
+    }
     const left=max-n;
     summary.textContent=state.enabled?(left?left+' remaining · Projected expiry '+date(state.scheduled_dates[left-1]):'Cancel the entire schedule. Current paid expiry stays unchanged.'):
       n+' × '+money(state.amount_cents,state.currency)+' = '+money(n*state.amount_cents,state.currency)+' across '+n+' renewals.';
@@ -47,17 +66,20 @@ export async function openRecharge({base,user,request,confirmPurchase,details,me
     if(!Number.isInteger(n)||n<1||n>max){preview();return;}
     busy = true;
     error.hidden = true;
+    if(operation)operation.disabled=true;
+    count.disabled=true;
     for (const control of d.querySelectorAll('button')) control.disabled = true;
     const body = {enabled,revision:state.revision};
-    if(max>1)body[enabled?'months':'cancel_months']=n;
+    if(adding())body.add_months=n;
+    else if(max>1)body[enabled?'months':'cancel_months']=n;
     if (enabled) Object.assign(body,{
-      mode:'once',confirm_amount_cents:state.amount_cents,currency:state.currency,plan_id:state.plan_id,
+      ...(adding()?{}:{mode:'once'}),confirm_amount_cents:adding()?state.approved_amount_cents:state.amount_cents,currency:state.currency,plan_id:state.plan_id,
       reseller_id:state.reseller_id,expected_valid_until:state.valid_until,terms_hash:state.terms_hash
     });
     try {
       await request(endpoint,{method:'PUT',body});
       d.close();
-      toast(enabled?'Scheduled '+n+' renewal(s) starting '+date(state.valid_until):'Cancelled '+n+' renewal(s).');
+      toast(adding()?'Added '+n+' month(s). '+(state.remaining+n)+' renewals remaining.':enabled?'Scheduled '+n+' renewal(s) starting '+date(state.valid_until):'Cancelled '+n+' renewal(s).');
       refresh();
     } catch (e) {
       error.textContent = e.message;
@@ -65,6 +87,8 @@ export async function openRecharge({base,user,request,confirmPurchase,details,me
       if (!d.open) toast(e.message,true);
     } finally {
       busy = false;
+      if(operation)operation.disabled=false;
+      count.disabled=false;
       for (const control of d.querySelectorAll('button')) control.disabled = false;
     }
   }
@@ -82,7 +106,8 @@ export async function openRecharge({base,user,request,confirmPurchase,details,me
     else if (!state.eligible) content.append(message(state.unavailable_reason,'error'));
     else if (state.terms_changed) content.append(message('The approved terms have changed. Cancel this schedule and review the new terms to keep the renewal.','error'));
     else if (!state.can_purchase) content.append(message('The reseller needs to add funds before expiry.','error'));
-    actions.push(button('Cancel scheduled renewal',()=>change(false),{variant:'danger'}));
+    if(submit)actions.push(submit);
+    else actions.push(button('Cancel scheduled renewal',()=>change(false),{variant:'danger'}));
   } else if (state.eligible) {
     const format = cents=>money(cents,state.currency);
     const customer = state.customer_invoice, terms = state.billing_terms;
@@ -97,7 +122,10 @@ export async function openRecharge({base,user,request,confirmPurchase,details,me
     if (!state.can_purchase) content.append(message('The reseller needs to add funds before expiry.','error'));
     actions.push(button('Schedule Renew',()=>change(true),{variant:'primary'}));
   }
-  if(max>1){
+  if(operation){
+    choose();
+    content.append(el('div',{class:'rf-renew-extension'},el('label',{class:'rf-field'},'Schedule action',operation),el('label',{class:'rf-field'},caption,count),summary));
+  }else if(max>1){
     preview();
     content.append(el('label',{class:'rf-field'},state.enabled?'Months to cancel':'Months to schedule',count),summary);
   }

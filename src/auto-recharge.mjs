@@ -152,7 +152,8 @@ export function createAutoRecharge(ctx) {
   function review(actor, sub) {
     const row = enrollment(sub.id), policy = policyEnabled();
     let reason = policy ? unavailable(sub) : 'Automatic recharge is disabled in User Policies.';
-    if (!reason && Date.parse(sub.valid_until) <= now()) reason = 'Renew expired service before scheduling a recharge.';
+    const retrying=row?.enabled&&row.last_status==='waiting_funds'&&row.reseller_id===sub.reseller_id;
+    if (!reason && !retrying && Date.parse(sub.valid_until) <= now()) reason = 'Renew expired service before scheduling a recharge.';
     let quote;
     if (!reason) {
       try { quote = quoteRenewal(actor, sub.id); }
@@ -164,11 +165,17 @@ export function createAutoRecharge(ctx) {
     const matches = row && row.reseller_id === sub.reseller_id;
     const stored=matches&&row.enabled?schedule(sub.id):null;
     const dates=stored?JSON.parse(stored.dates):matches&&row.enabled?[quote?.billing_terms?.period_end??null]:[];
-    const changed = Boolean(matches && row.enabled && quote &&
+    const signer={id:row?.authorized_by};
+    const delayed=retrying&&quote&&stored?.agreement===agreement(signer,sub,quote)&&quote.amount_cents<=row.amount_cents;
+    const changed = Boolean(matches && row.enabled && quote && !delayed &&
       termsHash({id:row.authorized_by},sub,quote) !== row.terms_hash);
     return {
       subscriber_id: sub.id, reseller_id: sub.reseller_id, reseller_name: sub.reseller_name, plan_id: sub.plan_id,
       valid_until: sub.valid_until, policy_enabled: policy, eligible: !reason, unavailable_reason: reason, revision: row?.revision ?? 0,
+      can_extend:Boolean(matches&&row.enabled&&quote&&!changed&&dates.length<120&&
+        sub.plan_id===row.plan_id&&sub.valid_until===row.expected_valid_until&&
+        quote.billing_terms.unit==='month'&&quote.billing_terms.count===1&&
+        (quote.billing_terms.service_price_cents??quote.amount_cents)===row.amount_cents&&operator(row.authorized_by)),
       scheduled_dates:dates, remaining:dates.length,
       enabled: Boolean(matches && row.enabled), mode: matches ? row.mode : 'once', terms_changed: changed,
       next_at: matches ? row.next_at : null, last_status: matches ? row.last_status : null,
@@ -186,7 +193,7 @@ export function createAutoRecharge(ctx) {
     if (!body || typeof body !== 'object' || Array.isArray(body) || typeof body.enabled !== 'boolean')
       fail(400, 'Choose whether to enable automatic recharge.');
     const allowed = ['enabled', 'revision',body.enabled?'months':'cancel_months'];
-    if (body.enabled) allowed.push('confirm_amount_cents', 'currency', 'reseller_id', 'plan_id', 'expected_valid_until', 'terms_hash', 'mode');
+    if (body.enabled) allowed.push('add_months','confirm_amount_cents', 'currency', 'reseller_id', 'plan_id', 'expected_valid_until', 'terms_hash', 'mode');
     if (Object.keys(body).some(field => !allowed.includes(field))) fail(400, 'Unsupported automatic recharge field.');
     const row = enrollment(sub.id);
     if (body.revision !== (row?.revision ?? 0)) fail(409, 'Recharge settings changed. Reload the subscriber.');
@@ -209,7 +216,24 @@ export function createAutoRecharge(ctx) {
     }
     const state = review(actor, sub);
     if (!state.eligible) fail(409, state.unavailable_reason);
-    if (state.enabled) fail(409,'Cancel the existing renewal before scheduling a new one.');
+    if(Object.hasOwn(body,'add_months')){
+      if(!state.can_extend)fail(409,'This schedule cannot be extended. Check the monthly terms and remaining count.');
+      const n=body.add_months;
+      if(!Number.isSafeInteger(n)||n<1||n+state.remaining>120||Object.hasOwn(body,'months')||body.mode!==undefined)
+        fail(400,'Choose 1 to '+(120-state.remaining)+' additional months.');
+      if(body.confirm_amount_cents!==row.amount_cents||body.currency!==row.currency||body.terms_hash!==state.terms_hash||
+        body.expected_valid_until!==row.expected_valid_until||body.reseller_id!==row.reseller_id||body.plan_id!==row.plan_id)
+        fail(409,'Review the current schedule before adding months.');
+      const stored=schedule(sub.id),quote=quoteRenewal(actor,sub.id);
+      const signature=agreement({id:row.authorized_by},sub,quote);
+      if(stored&&stored.agreement!==signature)fail(409,'The approved renewal terms changed.');
+      const dates=project(sub.valid_until,quote.billing_terms,state.remaining+n);
+      saveSchedule(sub.id,dates,signature,stored?.waiting??0);
+      run('UPDATE auto_recharge SET revision=revision+1,updated_at=? WHERE subscriber_id=?',iso(),sub.id);
+      audit(actor,'Scheduled renewals extended',sub.id+', added '+n+', remaining '+dates.length+', monthly '+row.amount_cents+' '+row.currency+' cents',sub.reseller_id);
+      return review(actor,sub);
+    }
+    if (state.enabled) fail(409,'Use Add months to extend the existing schedule.');
     if (body.mode !== undefined && body.mode !== 'once') fail(400, 'Select a single recharge.');
     if (body.reseller_id !== state.reseller_id || body.plan_id !== state.plan_id || body.currency !== state.currency ||
         body.confirm_amount_cents !== state.amount_cents || body.expected_valid_until !== state.valid_until ||

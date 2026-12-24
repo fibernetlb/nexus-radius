@@ -353,3 +353,33 @@ test('old approvals have a projected expiry without adding extra renewals',t=>{
  assert.equal(row.scheduled_until,'2027-02-05T10:00:00.000Z');
  assert.equal(row.scheduled_count,1);
 });
+
+test('extend without replacing, double submitting or moving money',t=>{
+ const f=fixture(t);
+ const s=f.update({...f.schedule(),months:3});
+ const add={...f.schedule(s),add_months:2};
+ for(const n of [0,-1,1.5,118])assert.throws(()=>f.update({...add,add_months:n}),{status:400});
+ assert.throws(()=>f.update({...add,confirm_amount_cents:1}),{status:409});
+ const before=f.history(),r=f.update(add);
+ assert.deepEqual(f.history(),before);
+ assert.equal(r.remaining,5);
+ assert.deepEqual(r.scheduled_dates.slice(0,3),s.scheduled_dates);
+ assert.equal(r.next_at,s.next_at);
+ assert.throws(()=>f.update(add),{status:409});
+ f.at(s.next_at);
+ assert.equal(f.api.tick().paid,1);
+ assert.equal(f.state().remaining,4);
+ assert.equal(f.balance(),3700);
+});
+test('extending while waiting for credit keeps retry paused',t=>{
+ const f=fixture(t,{funds:10});
+ const s=f.update(f.schedule());
+ f.at(s.next_at);
+ assert.equal(f.api.tick().waiting,1);
+ const r=f.update({...f.schedule(),add_months:1});
+ assert.equal(r.last_status,'waiting_funds');
+ assert.equal(f.api.tick().checked,0);
+ f.topUp(1500);
+ assert.equal(f.api.tick().paid,1);
+ assert.equal(f.state().remaining,1);
+});
