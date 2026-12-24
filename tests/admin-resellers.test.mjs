@@ -356,3 +356,23 @@ test('balance corrections use the current balance, preserve entries and reject s
  assert.deepEqual(entries.map(e=>e.amount_cents),[12345,-11345,12345,-11345]);
  assert.equal(s.db.prepare('SELECT count(*) n FROM payments').get().n,0);
 });
+
+test('negative corrections respect each saved limit and global credit switch',t=>{
+ const {s,add,patch,call}=fixture(t),path='/settings/preferences/billing-cycle';
+ const enable=allow_reseller_credit=>call('PATCH',path,{revision:call('GET',path).revision,values:{allow_reseller_credit}});
+ const set=(row,expected_cents,target_cents,extra={})=>patch(row,{...extra,balance_correction:{currency:'USD',expected_cents,target_cents}});
+ enable(true);
+ const parent=add('negative-parent'),child=add('negative-child',{parent_reseller_id:parent.id});
+ for(const [row,limit] of [[parent,10000],[child,5000]]){
+   const saved=set(row,0,-limit,{credit_limit_cents:limit});
+   assert.equal(saved.wallet[0].balance_cents,-limit);
+   assert.throws(()=>set(saved,-limit,-limit-1),/Minimum balance/);
+   assert.throws(()=>set(saved,-limit,-limit-1,{credit_limit_cents:limit-1}));
+   enable(false);
+   const reduced=set(saved,-limit,-100);
+   assert.equal(reduced.wallet[0].balance_cents,-100);
+   assert.throws(()=>set(reduced,-100,-101),/Minimum balance/);
+   enable(true);
+ }
+ assert.equal(s.db.prepare("SELECT count(*) n FROM reference_wallet_entries WHERE type='balance_correction'").get().n,4);
+});

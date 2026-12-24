@@ -31,7 +31,13 @@ const resetDebit=`NEW.type='daily_fup_reset' AND NEW.invoice_id IS NULL AND NEW.
               AND r.id=a.owner_id AND r.status='active' AND s.status='active'
               AND json_extract(pl.service_settings_json,'$.billing.reset_fup_price')=-NEW.amount_cents/100.0)`;
 const previousGuard=walletGuard(serviceDebit);
-export const WALLET_CREDIT_GUARD=walletGuard(`((${serviceDebit}) OR (${resetDebit}))`);
+const resetGuard=walletGuard(`((${serviceDebit}) OR (${resetDebit}))`);
+const correctionDebit=`NEW.type='balance_correction' AND NEW.amount_cents<0
+            AND NEW.invoice_id IS NULL AND NEW.transfer_id IS NULL
+            AND EXISTS (SELECT 1 FROM operators o WHERE o.id=NEW.operator_id
+              AND o.role='admin' AND o.status='active' AND o.reseller_id IS NULL
+              AND NOT EXISTS (SELECT 1 FROM reference_operator_access WHERE operator_id=o.id))`;
+export const WALLET_CREDIT_GUARD=walletGuard(`((${serviceDebit}) OR (${resetDebit}) OR (${correctionDebit}))`);
 
 export function migrateResetCredit(db){
   const canonical=sql=>sql?.replace(' IF NOT EXISTS','').replace(/\s+/g,' ').trim().replace(/;$/,'');
@@ -40,7 +46,7 @@ export function migrateResetCredit(db){
   db.exec('BEGIN IMMEDIATE');
   try{
     const current=read();
-    if(current===canonical(previousGuard)){
+    if(current===canonical(previousGuard)||current===canonical(resetGuard)){
       db.exec('DROP TRIGGER wallet_reseller_credit');
       db.exec(WALLET_CREDIT_GUARD);
     }else if(current!==canonical(WALLET_CREDIT_GUARD))throw Error('Unexpected wallet credit guard. Review before updating.');
@@ -48,7 +54,7 @@ export function migrateResetCredit(db){
   }catch(e){db.exec('ROLLBACK');throw e;}
 }
 
-// Credit covers assigned service sales and paid daily FUP resets. Customer
+// Credit covers service sales, paid FUP resets and full-admin corrections. Customer
 // wallets, cash withdrawals and account transfers are always prepaid.
 export function creditLimit(get, resellerId, currency) {
   if (!resellerId) return 0;

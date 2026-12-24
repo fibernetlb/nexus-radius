@@ -615,22 +615,6 @@ export function createReferenceSubscribers(ctx) {
   };
   api.updateReferenceReseller=(actor,resellerId,data)=>{
     resellerWrite(actor,resellerId,data);keys(data,[...resellerFields,'balance_correction']);return tx(()=>{const core=managedReseller(actor,resellerId),p=resellerProfile(core.id);revision(data,p.revision);if(p.deleted_at)fail(409,'This reseller is archived');const parentId=Object.hasOwn(data,'parent_reseller_id')?parentValid(core.id,data.parent_reseller_id):p.parent_reseller_id,settings=resellerData(data,p.settings),name=data.name===undefined?core.name:text(data.name,'Reseller name'),status=choice(data.status??core.status,['active','suspended'],'reseller status');
-      if(Object.hasOwn(data,'balance_correction')){
-        const correction=data.balance_correction;
-        keys(correction,['expected_cents','target_cents','currency']);
-        if(actor.role!=='admin'||actor.read_only||actor.admin_view||!get("SELECT 1 FROM operators WHERE id=? AND role='admin' AND status='active' AND reseller_id IS NULL",actor.id)||
-          get('SELECT 1 FROM reference_operator_access WHERE operator_id=?',actor.id))fail(403,'Full administrator access required for balance corrections');
-        const owner={kind:'reseller',id:core.id},code=currency();
-        const before=balance(accountFor(owner,code));
-        if(correction.currency!==code||correction.expected_cents!==before)fail(409,'Wallet balance or currency changed. Reopen the reseller before saving.');
-        const target=integer(correction.target_cents,'Corrected balance',Math.min(before,0),MAX_BALANCE);
-        if(target!==before){
-          const note='Balance correction · '+code+' cents '+before+' → '+target;
-          append(actor,owner,code,target-before,{type:'balance_correction',operation_id:randomId(),note});
-          audit(actor,'Reseller balance corrected',note,core.id);
-        }
-      }
-      if(settings.credit_limit_cents<p.settings.credit_limit_cents&&walletSummary('reseller',core.id).some(row=>row.balance_cents < -settings.credit_limit_cents))fail(409,'Collect outstanding credit before lowering the limit below the current debt');
       const op=primaryResellerOperator(core.id);if(!op)fail(409,'Reseller operator is missing');const login=data.login===undefined?op.email:normalizeOperatorLogin(data.login);if(data.password!==undefined)fail(400,'Use new_password when editing a reseller');const hash=data.new_password===undefined||data.new_password===''?op.password_hash:hashPassword(resellerPassword(data.new_password));
       // Web access is independent of subscriber service. Authentication also checks
       // the reseller status, so lifting a suspension cannot unlock a disabled login.
@@ -643,6 +627,24 @@ export function createReferenceSubscribers(ctx) {
       else if(login!==op.email||hash!==op.password_hash||operatorStatus!==op.status)run('DELETE FROM login_sessions WHERE operator_id=?',op.id);
       const now=iso();
       run('INSERT INTO reference_reseller_profiles VALUES(?,?,?,?,?,?,NULL) ON CONFLICT(reseller_id) DO UPDATE SET parent_reseller_id=excluded.parent_reseller_id,settings_json=excluded.settings_json,revision=excluded.revision,updated_at=excluded.updated_at',core.id,parentId,JSON.stringify(settings),p.revision+1,p.created_at??now,now);
+      if(Object.hasOwn(data,'balance_correction')){
+        const correction=data.balance_correction;
+        keys(correction,['expected_cents','target_cents','currency']);
+        if(actor.role!=='admin'||actor.read_only||actor.admin_view||!get("SELECT 1 FROM operators WHERE id=? AND role='admin' AND status='active' AND reseller_id IS NULL",actor.id)||
+          get('SELECT 1 FROM reference_operator_access WHERE operator_id=?',actor.id))fail(403,'Full administrator access required for balance corrections');
+        const owner={kind:'reseller',id:core.id},code=currency();
+        const before=balance(accountFor(owner,code));
+        if(correction.currency!==code||correction.expected_cents!==before)fail(409,'Wallet balance or currency changed. Reopen the reseller before saving.');
+        const target=integer(correction.target_cents,'Corrected balance',-MAX_MONEY,MAX_BALANCE);
+        const floor=Math.min(before,-creditLimit(get,core.id,code));
+        if(target<floor)fail(409,'Minimum balance is '+code+' '+(floor/100).toFixed(2)+'. Check reseller credit and the account limit.');
+        if(target!==before){
+          const note='Balance correction · '+code+' cents '+before+' → '+target;
+          append(actor,owner,code,target-before,{type:'balance_correction',operation_id:randomId(),note});
+          audit(actor,'Reseller balance corrected',note,core.id);
+        }
+      }
+      if(settings.credit_limit_cents<p.settings.credit_limit_cents&&walletSummary('reseller',core.id).some(row=>row.balance_cents < -settings.credit_limit_cents))fail(409,'Collect outstanding credit before lowering the limit below the current debt');
       applyResellerServices(actor,core.id,data,parentId);
       audit(actor,'Reseller updated',name,core.id);
       if(operatorStatus!==op.status)audit(actor,operatorStatus==='active'?'Reseller login enabled':'Reseller login disabled',name,core.id);
@@ -658,7 +660,7 @@ export function createReferenceSubscribers(ctx) {
     if(resellerId&&get('SELECT 1 FROM reference_reseller_profiles WHERE reseller_id=? AND deleted_at IS NOT NULL',resellerId))
       fail(409,'Archived resellers cannot receive or send wallet funds');
   }
-  function append(actor,owner,code,delta,{type,operation_id,note='',transfer_id=null,invoice_id=null}){if(owner.kind==='reseller')requireOpenReseller(owner.id);integer(Math.abs(delta),'Wallet amount',1,MAX_MONEY);const account=accountFor(owner,code,true),next=balance(account)+delta;const limit=owner.kind==='reseller'&&type==='invoice_payment'?creditLimit(get,owner.id,code):0;if(delta<0&&next < -limit)fail(409,'Insufficient available wallet balance');if(!Number.isSafeInteger(next)||next>MAX_BALANCE)fail(400,'Wallet balance exceeds its supported bound');const entryId=randomId();run('INSERT INTO reference_wallet_entries VALUES(?,?,?,?,?,?,?,?,?,?,?)',entryId,account.id,delta,next,type,operation_id,transfer_id,invoice_id,note,actor.id,iso());run('UPDATE reference_wallet_accounts SET revision=revision+1 WHERE id=?',account.id);return get('SELECT * FROM reference_wallet_entries WHERE id=?',entryId);}
+  function append(actor,owner,code,delta,{type,operation_id,note='',transfer_id=null,invoice_id=null}){if(owner.kind==='reseller')requireOpenReseller(owner.id);integer(Math.abs(delta),'Wallet amount',1,type==='balance_correction'?MAX_BALANCE+MAX_MONEY:MAX_MONEY);const account=accountFor(owner,code,true),next=balance(account)+delta;const limit=owner.kind==='reseller'&&['invoice_payment','balance_correction'].includes(type)?creditLimit(get,owner.id,code):0;if(delta<0&&next < -limit)fail(409,'Insufficient available wallet balance');if(!Number.isSafeInteger(next)||next>MAX_BALANCE)fail(400,'Wallet balance exceeds its supported bound');const entryId=randomId();run('INSERT INTO reference_wallet_entries VALUES(?,?,?,?,?,?,?,?,?,?,?)',entryId,account.id,delta,next,type,operation_id,transfer_id,invoice_id,note,actor.id,iso());run('UPDATE reference_wallet_accounts SET revision=revision+1 WHERE id=?',account.id);return get('SELECT * FROM reference_wallet_entries WHERE id=?',entryId);}
   api.getWallet=(actor,query)=>{actorCheck(actor);const q=queryObject(query),owner=walletOwner(actor,q.owner_kind??(actor.role==='reseller'?'reseller':'subscriber'),q.owner_id??actor.reseller_id),code=q.currency??currency();if(typeof code!=='string'||!/^[A-Z]{3}$/.test(code))fail(400,'Use a three-letter wallet currency');const account=accountFor(owner,code),rows=account?all('SELECT e.*,o.name operator_name FROM reference_wallet_entries e JOIN operators o ON o.id=e.operator_id WHERE e.account_id=? ORDER BY e.created_at DESC,e.id',account.id):[];const filter=choice(q.status??'all',['all','added','withdrawn','invoices'],'wallet filter');const selected=rows.filter(row=>filter==='all'||filter==='added'&&row.amount_cents>0||filter==='withdrawn'&&row.amount_cents<0&&row.type!=='invoice_payment'||filter==='invoices'&&row.type==='invoice_payment');return{owner_kind:owner.kind,owner_id:owner.id,currency:code,balance_cents:balance(account),balances:walletSummary(owner.kind,owner.id),...paginate(selected,q),local_only:true,external_delivery:false};};
   api.adjustWallet=(actor,data)=>{keys(data,['owner_kind','owner_id','direction','amount_cents','confirm_amount_cents','currency','note','request_id']);actorCheck(actor);const owner=walletOwner(actor,data.owner_kind,data.owner_id);if(owner.kind==='reseller')actorCheck(actor,!ctx.hasGrant?.(actor,'manage_wallets'));const direction=choice(data.direction,['add','withdraw'],'wallet direction'),amount=integer(data.amount_cents,'Amount in cents',1,MAX_MONEY);if(data.confirm_amount_cents!==amount)fail(400,'Confirmation amount must match exactly');const code=currencyValue(data.currency),note=text(data.note??'','Wallet note',1000,true);return operation(actor,data.request_id,'wallet-adjustment',data,()=>{append(actor,owner,code,direction==='add'?amount:-amount,{type:direction==='add'?'manual_credit':'manual_withdrawal',operation_id:actor.id+':'+data.request_id,note});audit(actor,'Local wallet entry recorded',`${owner.kind}; ${direction}; ${amount} ${code} cents`,owner.kind==='reseller'?owner.id:owner.owner.reseller_id);return api.getWallet(actor,{owner_kind:owner.kind,owner_id:owner.id,currency:code});});};
   const assignedResellerPurchase=Symbol('assigned-reseller-service-purchase');

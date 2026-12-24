@@ -23,8 +23,8 @@ export function resellerProfile({rows,row=null,settings,actor}) {
   const before=row?.wallet?.find(w=>w.currency===currency)?.balance_cents??0;
   if(canCorrect)fields.splice(fields.findIndex(f=>f.name==='credit_limit_cents'),0,{
     name:'wallet_target',label:'Wallet balance ('+currency+')',type:'number',required:true,value:before/100,
-    step:0.01,min:Math.min(0,before/100),max:90000000000,
-    help:'Enter the final balance. Corrections do not count as income or fund shares.'
+    step:0.01,min:-10000000,max:90000000000,
+    help:row.supported?.credit_limit_enforcement?'Negative balances are allowed up to the credit limit. No income or share allocation.':'Reseller credit is off. You can reduce existing debt. No income or share allocation.'
   });
   function patch(values) {
     const data={...values};
@@ -64,6 +64,11 @@ export function resellerEditor({actor,api,rows,row=null,settings,request,onSaved
   function refresh() {
     if(busy)return;
     error.hidden=true;
+    const wallet=controls.get('wallet_target');
+    if(wallet){
+      const limit=row.supported?.credit_limit_enforcement?Number(controls.get('credit_limit_cents')?.value||0):0;
+      wallet.min=String(Math.min(0,Number(fields.find(f=>f.name==='wallet_target').value),-limit));
+    }
     const changes=row?fields.filter(f=>f.name&&f.name!=='copy_services'&&f.name!=='new_password'&&
       String(valuesNow(f)??'')!==String(f.value??'')):[];
     function valuesNow(f) {
