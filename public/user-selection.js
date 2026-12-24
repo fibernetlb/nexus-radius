@@ -5,7 +5,7 @@ const actions=new Map([
   ['activate',['Activate','Active status still requires valid service and normal login checks.']],
   ['suspend',['Suspend','Stops access and can disconnect active sessions.']],
   ['disconnect',['Disconnect','Requests disconnection of current sessions. Users with valid service can reconnect.']],
-  ['reset-mac',['Reset MAC','Removes the saved MAC binding and can reconnect affected users.']],
+  ['reset-mac',['Reset MAC','Clears the saved Device MAC and login restriction. Removing an active binding can reconnect users.']],
   ['reset-fup',['Reset daily FUP','Grants complimentary daily quota. Paid resets require the individual account form.']],
   ['reset-monthly-quota',['Reset monthly FUP','Grants a complimentary monthly quota reset.']],
   ['add-days',['Add days','Extends service without charging customers or resellers.']]
@@ -216,7 +216,7 @@ export function createUserSelection({actor,request,toast,refresh,clear,openBulk,
           const result=await prepared.execute();
           changed=result.completed>0||result.uncertain>0;
           const summary=[result.completed+' completed',result.unchanged?result.unchanged+' already in that state':'',
-            action==='disconnect'?result.queued+' sessions queued':'',result.uncertain?result.uncertain+' unconfirmed':'',result.unprocessed?result.unprocessed+' unprocessed':''].filter(Boolean).join(' · ');
+            (action==='disconnect'||action==='reset-mac')?result.queued+' sessions queued':'',result.uncertain?result.uncertain+' unconfirmed':'',result.unprocessed?result.unprocessed+' unprocessed':''].filter(Boolean).join(' · ');
           if(!result.failures.length){
             toast(summary);panel.close();
           }else{

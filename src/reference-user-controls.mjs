@@ -224,8 +224,14 @@ export function createReferenceUserControls(ctx) {
       if(name==='bind-mac'||name==='reset-mac'){
         const previous=getMacBinding(current.id),binding=name==='bind-mac'?mac:null;
         run('INSERT INTO reference_mac_bindings VALUES(?,?,?,?,?) ON CONFLICT(subscriber_id) DO UPDATE SET mac_address=excluded.mac_address,revision=reference_mac_bindings.revision+1,updated_by=excluded.updated_by,updated_at=excluded.updated_at',current.id,binding,1,actor.id,iso());
+        // Clear inventory in the same transaction so a stale editor cannot restore it.
+        if(name==='reset-mac'){
+          run(`UPDATE reference_subscriber_profiles
+            SET settings_json=json_set(settings_json,'$.mac_address',''),revision=revision+1,updated_at=?
+            WHERE subscriber_id=? AND COALESCE(json_extract(settings_json,'$.mac_address'),'')<>''`,iso(),current.id);
+        }
         const queued=previous!==binding?queueReconnect(current.id):0;
-        audit(actor,name==='bind-mac'?'Device MAC bound':'Device MAC binding cleared',current.username,current.reseller_id);
+        audit(actor,name==='bind-mac'?'Device MAC bound':'Device MAC and binding cleared',current.username,current.reseller_id);
         return {subscriber_id:current.id,mac_address:binding,mac_binding_active:binding!==null,queued_sessions:queued,policy_delivery_confirmed:false};
       }
       if(name==='rename'){

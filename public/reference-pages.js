@@ -810,7 +810,7 @@ export function createReferencePages(ctx) {
       };
       const diagnosticsFirst=canShowOnlineTorch(actor,row);
       if(diagnosticsFirst)addDiagnostics();
-      const execute=async(action,body={})=>{const result=await request(base+'/'+action,{method:'POST',body:{...body,request_id:crypto.randomUUID()}});toast(result.queued_sessions!=null?'Disconnect queued; check session delivery status':'Action recorded');refresh();return result;};
+      const execute=async(action,body={})=>{const result=await request(base+'/'+action,{method:'POST',body:{...body,request_id:crypto.randomUUID()}});toast((action==='actions/reset-mac'?'Device MAC and login restriction cleared. ':'')+(result.queued_sessions>0?'Disconnect queued. Check session delivery status.':result.queued_sessions===0?'No disconnect queued.':'Action recorded'));refresh();return result;};
       const grant=(action,label,days=false)=>modalEditor(label,[...(days?[number('days','Days',{required:true,min:1,max:366})]:[]),text('reason','Reason',{required:true,type:'textarea'}),check('confirm_complimentary','Confirm this is a complimentary grant without a charge')],{save:values=>request(base+'/actions/'+action,{method:'POST',body:{...values,request_id:crypto.randomUUID()}})});
       add(actor.read_only?'View info':'Edit',()=>tab('info'));
       if(groupDetailTab(actor,'Live graph'))add('View User Sessions',()=>tab('live_graph'));

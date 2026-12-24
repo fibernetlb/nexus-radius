@@ -127,7 +127,19 @@ test('read-only and reseller scope and bound device controls apply to the full s
   f.edit(sub,{revision:1,mobile:'222'},owner);
   assert.equal(f.read(sub).user.mac_address,bound);
   f.act(sub,'reset-mac');
-  assert.equal(f.read(sub).user.mac_address,original);
+  const cleared=f.read(sub).user;
+  assert.equal(cleared.mac_address,'');
+  assert.equal(cleared.profile_mac_address,'');
+  assert.equal(cleared.mac_binding_active,false);
+  assert.equal(cleared.mobile,'222');
+  assert.equal(cleared.revision,3);
+  assert.throws(()=>f.edit(sub,{revision:2,mac_address:original},owner),{status:409});
+  f.edit(sub,{revision:3,mac_address:original},owner);
+  f.act(sub,'reset-mac');
+  assert.equal(f.read(sub).user.mac_address,'');
+  assert.equal(f.read(sub).user.revision,5);
+  f.act(sub,'reset-mac');
+  assert.equal(f.read(sub).user.revision,5);
 });
 
 test('the configured IP stays separate from the current lease and omitted imported fields are preserved',t=>{
