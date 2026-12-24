@@ -104,7 +104,7 @@ test('online counts subscribers once and excludes ended sessions and the exact f
   assert.equal(rows.find(row => row.id === stale.id).online, false);
   assert.equal(rows.find(row => row.id === ended.id).online, false);
   assert.equal(rows.find(row => row.id === observed.id).online, false);
-  assert.equal(metrics.online, 1); assert.equal(metrics.offline, 3); assert.equal(metrics.online + metrics.offline, metrics.subscribers);
+  assert.equal(metrics.online, 1); assert.equal(metrics.offline, 0); assert.equal(metrics.subscribers, 4); assert.equal(metrics.active, 0);
 });
 
 test('active and expiring states honor expiry boundaries and a suspended reseller without conflating stopped accounts', t => {

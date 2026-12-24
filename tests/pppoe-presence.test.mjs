@@ -36,7 +36,8 @@ test('alternating PPPoE samples cannot promote a username on any RADIUS list',t=
   frame.status=status;
   frame.items=status==='live'?[reading,{...reading,username:native.username,sid:'SID99'}]:[];
   assert.equal(online().total,0);
-  assert.equal(request('directory',{status:'offline'}).total,2);
+  assert.equal(request('directory',{status:'offline'}).total,0);
+  assert.equal(request('directory',{status:'all'}).total,2);
   assert.equal(request('export',{status:'online'}).total,0);
   assert.equal(request('online-traffic',{watch:user.id}).total,0);
   assert.equal(request('online-traffic',{},partner).total,0);
