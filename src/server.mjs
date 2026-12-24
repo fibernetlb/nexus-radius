@@ -48,7 +48,7 @@ const liveTrafficClient=demo?null:createLiveTrafficClient();
 const databasePath=env.DATABASE_PATH||resolve('data/nexus.sqlite');
 if(!demo)mkdirSync(dirname(databasePath),{recursive:true,mode:0o700});
 const logWorker=demo?null:await startRadiusLogWorker({path:resolve(dirname(databasePath),'radius-events.sqlite'),key});
-const service = createService({dbPath:databasePath, encryptionKey:key,
+const service = createService({backgroundReplayCleanup:!demo,dbPath:databasePath, encryptionKey:key,
   timezone:env.TIMEZONE || 'Asia/Beirut', adminEmail:adminLogin, adminPassword:env.ADMIN_PASSWORD, demo,version,flowCollectorPort:flowPort,radiusLogging:true,logWorker,liveTrafficClient});
 liveTrafficClient?.start(host=>service.liveTrafficConnection(host));
 // Share one refresh across dashboards during short bursts of navigation.
@@ -435,7 +435,7 @@ catch(error){
   service.logRadiusOperationalEvent('FLOW_SOCKET_FAILED',{source:'netflow_collector'});
   throw error;
 }
-const checkpoints=demo?null:startCheckpoints(databasePath);
+const checkpoints=demo?null:startCheckpoints(databasePath,{replayCleanup:true});
 const dispatcher=createPolicyDispatcher(service,{stopped:()=>closing||demo});
 const tick=()=>dispatcher.tick().catch(error=>{
   if(!closing)service.logRadiusOperationalEvent('POLICY_RECONCILE_FAILED',{source:'node_service'});

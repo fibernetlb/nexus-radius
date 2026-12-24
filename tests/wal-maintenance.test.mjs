@@ -5,7 +5,7 @@ import {mkdtempSync,rmSync,statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {configureWriter,startCheckpoints} from '../src/wal-maintenance.mjs';
+import {configureWriter,startCheckpoints,replayMaintenance} from '../src/wal-maintenance.mjs';
 
 test('background WAL maintenance respects open readers, preserves FULL durability and drains',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'nexus-wal-')),path=join(dir,'test.sqlite');
@@ -33,4 +33,25 @@ test('background WAL maintenance respects open readers, preserves FULL durabilit
   assert.equal(total.get().n,26);
   await worker.close();
   assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+});
+
+test('replay cleanup waits through boot clock changes, yields to writers and preserves the entire 72-hour window',t=>{
+ const dir=mkdtempSync(join(tmpdir(),'nexus-replay-')),path=join(dir,'test.sqlite');
+ const db=new DatabaseSync(path);
+ db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=0; CREATE TABLE flow_batches(received_at TEXT NOT NULL); CREATE INDEX flow_batches_received ON flow_batches(received_at)');
+ const writer=new DatabaseSync(path);
+ t.after(()=>{writer.close();db.close();rmSync(dir,{recursive:true,force:true});});
+ let now=Date.now(),tick=0;
+ const run=replayMaintenance(db,()=>now,()=>tick);
+ const add=db.prepare('INSERT INTO flow_batches VALUES(?)');
+ for(let i=0;i<300;i++)add.run(new Date(now-74*3600000).toISOString());
+ tick+=60000;now+=60000;assert.equal(run(),0);
+ tick+=90000;now+=90000+5400000;assert.equal(run(),0);
+ now-=5400000;assert.equal(run(),0);
+ tick+=120000;now+=120000;
+ add.run(new Date(now-72*3600000).toISOString());
+ add.run(new Date(now).toISOString());
+ writer.exec('BEGIN IMMEDIATE');assert.equal(run(),0);writer.exec('ROLLBACK');
+ assert.deepEqual([run(),run(),run(),run()],[128,128,44,0]);
+ assert.equal(db.prepare('SELECT count(*) n FROM flow_batches').get().n,2);
 });

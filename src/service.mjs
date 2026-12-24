@@ -211,7 +211,7 @@ export function createFlowWriter({db,timezone,reconcile}){
     createReferenceTelemetry(context),{reconcile});
 }
 
-export function createService({ dbPath = ':memory:', encryptionKey, timezone = 'Asia/Beirut', adminEmail, adminPassword, demo = false, version='development', flowCollectorPort=2055, radiusLogging=false, radiusLogPath, logWorker=null, liveTrafficClient=null, presenceAddresses, dashboardReader=false } = {}) {
+export function createService({ dbPath = ':memory:', encryptionKey, timezone = 'Asia/Beirut', adminEmail, adminPassword, demo = false, version='development', flowCollectorPort=2055, radiusLogging=false, radiusLogPath, logWorker=null, liveTrafficClient=null, presenceAddresses, dashboardReader=false, backgroundReplayCleanup=false } = {}) {
   const db = dashboardReader?new DatabaseSync(dbPath,{readOnly:true,allowExtension:false,enableDoubleQuotedStringLiterals:false}):openDatabase(dbPath, { timezone }), box = secretBox(encryptionKey);
   if(dashboardReader)db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA cache_size=-65536; PRAGMA busy_timeout=250');
   let resellerViews;
@@ -483,7 +483,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     run('DELETE FROM coa_actions WHERE EXISTS (SELECT 1 FROM sessions WHERE id=coa_actions.session_id AND ended_at IS NOT NULL)');
     const now = Date.now();
     if (periodic && lastRetention !== null && now >= lastRetention && now - lastRetention < 60000) return;
-    run('DELETE FROM flow_batches WHERE received_at<?', iso(now - 72 * 3600000));
+    if(!backgroundReplayCleanup)run('DELETE FROM flow_batches WHERE rowid IN (SELECT rowid FROM flow_batches WHERE received_at<? ORDER BY received_at LIMIT 128)',iso(now-72*3600000));
     run('DELETE FROM login_sessions WHERE expires_at<=?', iso(now));
     lastRetention = now;
   }
