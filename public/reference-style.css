@@ -994,3 +994,5 @@ html[data-dashboard-style="reference"] .accounting-prices .acct-fixed-list .rf-t
 .wallet-metric.negative,.wallet-warning{background:#fff1ec;color:#9d3415}
 .wallet-warning,.wallet-preview:not(:has(.wallet-metric)){grid-column:1/-1;display:block;padding:6px}
 @media(max-width:640px){.wallet-preview{grid-template-columns:repeat(2,minmax(0,1fr))}.wallet-metric:last-of-type{grid-column:1/-1}.wallet-metric{padding:8px}.wallet-metric strong{font-size:16px}}
+.wallet-available{grid-column:1/-1;font-weight:500;line-height:1.5}
+.wallet-metric.credit-used{color:#854800;background:#fff6dc}

@@ -1674,11 +1674,16 @@ export function createReferencePages(ctx) {
       const raw=Number(rawAmount)*100,cents=Math.round(raw);
       const valid=cents>0&&Number.isSafeInteger(cents)&&Math.abs(raw-cents)<=0.00001;
       const next=valid?current+(withdraw?-cents:cents):null;
+      const credit=wallet.credit_enabled&&wallet.credit_limit_currency===code?limit:0;
+      const available=Math.max(0,current+credit);
+      const exceeded=withdraw&&valid&&cents>available;
       const metric=(title,value,accent='')=>el('span',{class:'wallet-metric '+accent},el('small',{},title),el('strong',{},value));
       replace(preview,metric('Current balance',money(current,code)),
         metric('Credit limit',money(limit,wallet.credit_limit_currency)+(limit&&!wallet.credit_enabled?' (inactive)':'')),
-        metric('New balance after posting',money(next,code),next<0?'negative':'projected'),
-        withdraw&&next!==null&&next<0?el('small',{class:'wallet-warning'},'Insufficient wallet funds. Credit cannot cover a withdrawal.'):null);
+        metric('New balance after posting',money(next,code),exceeded?'negative':next<0?'credit-used':'projected'),
+        withdraw?el('small',{class:exceeded?'wallet-warning':'wallet-available'},
+          (exceeded?'Insufficient wallet funds and credit. ':'')+'Maximum withdrawal: '+money(available,code)+
+          (valid&&!exceeded?' · Available after withdrawal: '+money(available-cents,code):'')):null);
     }
     async function loadWallet(value){
       const token=++sequence;

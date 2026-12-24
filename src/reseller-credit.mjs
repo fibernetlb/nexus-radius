@@ -37,7 +37,18 @@ const correctionDebit=`NEW.type='balance_correction' AND NEW.amount_cents<0
             AND EXISTS (SELECT 1 FROM operators o WHERE o.id=NEW.operator_id
               AND o.role='admin' AND o.status='active' AND o.reseller_id IS NULL
               AND NOT EXISTS (SELECT 1 FROM reference_operator_access WHERE operator_id=o.id))`;
-export const WALLET_CREDIT_GUARD=walletGuard(`((${serviceDebit}) OR (${resetDebit}) OR (${correctionDebit}))`);
+const correctionGuard=walletGuard(`((${serviceDebit}) OR (${resetDebit}) OR (${correctionDebit}))`);
+
+// Only a paid, approved withdrawal can consume credit. Match the exact
+// unposted request while its ledger entry and posted_at commit together.
+const withdrawalDebit=`NEW.type='withdrawal' AND NEW.amount_cents<0 AND NEW.invoice_id IS NULL
+            AND NEW.operation_id='transfer:'||NEW.transfer_id
+            AND EXISTS (SELECT 1 FROM reference_money_transfers t
+              WHERE t.id=NEW.transfer_id AND t.kind='withdrawal'
+              AND t.from_reseller_id=a.owner_id AND t.to_reseller_id IS NULL
+              AND t.status='approved' AND t.payment_status='paid' AND t.posted_at IS NULL
+              AND t.amount_cents=-NEW.amount_cents AND t.currency=a.currency)`;
+export const WALLET_CREDIT_GUARD=walletGuard(`((${serviceDebit}) OR (${resetDebit}) OR (${correctionDebit}) OR (${withdrawalDebit}))`);
 
 export function migrateResetCredit(db){
   const canonical=sql=>sql?.replace(' IF NOT EXISTS','').replace(/\s+/g,' ').trim().replace(/;$/,'');
@@ -46,7 +57,7 @@ export function migrateResetCredit(db){
   db.exec('BEGIN IMMEDIATE');
   try{
     const current=read();
-    if(current===canonical(previousGuard)||current===canonical(resetGuard)){
+    if(current===canonical(previousGuard)||current===canonical(resetGuard)||current===canonical(correctionGuard)){
       db.exec('DROP TRIGGER wallet_reseller_credit');
       db.exec(WALLET_CREDIT_GUARD);
     }else if(current!==canonical(WALLET_CREDIT_GUARD))throw Error('Unexpected wallet credit guard. Review before updating.');
@@ -54,8 +65,8 @@ export function migrateResetCredit(db){
   }catch(e){db.exec('ROLLBACK');throw e;}
 }
 
-// Credit covers service sales, paid FUP resets and full-admin corrections. Customer
-// wallets, cash withdrawals and account transfers are always prepaid.
+// Service sales, paid resets, admin corrections and approved withdrawals may use credit.
+// Customer wallets, manual debits and reseller-to-reseller transfers remain prepaid.
 export function creditLimit(get, resellerId, currency) {
   if (!resellerId) return 0;
   const row=get(`SELECT p.settings_json FROM reference_reseller_profiles p

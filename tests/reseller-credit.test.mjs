@@ -24,7 +24,7 @@ function setup(t) {
  };
  return {s,call,enable,sale,setCap,move,amount,actor,reseller,plan};
 }
-test('credit is opt-in, limited to service invoices and enforced on commit, top-ups restore credit', t=>{
+test('service credit is opt-in and enforced on commit, manual debits stay prepaid and top-ups restore credit', t=>{
  const f=setup(t);
  f.setCap(1300);
  assert.equal(f.sale().q.can_purchase,false);
@@ -67,4 +67,45 @@ test('changing billing currencies requires a new explicit credit limit',t=>{
  f.setCap(1600);
  assert.equal(f.sale().q.credit_limit_cents,1600);
  assert.deepEqual(f.s.db.prepare('pragma foreign_key_check').all(),[]);
+});
+
+test('approved withdrawals use only active credit and stop exactly at the floor',t=>{
+ const f=setup(t);
+ const request=(amount,request_id=randomUUID())=>f.call('POST','/money/withdrawals',{
+   from_reseller_id:f.reseller.id,amount_cents:amount,confirm_amount_cents:amount,request_id});
+ f.setCap(5000);
+ assert.throws(()=>request(1),{status:409});
+ f.move('add',1250);
+ f.enable();
+ const key=randomUUID();
+ const first=request(3000,key);
+ assert.ok(first.posted_at);
+ assert.deepEqual(request(3000,key),first);
+ assert.equal(f.amount(),-1750);
+ assert.throws(()=>request(3251),{status:409});
+ assert.equal(f.amount(),-1750);
+ assert.ok(request(3250).posted_at);
+ assert.equal(f.amount(),-5000);
+ assert.throws(()=>request(1),{status:409});
+ f.move('add',500);
+ f.enable(false);
+ assert.throws(()=>request(1),{status:409});
+ assert.equal(f.amount(),-4500);
+});
+
+test('pending withdrawal checks the current limit at posting',t=>{
+ const f=setup(t);
+ f.setCap(5000);f.enable();
+ assert.throws(()=>f.call('POST','/money/withdrawals',{from_reseller_id:f.reseller.id,amount_cents:5001,
+   confirm_amount_cents:5001,payment_status:'not_paid',request_id:randomUUID()}),{status:409});
+ const row=f.call('POST','/money/withdrawals',{from_reseller_id:f.reseller.id,amount_cents:5000,
+   confirm_amount_cents:5000,payment_status:'not_paid',request_id:randomUUID()});
+ const decide=(r,verb)=>f.call('POST','/money/transfers/'+r.id+'/'+verb,{revision:r.revision,request_id:randomUUID()});
+ const approved=decide(row,'approve');
+ f.setCap(4999);
+ assert.throws(()=>decide(approved,'mark-paid'),{status:409});
+ assert.equal(f.amount(),0);
+ f.setCap(5000);
+ assert.ok(decide(approved,'mark-paid').posted_at);
+ assert.equal(f.amount(),-5000);
 });

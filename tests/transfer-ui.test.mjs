@@ -157,7 +157,10 @@ for(const action of ['transfer','withdraw'])test('reseller chooses a named accou
  const amount=main.all('input').find(e=>e.name==='amount_cents');
  amount.value='25.25';await amount.emit('input');
  for(const text of ['125.50','500.00',action==='transfer'?'150.75':'100.25'])assert.ok(main.textContent.includes(text),text);
- amount.value='200';await amount.emit('input');
+ amount.value='625.50';await amount.emit('input');
+ assert.ok(!main.textContent.includes('Insufficient wallet funds'));
+ if(action==='withdraw')assert.ok(main.textContent.includes('Available after withdrawal: $0.00'));
+ amount.value='625.51';await amount.emit('input');
  assert.equal(main.textContent.includes('Insufficient wallet funds'),action==='withdraw');
  selector.value='';await selector.emit('change');
  assert.ok(!main.textContent.includes('125.50'));
