@@ -171,3 +171,11 @@ html[data-pulse] .pl-shell .rf-main .rf-table thead th:has(.rf-resize-grip){posi
 .rf-resize-grip::before{content:"";height:55%;width:3px;border-radius:3px;background:#aeb9c8}
 .rf-resize-grip:is(:hover,:focus-visible,.is-sizing)::before{height:100%;background:#f97316}
 @media(pointer:coarse){.rf-resize-grip{width:20px}}
+:where(html[data-pulse] table th.rf-dashboard-head){position:relative}
+html[data-pulse] table th.rf-dashboard-head{padding-inline-end:16px}
+html[data-pulse] table th.rf-dashboard-head .rf-resize-grip{inset-inline-end:0}
+html[data-pulse] :is(.rf-main,dialog,body) table.rf-dashboard-resized{width:max-content!important;min-width:0!important;table-layout:auto!important}
+html[data-pulse] table.rf-dashboard-resized .rf-dashboard-sized{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;box-sizing:border-box}
+html[data-pulse] table.rf-dashboard-resized td.rf-dashboard-sized{min-width:0!important}
+html[data-pulse] .rf-dashboard-sized :is(input,select,button){max-width:100%}
+@media(pointer:coarse){html[data-pulse] table th.rf-dashboard-head{padding-inline-end:21px}}
