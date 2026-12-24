@@ -18,11 +18,27 @@ export function resellerProfile({rows,row=null,settings,actor}) {
     const value=descriptor.values[field.name];
     return {...field,value:field.money?value/100:value};
   });
+  const canCorrect=row&&actor.role==='admin'&&!actor.admin_view&&Array.isArray(row.wallet);
+  const currency=settings.billing_currency;
+  const before=row?.wallet?.find(w=>w.currency===currency)?.balance_cents??0;
+  if(canCorrect)fields.splice(fields.findIndex(f=>f.name==='credit_limit_cents'),0,{
+    name:'wallet_target',label:'Wallet balance ('+currency+')',type:'number',required:true,value:before/100,
+    step:0.01,min:Math.min(0,before/100),max:90000000000,
+    help:'Enter the final balance. Corrections do not count as income or fund shares.'
+  });
   function patch(values) {
     const data={...values};
     for(const field of fields)if(field.money&&Object.hasOwn(data,field.name))
       data[field.name]=adminCellValue(field,String(data[field.name]??''),row);
-    return descriptor.body(data);
+    const target=data.wallet_target;
+    delete data.wallet_target;
+    const body=descriptor.body(data);
+    if(canCorrect&&target!==undefined){
+      const cents=Math.round(target*100);
+      if(target===null||!Number.isSafeInteger(cents)||cents/100!==Number(target))throw Error('Enter a balance with at most two decimal places.');
+      if(cents!==before)body.balance_correction={currency,expected_cents:before,target_cents:cents};
+    }
+    return body;
   }
   return {fields,patch};
 }

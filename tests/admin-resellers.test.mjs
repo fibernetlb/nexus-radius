@@ -338,3 +338,21 @@ test('reseller login accepts short and mixed passwords without trimming or weake
   change('x'.repeat(1024),'?',again);
   assert.equal(s.login(row.login,'?').actor.reseller_id,row.id);
 });
+
+test('balance corrections use the current balance, preserve entries and reject stale edits for parent and child',t=>{
+ const {s,add,patch,password}=fixture(t);
+ const parent=add('balance-parent'),child=add('balance-child',{parent_reseller_id:parent.id});
+ const correction=(expected_cents,target_cents)=>({balance_correction:{currency:'USD',expected_cents,target_cents}});
+ const operator=s.login('balance-parent',password).actor;
+ for(const row of [parent,child]){
+   assert.throws(()=>patch(row,correction(0,900),operator));
+   const saved=patch(row,correction(0,12345));
+   assert.equal(saved.wallet[0].balance_cents,12345);
+   assert.throws(()=>patch(saved,correction(0,200)));
+   assert.throws(()=>patch(saved,correction(12345,-1)));
+   assert.equal(patch(saved,correction(12345,1000)).wallet[0].balance_cents,1000);
+ }
+ const entries=s.db.prepare("SELECT amount_cents FROM reference_wallet_entries WHERE type='balance_correction' ORDER BY rowid").all();
+ assert.deepEqual(entries.map(e=>e.amount_cents),[12345,-11345,12345,-11345]);
+ assert.equal(s.db.prepare('SELECT count(*) n FROM payments').get().n,0);
+});

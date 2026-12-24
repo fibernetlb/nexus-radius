@@ -614,7 +614,22 @@ export function createReferenceSubscribers(ctx) {
     return tx(()=>{const now=iso();run('INSERT INTO resellers VALUES(?,?,?,?)',resellerId,name,status,now);run('INSERT INTO operators VALUES(?,?,?,?,?,?,?,?)',randomId(),'reseller',resellerId,login,operatorName,hashPassword(secret),access,now);run('INSERT INTO reference_reseller_profiles VALUES(?,?,?,?,?,?,NULL)',resellerId,parentId,JSON.stringify(settings),0,now,now);applyResellerServices(actor,resellerId,data,parentId);audit(actor,'Reseller created',name,resellerId);return api.getReferenceReseller(actor,resellerId);});
   };
   api.updateReferenceReseller=(actor,resellerId,data)=>{
-    resellerWrite(actor,resellerId,data);keys(data,resellerFields);return tx(()=>{const core=managedReseller(actor,resellerId),p=resellerProfile(core.id);revision(data,p.revision);if(p.deleted_at)fail(409,'This reseller is archived');const parentId=Object.hasOwn(data,'parent_reseller_id')?parentValid(core.id,data.parent_reseller_id):p.parent_reseller_id,settings=resellerData(data,p.settings),name=data.name===undefined?core.name:text(data.name,'Reseller name'),status=choice(data.status??core.status,['active','suspended'],'reseller status');
+    resellerWrite(actor,resellerId,data);keys(data,[...resellerFields,'balance_correction']);return tx(()=>{const core=managedReseller(actor,resellerId),p=resellerProfile(core.id);revision(data,p.revision);if(p.deleted_at)fail(409,'This reseller is archived');const parentId=Object.hasOwn(data,'parent_reseller_id')?parentValid(core.id,data.parent_reseller_id):p.parent_reseller_id,settings=resellerData(data,p.settings),name=data.name===undefined?core.name:text(data.name,'Reseller name'),status=choice(data.status??core.status,['active','suspended'],'reseller status');
+      if(Object.hasOwn(data,'balance_correction')){
+        const correction=data.balance_correction;
+        keys(correction,['expected_cents','target_cents','currency']);
+        if(actor.role!=='admin'||actor.read_only||actor.admin_view||!get("SELECT 1 FROM operators WHERE id=? AND role='admin' AND status='active' AND reseller_id IS NULL",actor.id)||
+          get('SELECT 1 FROM reference_operator_access WHERE operator_id=?',actor.id))fail(403,'Full administrator access required for balance corrections');
+        const owner={kind:'reseller',id:core.id},code=currency();
+        const before=balance(accountFor(owner,code));
+        if(correction.currency!==code||correction.expected_cents!==before)fail(409,'Wallet balance or currency changed. Reopen the reseller before saving.');
+        const target=integer(correction.target_cents,'Corrected balance',Math.min(before,0),MAX_BALANCE);
+        if(target!==before){
+          const note='Balance correction · '+code+' cents '+before+' → '+target;
+          append(actor,owner,code,target-before,{type:'balance_correction',operation_id:randomId(),note});
+          audit(actor,'Reseller balance corrected',note,core.id);
+        }
+      }
       if(settings.credit_limit_cents<p.settings.credit_limit_cents&&walletSummary('reseller',core.id).some(row=>row.balance_cents < -settings.credit_limit_cents))fail(409,'Collect outstanding credit before lowering the limit below the current debt');
       const op=primaryResellerOperator(core.id);if(!op)fail(409,'Reseller operator is missing');const login=data.login===undefined?op.email:normalizeOperatorLogin(data.login);if(data.password!==undefined)fail(400,'Use new_password when editing a reseller');const hash=data.new_password===undefined||data.new_password===''?op.password_hash:hashPassword(resellerPassword(data.new_password));
       // Web access is independent of subscriber service. Authentication also checks
