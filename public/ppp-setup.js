@@ -12,7 +12,7 @@ const columns=labels=>Object.entries(labels).map(([key,label])=>({key,label,filt
 
 // This tab has no draft storage or automatic retries. Only subscriber metadata
 // reaches preview. Exclude skipped passwords entirely from the apply request.
-export function pppSetupTab({actor,api,active,dirty,lock,onSaved,selectedRows=[]}){
+export function pppSetupTab({actor,api,active,dirty,lock,onSaved,inline=false,selectedRows=[]}){
   if((actor.role!=='admin'&&!actor.navigation_permissions?.includes('manage_ppp_setup'))||actor.read_only)return null;
   const status=el('p',{class:'ex-status',role:'status','aria-live':'polite'});
   const review=el('div',{class:'ex-review'});
@@ -29,7 +29,7 @@ export function pppSetupTab({actor,api,active,dirty,lock,onSaved,selectedRows=[]
     el('p',{},'The Nexus PPP template also works. Use text cells for usernames and passwords to preserve leading zeros. Enter 1–256 printable characters. Formulas and numeric cells are rejected.'),
     el('p',{},'The filled workbook contains readable passwords. Keep it private and remove it after use. Nexus never exports saved passwords.'));
   const node=el('div',{class:'ex-work ppp-setup'},panel({label:'PPP password setup'},
-    el('div',{class:'ex-tools'},help,controls),hint,status),review);
+    inline?null:el('div',{class:'ex-tools'},help,controls),inline?null:hint,status),review);
   let busy=false,draft=null,timer,credentials=[];
   function say(message,error=false){
     status.textContent=message;status.classList.toggle('error',error);
@@ -80,7 +80,7 @@ export function pppSetupTab({actor,api,active,dirty,lock,onSaved,selectedRows=[]
     const {approval,rows,pending,skipped,unmatched}=draft;
     const check=el('input',{type:'checkbox',checked:false,autocomplete:'off'});
     const confirm=el('label',{class:'ppp-replace'},check,'Replace '+count(approval.replace_count)+' existing PPP passwords');
-    const admin=el('input',{type:'password',required:true,autocomplete:'current-password',maxlength:256});
+    const admin=el('input',{type:'password',required:true,autocomplete:'current-password',maxlength:actor.role==='reseller'?1024:256});
     const code=el('input',{type:'password',autocomplete:'one-time-code',inputmode:'numeric',maxlength:6,required:true});
     credentials=[admin,code];
     const save=button('Import passwords',null,{variant:'primary',type:'submit'});
@@ -114,7 +114,7 @@ export function pppSetupTab({actor,api,active,dirty,lock,onSaved,selectedRows=[]
       el('p',{},'Changes take effect at the next login. A router using a different password will fail to reconnect.'),
       form,preview,unmatched));
     window.addEventListener('pagehide',reset);
-    timer=setTimeout(()=>{reset();say('Preview expired. Upload the workbook to review it again.');},10*60*1000);
+    timer=setTimeout(()=>{reset();say('Preview expired. Start a new review.');},10*60*1000);
   }
   async function apply(replace,admin,code){
     const {approval,rows,pending}=draft;
@@ -195,5 +195,5 @@ export function pppSetupTab({actor,api,active,dirty,lock,onSaved,selectedRows=[]
     const file=pick.files?.[0];pick.value='';
     if(file)return run(()=>read(file));
   });
-  return {node,reset};
+  return {node,reset,reviewFile:file=>run(()=>read(file))};
 }

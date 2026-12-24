@@ -970,8 +970,9 @@ export function createReferencePages(ctx) {
     const title=adding?'Add Bulk':updating?'Update Bulk':'Change Bulk';
     if(actor.read_only){replace(main,heading(title),panel('Read-only access','You need edit access to change subscriber information.'));return;}
     if(updating&&query.get('format')==='listusers'&&actor.role==='admin'){
-      const sheet=excelTab({actor,api,request,mode:'profile',listImport:true,reviewPending,active:()=>token===generation&&main.isConnected,
+      const sheet=excelTab({actor,api,request,mode:'profile',inlinePasswords:true,listImport:true,reviewPending,active:()=>token===generation&&main.isConnected,
         dirty:()=>false,onSaved:()=>{},lock:()=>{}});
+      stopView=sheet.clearPasswords;
       replace(main,heading('Add and edit bulk users',[button('Back to users',()=>navigate('/users'))]),sheet);
       return;
     }
@@ -993,12 +994,14 @@ export function createReferencePages(ctx) {
       ...(setup?[{label:'PPP passwords',value:'ppp',icon:'lock'}]:[])],section=>{
       if(locked){bar.select(!editorHost.hidden?'editor':pppHost.hidden?'excel':'ppp',false);return;}
       if(section!=='ppp')setup?.reset();
+      if(section!=='excel')sheet?.clearPasswords();
       if(section==='editor'&&changed){refresh();return;}
       editorHost.hidden=section!=='editor';sheetHost.hidden=section!=='excel';pppHost.hidden=section!=='ppp';
     },{label:title+' format',className:'ex-tabs'});
-    const sheet=excelTab({actor,api,request,selectedRows,mode:adding?'create':'profile',reviewPending,active:()=>active()&&!sheetHost.hidden,
+    const sheet=excelTab({actor,api,request,selectedRows,inlinePasswords:updating,mode:adding?'create':'profile',reviewPending,active:()=>active()&&!sheetHost.hidden,
       dirty:unsaved,
       onSaved:()=>{changed=true;},lock:value=>{locked=value;bar.inert=value;}});
+    stopView=()=>{setup?.reset();sheet.clearPasswords();};
     sheetHost.append(heading(title),sheet);
     replace(main,bar,editorHost,sheetHost,setup?pppHost:null);
     if(csv)await bulkUsers(editorHost,updating);

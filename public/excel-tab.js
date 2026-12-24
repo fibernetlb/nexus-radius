@@ -1,3 +1,4 @@
+import {pppSetupTab} from './ppp-setup.js';
 import {resellerCaption} from './reseller-caption.js';
 import {referenceElement as el,referenceButton as button,referencePanel as panel,referenceTable as table,referenceIcon as icon} from './reference-layout.js';
 import {clientSheets,readClients,groupRows,fieldTitle,listUsersRows} from './client-excel.js';
@@ -9,7 +10,7 @@ const count=n=>n.toLocaleString()+' client'+(n===1?'':'s');
 const tableColumns=labels=>Object.entries(labels).map(([key,label])=>({key,label,filter:false}));
 const workbookMime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-export function excelTab({actor,api,request,mode,listImport=false,active,dirty,onSaved,reviewPending,lock,selectedRows=[]}){
+export function excelTab({actor,api,request,mode,inlinePasswords=false,listImport=false,active,dirty,onSaved,reviewPending,lock,selectedRows=[]}){
   let adding=mode==='create',vendor=false;
   const status=el('p',{class:'ex-status',role:'status','aria-live':'polite'});
   const host=el('div',{class:'ex-review'});
@@ -29,15 +30,34 @@ export function excelTab({actor,api,request,mode,listImport=false,active,dirty,o
       'Clearing an optional field clears its saved value. Only administrators can rename offline clients. Services and resellers can only be assigned to new clients here.'),
     el('p',{},'Save as .xlsx without formulas, links or extra columns. Keep the file private. Download a fresh copy after saving.'));
   const extras=el('div',{class:'ex-review ex-listusers'});
-  const guide=actor.role==='admin'?el('p',{class:'ex-caption'},'ListUsers.xlsx · '+(adding?'Add missing usernames only. Existing users are skipped.':'Match exact usernames. Preview replacements and new users separately.')+' Blank cells preserve saved values. Invalid MAC addresses and N/A are ignored. Passwords, balances and prices are excluded.'):null;
-  const view=el('div',{class:'ex-work'},panel({label:'Excel workbook'},el('div',{class:'ex-tools'},note,actions),guide,info,status),extras,host);
+  const passwordArea=el('div',{hidden:true});
+  passwordArea.style.scrollMarginTop='135px';
+  const inline=inlinePasswords?pppSetupTab({actor,api,active,dirty,inline:true,selectedRows,
+    lock:value=>{actions.inert=value;extras.inert=value;host.inert=value;passwordStart.inert=value;lock(value);},
+    onSaved:()=>{onSaved();extras.replaceChildren();host.replaceChildren();passwordStart.replaceChildren();say('Upload again before making further profile changes.');}}):null;
+  const passwordStart=el('div',{class:'ex-buttons'});
+  const clearPasswords=()=>{inline?.reset();passwordStart.replaceChildren();passwordArea.replaceChildren();passwordArea.hidden=true;};
+  function offerPasswords(file,profiles){
+    const start=async()=>{
+      if(!active()||busy)return;
+      await inline.reviewFile(file);
+      if(active())passwordArea.scrollIntoView({block:'start'});
+    };
+    passwordArea.hidden=false;
+    passwordStart.replaceChildren(button('Review PPP passwords from this file',start,{icon:'lock',variant:'primary'}),
+      el('span',{class:'ex-caption'},profiles?'Save profile changes first. Password review includes all eligible matches, independently of profile checkboxes.':'Exact username matches only. Blank passwords keep the current value.'));
+    passwordArea.replaceChildren(passwordStart,inline.node);
+  }
+  const guide=actor.role==='admin'?el('p',{class:'ex-caption'},'ListUsers.xlsx · '+(adding?'Add missing usernames only. Existing users are skipped.':'Match exact usernames. Preview replacements and new users separately.')+' Blank cells preserve saved values. Invalid MAC addresses and N/A are ignored. Profile edits exclude passwords, balances and prices.'):null;
+  const view=el('div',{class:'ex-work'},panel({label:'Excel workbook'},el('div',{class:'ex-tools'},note,actions),guide,inline?el('p',{class:'ex-caption'},'Upload ListUsers.xlsx or a sheet with Username and Password text columns to review PPP passwords here.'):null,info,status),passwordArea,extras,host);
+  view.clearPasswords=clearPasswords;
   let busy=false,confirmed=0;
   function say(text,error=false){
     status.textContent=text;status.classList.toggle('error',error);
   }
   async function run(action){
     if(busy||!active())return;
-    busy=true;actions.inert=true;extras.inert=true;host.inert=true;lock(true);view.setAttribute('aria-busy','true');
+    busy=true;passwordArea.inert=true;actions.inert=true;extras.inert=true;host.inert=true;lock(true);view.setAttribute('aria-busy','true');
     try{await action();}
     catch(error){
       if(active()){
@@ -45,7 +65,7 @@ export function excelTab({actor,api,request,mode,listImport=false,active,dirty,o
         say(prefix+error.message,true);
         if(error.pendingIntent)reviewPending?.(error.pendingIntent);
       }
-    }finally{busy=false;actions.inert=false;extras.inert=false;host.inert=false;lock(false);view.removeAttribute('aria-busy');}
+    }finally{busy=false;passwordArea.inert=false;actions.inert=false;extras.inert=false;host.inert=false;lock(false);view.removeAttribute('aria-busy');}
   }
   async function context(empty=false){
     const [data,plans,partners]=await Promise.all([
@@ -75,12 +95,20 @@ export function excelTab({actor,api,request,mode,listImport=false,active,dirty,o
     if(!file)return;
     input.value='';
     run(async()=>{
-      host.replaceChildren();extras.replaceChildren();confirmed=0;adding=mode==='create';vendor=false;
+      clearPasswords();host.replaceChildren();extras.replaceChildren();confirmed=0;adding=mode==='create';vendor=false;
       if(dirty())throw Error('Save or discard your table edits before uploading a workbook.');
       if(!/\.xlsx$/i.test(file.name)||file.size>24*1024*1024)throw Error('Choose a .xlsx workbook up to 24 MB.');
       say('Reading the workbook in this browser…');
       const sheets=await readXlsx(new Uint8Array(await file.arrayBuffer()));
       if(!active())return;
+      const headers=sheets.length===1?sheets[0].rows[0]:null;
+      if(inline&&headers?.includes('Username')&&headers.includes('Password')){
+        const profiles=actor.role==='admin'&&!selectedRows.length&&['Name','Service','Reseller','Blocked','Expiry'].every(key=>headers.includes(key));
+        const col=headers.indexOf('Password');
+        for(const row of sheets[0].rows.slice(1))row[col]='';
+        offerPasswords(file,profiles);
+        if(!profiles){say('Workbook ready. Review PPP passwords below.');return;}
+      }
       say('Comparing with current clients…');
       const data=await context();
       if(sheets.length===1&&sheets[0].name!=='Clients'&&sheets[0].rows[0]?.includes('Blocked')){
@@ -183,6 +211,7 @@ export function excelTab({actor,api,request,mode,listImport=false,active,dirty,o
   async function submit(batch,dry,quote,isAdd=adding){
     const body={mode:vendor?(isAdd?'create':'listusers'):mode,dry_run:dry,rows:batch.map(e=>e.data)};
     if(!dry){
+      inline?.reset();
       body.request_id=crypto.randomUUID();
       if(isAdd)body.batch_quote_token=quote;
     }
@@ -249,7 +278,7 @@ export function excelTab({actor,api,request,mode,listImport=false,active,dirty,o
       }
       if(!active())return;
       if(adding&&groups.length>1){await preview(groups.slice(1),unchanged,total,owners);return;}
-      say(count(confirmed)+(adding?' added. Set PPP passwords before clients connect. Administrators can use the PPP passwords tab.':' updated. Download a fresh list before editing again.'));
+      say(count(confirmed)+(adding?' added. Set PPP passwords before clients connect. Use password review for eligible accounts.':' updated. Download a fresh list before editing again.'));
     }),{variant:'primary',icon:'check'});
     const cancel=button('Cancel',()=>{host.replaceChildren();if(!confirmed)onCancel?.();say(confirmed?count(confirmed)+' saved. Remaining rows cancelled.':'Preview cancelled. No changes saved.');},'quiet');
     const hint=adding?'Review wallet debits and unpaid invoices. PPP login stays disabled until you set a password for each new client.':
