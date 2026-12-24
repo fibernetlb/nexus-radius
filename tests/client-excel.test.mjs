@@ -242,3 +242,22 @@ test('ListUsers matches exact usernames only, preserves blanks and excludes fina
  assert.throws(()=>listUsersRows({rows:[...rows,rows[1]]},f,false),/Duplicate/);
  assert.throws(()=>listUsersRows({rows},fixture(1,'reseller'),false),/Administrator/);
 });
+
+test('ListUsers ignores missing MAC placeholders and reports malformed addresses before billing',async()=>{
+ const {listUsersRows}=await import('../public/client-excel.js');
+ const f=fixture();
+ f.users[0].mac_address='AA:BB:CC:DD:EE:FF';
+ f.users[1].mac_binding_active=true;
+ const rows=[['Username','Name','Expiry','Service','Reseller','Blocked','Mac Address'],
+   ['line0001','Updated','','','','','N/A'],['line0002','Bound','','','','','00:11:22:33:44:55'],
+   ['fresh','New','','Home 20','','',' n/a '],['broken','Bad','','Home 20','','','AA:BB'],
+   ['valid','Good','','Home 20','','','aa-bb-cc-dd-ee-ff']];
+ const result=listUsersRows({rows},f,false);
+ assert.deepEqual(result.entries.map(e=>e.data.patch),[{name:'Updated'},{name:'Bound'}]);
+ assert.equal(result.missing.length,2);
+ assert.equal(Object.hasOwn(result.missing[0].create,'mac_address'),false);
+ assert.equal(result.missing[1].create.mac_address,'AA:BB:CC:DD:EE:FF');
+ assert.equal(result.skipped[0].row,5);
+ assert.match(result.skipped[0].reason,/Invalid MAC/);
+ assert.equal(listUsersRows({rows},f,true).entries.length,2);
+});

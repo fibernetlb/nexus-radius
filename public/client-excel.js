@@ -105,7 +105,13 @@ function match(input,list,label){
   if(found.length!==1)throw Error('Use an exact '+label+' name or ID from the workbook.');
   return found[0].id;
 }
+const unavailableMac=v=>/^n\/a$/i.test(v);
 function validate(k,v){
+  if(k==='mac_address'&&v){
+    const compact=v.replace(/[:-]/g,'');
+    if(!/^[a-f0-9]{12}$/i.test(compact))throw Error('Invalid MAC address. Use AA:BB:CC:DD:EE:FF or leave it blank.');
+    return compact.toUpperCase().match(/../g).join(':');
+  }
   if(k==='name'&&!v)throw Error('Enter the customer name.');
   if(k==='username'&&!/^[A-Za-z0-9._@:-]{1,64}$/.test(v))throw Error('Use a valid PPP username.');
   if(k==='latitude'||k==='longitude'){
@@ -152,6 +158,7 @@ export async function readClients(sheets,{actor,users,plans=[],resellers=[]},mod
       if(cells.length>headers.length)throw Error('Remove extra columns.');
       const item=Object.fromEntries(map.map(([k,j])=>[k,string(cells[j])]));
       const old=source.get(item.id);
+      if(unavailableMac(item.mac_address))item.mac_address=old?value(old,'mac_address'):'';
       let data;
       if(item.id){
         if(used.has(item.id))throw Error('Duplicate Client ID.');
@@ -219,7 +226,7 @@ export function listUsersRows(sheet,{actor,users,plans,resellers},adding){
       for(const [label,key] of Object.entries(columns)){
         const v=read(label);
         if(!v||old&&value(old,key)===v)continue;
-        if(key==='mac_address'&&old?.mac_binding_active)continue;
+        if(key==='mac_address'&&(old?.mac_binding_active||unavailableMac(v)))continue;
         patch[key]=validate(key,v);
       }
       const plan=read('Service'),owner=read('Reseller');

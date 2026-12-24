@@ -88,7 +88,7 @@ export function createReferenceSubscribers(ctx) {
     if(Object.hasOwn(data,'discount_percent'))result.discount_percent=discountBps(data.discount_percent)/100;
     if(Object.hasOwn(data,'line_type'))result.line_type=choice(data.line_type,['none','fiber','dsl'],'line type');
     if(result.line_type==='none'&&(Object.hasOwn(data,'line_type')||Object.hasOwn(data,'line_id')))result.line_id='';
-    if(Object.hasOwn(data,'mac_address')&&result.mac_address){const compact=result.mac_address.replace(/[:-]/g,'').toUpperCase();if(!/^[0-9A-F]{12}$/.test(compact))fail(400,'MAC must contain six hexadecimal octets');result.mac_address=compact.match(/../g).join(':');}
+    if(Object.hasOwn(data,'mac_address')&&result.mac_address){const compact=result.mac_address.replace(/[:-]/g,'').toUpperCase();if(!/^[0-9A-F]{12}$/.test(compact))fail(400,'Invalid MAC address. Use AA:BB:CC:DD:EE:FF or leave it blank.');result.mac_address=compact.match(/../g).join(':');}
     for(const [field,min,max] of [['latitude',-90,90],['longitude',-180,180]])if(Object.hasOwn(data,field)){const value=data[field];if(value!==null&&(typeof value!=='number'||!Number.isFinite(value)||value<min||value>max))fail(400,`Invalid ${field}`);result[field]=value;}
     if((result.latitude===null)!==(result.longitude===null))fail(400,'Latitude and longitude must both be set or both cleared');
     if(Object.hasOwn(data,'own_price'))result.own_price=boolean(data.own_price,'Own price');

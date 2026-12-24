@@ -29,7 +29,7 @@ export function excelTab({actor,api,request,mode,listImport=false,active,dirty,o
       'Clearing an optional field clears its saved value. Only administrators can rename offline clients. Services and resellers can only be assigned to new clients here.'),
     el('p',{},'Save as .xlsx without formulas, links or extra columns. Keep the file private. Download a fresh copy after saving.'));
   const extras=el('div',{class:'ex-review ex-listusers'});
-  const guide=actor.role==='admin'?el('p',{class:'ex-caption'},'ListUsers.xlsx · '+(adding?'Add missing usernames only. Existing users are skipped.':'Match exact usernames. Preview replacements and new users separately.')+' Empty cells preserve saved values. Passwords, balances and prices are excluded.'):null;
+  const guide=actor.role==='admin'?el('p',{class:'ex-caption'},'ListUsers.xlsx · '+(adding?'Add missing usernames only. Existing users are skipped.':'Match exact usernames. Preview replacements and new users separately.')+' Empty cells and N/A in the MAC column preserve saved values. Passwords, balances and prices are excluded.'):null;
   const view=el('div',{class:'ex-work'},panel({label:'Excel workbook'},el('div',{class:'ex-tools'},note,actions),guide,info,status),extras,host);
   let busy=false,confirmed=0;
   function say(text,error=false){
