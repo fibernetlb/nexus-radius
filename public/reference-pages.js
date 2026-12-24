@@ -406,8 +406,8 @@ export function createReferencePages(ctx) {
       render:u=>!u.scheduled_count?date(u.valid_until):el('div',{class:'rf-expiry-stack'},
         el('span',{},date(u.valid_until)),
         el('span',{class:'rf-scheduled-date',title:'Projected expiry · '+u.scheduled_count+' renewals remaining'},
-          u.scheduled_until?date(u.scheduled_until):'Scheduled',el('b',{},'×'+u.scheduled_count)),
-        u.waiting_funds?el('small',{},'Awaiting funds'):null)},'status',usageColumn,'monthly_recorded_bytes','price_cents',addressColumn,'last_activity',
+          u.scheduled_until?date(u.scheduled_until):'Scheduled',el('b',{},'×'+u.scheduled_count),
+          u.waiting_funds?el('small',{},'Awaiting funds'):null))},'status',usageColumn,'monthly_recorded_bytes','price_cents',addressColumn,'last_activity',
       {key:'uptime_seconds',label:'Uptime',filter:true,liveRate:true,value:u=>currentUptime(u),
         render:renderClock,searchValue:u=>formatUptime(currentUptime(u))},
       'created_at','address','building','switch_name','device','line_type','line_id','note'].map(c=>typeof c==='string'?{key:c,label:human(c.replace(/_cents$/,'')),filter:true,render:(u,v)=>/_bytes$/.test(c)?bytes(v):/_cents$/.test(c)?money(v,settings.billing_currency):/(_at|last_activity)$/.test(c)?date(v):shown(v)}:c);

@@ -1000,10 +1000,12 @@ html[data-dashboard-style="reference"] .accounting-prices .acct-fixed-list .rf-t
 html[data-dashboard-style="reference"] .rf-beirut-text,html[data-dashboard-style="reference"] .rf-beirut-stamp,html[data-dashboard-style="reference"] .rf-clock{white-space:pre!important;line-height:1.15!important;text-align:center;font-variant-numeric:tabular-nums;direction:ltr;unicode-bidi:isolate;vertical-align:middle}
 html[data-dashboard-style="reference"] .rf-beirut-stamp{display:inline-block!important;min-width:10ch;max-height:none!important;height:auto!important}
 
-html[data-dashboard-style=reference] .rf-user-list .rf-expiry-stack{display:grid;justify-items:center;gap:3px;max-height:none!important;height:auto!important;padding:3px 0}
-html[data-dashboard-style=reference] .rf-user-list .rf-expiry-stack .rf-scheduled-date{display:inline-flex;align-items:center;gap:4px;font-weight:650}
+html[data-dashboard-style=reference] .rf-user-list .rf-expiry-stack{display:grid;justify-items:center;gap:0;max-height:none!important;height:auto!important;padding:0;line-height:1.1}
+html[data-dashboard-style=reference] .rf-user-list .rf-expiry-stack .rf-scheduled-date{display:inline-flex;align-items:center;gap:3px;font-size:10px!important;font-weight:600;line-height:1.1!important}
+html[data-dashboard-style=reference] .rf-user-list .rf-expiry-stack .rf-beirut-stamp{white-space:nowrap!important;line-height:1.1!important;min-width:0!important}
+html[data-dashboard-style=reference] .rf-user-list .rf-expiry-stack .rf-scheduled-date :is(.rf-beirut-stamp,b,small){font-size:inherit!important;line-height:1.1!important}
 html[data-dashboard-style=reference] .rf-user-list .rf-expiry-stack :is(.rf-scheduled-date,.rf-scheduled-date *,small){color:#e86100!important}
-html[data-dashboard-style=reference] .rf-scheduled-date b{background:#fff1df;border-radius:5px;padding:2px 4px}
+html[data-dashboard-style=reference] .rf-scheduled-date b{background:#fff1df;border-radius:3px;padding:0 3px}
 
 .rf-renew-extension{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:10px;margin-top:16px}
 .rf-renew-extension .rf-field{display:grid;gap:5px;min-width:0;font-size:13px;font-weight:600}
