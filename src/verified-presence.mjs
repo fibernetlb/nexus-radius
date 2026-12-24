@@ -1,0 +1,42 @@
+import {localAddresses} from './pppoe-directory.mjs';
+
+const fresh=(stamp,now)=>now>=Date.parse(stamp)&&now-Date.parse(stamp)<4000;
+const ready=(s,now)=>s?.configured&&s.radius_enabled&&s.nas_enabled===true&&s.nas_reachable&&
+  s.status==='live'&&fresh(s.observed_at,now);
+
+// This cache is only for dashboard reads. No accounting admission or policy state is written.
+export function createPresenceReader(client,{clock=Date.now,addresses=localAddresses}={}){
+ let cached,pending;
+ async function prepare(){
+  if(!client?.sources||!client.currentSnapshot)return;
+  if(pending)return pending;
+  pending=(async()=>{
+   client.demand();
+   const snap=await client.currentSnapshot(),at=clock();
+   if(!ready(snap,at)){cached=null;return;}
+   if(cached?.host===snap.host&&at>=cached.at&&at-cached.at<2000)return;
+   const [owners,local]=await Promise.all([client.sources(),addresses(snap.host)]);
+   if(clock()-at<4000&&client.snapshot().host===snap.host)cached={host:snap.host,at,owners,local};
+  })().catch(()=>{cached=null;}).finally(()=>{pending=null;});
+  return pending;
+ }
+ function read(snapshot,at){
+  if(!cached||!ready(snapshot,at)||snapshot.host!==cached.host||at<cached.at||at-cached.at>=4000)return null;
+  const slots=new Set(),duplicates=new Set(),positive=[],excluded=new Set();
+  for(const row of snapshot.items){
+   const key=JSON.stringify([row.instance,row.sid]);
+   if(slots.has(key))duplicates.add(key);
+   slots.add(key);
+  }
+  for(const row of snapshot.items){
+   if(!row.sid||!row.username||!row.ip||!fresh(row.observed_at,at)||duplicates.has(JSON.stringify([row.instance,row.sid])))continue;
+   const info=cached.owners[row.instance-1],route=info?.radius?.get(row.sid);
+   const local=info?.local?.get(row.sid);
+   if(local||!route||route.username!==row.username||route.ip!==row.ip)continue;
+   if(cached.local.has(route.owner))positive.push(row);
+   else if(cached.local.size)excluded.add(JSON.stringify([row.username,row.sid,row.ip]));
+  }
+  return {positive,excluded};
+ }
+ return {prepare,read};
+}

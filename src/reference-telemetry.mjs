@@ -127,15 +127,46 @@ export function createReferenceTelemetry(ctx){
   const global=current.role==='admin'||(directory&&ctx.allUsersDirectory?.(current));
   const candidates=all(`SELECT t.subscriber_id id,t.framed_ip,t.id session_id,t.nas_id,n.ip nas_ip,t.acct_session_id,t.last_seen,t.session_time,t.started_at,s.username,${measurements},COALESCE(CASE WHEN json_extract(p.settings_json,'$.line_type') IN ('none','fiber','dsl') THEN json_extract(p.settings_json,'$.line_type') END,'none') line_type,p.archived_at IS NOT NULL archived FROM sessions t JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id LEFT JOIN reference_subscriber_profiles p ON p.subscriber_id=s.id ${samples} WHERE t.ended_at IS NULL AND n.deleted_at IS NULL AND ${localAdmission()} AND t.last_seen>? AND t.last_seen<=?${global?'':' AND s.reseller_id=?'}${subscriberId===null?'':' AND s.id=?'} ORDER BY t.last_seen DESC,t.id DESC LIMIT 100001`,...sampleArgs,new Date(at-TRAFFIC_FRESH_SECONDS*1000).toISOString(),new Date(at).toISOString(),...(global?[]:[current.reseller_id]),...(subscriberId===null?[]:[subscriberId]));
   if(candidates.length>100000)fail(413,'The active session scope exceeds the supported traffic read bound');
-  const rows=candidates.filter(row=>Date.parse(row.last_seen)>at-TRAFFIC_FRESH_SECONDS*1000&&Date.parse(row.last_seen)<=at);
+  const proof=directory&&projected?ctx.presence?.read(snapshot,at):null;
+  const rows=candidates.filter(row=>Date.parse(row.last_seen)>at-TRAFFIC_FRESH_SECONDS*1000&&Date.parse(row.last_seen)<=at&&
+    !(proof&&row.nas_ip===snapshot.host&&proof.excluded.has(JSON.stringify([row.username,row.acct_session_id,row.framed_ip]))));
   const groups=new Map();for(const row of rows){if(!groups.has(row.id))groups.set(row.id,[]);groups.get(row.id).push(row);}
+  if(proof?.positive.length&&subscriberId===null){
+   // Limit the join to the configured NAS and the viewer's authorized subscriber scope.
+   const matches=all(`WITH live AS (SELECT value->>0 username,value->>1 sid,value->>2 ip,value->>3 stamp FROM json_each(?))
+     SELECT s.id,s.username,n.ip nas_ip,live.sid acct_session_id,live.ip framed_ip,live.stamp verified_at,
+       t.last_seen,t.session_time,t.started_at,p.archived_at IS NOT NULL archived,
+       coalesce(json_extract(p.settings_json,'$.line_type'),'none') line_type
+     FROM live JOIN subscribers s ON s.username=live.username COLLATE BINARY
+     JOIN nas n ON n.ip=? AND n.deleted_at IS NULL
+     LEFT JOIN reference_subscriber_profiles p ON p.subscriber_id=s.id
+     LEFT JOIN sessions t ON t.nas_id=n.id AND t.acct_session_id=live.sid AND t.subscriber_id=s.id
+       AND t.framed_ip=live.ip AND t.ended_at IS NULL
+     WHERE p.archived_at IS NULL${global?'':' AND s.reseller_id=?'}`,
+     JSON.stringify(proof.positive.map(r=>[r.username,r.sid,r.ip,r.observed_at])),snapshot.host,...(global?[]:[current.reseller_id]));
+   for(const row of matches){
+    if(!['fiber','dsl'].includes(row.line_type))row.line_type='none';
+    const existing=groups.get(row.id);
+    if(!existing)groups.set(row.id,[row]);
+    else if(existing[0].verified_at)existing.push(row);
+   }
+  }
   const index=readRates&&live?indexLiveTraffic(snapshot,at):new Map();
   const bySubscriber=new Map();
   for(const[id,sessions]of groups){
    const first=sessions[0],show=allowed&&(watch===null||watch.has(id));
    const rates=live&&sessions.some(row=>row.nas_ip===snapshot.host)?summarizeNasTraffic(sessions,snapshot,at,{allowed:show,index}):summarizeAccountingIntervals(sessions,at,{allowed:show});
    if(allowed&&!show)rates.traffic.status='unavailable';
-   bySubscriber.set(id,{id,online:true,line_type:first.line_type,archived:Boolean(first.archived),framed_ip:first.framed_ip,...uptimeSnapshot(first,at),...rates});
+   const timing=uptimeSnapshot(first,at);
+   if(first.verified_at&&!timing.uptime_valid_for_ms&&first.last_seen&&Date.parse(first.last_seen)<=at&&
+      Number.isSafeInteger(first.session_time)&&first.session_time>0){
+    timing.uptime_seconds=first.session_time+Math.floor((at-Date.parse(first.last_seen))/1000);
+    timing.uptime_valid_for_ms=4000-(at-Date.parse(first.verified_at));
+   }
+   const presence=first.verified_at?{presence_source:'verified_owner',presence_observed_at:first.verified_at,
+     accounting_fresh:false,last_accounting_at:first.last_seen??null}:{};
+   bySubscriber.set(id,{id,online:true,line_type:first.line_type,archived:Boolean(first.archived),framed_ip:first.framed_ip,
+     ...(timing.uptime_valid_for_ms?timing:{}),...presence,...rates});
   }
   return{bySubscriber,allowed,observed_at:new Date(at).toISOString(),poll_min_interval_seconds:live?1:10,...(allowed?{reader_status:live?(READER_STATES.has(snapshot.status)?snapshot.status:'protocol_error'):'not_configured'}:{})};
  }
@@ -313,7 +344,7 @@ export function createReferenceTelemetry(ctx){
    // Watch controls measurements independently of subscriber membership.
    if(result.allowed)ctx.liveTrafficClient?.demand?.();
    const items=[...result.bySubscriber.values()].map(({framed_ip,...row})=>row);
-   return{data:{items,total:items.length,observed_at:result.observed_at,complete:true,truncated:false,membership:'fresh_active_sessions',poll_min_interval_seconds:result.poll_min_interval_seconds,...(result.reader_status===undefined?{}:{reader_status:result.reader_status}),basis:'Online requires a matching local Access-Accept, accounting Start and fresh local accounting within 180 seconds. NAS counters supply rates only. All PPPoE clients includes other connections.'}};
+   return{data:{items,total:items.length,observed_at:result.observed_at,complete:true,truncated:false,membership:'fresh_active_sessions',poll_min_interval_seconds:result.poll_min_interval_seconds,...(result.reader_status===undefined?{}:{reader_status:result.reader_status}),basis:'Online uses verified local PPPoE ownership or a matching local Access-Accept, Start and fresh accounting within 180 seconds. All PPPoE clients includes other connections.'}};
   }
   const user=path.match(/^\/users\/([A-Za-z0-9][A-Za-z0-9_-]{0,127})\/(live-graph|speed-history|quota\/hourly)$/),report=['/reports/active-users','/reports/online-users-per-service'].includes(path);if(!user&&!report)return undefined;if(method!=='GET')fail(405,'Use GET for retained telemetry');const current=currentActor(actor,path,user?(user[2]==='live-graph'||user[2]==='speed-history'?'view_user_graph':null):'view_dashboard_active');if(user&&user[2]==='live-graph'){object(query,[]);return{data:live(current,user[1])};}if(user&&user[2]==='speed-history')return{data:speedHistory(current,user[1],query)};if(user)return{data:hourly(current,user[1],query)};return{data:historical(current,path,query)};}
  return{recordAccounting,recordFlow,createFlowWrites,currentTraffic,tick,handle,limits};

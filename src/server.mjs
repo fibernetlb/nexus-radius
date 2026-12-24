@@ -178,6 +178,8 @@ const webHandler=async(req,res)=>{
         method:req.method,path,query:url.search,read:()=>body(req,2048),answer:data=>json(res,200,{data})},async actor=>{
       actor=service.authorizeApi(actor,req.method,path);
       const admin=grant=>{if(actor.role!=='admin'&&(!grant||actor.read_only||!actor.navigation_permissions?.includes(grant)))throw fail(403,'Administrator access is required.');};
+      if(req.method==='GET'&&['/api/overview','/api/reference/overview','/api/reference/users/directory','/api/reference/users/online-traffic'].includes(path))
+        await service.preparePresence();
       if(path.startsWith('/api/security/')){
         admin(path==='/api/security/host'?'manage_host_security':path.startsWith('/api/security/proradius/')?'manage_backup_import':'manage_security_alerts');
         if(url.search)throw fail(400,'No query settings allowed.');

@@ -28,15 +28,15 @@ function glyph(name){
     timer:'M21 14a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 10v4l3 1M9 2h6'
   }[name]);return node;
 }
-function metric(actor,name,label,value,href,secondary,secondaryPath){
+function metric(actor,name,label,value,href,secondary,secondaryPath,title){
   const primary=(groupAllows(actor,href)?link:(_,css,...body)=>el('span',{class:css},body))(href,'pl-primary',el('span',{class:'pl-label'},glyph(name),label),
     el('strong',{class:'pl-value'},value));
-  return el('div',{class:'pl-kpi'},primary,secondaryPath&&groupAllows(actor,secondaryPath)?link(secondaryPath,'pl-sub',secondary):el('span',{class:'pl-sub'},secondary));
+  return el('div',{class:'pl-kpi',title},primary,secondaryPath&&groupAllows(actor,secondaryPath)?link(secondaryPath,'pl-sub',secondary):el('span',{class:'pl-sub'},secondary));
 }
 function summary(m,defs,actor){
   const income=amounts(m.income_by_currency,m.income_cents,m.income_currency);
   return el('section',{class:'pl-panel pl-kpis','aria-label':'Subscriber and billing summary'},
-    metric(actor,'wireless','Online now',count(m.online),'/users?status=online',[el('i',{class:'pl-dot'}),count(m.offline)+' offline'],'/users?status=offline'),
+    metric(actor,'wireless','Online now',count(m.online),'/users?status=online',[el('i',{class:'pl-dot'}),count(m.offline)+' offline'],'/users?status=offline',count(m.online-(m.verified_owner_online||0))+' with fresh accepted accounting · '+count(m.verified_owner_online||0)+' additional subscribers verified by PPPoE ownership. Each username counts once.'),
     metric(actor,'users','Total subscribers',count(m.subscribers),'/users',[el('b',{},count(m.new_this_month)),' new this month'],'/users?status=new_this_month'),
     metric(actor,'shield','Active accounts',count(m.active),'/users?status=active',count(m.inactive)+' inactive','/users?status=inactive'),
     metric(actor,'wallet','Monthly income',income,'/billing?filter=paid_this_month',defs.period_label||'Gross payments this month'));

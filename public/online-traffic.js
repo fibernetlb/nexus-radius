@@ -5,10 +5,11 @@ const validRate=value=>typeof value==='number'&&Number.isFinite(value)&&value>=0
 const validTime=value=>typeof value==='string'&&value.length<=32&&Number.isFinite(Date.parse(value));
 const PRESENCE_FIELDS=['presence_source','presence_observed_at','last_accounting_at','accounting_fresh'];
 export const PPPOE_ONLY_HELP='Live PPPoE username match. No current accounting on this RADIUS server.';
-const fromNas=row=>row?.presence_source==='nas_api'||row?.presence_source==='pppoe_only';
+const fromNas=row=>row?.presence_source==='verified_owner'||row?.presence_source==='nas_api'||row?.presence_source==='pppoe_only';
 const freshNasPresence=(row,now)=>fromNas(row)&&validTime(row.presence_observed_at)&&now>=Date.parse(row.presence_observed_at)&&now-Date.parse(row.presence_observed_at)<4000;
 const freshAccounting=(row,now)=>row?.accounting_fresh===true&&validTime(row.last_accounting_at)&&now>=Date.parse(row.last_accounting_at)&&now-Date.parse(row.last_accounting_at)<180000;
 function presenceHelp(row,now){
+ if(row?.presence_source==='verified_owner')return ' Live PPPoE session verified on this RADIUS server.';
  if(row?.presence_source==='pppoe_only')return row.online&&freshNasPresence(row,now)?' '+PPPOE_ONLY_HELP:' PPPoE presence is not currently verified.';
  return row?.presence_source==='nas_api'?` ${row.online&&freshNasPresence(row,now)?'Presence verified by NAS API.':'NAS presence is not currently verified.'} Last accounting: ${validTime(row.last_accounting_at)?new Date(row.last_accounting_at).toLocaleString():'unknown'} (${freshAccounting(row,now)?'fresh':'stale'}).`:'';
 }
@@ -16,10 +17,10 @@ const withheldRate=(row,online)=>({...row,online,download_bps:null,upload_bps:nu
 // During a rolling update an older response may still contain a username
 // match or stale NAS-only presence. Neither should promote a local user.
 export function localOnlineRow(row){
- if(!fromNas(row)||row.presence_source==='nas_api'&&row.accounting_fresh===true)return row;
+ if(row?.presence_source==='verified_owner'||!fromNas(row)||row.presence_source==='nas_api'&&row.accounting_fresh===true)return row;
  return {...withheldRate(row,false),presence_source:undefined,presence_observed_at:null,last_accounting_at:null,accounting_fresh:false};
 }
-export const ONLINE_TRAFFIC_HELP='Online requires current accounting on this RADIUS. All PPPoE clients shows connections across servers. Live rates use interface counters when available. Missing or stale rates show —.';
+export const ONLINE_TRAFFIC_HELP='Online includes verified live sessions owned by this RADIUS, with fresh accepted accounting as fallback. All PPPoE clients shows connections across servers. Live rates use interface counters when available. Missing or stale rates show —.';
 
 // Daily totals come from classified flows, never from the traffic-rate sample.
 // A missing or incomplete response must not clear the last displayed amounts.
@@ -297,7 +298,9 @@ export function validateOnlineTrafficSnapshot(value){
    const accounting=row.presence_source==='nas_api'&&validTime(row.last_accounting_at)&&typeof row.accounting_fresh==='boolean';
    const usernameOnly=row.presence_source==='pppoe_only'&&row.accounting_fresh===false&&row.last_accounting_at===null
      &&(row.traffic.source==='nas_interface_counters'||(row.download_bps===null&&row.upload_bps===null&&row.traffic.status!=='measured'));
-   if(!validTime(row.presence_observed_at)||!(accounting||usernameOnly))throw Error('Invalid online presence metadata');
+   const verified=row.presence_source==='verified_owner'&&row.accounting_fresh===false&&
+     (row.last_accounting_at===null||validTime(row.last_accounting_at))&&row.traffic.source==='nas_interface_counters';
+   if(!validTime(row.presence_observed_at)||!(verified||accounting||usernameOnly))throw Error('Invalid online presence metadata');
   }
   const seconds=row.uptime_seconds,remaining=row.uptime_valid_for_ms;
   const timed=seconds!==undefined||remaining!==undefined;

@@ -6,7 +6,7 @@ import {createReferenceTelemetry,uptimeSnapshot} from '../src/reference-telemetr
 
 function fixture(t,liveTrafficClient=null){
  let time=Date.parse('2034-06-16T12:00:00.000Z');t.mock.method(Date,'now',()=>time);
- const s=createService({encryptionKey:'a9'.repeat(32),timezone:'UTC',adminEmail:'traffic-fixture-admin',adminPassword:'SyntheticTrafficAdmin!123',liveTrafficClient});t.after(()=>s.close());
+ const s=createService({presenceAddresses:async()=>new Set(['192.0.2.18']),encryptionKey:'a9'.repeat(32),timezone:'UTC',adminEmail:'traffic-fixture-admin',adminPassword:'SyntheticTrafficAdmin!123',liveTrafficClient});t.after(()=>s.close());
  const admin=s.login('traffic-fixture-admin','SyntheticTrafficAdmin!123').actor,db=s.db;
  const plan=s.createPlan(admin,{name:'Synthetic traffic service',price_cents:1000,currency:'USD',cycle_days:30,daily_quota_bytes:1000000,down_kbps:30000,up_kbps:10000,fup_down_kbps:4000,fup_up_kbps:2000});
  const nas=s.createNas(admin,{name:'Synthetic traffic NAS',ip:'127.0.0.2',exporter_ip:'127.0.0.2',secret:'SyntheticTrafficRadius!123'});
@@ -343,4 +343,49 @@ test('strict poll filters/methods and active-session bound fail closed instead o
  const f=fixture(t);for(const query of[{ids:'arbitrary'},{line_type:'fiber'},{page:'1'}])assert.throws(()=>f.ref('/users/online-traffic',f.admin,query),{status:400});assert.throws(()=>f.s.referenceRequest({actor:f.admin,method:'POST',path:'/users/online-traffic',query:{},body:{}}),{status:405});
  let sql;const telemetry=createReferenceTelemetry({db:f.db,service:f.s,trafficActor:()=>f.admin,all:query=>{sql=query;return Array(100001).fill({id:'synthetic-too-many'});}});assert.throws(()=>telemetry.currentTraffic(f.admin),{status:413});assert.match(sql,/LIMIT 100001$/);
  const trusted=createReferenceTelemetry({db:f.db,service:f.s,trafficActor:()=>null});assert.doesNotThrow(()=>trusted.currentTraffic({id:'synthetic-internal-job',role:'admin',reseller_id:null}));
+});
+
+test('live owner display matches exact sessions and never creates accounting or policy authority',async t=>{
+ const frame={configured:true,radius_enabled:true,nas_enabled:true,nas_reachable:true,status:'live',host:'127.0.0.2',items:[]};
+ const source={local:new Map(),radius:new Map()};
+ let calls=0;
+ const client={snapshot:()=>frame,currentSnapshot:async()=>frame,demand(){},async sources(){calls++;return [source];}};
+ const f=fixture(t,client),partner=f.reseller(),sub=f.user({reseller_id:partner.reseller_id}),other=f.user();
+ const live={username:sub.username,sid:'test01',ip:'100.64.31.2',instance:1,observed_at:new Date(f.now()).toISOString(),download_bps:150,upload_bps:10,interval_seconds:1};
+ frame.observed_at=live.observed_at;frame.items=[live];
+ const route={username:sub.username,ip:live.ip,owner:'192.0.2.18'};
+ source.radius.set(live.sid,route);
+ const online=actor=>f.ref('/users/directory',actor,{status:'online'}).items;
+ const before=contents(f.db);
+ await Promise.all([f.s.preparePresence(),f.s.preparePresence()]);
+ assert.equal(calls,1);
+ assert.equal(online()[0].id,sub.id);
+ assert.equal(online(partner).length,1);
+ assert.equal(f.ref('/overview').metrics.online,1);
+ assert.equal(f.ref('/overview').metrics.verified_owner_online,1);
+ assert.equal(f.ref('/users/directory',f.admin,{status:'offline'}).total,1);
+ const ui=await import('../public/online-traffic.js');
+ const poll=ui.validateOnlineTrafficSnapshot(f.ref());
+ assert.equal(poll.items[0].presence_source,'verified_owner');
+ assert.equal(ui.localOnlineRow(poll.items[0]).online,true);
+ assert.equal(ui.expireNasPresence(poll.items,{now:f.now()+4001})[0].online,false);
+ assert.equal(f.s.listSubscribers(f.admin).some(r=>r.online),false);
+ assert.deepEqual(contents(f.db),before);
+ for(const patch of [{owner:'192.0.2.10'},{username:other.username},{ip:'100.64.31.3'}]){
+  source.radius.set(live.sid,{...route,...patch});assert.equal(online().length,0);
+ }
+ source.radius.set(live.sid,route);
+ source.local.set(live.sid,live.username);assert.equal(online().length,0);source.local.clear();
+ frame.items.push({...live});assert.equal(online().length,0);frame.items.pop();
+ live.instance=2;assert.equal(online().length,0);live.instance=1;
+ live.sid='wrong';assert.equal(online().length,0);live.sid='test01';
+ f.advance(4000);assert.equal(online().length,0);
+ f.account(sub,live.sid);
+ assert.equal(online().length,1);
+ f.advance(181000);assert.equal(online().length,0);
+ frame.observed_at=live.observed_at=new Date(f.now()).toISOString();
+ await f.s.preparePresence();
+ assert.equal(online().length,1);
+ assert.equal(f.ref().items[0].accounting_fresh,false);
+ frame.status='stale';assert.equal(online().length,0);
 });
