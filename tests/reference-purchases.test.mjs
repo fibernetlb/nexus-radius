@@ -140,3 +140,22 @@ test('bulk wallet refusal identifies the failing row and rolls back earlier rows
  assert.throws(()=>f.api.bulkUsers(f.partners[0],{mode:'create',dry_run:true,rows}),/Row 2 — Insufficient/);
  assert.deepEqual(f.snapshot(),before);
 });
+
+test('admin migration keeps Excel Beirut expiry and blocked flag without a sale',t=>{
+ const f=fixture(t),reseller_id=f.partners[0].reseller_id;
+ const rows=['active','suspended'].map((status,i)=>({username:'migrate'+i,name:'Demo',reseller_id,plan_id:f.plan.id,status,expiry_serial:46023.5+i}));
+ const request={mode:'migrate-new',rows,dry_run:true},before=f.snapshot();
+ assert.throws(()=>f.api.bulkUsers(f.partners[0],request));
+ assert.throws(()=>f.api.bulkUsers(f.admin,{...request,rows:[{...rows[0],expiry_serial:0}]}));
+ const preview=f.api.bulkUsers(f.admin,request);
+ assert.deepEqual(f.snapshot(),before);
+ assert.equal(preview.items[0].valid_until,'2026-01-01T10:00:00.000Z');
+ const body={...request,dry_run:false,request_id:randomUUID()};
+ const result=f.api.bulkUsers(f.admin,body);
+ assert.deepEqual(result.items,preview.items);
+ assert.deepEqual(f.api.bulkUsers(f.admin,body),result);
+ assert.equal(f.wallet(),0);
+ assert.equal(f.all('SELECT * FROM invoices').length,0);
+ assert.equal(f.get('SELECT status FROM subscribers WHERE username=?','migrate1').status,'suspended');
+ assert.throws(()=>f.api.bulkUsers(f.admin,request));
+});

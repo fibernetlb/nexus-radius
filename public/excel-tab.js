@@ -201,10 +201,11 @@ export function excelTab({actor,api,request,mode,inlinePasswords=false,listImpor
     }
     if(missing.length){
       for(const item of missing)addNames.set(item.row,item.reseller);
-      extras.append(el('p',{class:'ex-caption'},'New users use normal Add Bulk billing and activation dates. Source expiry and blocked status apply only to matches. New accounts need PPP setup.'));
-      const add=button('Review Add Bulk charges',()=>run(async()=>{
+      extras.append(el('p',{class:'ex-caption'},'Import without charges keeps Excel expiry and blocked status. Review Add Bulk charges starts a new paid period. New accounts need PPP setup.'));
+      const startAdd=migrate=>run(async()=>{
         const keys=addList.keys();
-        const candidates=missing.filter(item=>keys.has(item.row)).map(item=>({row:item.row,data:item.create}));
+        const candidates=missing.filter(item=>keys.has(item.row)).map(item=>({row:item.row,service:item.service,data:migrate?{...item.create,
+          expiry_serial:Number(item.expiry),status:item.blocked==='1'?'suspended':!item.blocked||item.blocked==='0'?'active':'invalid'}:item.create}));
         if(!candidates.length)return;
         if(!addStatus){
           addStatus=el('p',{class:'ex-status',role:'alert'});
@@ -212,20 +213,27 @@ export function excelTab({actor,api,request,mode,inlinePasswords=false,listImpor
           unlockAdd=()=>addList.lock(false);
         }
         adding=true;confirmed=0;addList.lock(true);
-        try{await preview(groupRows(candidates),unchanged,candidates.length,owners,()=>addList.lock(false));host.style.scrollMarginTop='150px';host.scrollIntoView({block:'start'});}
+        try{await preview(groupRows(candidates),unchanged,candidates.length,owners,()=>addList.lock(false),migrate);host.style.scrollMarginTop='150px';host.scrollIntoView({block:'start'});}
         catch(e){addList.lock(false);throw e;}
-      }),{variant:'primary'});
+      });
+      const add=button('Review Add Bulk charges',()=>startAdd(false),{variant:'quiet'});
       const addList=choose('New users for Add Bulk',missing.map(r=>({...r,username:r.user})),
         tableColumns({row:'Row',username:'Username',name:'Customer',service:'Service',reseller:'Reseller',details:'Other details'}),add,'Review Add Bulk charges for');
+      if(actor.role==='admin'&&!actor.read_only&&!actor.admin_view){
+        const migrate=button('Import without charges',()=>startAdd(true),{variant:'primary'});
+        const sync=()=>{migrate.disabled=add.disabled;};
+        sync();new MutationObserver(sync).observe(add,{attributes:true,attributeFilter:['disabled']});
+        add.before(migrate);
+      }
     }
     say('Select users separately in each list. Select all includes every page, even hidden search results.');
   }
-  async function submit(batch,dry,quote,isAdd=adding){
-    const body={mode:vendor?(isAdd?'create':'listusers'):mode,dry_run:dry,rows:batch.map(e=>e.data)};
+  async function submit(batch,dry,quote,isAdd=adding,migrate=false){
+    const body={mode:migrate?'migrate-new':vendor?(isAdd?'create':'listusers'):mode,dry_run:dry,rows:batch.map(e=>e.data)};
     if(!dry){
       inline?.reset();
       body.request_id=crypto.randomUUID();
-      if(isAdd)body.batch_quote_token=quote;
+      if(isAdd&&!migrate)body.batch_quote_token=quote;
     }
     let result;
     try{result=await request('/users/bulk',{method:'POST',body});}
@@ -246,16 +254,22 @@ export function excelTab({actor,api,request,mode,inlinePasswords=false,listImpor
     return result;
   }
 
-  async function preview(groups,unchanged,total,owners,onCancel){
+  async function preview(groups,unchanged,total,owners,onCancel,migrate=false){
     const current=adding?groups.slice(0,1):groups;
     const rows=[],totals=new Map();
     let quote,expiry;
     for(const [index,batch] of current.entries()){
       if(!active())return;
       say('Checking batch '+(index+1)+' of '+current.length+'…');
-      const result=await submit(batch,true);
+      const result=await submit(batch,true,null,adding,migrate);
       if(!active())return;
-      if(adding){
+      if(migrate){
+        const local=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Beirut',dateStyle:'medium',timeStyle:'medium'});
+        result.items.forEach((item,i)=>{
+          const {row,data,service}=batch[i];
+          rows.push({row,user:item.username,name:data.name,service,reseller:addNames.get(row),expiry:local.format(new Date(item.valid_until)),status:item.status});
+        });
+      }else if(adding){
         if(!result.batch_quote_token||result.purchases?.length!==batch.length)throw Error('A complete purchase quote is required.');
         quote=result.batch_quote_token;expiry=Date.parse(result.expires_at);
         for(const [i,purchase] of result.purchases.entries()){
@@ -280,30 +294,30 @@ export function excelTab({actor,api,request,mode,inlinePasswords=false,listImpor
     }
     const amount=adding?current[0].length:total;
     const billing=Array.from(totals,([key,v])=>key.split(' · ')[0]+' '+format(v,key.slice(-3))).join(' · ');
-    const columns=tableColumns(adding?{row:'Row',user:'Username',name:'Customer',service:'Service',reseller:'Reseller',action:'Billing',amount:'Amount',details:'Profile'}:
+    const columns=tableColumns(migrate?{row:'Row',user:'Username',name:'Customer',service:'Service',reseller:'Reseller',expiry:'Expiry (Beirut)',status:'Account status'}:adding?{row:'Row',user:'Username',name:'Customer',service:'Service',reseller:'Reseller',action:'Billing',amount:'Amount',details:'Profile'}:
       {row:'Row',user:'Username',field:'Field',before:'Current',after:'New'});
-    const confirm=button(adding?'Confirm charges & add '+amount:'Save '+count(amount),()=>run(async()=>{
-      if(adding&&(!Number.isFinite(expiry)||Date.now()>=expiry)){
+    const confirm=button(migrate?'Confirm import without charges · '+amount:adding?'Confirm charges & add '+amount:'Save '+count(amount),()=>run(async()=>{
+      if(adding&&!migrate&&(!Number.isFinite(expiry)||Date.now()>=expiry)){
         host.replaceChildren();await preview(groups,unchanged,total,owners,onCancel);return;
       }
       host.replaceChildren();
       for(const batch of current){
         if(!active())return;
         say('Saving '+count(confirmed+batch.length)+' of '+total+'…');
-        await submit(batch,false,quote);
+        await submit(batch,false,quote,adding,migrate);
         confirmed+=batch.length;onSaved();
       }
       if(!active())return;
-      if(adding&&groups.length>1){await preview(groups.slice(1),unchanged,total,owners);return;}
+      if(adding&&groups.length>1){await preview(groups.slice(1),unchanged,total,owners,onCancel,migrate);return;}
       if(adding&&addStatus)addStatus.parentElement.replaceChildren(addStatus);
       if(passwordFile&&active())await inline.reviewFile(passwordFile);
       say(count(confirmed)+(adding?' added. Set PPP passwords before clients connect. Use password review for eligible accounts.':' updated. Download a fresh list before editing again.'));
     }),{variant:'primary',icon:'check'});
     const cancel=button('Cancel',()=>{host.replaceChildren();if(!confirmed)onCancel?.();say(confirmed?count(confirmed)+' saved. Remaining rows cancelled.':'Preview cancelled. No changes saved.');},'quiet');
-    const hint=adding?'Review wallet debits and unpaid invoices. PPP login stays disabled until you set a password for each new client.':
+    const hint=migrate?'No reseller debit or invoice. Excel dates use Asia/Beirut. Past expiry dates stay expired. PPP passwords are reviewed separately.':adding?'Review wallet debits and unpaid invoices. PPP login stays disabled until you set a password for each new client.':
       current.length>1?'Each group of up to 100 saves separately. If one fails, earlier groups remain saved.':'Only the changes below will be saved.';
     const report=table({rows,columns,rowKey:r=>r.row+'-'+(r.field||r.user),pageSize:15,search:'Search preview',caption:'Excel import preview'});
-    host.replaceChildren(panel({title:adding?'Review charges':'Review changes',actions:[cancel,confirm]},
+    host.replaceChildren(panel({title:migrate?'Review migration':adding?'Review charges':'Review changes',actions:[cancel,confirm]},
       billing?el('strong',{},billing):null,el('p',{class:'ex-caption'},hint),report));
     say((confirmed?count(confirmed)+' saved. ':'')+(adding?count(amount)+' to add'+(groups.length>1?' · '+(total-confirmed-amount)+' queued':''):count(total)+' edited')+
       ' · '+unchanged.toLocaleString()+' unchanged.');

@@ -249,7 +249,7 @@ export function listUsersRows(sheet,{actor,users,plans,resellers},adding){
       if(!old){
         if(!patch.name||!patch.plan_id)throw Error('New users require a name and service.');
         const data={username:validate('username',username),reseller_id:null,...patch};
-        missing.push({row,create:data,user:username,name:patch.name,service:plan,reseller:owner||'Direct',
+        missing.push({row,expiry:read('Expiry'),blocked:read('Blocked'),create:data,user:username,name:patch.name,service:plan,reseller:owner||'Direct',
           details:Object.entries(patch).filter(([k])=>!['name','plan_id','reseller_id'].includes(k)).map(([k,v])=>fieldTitle(k)+' '+v).join(' · ')});
         if(adding)entries.push({row,data});
         continue;

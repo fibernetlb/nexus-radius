@@ -339,6 +339,35 @@ export function createReferenceSubscribers(ctx) {
   api.decideLineRequest=(actor,requestId,decision,data)=>tx(()=>{keys(data,['revision']);const request=get('SELECT * FROM reference_line_requests WHERE id=?',id(requestId));if(!request)fail(404,'Line request not found');const sub=scopedSub(actor,request.subscriber_id);revision(data,request.revision);if(request.status!=='pending')fail(409,'This line request has already been decided');choice(decision,['approve','reject','withdraw'],'line request decision');if(decision!=='withdraw')actorCheck(actor,!ctx.hasGrant?.(actor,'manage_line_requests'));const status={approve:'approved',reject:'rejected',withdraw:'withdrawn'}[decision];run('UPDATE reference_line_requests SET status=?,revision=revision+1,decided_by=?,decided_at=? WHERE id=?',status,actor.id,iso(),request.id);if(decision==='approve'){const p=profile(sub.id);saveProfile(sub,p,{...p.settings,line_cancelled:true});service.updateSubscriber(actor,sub.id,{status:'suspended'});}event(actor,sub,'line_request',`Line request ${status}`);return get('SELECT * FROM reference_line_requests WHERE id=?',request.id);});
   api.listLineRequests=(actor,query={})=>{actorCheck(actor);const q=queryObject(query),status=choice(q.status??'all',['all','pending','approved','rejected','withdrawn'],'line request status');let rows=all(`SELECT r.*,s.username,s.name,s.reseller_id,p.name reseller_name FROM reference_line_requests r JOIN subscribers s ON s.id=r.subscriber_id LEFT JOIN resellers p ON p.id=s.reseller_id${actor.role==='admin'?'':' WHERE s.reseller_id=?'} ORDER BY requested_at DESC,r.id`,...(actor.role==='admin'?[]:[actor.reseller_id]));rows=rows.filter(row=>(status==='all'||row.status===status)&&inScopeFilter(actor,row.reseller_id,q)&&(!q.search||`${row.username} ${row.name}`.toLowerCase().includes(q.search.toLowerCase())));return paginate(rows,q);};
   const bulkProfiles=createBulkProfiles({ctx,get,run,operation,profile,saveProfile,revision,event,keys,text,email,normalizedUser,fail});
+  function migrateNew(actor,data){
+    actorCheck(actor,true);
+    ctx.purchaseServiceInvoice?.({actor,authorize_only:true});
+    if(actor.read_only||actor.admin_view||actor.role!=='admin'||!get("SELECT 1 FROM operators WHERE id=? AND role='admin' AND status='active'",actor.id))fail(403,'Full administrator access required');
+    const work=()=>{
+      const items=data.rows.map((row,index)=>{
+        try{
+          const {expiry_serial:v,status,...fields}=row;
+          keys(fields,['username','name','plan_id','reseller_id','address','mobile','note','switch_name','region','building','nationality','collector_name','cable_tag','tenant_name','tenant_phone','mac_address']);
+          if(!Number.isFinite(v)||v<61||v>=2958466)fail(400,'A valid Excel expiry is required for migration');
+          choice(status,['active','suspended'],'account status');
+          const d=new Date(Math.round((v-25569)*86400000));
+          const valid_until=new Date(localToInstant({year:d.getUTCFullYear(),month:d.getUTCMonth()+1,day:d.getUTCDate(),hour:d.getUTCHours(),minute:d.getUTCMinutes(),second:d.getUTCSeconds(),millisecond:d.getUTCMilliseconds()},'Asia/Beirut')).toISOString();
+          if(get('SELECT 1 FROM subscribers WHERE username=? COLLATE NOCASE',fields.username))fail(409,'Username already exists');
+          const settings=normalizedUser(actor,fields);
+          const core=service.createSubscriber(actor,fields,{valid_until,status});
+          const sub=scopedSub(actor,core.id);
+          saveProfile(sub,profile(sub.id),settings,null);
+          event(actor,sub,'created','Excel migration without billing · '+valid_until);
+          return {username:sub.username,valid_until:sub.valid_until,status:sub.status};
+        }catch(error){if(error.status>=400&&error.status<500)error.message='Row '+(index+1)+' — '+error.message;throw error;}
+      });
+      return {items,total:items.length,mode:data.mode,dry_run:data.dry_run,atomic:true};
+    };
+    if(!data.dry_run)return operation(actor,data.request_id,'migrate-new',data,work);
+    const rollback=Symbol('preview');let result;
+    try{tx(()=>{result=work();throw rollback})}catch(error){if(error!==rollback)throw error}
+    return result;
+  }
   function listUsersImport(actor,data){
     if(actor.role!=='admin'||actor.read_only)fail(403,'Full administrator access required');
     const fields=['name','address','mobile','note','switch_name','region','building','nationality','collector_name','cable_tag','tenant_name','tenant_phone','mac_address','plan_id','reseller_id','status','expiry_serial'];
@@ -405,7 +434,8 @@ export function createReferenceSubscribers(ctx) {
     return result;
   }
   api.bulkUsers=(actor,data)=>{
-    actorCheck(actor);keys(data,['mode','dry_run','request_id','rows',...(ctx.purchaseBulkUsers?['batch_quote_token']:[])]);choice(data.mode,['create','update','profile','listusers'],'bulk mode');boolean(data.dry_run,'Dry run');if(!Array.isArray(data.rows)||data.rows.length<1||data.rows.length>100||Buffer.byteLength(JSON.stringify(data))>1024*1024)fail(400,'Supply1–100 bounded bulk rows');
+    actorCheck(actor);keys(data,['mode','dry_run','request_id','rows',...(ctx.purchaseBulkUsers?['batch_quote_token']:[])]);choice(data.mode,['create','update','profile','listusers','migrate-new'],'bulk mode');boolean(data.dry_run,'Dry run');if(!Array.isArray(data.rows)||data.rows.length<1||data.rows.length>100||Buffer.byteLength(JSON.stringify(data))>1024*1024)fail(400,'Supply1–100 bounded bulk rows');
+    if(data.mode==='migrate-new')return migrateNew(actor,data);
     if(data.mode==='listusers')return listUsersImport(actor,data);
     if(data.mode==='profile')return bulkProfiles(actor,data);
     const seen=new Set();for(const row of data.rows){object(row,'Bulk row');const identity=data.mode==='create'?row.username:row.id;if(typeof identity!=='string'||seen.has(identity))fail(400,'Every bulk row must identify a distinct user');seen.add(identity);}

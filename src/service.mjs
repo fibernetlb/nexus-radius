@@ -670,7 +670,8 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
         return { ...s, active, inactive: !active, expired: !s.valid_until || expiry <= now, stopped: s.status === 'suspended', expiring_soon: active && expiry <= now + 7 * 86400000, new_this_month: inCurrentMonth(s.created_at, now), refill_credit_bytes: credit-manualCredit, manual_credit_bytes:manualCredit, total_quota_credit_bytes:credit, effective_used_bytes: effectiveUsed, leased_framed_ip: leasedIp, monthly_fup: monthlyFup, fup: monthlyFup || (stage?stage.stage_level>0:s.quota_bytes > 0 && effectiveUsed >= s.quota_bytes), fup_level: monthlyFup ? 0 : stage?.stage_level??(s.quota_bytes > 0 && effectiveUsed >= s.quota_bytes?1:0), online: !!onlineSession, framed_ip: leasedIp ?? s.configured_framed_ip ?? onlineSession?.framed_ip ?? null,download_bps:measurement.download_bps,upload_bps:measurement.upload_bps,traffic:measurement.traffic };
       });
     },
-    createSubscriber(actor, data) {
+    createSubscriber(actor, data, migration=null) {
+      if(migration&&(actor?.role!=='admin'||actor.read_only||actor.admin_view||!migration.valid_until))fail(403,'Administrator migration required');
       check(actor); const name = text(data.name, 'Name'), username = text(data.username, 'PPP username', 1, 64);
       if (!/^[A-Za-z0-9._@:-]+$/.test(username)) fail(400, 'PPP username may contain letters, numbers, dot, underscore, @, colon and dash');
       // Omitted PPP credentials are an account setup state, never an empty shared secret.
@@ -684,9 +685,10 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
       tx(() => {
         commerce.assertSale(resellerId, data.plan_id, { creating: true });
         commerce.assertStaticAddressAvailable(address.staticIp);
-        run('INSERT INTO subscribers(id,name,username,secret,plan_id,reseller_id,email,status,valid_until,created_at,static_ip,framed_pool) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', id, name, username, secret, data.plan_id, resellerId, mail, 'active', null, iso(), address.staticIp, address.pool);
+        run('INSERT INTO subscribers(id,name,username,secret,plan_id,reseller_id,email,status,valid_until,created_at,static_ip,framed_pool) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', id, name, username, secret, data.plan_id, resellerId, mail, migration?.status??'active', migration?.valid_until??null, iso(), address.staticIp, address.pool);
         const sub = get('SELECT * FROM subscribers WHERE id=?', id);
-        createInvoiceRaw(actor, sub); audit(actor, 'Subscriber created', username, resellerId);
+        if(migration)audit(actor,'Subscriber migrated without billing',username+' · '+migration.valid_until,resellerId);
+        else {createInvoiceRaw(actor, sub); audit(actor, 'Subscriber created', username, resellerId);}
       });
       return service.listSubscribers(actor,Date.now(),id)[0];
     },
