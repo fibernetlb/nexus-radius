@@ -1,3 +1,4 @@
+import {beirutStamp} from './beirut-date.js';
 import {referenceButton as button, referenceDialog as dialog, referenceElement as el} from './reference-layout.js';
 
 export function confirmDelete(row, {request, refresh, toast}) {
@@ -6,7 +7,7 @@ export function confirmDelete(row, {request, refresh, toast}) {
   const created = new Date(created_at);
   const metadata = [
     kind, row.archived_at ? 'Archived' : null,
-    Number.isFinite(created.getTime()) ? created.toLocaleString() : null,
+    Number.isFinite(created.getTime()) ? beirutStamp(created) : null,
     Number.isSafeInteger(size) ? size.toLocaleString() + ' bytes' : null
   ].filter(Boolean);
   const problem = el('p',{class:'rf-message error',role:'alert',hidden:true});

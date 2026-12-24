@@ -194,7 +194,7 @@ test('switching report categories preserves native invoices and excludes all his
     assert.equal(main.button('Download').hidden,true);
     assert.equal(f.controls.get('search').disabled,false);
     if(key==='invoices')assert.match(main.textContent,/EUR · Amount -4.290/);
-    if(key==='transactions')assert.match(main.textContent,/2030-01-10 12:22:33/);
+    if(key==='transactions')assert.match(main.textContent,/10\/01\/2030\n14:22/);
     if(key==='receipts')assert.match(main.textContent,/Unknown currency/);
   }
   f.setValues({status:'legacy',search:'old'});
@@ -668,9 +668,9 @@ test('Used Bytes links to four vertical quota candles per daily reading, navigab
   t.after(()=>delete Element.prototype.getBoundingClientRect);
   const tip=()=>main.all('span').find(node=>node.role==='tooltip');
   bars().at(-1).emit('pointerenter');
-  assert.match(tip().textContent,/15 Jan 2030.*45%.*Total.*Free500 B.*Counted.*Bypass150 B/);
+  assert.match(tip().textContent,/15\/01\/2030.*45%.*Total.*Free500 B.*Counted.*Bypass150 B/);
   bars()[0].emit('focus');assert.equal(bars()[0]['aria-pressed'],'true');
-  assert.match(tip().textContent,/2 Jan 2030/);assert.doesNotMatch(tip().textContent,/%/);
+  assert.match(tip().textContent,/02\/01\/2030/);assert.doesNotMatch(tip().textContent,/%/);
   bars()[0].events.keydown({key:'Escape'});assert.equal(tip(),undefined);
   const totalCell=main.all('span').find(el=>el.classList.contains('qc-hint'));
   totalCell.emit('pointerenter');assert.match(tip().textContent,/Total.*Free500 B.*Counted.*Bypass150 B/);
@@ -1252,7 +1252,7 @@ test('Pulse Torch refreshes interface rates while a slower flow sample is pendin
   const originalRow=table.querySelector('tbody').querySelector('tr');
   assert.match(panel.textContent,/Interface download/);
   assert.match(panel.textContent,/Interface upload/);
-  assert.match(panel.textContent,/Flow sample · \d\d:\d\d:\d\d/);
+  assert.match(panel.textContent,/Flow sample · \d\d:\d\d ·/);
   assert.match(panel.textContent,/1 flow · 1 packet/);
   assert.deepEqual(totals(),['17 Mbit/s','0 bit/s']);
   assert.deepEqual(points(),[1,1]);

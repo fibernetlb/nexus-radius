@@ -1,3 +1,4 @@
+import {beirutStamp,beirutTime} from './beirut-date.js';
 import {referenceElement as el} from './reference-layout.js';
 
 const valid=n=>Number.isSafeInteger(n)&&n>=0;
@@ -191,9 +192,9 @@ function name(d,key,short=false){
   if(key==='yearly')return dateLabel(d,{year:'numeric'});
   if(key==='monthly')return dateLabel(d,{month:'short',...(short?{}:{year:'numeric'})});
   const day=dateLabel(d,{day:'numeric',month:'short',...(short?{}:{year:'numeric'})});
-  if(key!=='hourly')return day;
-  const hour=String(d.getUTCHours()).padStart(2,'0')+':00';
-  return short?hour:day+' · '+hour+' UTC';
+  if(key!=='hourly')return short?day:beirutStamp(d.toISOString().slice(0,10));
+  const hour=beirutTime(d);
+  return short?hour:beirutStamp(d);
 }
 
 // Display real calendar gaps. Only construct one window at a time, including

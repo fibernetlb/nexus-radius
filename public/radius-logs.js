@@ -1,3 +1,4 @@
+import {beirutStamp,beirutInstant,beirutInput} from './beirut-date.js';
 import {referenceElement as el,referenceIcon as icon} from './reference-layout.js';
 import {csvCell} from './reference-csv.js';
 
@@ -28,7 +29,7 @@ function clientMac(value){
 }
 const integer=value=>Number.isSafeInteger(value)&&value>=0;
 const time=value=>typeof value==='string'&&value.length<=32&&Number.isFinite(Date.parse(value));
-const formattedTime=value=>time(value)?new Date(value).toLocaleString():'Not recorded';
+const formattedTime=value=>time(value)?beirutStamp(value):'Not recorded';
 const number=value=>integer(value)?value.toLocaleString():'—';
 const label=value=>LABELS[value]||String(value||'').replace(/[_-]/g,' ').replace(/\b\w/g,c=>c.toUpperCase());
 const replace=(node,...children)=>node.replaceChildren(...children.flat(Infinity).filter(value=>value!==null&&value!==undefined&&value!==false));
@@ -73,7 +74,7 @@ export function createRadiusLogs({api,actor={},toast=()=>{},style='clearline'}={
   let disposed=false,fetching=false,exporting=false,queued=false,filterTurn=0,timer=null,data=null,nativeData=null,page=1,pageSize=50,snapshot=null,rangeFence=null,userPaused=false,lastSuccess=null,loadError='',exportNotice='',nativeError='';
   const expanded=new Set(),listeners=[],urls=new Set(),urlTimers=new Set();
   const filters={category:CATEGORIES.includes(query.get('category'))?query.get('category'):'all',outcome:OUTCOMES.includes(query.get('outcome'))?query.get('outcome'):'',severity:SEVERITIES.includes(query.get('severity'))?query.get('severity'):'',q:(query.get('q')||'').slice(0,120),user:(query.get('user')||'').slice(0,253),nas_id:(query.get('nas_id')||'').slice(0,128),range:'24h',from:'',to:''};
-  const localDate=value=>{if(!time(value))return '';const date=new Date(value);return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);};
+  const localDate=value=>time(value)?beirutInput(value).slice(0,16):'';
   if(time(query.get('from'))&&time(query.get('to'))){filters.range='custom';filters.from=localDate(query.get('from'));filters.to=localDate(query.get('to'));}
   const root=el('section',{class:'radius-logs','aria-label':'RADIUS logs'});
   const active=()=>!disposed&&ticket===generation&&main.isConnected;
@@ -94,12 +95,15 @@ export function createRadiusLogs({api,actor={},toast=()=>{},style='clearline'}={
   for(const key of ['outcome','severity','range'])inputs[key].value=filters[key];
   const apply=control('Apply filters',null,{type:'submit',primary:true}),clear=control('Clear',()=>{filterForm.reset();Object.assign(filters,{category:'all',outcome:'',severity:'',q:'',user:'',nas_id:'',range:'24h',from:'',to:''});for(const key of Object.keys(inputs))inputs[key].value=filters[key]??'';inputs.from.required=inputs.to.required=false;inputs.to.setCustomValidity('');inputs.user.setCustomValidity('');customRange.hidden=true;resetAndLoad();},{quiet:true});
   filterForm.append(el('div',{class:'rl-filter-buttons'},apply,clear));
-  const customRange=el('div',{class:'rl-custom-range',hidden:filters.range!=='custom'},field('from','From (local time)',el('input',{type:'datetime-local',value:filters.from})),field('to','To (local time)',el('input',{type:'datetime-local',value:filters.to})),el('small',{},'Dates use this browser’s timezone and are sent to the server as UTC. Event capture is retained for up to 7 days.'));
+  const customRange=el('div',{class:'rl-custom-range',hidden:filters.range!=='custom'},field('from','From (Beirut time)',el('input',{type:'datetime-local',value:filters.from})),field('to','To (Beirut time)',el('input',{type:'datetime-local',value:filters.to})),el('small',{},'Dates use Beirut time and are sent to the server as UTC. Event capture is retained for up to 7 days.'));
   filterForm.append(customRange);
   inputs.from.required=inputs.to.required=filters.range==='custom';
   listen(inputs.range,'change',()=>{customRange.hidden=inputs.range.value!=='custom';inputs.from.required=inputs.to.required=inputs.range.value==='custom';inputs.to.setCustomValidity('');});
   listen(inputs.user,'input',()=>inputs.user.setCustomValidity(''));
-  listen(filterForm,'submit',event=>{event.preventDefault();if(new TextEncoder().encode(inputs.user.value).length>253){inputs.user.setCustomValidity('Use a shorter username.');inputs.user.reportValidity();return;}if(!filterForm.reportValidity())return;if(inputs.range.value==='custom'&&(!inputs.from.value||!inputs.to.value||new Date(inputs.from.value)>new Date(inputs.to.value))){inputs.to.setCustomValidity('Choose an end time at or after the start.');inputs.to.reportValidity();return;}for(const key of Object.keys(filters))if(inputs[key])filters[key]=inputs[key].value;resetAndLoad();});
+  listen(filterForm,'submit',event=>{event.preventDefault();if(new TextEncoder().encode(inputs.user.value).length>253){inputs.user.setCustomValidity('Use a shorter username.');inputs.user.reportValidity();return;}if(!filterForm.reportValidity())return;if(inputs.range.value==='custom'){
+    for(const input of [inputs.from,inputs.to])if(input.value)try{beirutInstant(input.value);}catch(error){input.setCustomValidity(error.message);input.reportValidity();return;}
+   }
+   if(inputs.range.value==='custom'&&(!inputs.from.value||!inputs.to.value||inputs.from.value>inputs.to.value)){inputs.to.setCustomValidity('Choose an end time at or after the start.');inputs.to.reportValidity();return;}for(const key of Object.keys(filters))if(inputs[key])filters[key]=inputs[key].value;resetAndLoad();});
   listen(inputs.to,'input',()=>inputs.to.setCustomValidity(''));listen(inputs.from,'input',()=>inputs.to.setCustomValidity(''));
   const coverageCopy=el('div',{class:'rl-coverage-copy'}),coverageLabel=el('span',{},'Sources & retention · partial coverage'),coverage=el('details',{class:'rl-coverage'},el('summary',{},icon('info'),coverageLabel),coverageCopy);
   const statebar=el('div',{class:'rl-statebar'},liveState,rangeState,coverage);
@@ -125,7 +129,7 @@ export function createRadiusLogs({api,actor={},toast=()=>{},style='clearline'}={
   }
   function params({exporting:forExport=false}={}){
    const result=new URLSearchParams({category:filters.category});for(const key of ['outcome','severity','q','user','nas_id'])if(filters[key])result.set(key,filters[key]);
-   if((page>1||forExport)&&rangeFence){result.set('from',rangeFence.from);result.set('to',rangeFence.to);}else if(filters.range==='custom'){result.set('from',new Date(filters.from).toISOString());result.set('to',new Date(filters.to).toISOString());}else{const now=Date.now();result.set('from',new Date(now-(RANGES[filters.range]||RANGES['24h'])).toISOString());result.set('to',new Date(now).toISOString());}
+   if((page>1||forExport)&&rangeFence){result.set('from',rangeFence.from);result.set('to',rangeFence.to);}else if(filters.range==='custom'){result.set('from',beirutInstant(filters.from));result.set('to',beirutInstant(filters.to));}else{const now=Date.now();result.set('from',new Date(now-(RANGES[filters.range]||RANGES['24h'])).toISOString());result.set('to',new Date(now).toISOString());}
    if(snapshot!==null&&(page>1||forExport))result.set('snapshot',String(snapshot));
    if(!forExport){result.set('page',String(page));result.set('page_size',String(pageSize));}return result;
   }

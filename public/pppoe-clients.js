@@ -1,3 +1,4 @@
+import {beirutTime} from './beirut-date.js';
 import {referenceElement as el,referenceHeading as heading,referencePanel as panel,referenceTable as table} from './reference-layout.js';
 import {createTrafficWatch,createTrafficCellBindings,trafficRateView,trafficPollDelay} from './online-traffic.js';
 
@@ -142,7 +143,7 @@ export function showPppoeClients(main,{actor,request,isActive,back}){
    }
    updateRates(data.rates);
    paint(changed);
-   label(state,data.host+' · '+new Date(data.observed_at).toLocaleTimeString());
+   label(state,data.host+' · '+beirutTime(data.observed_at));
    const coverage=data.instances_ok===38?'All 38 servers':(data.instances_ok??0)+'/38 servers · partial list';
    label(status,data.total.toLocaleString()+' connected sessions · '+coverage);
    clearTimeout(expiry);expiry=setTimeout(()=>{

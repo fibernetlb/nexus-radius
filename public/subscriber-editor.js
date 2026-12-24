@@ -1,3 +1,4 @@
+import {beirutStamp,beirutInstant,beirutInput} from './beirut-date.js';
 import {referenceElement as el, referenceForm} from './reference-layout.js';
 import {personalCopy} from './personal-copy.js';
 
@@ -11,24 +12,24 @@ const stored=(user,key)=>key==='framed_ip'?user.configured_framed_ip:
   key==='mac_address'?(user.profile_mac_address??user.mac_address):user[key];
 const prices=(user,actor)=>user.own_price_editable??(actor.role==='admin');
 const canCorrect=(u,actor,allowed)=>allowed&&(actor.role==='admin'||actor.navigation_permissions?.includes('manage_subscriber_corrections'))&&!actor.read_only&&!u.archived_at;
-const dateLabel=value=>value?new Date(value).toLocaleString():'No paid period';
+const dateLabel=value=>value?beirutStamp(value):'No paid period';
 // datetime-local omits a zero seconds component. Preserve the original instant
 // (including milliseconds or a repeated DST hour) when its display is unchanged.
 const normalTime=value=>value.replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'').replace(/(T\d\d:\d\d):00$/,'$1');
 function localExpiry(value){
   const time=Date.parse(value);
   if(!Number.isFinite(time))return '';
-  const local=new Date(time-new Date(time).getTimezoneOffset()*60000).toISOString().slice(0,-1);
+  const local=beirutInput(time);
   return normalTime(local);
 }
 function expiryInstant(value){
   if(value==='')return null;
-  const time=new Date(value);
+  const time=new Date(beirutInstant(value));
   if(!/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,3})?)?$/.test(value)||!Number.isFinite(time.getTime())||
     time.getUTCFullYear()<1900||time.getUTCFullYear()>9998)
     throw Error('Choose a valid expiry date and time.');
   const result=time.toISOString();
-  if(normalTime(value)!==localExpiry(result))throw Error('That date or time does not exist in your local timezone.');
+  if(normalTime(value)!==localExpiry(result))throw Error('That date or time does not exist in Beirut.');
   return result;
 }
 const sameOwner=(a,b)=>(a||null)===(b||null);
@@ -75,7 +76,7 @@ export function subscriberFields({user:u,actor,plans,customers,currency='USD',re
     select('reseller_id','Reseller',[item('','Direct account'),...currentChoice(active,u.reseller_id,owner)],{
       disabled:!resellers,help:resellers?undefined:'Resellers unavailable. Reopen to retry.'});
     add('valid_until','Expiry date',{type:'datetime-local',step:'any',value:localExpiry(u.valid_until),
-      help:'Local time · '+Intl.DateTimeFormat().resolvedOptions().timeZone});
+      help:'Beirut local time · 24 hours'});
   }else{
     add('owner','Reseller',{value:owner,disabled:true});
     add('expiry','Expiry date',{value:dateLabel(u.valid_until),disabled:true,help:'Use Renew or Add Days in Actions.'});

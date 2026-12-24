@@ -62,7 +62,7 @@ test('Pulse shows distinct currencies, real counts, service usage and actionable
   assert.deepEqual(linkText('#ref/services/edit/fiber%2F10'),['Fiber']);
   assert.deepEqual(main.all('td').map(td=>td.textContent),['1,299','0','1','1']);
   assert.match(main.textContent,/1d 01:03:00CPU25\.3%/);
-  assert.deepEqual(linkText('#ref/nases'),['NetFlowLast seen 11:59:20']);
+  assert.deepEqual(linkText('#ref/nases'),['NetFlowLast seen 13:59']);
   for(const path of ['/users/fup-log','/users/add','/resellers/list','/radius-logs']){
     assert.ok(main.links().includes('#ref'+path),path);
   }

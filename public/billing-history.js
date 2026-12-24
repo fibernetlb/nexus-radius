@@ -1,3 +1,4 @@
+import {beirutStamp} from './beirut-date.js';
 import {
   referenceElement as el, referenceButton as button, referenceDialog as dialog,
   referencePanel as panel, referenceTabs as tabs, referenceForm as form
@@ -26,17 +27,14 @@ function decimal(value) {
   const match = typeof value==='string' && value.match(/^([+-]?)(\d+)(\.\d+)?$/);
   return match ? match[1]+match[2].replace(/\B(?=(\d{3})+(?!\d))/g,',')+(match[3]||'') : '—';
 }
-function utc(stamp) {
-  if (!stamp || !Number.isFinite(Date.parse(stamp))) return '—';
-  return new Date(stamp).toISOString().slice(0,19).replace('T',' ');
-}
+
 const valueText = v=>v==null||v===''||typeof v==='object'?'—':String(v);
 const currency = row=>row.currency && row.currency!=='UNKNOWN'?row.currency:'Unknown currency';
 const human = key=>key.replace(/_/g,' ').replace(/^./,c=>c.toUpperCase());
 
 function openDetails(row,kind,reseller) {
   const pairs = [
-    ['Date (UTC)',utc(row.occurred_at)],...(reseller?[]:[['Source ID',row.source_id]]),['Type',row.category],
+    ['Date (Beirut)',beirutStamp(row.occurred_at)],...(reseller?[]:[['Source ID',row.source_id]]),['Type',row.category],
     ['Invoice',row.invoice_ref],['Transaction',row.transaction_ref],['Receipt',row.receipt_ref],
     ['Username',row.username],['Subscriber',row.subscriber_name],['Reseller',row.reseller_name],
     ['Product',row.product],['Status',row.status],['Currency',currency(row)],
@@ -83,7 +81,7 @@ function historyTable(label,rows,columns) {
 function records(rows,kind,reseller) {
   const columns=[
     ['Details',row=>button('View',()=>openDetails(row,kind,reseller),{variant:'quiet','aria-label':'View details for '+valueText(row.source_id)})],
-    ['Date (UTC)',r=>utc(r.occurred_at)],['Reference',r=>r[kind.ref]||r.source_id],
+    ['Date (Beirut)',r=>beirutStamp(r.occurred_at)],['Reference',r=>r[kind.ref]||r.source_id],
     ['Type',r=>r.category],['Username',r=>r.username],['Subscriber',r=>r.subscriber_name],
     ['Reseller',r=>r.reseller_name],['Product',r=>r.product],['Status',r=>r.status],
     ['Currency',currency],['Amount',r=>decimal(r.amount)],['Paid',r=>decimal(r.paid)],['Debt',r=>decimal(r.debt)]
@@ -119,7 +117,7 @@ export function billingHistory({actor,request,subscriberId,kind='invoices',filte
   let selected=kinds.find(k=>k.value===kind);
   if (!selected) throw Error('Choose an imported record type.');
   const results=el('div',{}), note=el('p',{class:'rf-chart-caption'},
-    'Read only. These records do not affect current balances. Dates are in UTC.');
+    'Read only. These records do not affect current balances. Times are shown in Beirut time. Date filters use UTC.');
   let applied={...filters}, size=30, turn=0;
   async function load(page=1) {
     const current=++turn;

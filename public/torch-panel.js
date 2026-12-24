@@ -1,3 +1,4 @@
+import {beirutTime} from './beirut-date.js';
 import {referenceButton as button, referenceDialog as dialog, referenceElement as el} from './reference-layout.js';
 import {canRunUserDiagnostics, createTorchController, TORCH_HELP, TORCH_MAX_SECONDS} from './user-diagnostics.js';
 import {formatTrafficRate} from './online-traffic.js';
@@ -9,7 +10,7 @@ const columns=[
 const STALE_MS=3000,RETAIN_MS=6000,MAX_ROWS=100;
 const flowKey=f=>JSON.stringify([f.src,f.src_port,f.dst,f.dst_port,f.protocol]);
 const byAddress=new Intl.Collator(undefined,{numeric:true});
-const time=new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+const time={format:beirutTime};
 function endpoint(address,port){
   if(port==null)return address;
   return (address.includes(':')?'['+address+']':address)+':'+port;

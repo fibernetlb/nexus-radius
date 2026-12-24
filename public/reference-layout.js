@@ -1,3 +1,4 @@
+import {beirutTime,beirutStamp} from './beirut-date.js';
 /* Pulse workspace and shared controls. Keep existing #ref links usable. */
 import { passwordField } from './password-visibility.js';
 export function formatUptime(seconds,missing='—'){
@@ -66,7 +67,21 @@ export function referenceElement(tag, props = {}, ...children) {
     else if (key === 'style' && typeof value === 'object') Object.assign(node.style, value);
     else if (key !== 'innerHTML' && key !== 'outerHTML') node.setAttribute(key, value === true ? '' : String(value));
   }
-  for (const child of children.flat(Infinity)) if (child !== undefined && child !== null && child !== false) node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  for (const child of children.flat(Infinity)) if (child !== undefined && child !== null && child !== false) {
+    if(child instanceof Node){node.append(child);continue;}
+    const text=String(child);
+    if(text.includes('\n')&&/\d\d\/\d\d\/\d{4}\n\d\d:\d\d/.test(text)&&!['option','textarea','script','style'].includes(tag)){
+      for(const part of text.split(/(\d\d\/\d\d\/\d{4}\n\d\d:\d\d)/)){
+        if(!part)continue;
+        if(/^\d\d\/\d\d\/\d{4}\n\d\d:\d\d$/.test(part)){
+          const stamp=document.createElement('span');
+          stamp.className='rf-beirut-stamp';stamp.textContent=part;
+          stamp.title=part.replace('\n',' ')+' · Asia/Beirut';
+          node.append(stamp);
+        }else node.append(document.createTextNode(part));
+      }
+    }else node.append(document.createTextNode(text));
+  }
   return node;
 }
 const el = referenceElement;
@@ -439,7 +454,7 @@ export function resellerViewBanner(actor,onReturnToAdmin){
     catch{error.hidden=false;}
     finally{back.disabled=false;}
   }},'Return to admin');
-  if(view.expires_at)back.title='Reseller access expires at '+new Date(view.expires_at).toLocaleTimeString();
+  if(view.expires_at)back.title='Reseller access expires at '+beirutTime(view.expires_at);
   return el('div',{class:'rv-banner',role:'region','aria-label':'Reseller view'},
     el('div',{class:'rv-identities'},identity('Signed in as ',view.admin_login),identity('Reseller ',view.login)),back,error);
 }
@@ -732,7 +747,7 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   });
   const changeViewport = () => { closeDrawer(); sidebar.inert = mobile.matches && !drawerOpen; };
   listen(mobile, 'change', changeViewport);
-  const tick = () => { const now = new Date(); clock.dateTime = now.toISOString(); clock.textContent = now.toLocaleString(undefined, { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }); }; tick(); const timer = setInterval(()=>{tick();refreshWallet();}, 30000);
+  const tick = () => { const now = new Date(); clock.dateTime = now.toISOString(); clock.textContent = beirutStamp(now); }; tick(); const timer = setInterval(()=>{tick();refreshWallet();}, 30000);
   setRoute(currentRoute); setTheme(currentTheme); changeViewport();
   function changePage(route){
     // Async responses for the previous page must only be able to paint a detached root.
@@ -910,6 +925,11 @@ export function referenceTable({ footer, columns = [], rows = [], initialSort = 
   const wrapper = el('div', { class: `rf-table-component ${className}` }), table = el('table', { class: 'rf-table' }), tbody = el('tbody'), thead = el('thead');
   const state = el('div', { class: 'rf-table-status', 'aria-live': 'polite' }), pager = el('div', { class: 'rf-pagination' });
   if (caption) table.append(el('caption', { class: 'rf-visually-hidden' }, caption));
+  function displayCell(column,raw){
+    if(typeof raw!=='string'||!/(?:^|_)(?:at|day|date|due|until|on|received|expiry|start|end|activity)$/.test(column.key??''))return raw;
+    if(!/^\d{4}-\d\d-\d\d(?:T[0-9:.]+(?:Z|[+-]\d\d:\d\d))?$/.test(raw))return raw;
+    return beirutStamp(raw);
+  }
   const value = (row, column) => column.value ? column.value(row) : row[column.key];
   const filterValue = (row, column) => String(column.searchValue ? column.searchValue(row) : value(row, column) ?? '').toLocaleLowerCase();
   const headerRow = el('tr'), filterRow = el('tr', { class: 'rf-table-filters' }); let selectAll;
@@ -1164,7 +1184,8 @@ export function referenceTable({ footer, columns = [], rows = [], initialSort = 
         columns.forEach((column,index) => {
           if (Object.is(previous.values[index],values[index])) return;
           const td = previous.tr.children[index+Number(selectable)];
-          td.replaceChildren(column.render ? column.render(row,value(row,column)) : String(values[index] ?? '—'));
+          const updated=displayCell(column,column.render ? column.render(row,value(row,column)) : String(values[index] ?? '—'));
+          td.replaceChildren(typeof updated==='string'&&updated.includes('\n')?el('span',{},updated):updated);
           wrapLongText(td);
         });
         const label = row.username || row.name || key;
@@ -1177,7 +1198,7 @@ export function referenceTable({ footer, columns = [], rows = [], initialSort = 
         checkbox = el('input', { type: 'checkbox', checked:selected.has(key), 'aria-label':'Select '+String(row.username || row.name || key), onchange:e=>selectRow(key,e.target.checked) });
         tr.append(el('td', {class:'rf-check-column'},checkbox));
       }
-      columns.forEach(column => tr.append(el('td', { class: column.className || '', ...(column.align ? { style: { textAlign: column.align } } : {}) }, column.render ? column.render(row, value(row, column)) : value(row, column) ?? '—')));
+      columns.forEach(column => tr.append(el('td', { class: column.className || '', ...(column.align ? { style: { textAlign: column.align } } : {}) }, displayCell(column,column.render ? column.render(row, value(row, column)) : value(row, column) ?? '—'))));
       if(widthKeys.size)columns.forEach((c,i)=>sizeCell(tr.children[i+Number(selectable)],c));
       for(const cell of tr.children)wrapLongText(cell);
       if (rowSelection) enableRowSelection(tr,key);

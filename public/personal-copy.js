@@ -1,3 +1,4 @@
+import {beirutStamp} from './beirut-date.js';
 // Explicit opt-in. Only the value submitted by the operator
 // can be saved. Account credentials are never requested back from the server.
 import {referenceElement as el,referenceIcon} from './reference-layout.js';
@@ -82,7 +83,7 @@ function reveal(host,opened,forget){
   const remove=el('button',{type:'button'},'Forget copy');
   const box=el('dialog',{class:'pc-dialog','aria-label':'My saved copy'},
     el('h2',{},'My saved copy'),
-    el('p',{},'Saved '+new Date(opened.saved).toLocaleString()+'. This personal copy may differ from the current login. It hides in 30 seconds.'),
+    el('p',{},'Saved '+beirutStamp(opened.saved)+'. This personal copy may differ from the current login. It hides in 30 seconds.'),
     el('bdi',{class:'pc-entry'},opened.value),el('div',{class:'pc-actions'},remove,close));
   const conceal=()=>{if(document.hidden)finish();};
   const observer=new MutationObserver(()=>{if(!host.isConnected)finish();});

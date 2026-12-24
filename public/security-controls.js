@@ -1,3 +1,4 @@
+import {beirutStamp} from './beirut-date.js';
 import {mountHostGuard} from './host-guard.js';
 
 const descriptions={
@@ -20,7 +21,7 @@ function action(label,click){
   return b;
 }
 const state=(text,ok)=>node('span','security-state'+(ok?' is-protected':''),text);
-const when=value=>new Date(value).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'});
+const when=value=>beirutStamp(value);
 export function mountSecurityControls(container,{api,toast,onUnreadCount,actor}){
   let stopped=false,pending=false;
   const summary=node('section','sc-summary'),host=node('section');

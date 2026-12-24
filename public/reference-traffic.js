@@ -1,3 +1,4 @@
+import {beirutStamp} from './beirut-date.js';
 // RADIUS timestamps mark the end of a measured interval.
 export function accountingChart(series) {
   const rows=series.slice(-120).map((sample,i,all)=>{
@@ -17,7 +18,7 @@ export function speedHistoryChart(items,period,range) {
   if(!values.length)return null;
   const ns='http://www.w3.org/2000/svg',node=(tag,attrs={},label)=>{const n=document.createElementNS(ns,tag);for(const[k,v]of Object.entries(attrs))n.setAttribute(k,String(v));if(label)n.textContent=label;return n;};
   const live=period==='live';
-  const fmtTime=value=>new Intl.DateTimeFormat(undefined,live?{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}:period==='daily'?{hour:'2-digit',minute:'2-digit'}:period==='weekly'?{weekday:'short',hour:'2-digit'}:period==='monthly'?{month:'short',day:'numeric'}:{month:'short',year:'2-digit'}).format(new Date(value));
+  const fmtTime=value=>new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Beirut',hourCycle:'h23',...(live?{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}:period==='daily'?{hour:'2-digit',minute:'2-digit'}:period==='weekly'?{weekday:'short',hour:'2-digit'}:period==='monthly'?{month:'short',day:'numeric'}:{month:'short',year:'2-digit'})}).format(new Date(value));
   const draw=width=>{
     const left=width===320?44:60,right=16,top=20,bottom=32,height=238,svg=node('svg',{viewBox:`0 0 ${width} ${height}`,role:'img','aria-label':live?'Download and upload by accounting interval':'Historical incoming and outgoing subscriber speeds',class:'rf-speed-chart '+(width===320?'rf-chart-narrow':'rf-chart-wide')});
     svg.append(node('title',{},live?'Recent accounting speeds':'Historical inbound and outbound average speeds'));
@@ -43,13 +44,13 @@ export function speedHistoryChart(items,period,range) {
     const hover=node('g',{visibility:'hidden','pointer-events':'none','aria-hidden':'true'});
     const guide=node('line',{y1:top,y2:y(0),stroke:'#475569','stroke-dasharray':'3 2'});
     const tip=node('g',{'font-size':12,'font-weight':600});
-    const date=node('text',{x:9,y:17,fill:'#fff'});
-    const down=node('text',{x:9,y:36,fill:'#86efac'});
-    const up=node('text',{x:9,y:54,fill:'#93c5fd'});
-    tip.append(node('rect',{width:195,height:63,rx:5,fill:'#101827',opacity:.96}),date,down,up);
+    const date=node('text',{x:9,y:14,fill:'#fff'}),hour=node('text',{x:9,y:29,fill:'#fff'});
+    const down=node('text',{x:9,y:46,fill:'#86efac'});
+    const up=node('text',{x:9,y:62,fill:'#93c5fd'});
+    tip.append(node('rect',{width:195,height:70,rx:5,fill:'#101827',opacity:.96}),date,hour,down,up);
     hover.append(guide,tip);
     svg.append(hit,hover);
-    const stamp=new Intl.DateTimeFormat(undefined,{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',...(live?{second:'2-digit'}:{}),hourCycle:'h23'});
+    const stamp={format:beirutStamp};
     const speed=value=>Number.isFinite(value)?(value/1e6).toLocaleString(undefined,{maximumFractionDigits:3})+' Mbps':'No sample';
     const hide=()=>hover.setAttribute('visibility','hidden');
     function inspect(event){
@@ -62,7 +63,7 @@ export function speedHistoryChart(items,period,range) {
       const px=x(times[i]);
       guide.setAttribute('x1',px);guide.setAttribute('x2',px);
       tip.setAttribute('transform','translate('+Math.max(2,px+205<width?px+8:px-203)+' '+(top+5)+')');
-      date.textContent=stamp.format(times[i]);
+      [date.textContent,hour.textContent]=stamp.format(times[i]).split('\n');
       down.textContent='Download  '+speed(values[i].download_bps);
       up.textContent='Upload  '+speed(values[i].upload_bps);
       hover.setAttribute('visibility','visible');

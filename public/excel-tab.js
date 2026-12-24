@@ -1,3 +1,4 @@
+import {beirutStamp} from './beirut-date.js';
 import {saveImportedCopies} from './personal-copy.js';
 import {pppReview} from './ppp-setup.js';
 import {resellerCaption} from './reseller-caption.js';
@@ -141,7 +142,7 @@ export function excelTab({actor,api,request,mode,inlinePasswords=false,listImpor
     const report=(title,records,labels)=>panel(title+' · '+records.length,table({rows:records,columns:tableColumns(labels),pageSize:15,search:'Search '+title.toLowerCase(),caption:title}));
     const owners=new Map(data.resellers.map(r=>[r.id,resellerCaption(r.login||r.username||r.email,r.name)]));
     const edits=[],ready=[];
-    const local=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Beirut',dateStyle:'medium',timeStyle:'medium'});
+    const local={format:beirutStamp};
     const display=(key,v)=>key==='valid_until'&&v?local.format(new Date(v)):v??'—';
     const groups=groupRows(entries);
     if(!adding)for(const [index,batch] of groups.entries()){
@@ -294,7 +295,7 @@ export function excelTab({actor,api,request,mode,inlinePasswords=false,listImpor
       if(!active())return;
       if(migrate){
         requiresCode=result.requires_code;
-        const local=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Beirut',dateStyle:'medium',timeStyle:'medium'});
+        const local={format:beirutStamp};
         result.items.forEach((item,i)=>{
           const {row,data,service}=batch[i];
           rows.push({row,user:item.username,ppp:values.has(row)?'Import':'Not set',name:data.name,service,reseller:addNames.get(row),expiry:local.format(new Date(item.valid_until)),status:item.status});

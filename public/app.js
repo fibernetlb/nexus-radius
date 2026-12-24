@@ -1,3 +1,4 @@
+import {beirutStamp} from './beirut-date.js';
 import { passwordField } from './password-visibility.js';
 import {subscriberEditor} from './subscriber-editor.js';
 import {resellerGrid} from './admin-resellers.js';
@@ -133,7 +134,10 @@ function e(tag, props = {}, ...children) {
     else if (value === true) node.setAttribute(key, '');
     else node.setAttribute(key, String(value));
   }
-  for (const child of children.flat(Infinity)) if (child !== undefined && child !== null && child !== false) node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  for (const child of children.flat(Infinity)) if (child !== undefined && child !== null && child !== false) {
+    if(typeof child==='string' && /\d\d\/\d\d\/\d{4}\n\d\d:\d\d/.test(child) && !['option','textarea'].includes(tag)) node.classList.add('rf-beirut-text');
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
   return node;
 }
 function svg(tag, attrs = {}, ...children) {
@@ -229,7 +233,7 @@ window.addEventListener('resize', () => closeHelp());
 new MutationObserver(() => { if (activeHelp && !activeHelp.trigger.isConnected) closeHelp(); }).observe(app, { childList: true, subtree: true });
 function num(v) { const n = Number(v); return Number.isFinite(n) ? n : 0; }
 const countFormat=new Intl.NumberFormat(),byteFormats=[1,2].map(maximumFractionDigits=>new Intl.NumberFormat(undefined,{maximumFractionDigits}));
-const dateFormats=new Map();
+
 function count(v) { return countFormat.format(num(v)); }
 function bytes(v) { const n = Math.max(0, num(v)); if (n < 1024) return `${count(n)} B`; const i = Math.min(4, Math.floor(Math.log(n) / Math.log(1024))); return `${byteFormats[i>2?1:0].format(n / 1024 ** i)} ${['B', 'KiB', 'MiB', 'GiB', 'TiB'][i]}`; }
 function money(v, currency = 'USD') { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(num(v) / 100); } catch { return `${(num(v) / 100).toFixed(2)} ${currency}`; } }
@@ -239,16 +243,9 @@ function currencyAmounts(values, total, currency) {
   if (!amounts.length) return e('span', {}, '—');
   return e('div', { class: 'overview-financial' }, amounts.map(item => e('span', { class: 'overview-currency-value' }, money(item.amount_cents, item.currency), amounts.length > 1 ? ' ' : null, amounts.length > 1 ? e('span', { class: 'overview-currency-code caption-5' }, item.currency) : null)));
 }
-function date(v, withTime = false) {
-  if (!v) return '—';
-  const d = new Date(v);
-  if (Number.isNaN(d.getTime())) return String(v);
-  const timeZone=state.settings.timezone, key=timeZone+(withTime==='seconds'?'/seconds':withTime?'/time':'/date');
-  if(!dateFormats.has(key))dateFormats.set(key,new Intl.DateTimeFormat(undefined,{timeZone,year:'numeric',month:'short',day:'numeric',...(withTime?{hour:'2-digit',minute:'2-digit',...(withTime==='seconds'?{second:'2-digit',hour12:false}:{})}:{})}));
-  return dateFormats.get(key).format(d);
-}
+function date(v) { return beirutStamp(v); }
 function dailyResetTimezone() { return state.settings.daily_reset_timezone || state.settings.timezone; }
-function dailyDate(value) { return new Intl.DateTimeFormat(undefined, { timeZone: dailyResetTimezone(), year: 'numeric', month: 'short', day: 'numeric' }).format(new Date(value)); }
+function dailyDate(value) { return beirutStamp(value).split('\n')[0]; }
 function syncDailyResetContext() { const label = $('.sidebar-context .caption-5'); if (label) label.textContent = dailyResetTimezone(); }
 function rate(value) { return num(value) === 0 ? 'Unlimited' : `${(num(value) / 1000).toLocaleString()} Mbps`; }
 function speed(down, up) { return `${rate(down)} down / ${rate(up)} up`; }
@@ -681,7 +678,7 @@ function renderUpdates(main) {
   let disposed = false, timer, polling = false, sequence = 0, confirmationVersion = null;
   let snapshot = state.data.updates || null, errorText = state.updatesLoadError || '', reconnecting = false;
   const active = () => !disposed && state.page === 'updates' && state.actor?.id === actor && hasFeature('manage_updates') && main.isConnected;
-  const current = e('dd', { class: 'title-4' }), latest = e('dd', { class: 'title-4' }), checked = e('dd', { class: 'title-4' });
+  const current = e('dd', { class: 'title-4' }), latest = e('dd', { class: 'title-4' }), checked = e('dd', { class: 'title-4 rf-beirut-stamp' });
   const status = e('span', { class: 'badge', id: 'updates-status' });
   const stage = e('p', { class: 'title-4', id: 'updates-stage' });
   const message = e('p', { class: 'caption-2 muted' });

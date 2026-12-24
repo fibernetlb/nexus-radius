@@ -1,3 +1,4 @@
+import {beirutStamp,beirutInstant,beirutInput} from './beirut-date.js';
 import {logoPicker} from './dashboard-logo.js';
 import { groupAllows, groupDetailTab, applyDashboardName, formatUptime, referenceElement as el, referenceButton as button, referenceHeading as heading, referencePanel as panel, referenceTable as table, referenceTabs as tabs, referenceForm as form, referenceDialog as dialog } from './reference-layout.js';
 import {subscriberEditor} from './subscriber-editor.js';
@@ -58,7 +59,7 @@ function everySecond(paint,active){
   schedule();
   return stop;
 }
-const date = value => value?new Date(value).toLocaleString():'—';
+const date = value => value?beirutStamp(value):'—';
 const bytes = value => value==null?'—':`${(Number(value)/1e9).toLocaleString(undefined,{maximumFractionDigits:2})} GB`;
 const formatUsage=value=>{
   if(value==null)return '—';
@@ -233,7 +234,7 @@ export function createReferencePages(ctx) {
     const newPasswords=new Set(fields.filter(field=>field.type==='password'||field.revealPassword).map(field=>field.name));
     for(const name of newPasswords)delete defaults[name];
     function canonicalValues(data){const out={...data};for(const field of fields)if(field.money&&out[field.name]!=null){const raw=Number(out[field.name])*100,amount=Math.round(raw);if(!Number.isSafeInteger(amount)||Math.abs(raw-amount)>0.00001)throw Error('Use a monetary amount with at most two decimal places');out[field.name]=amount;}return out;}
-    const f=form(fields.map(x=>{let value=defaults[x.name];if(x.money&&value!=null)value/=100;if(x.type==='datetime-local'&&value){const d=new Date(value);if(Number.isFinite(d.getTime()))value=new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);}return {...x,label:x.money&&!/\([A-Z]{3}\)/.test(x.label)?`${x.label} (${settings.billing_currency})`:x.label,disabled:readOnly||x.disabled,...(x.name&&Object.hasOwn(defaults,x.name)?{value}:{})};}),{changedOnly,actions:[cancel?button('Discard changes',()=>{drafts.delete(key);refresh();}):null,saveButton],onSubmit:async(data)=>{
+    const f=form(fields.map(x=>{let value=defaults[x.name];if(x.money&&value!=null)value/=100;if(x.type==='datetime-local'&&value){const d=new Date(value);if(Number.isFinite(d.getTime()))value=beirutInput(d).slice(0,16);}return {...x,label:x.money&&!/\([A-Z]{3}\)/.test(x.label)?`${x.label} (${settings.billing_currency})`:x.label,disabled:readOnly||x.disabled,...(x.name&&Object.hasOwn(defaults,x.name)?{value}:{})};}),{changedOnly,actions:[cancel?button('Discard changes',()=>{drafts.delete(key);refresh();}):null,saveButton],onSubmit:async(data)=>{
       if(readOnly)return;
       error.hidden=true;saveButton.disabled=true;saveButton.setAttribute('aria-busy','true');saveButton.querySelector('span').textContent='Saving…';
       try{
@@ -691,7 +692,7 @@ export function createReferencePages(ctx) {
         const value=await request('/users/'+encodeURIComponent(id)+'/live-graph');
         if(disposed)return;
         const series=value.series,latest=series.at(-1);
-        state.textContent=value.latest_observed_at?(value.fresh?'Latest sample':'Stale sample')+' · '+new Date(value.latest_observed_at).toLocaleString(undefined,{hourCycle:'h23'})+' · Checks every 10 s':'Waiting for accounting samples';
+        state.textContent=value.latest_observed_at?(value.fresh?'Latest sample':'Stale sample')+' · '+beirutStamp(value.latest_observed_at)+' · Checks every 10 s':'Waiting for accounting samples';
         const key=[latest?.id,latest?.observed_at,series.length].join('/');
         if(previous===key)return;
         const chart=accountingChart(series);
@@ -739,7 +740,7 @@ export function createReferencePages(ctx) {
           replace(card,el('div',{class:'sg-title'},el('strong',{},label+' Graph'),el('span',{},data.resolution_label)),
             chart||message('No measured speeds in this period.'),
             stats('Download',rows,'download_bps'),stats('Upload',rows,'upload_bps'),
-            el('small',{},Number(data.observed_hours).toFixed(2)+' hours observed · Local time · Hover for interval averages. Current is the latest measured average.'+(data.active_bucket_partial?' Last interval is partial.':'')+' Gaps indicate missing samples.'));
+            el('small',{},Number(data.observed_hours).toFixed(2)+' hours observed · Beirut time · Hover for interval averages. Current is the latest measured average.'+(data.active_bucket_partial?' Last interval is partial.':'')+' Gaps indicate missing samples.'));
         }catch(e){if(!disposed&&turn===sequence)replace(card,message(label+' · '+e.message,'error'));}
       }));
       if(!disposed&&turn===sequence)refresh.disabled=false;
@@ -871,13 +872,13 @@ export function createReferencePages(ctx) {
   function resetFupPanel(user,base,controls){
     const fee=controls.daily_reset_charge;
     const zone=controls.daily_timezone;
-    const clock=new Intl.DateTimeFormat(undefined,{timeZone:zone,year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+    const clock={format:beirutStamp};
     const when=value=>value?clock.format(new Date(value)):'No expiry set';
     const currency=fee?.currency||settings.billing_currency||'USD';
     const price=value=>money(value,currency);
     const amount=fee?.amount_cents??0;
     const rows=[
-      ['Reset day · '+zone,controls.day+' · on confirmation'],
+      ['Reset day · '+zone,beirutStamp(controls.day)+' · on confirmation'],
       ['Next daily reset',when(controls.next_daily_reset)],
       ['Daily FUP usage',bytes(controls.daily.effective_bytes)+' → 0 GB'],
       ['Expiry unchanged',when(user.valid_until)],
@@ -1197,7 +1198,7 @@ export function createReferencePages(ctx) {
       if((out[key]===''||out[key]===null)&&spec.nullable)out[key]=null;
       else if((out[key]===''||out[key]===null)&&['datetime','integer','number','id'].includes(spec.type))delete out[key];
       else if(['secret','sha256'].includes(spec.type)&&out[key]==='')delete out[key];
-      else if(spec.type==='datetime'&&out[key])out[key]=new Date(out[key]).toISOString();
+      else if(spec.type==='datetime'&&out[key])out[key]=beirutInstant(out[key]);
       else if(spec.type==='ip_list'&&typeof out[key]==='string')out[key]=out[key].split(/[\s,]+/).filter(Boolean);
     }return out;
   }

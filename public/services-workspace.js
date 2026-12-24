@@ -1,3 +1,4 @@
+import {beirutStamp} from './beirut-date.js';
 export const serviceFeature=route=>({"service-add":"manage_services","service-edit":"manage_services","services":"manage_services","service-counters":"manage_counters","traffic-queues":"manage_traffic_queues","bandwidth-rules":"manage_bandwidth_rules","static-ips":"manage_static_ips","static-prices":"manage_static_prices","service-resellers":"manage_reseller_services"})[route];
 import { createDraft, buildPayload, SERVICE_GROUPS, parseQos, groupKey, setQosEntry, removeQosFamilies, getCustomText, setCustomText, addFup, removeFup } from './service-matrix.js';
 
@@ -10,7 +11,7 @@ const count = value => new Intl.NumberFormat().format(number(value));
 const money = (value, currency = 'USD') => { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(number(value) / 100); } catch { return `${(number(value) / 100).toFixed(2)} ${currency}`; } };
 const rate = value => number(value) === 0 ? 'Unlimited' : `${(number(value) / 1000).toLocaleString()} Mbps`;
 const bytes = value => number(value) < 1000000 ? `${count(value)} B` : `${(number(value) / 1000000).toLocaleString(undefined, { maximumFractionDigits: 2 })} MB`;
-const formatDate = (value, timeZone = 'UTC') => value ? new Date(value).toLocaleString(undefined, { timeZone, year: 'numeric', month: 'short', day: 'numeric' }) : '—';
+const formatDate = (value, timeZone = 'UTC') => value ? beirutStamp(value) : '—';
 const items = value => Array.isArray(value) ? value : value?.items || [];
 const asLines = value => String(value || '').split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
 function el(tag, props = {}, ...children) {

@@ -1,3 +1,4 @@
+import {beirutStamp} from './beirut-date.js';
 import { referenceElement as el, referenceHeading as heading, referencePanel as panel, referenceButton as button, referenceDialog as dialog } from './reference-layout.js';
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -16,7 +17,7 @@ const JOB_MESSAGES = Object.freeze({
 const RADIUS_STATES = new Set(['active', 'inactive', 'failed', 'activating', 'deactivating', 'reloading', 'unknown']);
 const IN_FLIGHT = new Set(['queued', 'running']);
 const time = value => value === null || typeof value === 'string' && value.length <= 64 && Number.isFinite(Date.parse(value));
-const formattedTime = value => value ? new Date(value).toLocaleString() : 'Not observed';
+const formattedTime = value => value ? beirutStamp(value) : 'Not observed';
 const message = (text, error = false) => el('p', { class: `rf-message${error ? ' rf-message--error' : ''}` }, text);
 const details = entries => el('dl', { class: 'rf-detail-grid' }, ...entries.map(([name, value]) => el('div', {}, el('dt', {}, name), el('dd', {}, value))));
 function requestIdentifier() {

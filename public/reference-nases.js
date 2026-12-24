@@ -1,3 +1,4 @@
+import {beirutStamp} from './beirut-date.js';
 import {referenceElement as el,referenceIcon as icon,referenceButton as button,referenceDialog as dialog} from './reference-layout.js';
 import {csvCell} from './reference-csv.js';
 
@@ -16,7 +17,7 @@ const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]
 const HASH=/^[0-9a-f]{64}$/;
 const ACTIVE=new Set(['queued','running']);
 const number=value=>Number.isFinite(Number(value))?Number(value).toLocaleString():'0';
-const date=value=>value&&Number.isFinite(Date.parse(value))?new Date(value).toLocaleString():'Not observed';
+const date=value=>value&&Number.isFinite(Date.parse(value))?beirutStamp(value):'Not observed';
 const replace=(node,...children)=>node.replaceChildren(...children.flat(Infinity).filter(value=>value!==null&&value!==undefined&&value!==false));
 let sequence=0;
 function glyph(name){

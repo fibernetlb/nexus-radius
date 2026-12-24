@@ -1,3 +1,4 @@
+import {beirutTime} from './beirut-date.js';
 const groups = {
   resellers: 'Resellers', subscribers: 'Subscribers', invoices: 'Invoices',
   transactions: 'Transactions', receipts: 'Receipts'
@@ -290,7 +291,7 @@ export function mountProradiusImport(container, {actor, toast} = {}) {
         reviewed = {file,sections,token:data.token,deadline:performance.now()+ttl,walletConsent};
         expiryTimer = setTimeout(expire,Math.min(ttl,2147483647));
         expiryTimer.unref?.();
-        message(format(add)+(add===1?' new record':' new records')+' ready. Existing, conflicting and ignored records are skipped. Preview expires at '+new Date(expires).toLocaleTimeString()+'.');
+        message(format(add)+(add===1?' new record':' new records')+' ready. Existing, conflicting and ignored records are skipped. Preview expires at '+beirutTime(expires)+'.');
       }
     } catch {
       if (!disposed && running === job) {

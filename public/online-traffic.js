@@ -1,3 +1,4 @@
+import {beirutStamp} from './beirut-date.js';
 const STATES=['measured','partial','unavailable','offline','restricted','disabled'];
 const READER_STATES=['not_configured','credentials_required','disabled','connecting','live','stale','nas_disabled','unreachable','authentication_failed','protocol_error','configuration_error'];
 const SOURCES={radius_accounting_interval:{freshness:180,maximumInterval:180},nas_interface_counters:{freshness:4,maximumInterval:4}};
@@ -11,7 +12,7 @@ const freshAccounting=(row,now)=>row?.accounting_fresh===true&&validTime(row.las
 function presenceHelp(row,now){
  if(row?.presence_source==='verified_owner')return ' Live PPPoE session verified on this RADIUS server.';
  if(row?.presence_source==='pppoe_only')return row.online&&freshNasPresence(row,now)?' '+PPPOE_ONLY_HELP:' PPPoE presence is not currently verified.';
- return row?.presence_source==='nas_api'?` ${row.online&&freshNasPresence(row,now)?'Presence verified by NAS API.':'NAS presence is not currently verified.'} Last accounting: ${validTime(row.last_accounting_at)?new Date(row.last_accounting_at).toLocaleString():'unknown'} (${freshAccounting(row,now)?'fresh':'stale'}).`:'';
+ return row?.presence_source==='nas_api'?` ${row.online&&freshNasPresence(row,now)?'Presence verified by NAS API.':'NAS presence is not currently verified.'} Last accounting: ${validTime(row.last_accounting_at)?beirutStamp(row.last_accounting_at):'unknown'} (${freshAccounting(row,now)?'fresh':'stale'}).`:'';
 }
 const withheldRate=(row,online)=>({...row,online,download_bps:null,upload_bps:null,traffic:{...row.traffic,status:row.traffic?.status==='restricted'?'restricted':online?'unavailable':'offline',complete:false,observed_at:null,interval_seconds_min:null,interval_seconds_max:null}});
 // During a rolling update an older response may still contain a username
@@ -259,7 +260,7 @@ export function trafficRateView(row,direction,{now=Date.now()}={}){
   const rule=SOURCES[traffic.source],observed=observedTime(traffic),fresh=rule&&traffic.complete===true&&Number.isFinite(observed)&&now>=observed&&now-observed<rule.freshness*1000&&validRate(row.download_bps)&&validRate(row.upload_bps)&&Number.isFinite(traffic.interval_seconds_min)&&traffic.interval_seconds_min>0&&Number.isFinite(traffic.interval_seconds_max)&&traffic.interval_seconds_max>=traffic.interval_seconds_min&&traffic.interval_seconds_max<=rule.maximumInterval;
   if(fresh){
    const seconds=n=>n.toLocaleString(undefined,{maximumFractionDigits:3}),interval=traffic.interval_seconds_min===traffic.interval_seconds_max?seconds(traffic.interval_seconds_min):seconds(traffic.interval_seconds_min)+'–'+seconds(traffic.interval_seconds_max),value=row[download?'download_bps':'upload_bps'];
-   return{value,text:formatTrafficRate(value),title:`${name} from the subscriber’s perspective. ${traffic.source==='nas_interface_counters'?'PPP interface byte counters measured':'RADIUS accounting average'} over ${interval} ${interval==='1'?'second':'seconds'}; oldest contributing update ${new Date(traffic.observed_at).toLocaleString()}.`+presenceHelp(row,now),available:true};
+   return{value,text:formatTrafficRate(value),title:`${name} from the subscriber’s perspective. ${traffic.source==='nas_interface_counters'?'PPP interface byte counters measured':'RADIUS accounting average'} over ${interval} ${interval==='1'?'second':'seconds'}; oldest contributing update ${beirutStamp(traffic.observed_at)}.`+presenceHelp(row,now),available:true};
   }
   reason='The last measurement is stale or unavailable. Waiting for a fresh update.';
  }

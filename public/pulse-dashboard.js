@@ -1,3 +1,4 @@
+import {beirutTime,beirutStamp} from './beirut-date.js';
 import {groupAllows,referenceElement as el, referenceIcon as icon, referenceButton as button, formatUptime} from './reference-layout.js';
 import {pulseChart} from './pulse-chart.js';
 
@@ -13,7 +14,7 @@ function amounts(items,cents,currency){
 }
 function at(iso,timezone){
   if(!iso||!Number.isFinite(Date.parse(iso)))return null;
-  try{return new Date(iso).toLocaleTimeString('en-GB',{timeZone:timezone,hour:'2-digit',minute:'2-digit',second:'2-digit'});}
+  try{return beirutTime(iso);}
   catch{return null;}
 }
 function link(path,css,...content){
@@ -90,7 +91,7 @@ function systemPanel(data){
     el('span',{class:'pl-uptime',title:'Server uptime'},icon('clock'),el('span',{class:'server-clock'},uptime))),
     capacity('cpu','CPU',server.cpu_percent),capacity('memory','Memory',server.memory_percent),capacity('disk','Disk',server.disk_percent),
     link('/nases','pl-feed',el('i',{class:'pl-dot'+(recent?' is-recent':'')}),'NetFlow',
-      el('span',{title:seen?new Date(collector.last_seen).toLocaleString():'No exporter batches recorded'},recent?'Last seen '+seen:seen?'No recent flows':'Awaiting data'),icon('chevron')));
+      el('span',{title:seen?beirutStamp(collector.last_seen):'No exporter batches recorded'},recent?'Last seen '+seen:seen?'No recent flows':'Awaiting data'),icon('chevron')));
 }
 function shortcuts(m,admin,actor){
   const item=(name,label,href)=>link(href,'pl-shortcut',icon(name),label,icon('arrow'));

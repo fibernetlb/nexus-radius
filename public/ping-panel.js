@@ -1,8 +1,9 @@
+import {beirutTime} from './beirut-date.js';
 import {referenceElement as el,referenceDialog as dialog,referenceButton as button} from './reference-layout.js';
 import {canRunUserDiagnostics,createPingController,TORCH_MAX_SECONDS,pingSourceHelp} from './user-diagnostics.js';
 
 const limit=60;
-const stamp=new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+const stamp={format:beirutTime};
 const decimals=new Intl.NumberFormat(undefined,{maximumFractionDigits:2});
 const ms=n=>n==null?'—':decimals.format(n)+' ms';
 

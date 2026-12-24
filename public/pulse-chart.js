@@ -1,3 +1,4 @@
+import {beirutStamp} from './beirut-date.js';
 // At most seven daily or six monthly measurements. Dates are stored labels,
 // so the browser's local timezone must not move them to another day.
 const modes={
@@ -122,7 +123,7 @@ export function pulseChart(data,{reseller=false}={}){
       if(i===selected)return;
       selected=i;
       const {date,values}=points[i],left=x(i)+'%';
-      const period=stamp(date,traffic?{month:'short',day:'numeric',year:'numeric'}:{month:'long',year:'numeric'});
+      const period=traffic?beirutStamp(date.toISOString().slice(0,10)):stamp(date,{month:'long',year:'numeric'});
       const exact=values.map(n=>number.format(n)+(traffic?' bytes':''));
       shownDate.textContent=period;guide.style.left=left;
       labels.forEach((item,k)=>{

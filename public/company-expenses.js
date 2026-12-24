@@ -1,3 +1,4 @@
+import {beirutStamp} from './beirut-date.js';
 import {shareChangeRatio,accountingLabels,annualRecords,downloadAccounting,downloadStatement,downloadAllStatements,downloadSummaryTransactions} from './accounting-xlsx.js';
 import {referenceElement as el,referenceButton as button,referencePanel as panel,referenceHeading as heading,
   referenceDialog as dialog,referenceTabs as tabs,referenceTable as table} from './reference-layout.js';
@@ -73,7 +74,7 @@ export async function showExpenses({main,request,toast}){
     try{
       const {items,zone}=await request(path+'?'+new URLSearchParams({month:month.id,reseller:row.id,currency:code}));
       if(!popup.open)return;
-      const date=new Intl.DateTimeFormat('en-GB',{timeZone:zone,day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+      const date={format:beirutStamp};
       const sum=items.reduce((n,r)=>n+r.cents,0);
       list.replaceChildren(heading(money(sum,code)),el('p',{},'Payment dates in '+zone),
         ...(sum!==month.cents||items.length!==month.payments?[el('p',{role:'status'},'Payments changed. Refresh Accounting to update the totals.')]:[]),
@@ -722,7 +723,7 @@ export async function showExpenses({main,request,toast}){
           {key:'paid_on',label:'Paid on',value:r=>r.paid_on||'—'},
           {key:'actions',label:'Actions',render:actions}
         ]:staff()?[
-          {key:'payee',label:staff()?'Employee':'Payment',render:r=>el('div',{style:{whiteSpace:'normal',overflowWrap:'anywhere'}},el('strong',{},r.payee),el('br'),el('small',{},r.category+' · '+r.due),r.description?el('div',{},r.description):null)},
+          {key:'payee',label:staff()?'Employee':'Payment',render:r=>el('div',{style:{whiteSpace:'normal',overflowWrap:'anywhere'}},el('strong',{},r.payee),el('br'),el('small',{},r.category+' · '+beirutStamp(r.due)),r.description?el('div',{},r.description):null)},
           {key:'cents',label:staff()?'Salary':'Amount',render:r=>el('div',{},el('strong',{},money(r.cents,r.currency)),el('br'),el('small',{style:{color:r.paid_on?'#087550':overdue(r)?'#b42318':'#704500'}},r.paid_on?'Paid':overdue(r)?'Overdue':'Pending'))},
           {key:'paid_on',label:'Actions',render:actions}
         ]:[
@@ -919,7 +920,7 @@ export async function showExpenses({main,request,toast}){
     }
     function editDebt(row){
       const details=debtDetails(row);
-      open('Debt details · '+row.label,[el('strong',{},money(row.principal,row.currency)+' · '+row.day),...details.fields],
+      open('Debt details · '+row.label,[el('strong',{},money(row.principal,row.currency)+' · '+beirutStamp(row.day)),...details.fields],
         'Save details',()=>({action:'debt-details',id:row.id,revision:row.revision,...details.data()}));
     }
     function loanForm(loan){

@@ -1,3 +1,4 @@
+import {beirutTime} from './beirut-date.js';
 // A dashboard operator setting. Subscriber authentication is independent.
 const factors='/reference/settings/two-factor-auth';
 
@@ -105,7 +106,7 @@ export function showSecurityDialog({api,actor,toast,e,icon,button,onUnreadCount,
           note('Add a time-based account in your authenticator app using the setup key below.'),
           e('strong',{},'Nexus RADIUS · '+(actor.email||actor.name)),
           e('code',{class:'security-key'},enrollment.secret),
-          note('This key expires at '+new Date(enrollment.expires_at).toLocaleTimeString()+'. Enabling two-factor login signs you out. Save your recovery codes on the next screen.'));
+          note('This key expires at '+beirutTime(enrollment.expires_at)+'. Enabling two-factor login signs you out. Save your recovery codes on the next screen.'));
         prompt('Confirm your authenticator',instructions,
           [input('Authenticator code','code',{type:'text',autocomplete:'one-time-code',pattern:'[0-9]{6}',inputmode:'numeric',maxlength:6})],
           'Enable two-factor login',factors+'/confirm',data=>data,result=>complete(result,'Two-factor login enabled'));

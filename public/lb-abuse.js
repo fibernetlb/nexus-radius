@@ -1,3 +1,4 @@
+import {beirutStamp} from './beirut-date.js';
 import {quotaAmounts,quotaCandles,trafficDateHint} from './quota-candles.js';
 import {priceRate} from './lb-cost.js';
 import {referenceElement as el, referenceIcon, referenceHeading as heading, referenceButton as button,
@@ -397,7 +398,7 @@ export async function showLbAbuse({main,actor,request,toast,onUser}){
   }
   function paint(replaceDraft=false){
     const s=data.settings;
-    fmt=new Intl.DateTimeFormat(undefined,{timeZone:s.timezone,dateStyle:'medium',timeStyle:'short',hourCycle:'h23'});
+    fmt={format:beirutStamp};
     const customCount=Object.keys(s.services||{}).length;
     summary.textContent=s.service_only?customCount+' enabled services · '+s.timezone:s.enabled
       ? percent(s.threshold_percent)+' of daily FUP '+s.fup_level+' for '+duration(s.consecutive_days)+' · '+(s.group_limits?'Group limits from ':s.download_kbps.toLocaleString()+' Kbit/s from ')+s.peak_start+' to '+s.peak_end+' · '+s.timezone+(customCount?' · '+customCount+' service overrides':'')
