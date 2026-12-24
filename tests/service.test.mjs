@@ -143,16 +143,20 @@ test('accounting keeps expired-pool sessions and rejects expired sessions with a
   s.reconcile([user.id]);
   assert.equal(policy('paid-till-expiry'), 'disconnect');
   assert.equal(authorize()['reply:Framed-Pool'].value[0], 'expired');
-  acct(user, 'expired-access', { 'Framed-IP-Address': '100.65.99.2' });
+  let clock=Date.now();
+  t.mock.method(Date,'now',()=>clock);
+  s.recordRadiusPostAuth({nas_ip:nas.ip,username_hex:Buffer.from(user.username).toString('hex'),reply_code:'Access-Accept'});
+  acct(user, 'expired-access', { 'Framed-IP-Address': '100.65.99.2', 'Event-Timestamp':ago(0) });
   assert.equal(policy('expired-access'), 'rate:30000/10000');
+  clock+=60000;
   acct(user, 'expired-access', { 'Framed-IP-Address': '100.65.99.2', 'Acct-Status-Type': 'Interim-Update',
-    'Acct-Session-Time': 60, 'Event-Timestamp': ago(60000) });
+    'Acct-Session-Time': 60, 'Event-Timestamp': ago(0) });
   assert.equal(policy('expired-access'), 'rate:30000/10000');
   s.createInvoice(actor, { subscriber_id: user.id });
   pay(user, 'renewed-expired-test');
   assert.equal(authorize()['reply:Framed-Pool'], undefined);
   assert.equal(authorize()['reply:Framed-IP-Address'].value[0], '100.64.0.21');
-  assert.notEqual(policy('expired-access'), 'disconnect');
+  assert.equal(policy('expired-access'), 'disconnect');
 
   s.updateSubscriber(actor, user.id, { status: 'suspended' });
   assert.equal(policy('expired-access'), 'disconnect');
