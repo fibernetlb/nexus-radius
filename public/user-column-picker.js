@@ -69,5 +69,5 @@ export function userColumnPicker({definitions,layout,onVisibility,onOrder,onWidt
     if(focused&&element.contains?.(focused)&&focused!==document.activeElement)focused.focus?.({preventScroll:true});
   }
   paint();
-  return {element};
+  return {element,resize(key,n){if(layout.setWidth(key,n,true))entries.get(key).width.value=String(n);}};
 }

@@ -138,3 +138,17 @@ test('width settings follow the key across order, hide, reload and reset',()=>{
  restored.reset();
  assert.equal(open().width('name'),50);
 });
+
+test('dragged widths keep their size across refresh and revert to automatic on reset',()=>{
+ const {open}=fixture(),model=open();
+ assert.equal(model.setWidth('name',50,true),true);
+ assert.equal(open().fixed('name'),true);
+ model.setWidth('mobile',18,true);
+ model.move('mobile','username');
+ assert.equal(open().width('mobile'),18);
+ assert.equal(open().fixed('mobile'),true);
+ model.setWidth('mobile',20);
+ assert.equal(open().fixed('mobile'),false);
+ model.reset();
+ assert.equal(open().fixed('name'),false);
+});

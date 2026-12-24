@@ -24,7 +24,7 @@ export function createUserColumns({actor, archived, online, definitions, default
     ? 'nexus.user-columns.v1.' + JSON.stringify([actor.id, actor.role, !!actor.read_only, view?.id ?? null, mode])
     : null;
   const store = () => storage === undefined ? globalThis.window?.localStorage : storage;
-  const widths=new Map();
+  const widths=new Map(),fixed=new Set();
   const validWidth=n=>Number.isInteger(n)&&n>=6&&n<=200;
   let order = natural;
   const chosen = new Set();
@@ -47,6 +47,7 @@ export function createUserColumns({actor, archived, online, definitions, default
         const selected = new Set(saved.visible.map(migrate).filter(key => columns.has(key)));
         if (known.size && selected.size) {
           for(const key of natural)if(validWidth(saved.widths?.[key]))widths.set(key,saved.widths[key]);
+          if(Array.isArray(saved.fixed))for(const key of saved.fixed)if(widths.has(key))fixed.add(key);
           order = reorder(natural, [...known]);
           for (const key of initial) if (!known.has(key)) selected.add(key);
           select(selected);
@@ -63,7 +64,7 @@ export function createUserColumns({actor, archived, online, definitions, default
     try {
       const target = store();
       if (reset && target.removeItem) target.removeItem(scope);
-      else target.setItem(scope, JSON.stringify({order, visible:shown(),...(widths.size?{widths:Object.fromEntries(widths)}:{})}));
+      else target.setItem(scope, JSON.stringify({order, visible:shown(),...(fixed.size?{fixed:[...fixed]}:{}),...(widths.size?{widths:Object.fromEntries(widths)}:{})}));
     } catch (error) {
       if (warned) return;
       warned = true;
@@ -73,9 +74,11 @@ export function createUserColumns({actor, archived, online, definitions, default
   return {
     chosen,
     width:key=>widths.get(key)??50,
-    setWidth(key,n){
+    fixed:key=>fixed.has(key),
+    setWidth(key,n,dragged=false){
       if(!columns.has(key)||!validWidth(n))return false;
-      if(n===50)widths.delete(key);else widths.set(key,n);
+      if(dragged)fixed.add(key);else fixed.delete(key);
+      if(!dragged&&n===50)widths.delete(key);else widths.set(key,n);
       persist();
       return true;
     },
@@ -97,7 +100,7 @@ export function createUserColumns({actor, archived, online, definitions, default
       return true;
     },
     reset() {
-      widths.clear();
+      widths.clear();fixed.clear();
       order = natural;
       select(initial);
       persist(true);

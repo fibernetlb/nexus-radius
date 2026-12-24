@@ -507,7 +507,7 @@ export function createReferencePages(ctx) {
     };
     const liveHeader=watch&&el('label',{style:{whiteSpace:'nowrap',cursor:'pointer',display:'inline-flex',alignItems:'center',gap:'4px'}},watch.pageBox,'Live');
     function orderedColumns(){
-      const visible=layout.visible().map(c=>({...c,maxChars:layout.width(c.key)}));
+      const visible=layout.visible().map(c=>({...c,maxChars:layout.width(c.key),fixedWidth:layout.fixed(c.key),onResize:n=>picker.resize(c.key,n)}));
       const ratesAt=!watch?-1:visible.findIndex(c=>c.key==='download_bps'||c.key==='upload_bps');
       // The Live checkbox travels with the first visible rate, separate from row selection.
       if(ratesAt>=0)visible.splice(ratesAt,0,{key:'live',label:liveHeader,width:'1%',align:'center',sortable:false,filter:false,liveKey:u=>JSON.stringify([u.username,u.online,u.traffic?.status==='restricted']),render:u=>watch.checkbox(u)});

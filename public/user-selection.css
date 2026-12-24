@@ -165,3 +165,9 @@ html[data-pulse] .rf-main table.rf-table:has(.rf-sized-cell){width:max-content;m
 html[data-pulse] .rf-main .rf-table .rf-sized-cell{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .rf-sized-cell .rf-sort-button{max-width:100%;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:540px){.rf-column-chip{width:100%;min-width:0}.rf-column-chip label{flex:1;min-width:0;overflow:hidden}}
+html[data-pulse] .pl-shell .rf-main .rf-table thead th:has(.rf-resize-grip){position:relative;padding-right:14px}
+.rf-width-gauge{position:absolute;visibility:hidden;width:10ch;pointer-events:none;inset:0 auto auto 0}
+.rf-resize-grip{position:absolute;right:0;top:0;bottom:0;width:13px;z-index:2;cursor:col-resize;touch-action:none;user-select:none;display:grid;place-items:center}
+.rf-resize-grip::before{content:"";height:55%;width:3px;border-radius:3px;background:#aeb9c8}
+.rf-resize-grip:is(:hover,:focus-visible,.is-sizing)::before{height:100%;background:#f97316}
+@media(pointer:coarse){.rf-resize-grip{width:20px}}

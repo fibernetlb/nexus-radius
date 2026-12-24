@@ -833,7 +833,7 @@ export function referenceTable({ footer, columns = [], rows = [], initialSort = 
       if(from!==column)onColumnMove(from.key,column.key);
     });
   }
-  const widthKeys=new Map();
+  const widthKeys=new Map(),resizers=new Map();
   function sizeCell(cell,column){
     const variable=widthKeys.get(column.key);
     if(variable){
@@ -841,9 +841,59 @@ export function referenceTable({ footer, columns = [], rows = [], initialSort = 
       cell.style.maxWidth='min(var('+variable+'),75vw)';
     }
   }
-  wrapper.setColumnWidth=(key,n)=>{
-    if(widthKeys.has(key)&&Number.isInteger(n)&&n>=6&&n<=200)table.style.setProperty(widthKeys.get(key),n+'ch');
+  wrapper.setColumnWidth=(key,n,fixed=false)=>{
+    if(!widthKeys.has(key)||!Number.isInteger(n)||n<6||n>200)return;
+    table.style.setProperty(widthKeys.get(key),n+'ch');
+    resizers.get(key)?.(n,fixed);
   };
+  function addResizeHandle(th,column){
+    const grip=el('span',{class:'rf-resize-grip',role:'separator',tabindex:0,'aria-orientation':'vertical',
+      'aria-label':'Resize '+column.label,'aria-valuemin':6,'aria-valuemax':200,title:'Drag to resize · Arrow keys adjust width'});
+    const gauge=el('span',{class:'rf-width-gauge','aria-hidden':'true'});
+    th.append(grip,gauge);
+    let state;
+    const show=(n,fixed)=>{
+      column.maxChars=n;column.fixedWidth=fixed;
+      th.style.minWidth=fixed?th.style.maxWidth:'';
+      grip.setAttribute('aria-valuenow',String(n));
+      grip.setAttribute('aria-valuetext',n+' characters');
+    };
+    resizers.set(column.key,show);
+    show(column.maxChars,column.fixedWidth);
+    const measured=()=>Math.max(1,gauge.getBoundingClientRect().width/10);
+    const limit=n=>Math.min(200,Math.max(6,Math.round(n)));
+    function change(n){wrapper.setColumnWidth(column.key,n,true);}
+    grip.addEventListener('pointerdown',e=>{
+      if(state||!e.isPrimary||e.button!==0)return;
+      e.preventDefault();e.stopPropagation();
+      grip.setPointerCapture(e.pointerId);
+      state={id:e.pointerId,x:e.clientX,unit:measured(),width:th.getBoundingClientRect().width,old:column.maxChars,fixed:column.fixedWidth};
+      grip.classList.add('is-sizing');
+    });
+    grip.addEventListener('pointermove',e=>{
+      if(!state||state.id!==e.pointerId)return;
+      const dx=e.clientX-state.x;
+      if(!state.moved&&Math.abs(dx)<3)return;
+      state.moved=true;
+      change(limit((state.width+dx)/state.unit));
+    });
+    function finish(e){
+      if(!state||state.id!==e.pointerId)return;
+      const drag=state;state=null;
+      grip.classList.remove('is-sizing');
+      if(e.type==='pointerup'&&drag.moved)column.onResize(column.maxChars);
+      else wrapper.setColumnWidth(column.key,drag.old,drag.fixed);
+    }
+    for(const name of ['pointerup','pointercancel','lostpointercapture'])grip.addEventListener(name,finish);
+    grip.addEventListener('click',e=>e.stopPropagation());
+    grip.addEventListener('keydown',e=>{
+      if(!['ArrowLeft','ArrowRight'].includes(e.key))return;
+      e.preventDefault();e.stopPropagation();
+      const start=column.fixedWidth?column.maxChars:th.getBoundingClientRect().width/measured();
+      change(limit(start+(e.key==='ArrowRight'?1:-1)));
+      column.onResize(column.maxChars);
+    });
+  }
   const sortHeaders = new Map();
   columns.forEach(column => {
     const th = el('th', { scope: 'col', ...(column.width ? { style: { width: column.width } } : {}), ...(column.sortable === false ? {} : { 'aria-sort': 'none' }) });
@@ -852,6 +902,7 @@ export function referenceTable({ footer, columns = [], rows = [], initialSort = 
       widthKeys.set(column.key,'--rf-width-'+widthKeys.size);
       wrapper.setColumnWidth(column.key,column.maxChars);
       sizeCell(th,column);
+      if(column.onResize)addResizeHandle(th,column);
     }
     if(movable(column))enableColumnMove(th,column);
     headerRow.append(th);
