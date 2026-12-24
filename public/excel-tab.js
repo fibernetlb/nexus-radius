@@ -1,3 +1,4 @@
+import {saveImportedCopies} from './personal-copy.js';
 import {pppReview} from './ppp-setup.js';
 import {resellerCaption} from './reseller-caption.js';
 import {referenceElement as el,referenceButton as button,referencePanel as panel,referenceTable as table,referenceIcon as icon} from './reference-layout.js';
@@ -36,8 +37,8 @@ export function excelTab({actor,api,request,mode,inlinePasswords=false,listImpor
     lock:value=>{if(busy)return;actions.inert=value;extras.inert=value;host.inert=value;passwordStart.inert=value;lock(value);},
     onSaved:()=>{passwordFile=null;onSaved();extras.replaceChildren();host.replaceChildren();passwordStart.replaceChildren();say('Upload again before making further profile changes.');}}):null;
   const passwordStart=el('div',{class:'ex-buttons'});
-  let passwordFile=null;
-  const clearPasswords=()=>{passwordFile=null;inline?.reset();passwordStart.replaceChildren();passwordArea.replaceChildren();passwordArea.hidden=true;};
+  let passwordFile=null,migrationFile=null,configured=0,copyWarning='';
+  const clearPasswords=()=>{migrationFile=null;passwordFile=null;inline?.reset();passwordStart.replaceChildren();passwordArea.replaceChildren();passwordArea.hidden=true;};
   function offerPasswords(file,profiles){
     passwordFile=file;
     passwordArea.hidden=false;
@@ -109,6 +110,7 @@ export function excelTab({actor,api,request,mode,inlinePasswords=false,listImpor
         const profiles=actor.role==='admin'&&!selectedRows.length&&['Name','Service','Reseller','Blocked','Expiry'].every(key=>headers.includes(key));
         const col=headers.indexOf('Password');
         for(const row of sheets[0].rows.slice(1))row[col]='';
+        if(profiles)migrationFile=file;
         offerPasswords(file,profiles);
         if(!profiles){say('Workbook ready. Review PPP passwords below.');return inline.reviewFile(file);}
       }
@@ -201,7 +203,7 @@ export function excelTab({actor,api,request,mode,inlinePasswords=false,listImpor
     }
     if(missing.length){
       for(const item of missing)addNames.set(item.row,item.reseller);
-      extras.append(el('p',{class:'ex-caption'},'Import without charges keeps Excel expiry and blocked status. Review Add Bulk charges starts a new paid period. New accounts need PPP setup.'));
+      extras.append(el('p',{class:'ex-caption'},'Import without charges keeps Excel expiry and blocked status. Review Add Bulk charges starts a new paid period. Migration imports PPP passwords from the same rows when provided.'));
       const startAdd=migrate=>run(async()=>{
         const keys=addList.keys();
         const candidates=missing.filter(item=>keys.has(item.row)).map(item=>({row:item.row,service:item.service,data:migrate?{...item.create,
@@ -213,6 +215,7 @@ export function excelTab({actor,api,request,mode,inlinePasswords=false,listImpor
           unlockAdd=()=>addList.lock(false);
         }
         adding=true;confirmed=0;addList.lock(true);
+        if(migrate){configured=0;copyWarning='';inline?.reset();passwordStart.replaceChildren();}
         try{await preview(groupRows(candidates),unchanged,candidates.length,owners,()=>addList.lock(false),migrate);host.style.scrollMarginTop='150px';host.scrollIntoView({block:'start'});}
         catch(e){addList.lock(false);throw e;}
       });
@@ -228,15 +231,20 @@ export function excelTab({actor,api,request,mode,inlinePasswords=false,listImpor
     }
     say('Select users separately in each list. Select all includes every page, even hidden search results.');
   }
-  async function submit(batch,dry,quote,isAdd=adding,migrate=false){
+  async function submit(batch,dry,quote,isAdd=adding,migrate=false,setup=null){
     const body={mode:migrate?'migrate-new':vendor?(isAdd?'create':'listusers'):mode,dry_run:dry,rows:batch.map(e=>e.data)};
     if(!dry){
       inline?.reset();
       body.request_id=crypto.randomUUID();
       if(isAdd&&!migrate)body.batch_quote_token=quote;
+      if(migrate&&setup){
+        body.proof=setup.proof;
+        if(setup.keep)body.personal_copy=true;
+        body.rows=batch.map(({data,row})=>setup.values.has(row)?{...data,password:setup.values.get(row)}:data);
+      }
     }
     let result;
-    try{result=await request('/users/bulk',{method:'POST',body});}
+    try{result=setup?await api('/reference/users/bulk',{method:'POST',body,timeoutMs:90000}):await request('/users/bulk',{method:'POST',body});}
     catch(error){
       const match=/^Row (\d+) — (.*)$/.exec(error.message);
       const entry=batch[error.row_index??(Number(match?.[1])-1)],row=entry?.row;
@@ -251,23 +259,45 @@ export function excelTab({actor,api,request,mode,inlinePasswords=false,listImpor
     if(!result?.atomic||result.total!==batch.length||result.items?.length!==batch.length||
        result.items.some((u,i)=>isAdd?u.username!==batch[i].data.username:u.id!==batch[i].data.id))
       throw Error('Could not verify the result. Download a fresh client list before continuing.');
+    if(setup?.keep){
+      try{
+        const saved=result.items.flatMap((item,i)=>item.configured?[{id:item.id,password:body.rows[i].password}]:[]);
+        if(!Array.isArray(result.copy_contexts)||saved.length!==setup.values.size)throw Error();
+        await saveImportedCopies(actor,saved,result.copy_contexts);
+      }catch{setup.warning=' Accounts saved, but browser copies could not be saved.';}
+    }
     return result;
   }
 
   async function preview(groups,unchanged,total,owners,onCancel,migrate=false){
     const current=adding?groups.slice(0,1):groups;
     const rows=[],totals=new Map();
-    let quote,expiry;
+    let quote,expiry,requiresCode=false;
+    const values=new Map();
+    if(migrate&&migrationFile){
+      if(!window.isSecureContext)throw Error('Use HTTPS to import PPP passwords.');
+      const [sheet]=await readXlsx(new Uint8Array(await migrationFile.arrayBuffer()),{textOnly:'ppp'});
+      const headers=sheet.rows[0],u=headers.indexOf('Username'),p=headers.indexOf('Password');
+      if(u<0||p<0||new Set(headers).size!==headers.length)throw Error('Check workbook headers.');
+      for(const {data,row} of current[0]){
+        const cells=sheet.rows[row-1],value=cells?.[p]??'';
+        if(cells?.[u]!==data.username)throw Error('Excel row '+row+' · Username mismatch. Check spaces and spelling.');
+        if(value==='')continue;
+        if(typeof value!=='string'||!value.trim()||value.length>256||/[\u0000-\u001f\u007f\uD800-\uDFFF]/u.test(value))throw Error('Excel row '+row+' · Invalid PPP password cell.');
+        values.set(row,value);
+      }
+    }
     for(const [index,batch] of current.entries()){
       if(!active())return;
       say('Checking batch '+(index+1)+' of '+current.length+'…');
       const result=await submit(batch,true,null,adding,migrate);
       if(!active())return;
       if(migrate){
+        requiresCode=result.requires_code;
         const local=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Beirut',dateStyle:'medium',timeStyle:'medium'});
         result.items.forEach((item,i)=>{
           const {row,data,service}=batch[i];
-          rows.push({row,user:item.username,name:data.name,service,reseller:addNames.get(row),expiry:local.format(new Date(item.valid_until)),status:item.status});
+          rows.push({row,user:item.username,ppp:values.has(row)?'Import':'Not set',name:data.name,service,reseller:addNames.get(row),expiry:local.format(new Date(item.valid_until)),status:item.status});
         });
       }else if(adding){
         if(!result.batch_quote_token||result.purchases?.length!==batch.length)throw Error('A complete purchase quote is required.');
@@ -294,31 +324,46 @@ export function excelTab({actor,api,request,mode,inlinePasswords=false,listImpor
     }
     const amount=adding?current[0].length:total;
     const billing=Array.from(totals,([key,v])=>key.split(' · ')[0]+' '+format(v,key.slice(-3))).join(' · ');
-    const columns=tableColumns(migrate?{row:'Row',user:'Username',name:'Customer',service:'Service',reseller:'Reseller',expiry:'Expiry (Beirut)',status:'Account status'}:adding?{row:'Row',user:'Username',name:'Customer',service:'Service',reseller:'Reseller',action:'Billing',amount:'Amount',details:'Profile'}:
+    const columns=tableColumns(migrate?{row:'Row',user:'Username',ppp:'PPP password',name:'Customer',service:'Service',reseller:'Reseller',expiry:'Expiry (Beirut)',status:'Account status'}:adding?{row:'Row',user:'Username',name:'Customer',service:'Service',reseller:'Reseller',action:'Billing',amount:'Amount',details:'Profile'}:
       {row:'Row',user:'Username',field:'Field',before:'Current',after:'New'});
+    const admin=el('input',{type:'password',autocomplete:'current-password'});
+    const code=el('input',{type:'password',autocomplete:'one-time-code',inputmode:'numeric'});
+    const keep=el('input',{type:'checkbox',autocomplete:'off'});
+    const proofFields=values.size?el('div',{class:'ex-buttons'},
+      el('label',{},'Your dashboard password',admin),requiresCode?el('label',{},'Authentication code',code):null,
+      el('label',{class:'ppp-replace'},keep,'Keep encrypted copies on this browser')):null;
     const confirm=button(migrate?'Confirm import without charges · '+amount:adding?'Confirm charges & add '+amount:'Save '+count(amount),()=>run(async()=>{
       if(adding&&!migrate&&(!Number.isFinite(expiry)||Date.now()>=expiry)){
         host.replaceChildren();await preview(groups,unchanged,total,owners,onCancel);return;
       }
+      if(values.size&&(!admin.value||requiresCode&&!code.value)){(!admin.value?admin:code).focus();return;}
+      const setup=values.size?{proof:{current_password:admin.value,...(requiresCode?{code:code.value}:{})},values,keep:keep.checked}:null;
+      admin.value=code.value='';
       host.replaceChildren();
       for(const batch of current){
         if(!active())return;
         say('Saving '+count(confirmed+batch.length)+' of '+total+'…');
-        await submit(batch,false,quote,adding,migrate);
+        await submit(batch,false,quote,adding,migrate,setup);
+        if(setup){configured+=values.size;copyWarning=setup.warning||copyWarning;values.clear();}
         confirmed+=batch.length;onSaved();
       }
       if(!active())return;
       if(adding&&groups.length>1){await preview(groups.slice(1),unchanged,total,owners,onCancel,migrate);return;}
       if(adding&&addStatus)addStatus.parentElement.replaceChildren(addStatus);
+      if(migrate){
+        clearPasswords();
+        say(count(confirmed)+' imported without charges. '+configured+' PPP passwords imported.'+copyWarning);
+        return;
+      }
       if(passwordFile&&active())await inline.reviewFile(passwordFile);
       say(count(confirmed)+(adding?' added. Set PPP passwords before clients connect. Use password review for eligible accounts.':' updated. Download a fresh list before editing again.'));
     }),{variant:'primary',icon:'check'});
     const cancel=button('Cancel',()=>{host.replaceChildren();if(!confirmed)onCancel?.();say(confirmed?count(confirmed)+' saved. Remaining rows cancelled.':'Preview cancelled. No changes saved.');},'quiet');
-    const hint=migrate?'No reseller debit or invoice. Excel dates use Asia/Beirut. Past expiry dates stay expired. PPP passwords are reviewed separately.':adding?'Review wallet debits and unpaid invoices. PPP login stays disabled until you set a password for each new client.':
+    const hint=migrate?'No reseller debit or invoice. Excel dates use Asia/Beirut. Past expiry dates stay expired. '+values.size+' PPP passwords will be imported. Blank cells leave PPP login disabled.':adding?'Review wallet debits and unpaid invoices. PPP login stays disabled until you set a password for each new client.':
       current.length>1?'Each group of up to 100 saves separately. If one fails, earlier groups remain saved.':'Only the changes below will be saved.';
     const report=table({rows,columns,rowKey:r=>r.row+'-'+(r.field||r.user),pageSize:15,search:'Search preview',caption:'Excel import preview'});
     host.replaceChildren(panel({title:migrate?'Review migration':adding?'Review charges':'Review changes',actions:[cancel,confirm]},
-      billing?el('strong',{},billing):null,el('p',{class:'ex-caption'},hint),report));
+      billing?el('strong',{},billing):null,el('p',{class:'ex-caption'},hint),proofFields,report));
     say((confirmed?count(confirmed)+' saved. ':'')+(adding?count(amount)+' to add'+(groups.length>1?' · '+(total-confirmed-amount)+' queued':''):count(total)+' edited')+
       ' · '+unchanged.toLocaleString()+' unchanged.');
   }

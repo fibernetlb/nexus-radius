@@ -229,3 +229,23 @@ test('personal copies bind only committed rows and never return passwords',t=>{
   assert.ok(!JSON.stringify(result).includes(value));
   assert.ok(!JSON.stringify(f.history()).includes(result.copy_contexts[0]));
 });
+
+test('new migration provisions only fresh accounts with proof and does not store raw secrets in history',t=>{
+ const f=fixture(t),value='00'+randomUUID(),existing=f.add('prior',randomUUID()),prior=f.credentialState(existing.id);
+ const row=username=>({username,name:'Fixture',plan_id:f.plan.id,status:'active',expiry_serial:47000.5});
+ const send=body=>f.ref('/users/bulk',body);
+ const body={mode:'migrate-new',dry_run:false,request_id:randomUUID(),rows:[{...row('new-ppp'),password:value},row('new-empty')]};
+ rejected(()=>send(body));
+ rejected(()=>send({...body,dry_run:true}));
+ const proof={current_password:f.login};
+ rejected(()=>send({...body,proof,rows:[body.rows[0],row('prior')]}));
+ assert.equal(f.list().length,1);
+ const result=send({...body,proof,personal_copy:true});
+ assert.equal(f.credentialState(existing.id),prior);
+ assert.equal(f.list().find(x=>x.username==='new-ppp').provisioning_required,false);
+ assert.equal(f.list().find(x=>x.username==='new-empty').provisioning_required,true);
+ assert.equal(result.copy_contexts.length,1);
+ assert.equal(result.copy_contexts[0],f.ref('/personal-copy/context',{kind:'subscriber',id:result.items[0].id}).context);
+ for(const secret of [value,f.login])assert.ok(!JSON.stringify([result,f.history()]).includes(secret));
+ assert.equal(f.db.prepare("SELECT * FROM invoices WHERE subscriber_id IN (SELECT id FROM subscribers WHERE username LIKE 'new-%')").all().length,0);
+});

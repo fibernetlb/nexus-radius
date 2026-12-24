@@ -346,7 +346,8 @@ export function createReferenceSubscribers(ctx) {
     const work=()=>{
       const items=data.rows.map((row,index)=>{
         try{
-          const {expiry_serial:v,status,...fields}=row;
+          const {expiry_serial:v,status,password:secret,...fields}=row;
+          if(secret!==undefined&&(data.dry_run||typeof secret!=='string'||!secret.trim()||secret.length>256||/[\u0000-\u001f\u007f\uD800-\uDFFF]/u.test(secret)))fail(400,'Invalid PPP password cell');
           keys(fields,['username','name','plan_id','reseller_id','address','mobile','note','switch_name','region','building','nationality','collector_name','cable_tag','tenant_name','tenant_phone','mac_address']);
           if(!Number.isFinite(v)||v<61||v>=2958466)fail(400,'A valid Excel expiry is required for migration');
           choice(status,['active','suspended'],'account status');
@@ -354,18 +355,31 @@ export function createReferenceSubscribers(ctx) {
           const valid_until=new Date(localToInstant({year:d.getUTCFullYear(),month:d.getUTCMonth()+1,day:d.getUTCDate(),hour:d.getUTCHours(),minute:d.getUTCMinutes(),second:d.getUTCSeconds(),millisecond:d.getUTCMilliseconds()},'Asia/Beirut')).toISOString();
           if(get('SELECT 1 FROM subscribers WHERE username=? COLLATE NOCASE',fields.username))fail(409,'Username already exists');
           const settings=normalizedUser(actor,fields);
-          const core=service.createSubscriber(actor,fields,{valid_until,status});
+          const core=service.createSubscriber(actor,{...fields,password:secret},{valid_until,status});
           const sub=scopedSub(actor,core.id);
           saveProfile(sub,profile(sub.id),settings,null);
           event(actor,sub,'created','Excel migration without billing · '+valid_until);
-          return {username:sub.username,valid_until:sub.valid_until,status:sub.status};
+          return {username:sub.username,valid_until:sub.valid_until,status:sub.status,...(secret!==undefined?{id:sub.id,configured:true}:{})};
         }catch(error){if(error.status>=400&&error.status<500)error.message='Row '+(index+1)+' — '+error.message;throw error;}
       });
       return {items,total:items.length,mode:data.mode,dry_run:data.dry_run,atomic:true};
     };
-    if(!data.dry_run)return operation(actor,data.request_id,'migrate-new',data,work);
+    const hasSecrets=data.rows.some(row=>Object.hasOwn(row,'password'));
+    if((data.dry_run&&hasSecrets)||((data.dry_run||!hasSecrets)&&(data.proof!==undefined||data.personal_copy!==undefined)))fail(400,'Password setup requires a confirmed migration');
+    if(!data.dry_run){
+      if(hasSecrets){
+        if(!data.proof||!ctx.verifyPppAdmin)fail(403,'Confirm your dashboard password');
+        ctx.verifyPppAdmin(actor,data.proof);
+      }
+      const {proof,...payload}=data;
+      const result=operation(actor,data.request_id,'migrate-new',payload,work);
+      if(data.personal_copy===true)result.copy_contexts=result.items.filter(item=>item.configured).map(({id})=>createHmac('sha256',operationKey)
+        .update('nexus-personal-copy-v1\0').update(JSON.stringify([actor.id,'subscriber',id])).digest('hex'));
+      return result;
+    }
     const rollback=Symbol('preview');let result;
     try{tx(()=>{result=work();throw rollback})}catch(error){if(error!==rollback)throw error}
+    if(get('SELECT enabled FROM reference_totp WHERE operator_id=?',actor.id)?.enabled)result.requires_code=true;
     return result;
   }
   function listUsersImport(actor,data){
@@ -434,7 +448,7 @@ export function createReferenceSubscribers(ctx) {
     return result;
   }
   api.bulkUsers=(actor,data)=>{
-    actorCheck(actor);keys(data,['mode','dry_run','request_id','rows',...(ctx.purchaseBulkUsers?['batch_quote_token']:[])]);choice(data.mode,['create','update','profile','listusers','migrate-new'],'bulk mode');boolean(data.dry_run,'Dry run');if(!Array.isArray(data.rows)||data.rows.length<1||data.rows.length>100||Buffer.byteLength(JSON.stringify(data))>1024*1024)fail(400,'Supply1–100 bounded bulk rows');
+    actorCheck(actor);keys(data,['mode','dry_run','request_id','rows',...(data.mode==='migrate-new'?['proof','personal_copy']:[]),...(ctx.purchaseBulkUsers?['batch_quote_token']:[])]);choice(data.mode,['create','update','profile','listusers','migrate-new'],'bulk mode');boolean(data.dry_run,'Dry run');if(!Array.isArray(data.rows)||data.rows.length<1||data.rows.length>100||Buffer.byteLength(JSON.stringify(data))>1024*1024)fail(400,'Supply1–100 bounded bulk rows');
     if(data.mode==='migrate-new')return migrateNew(actor,data);
     if(data.mode==='listusers')return listUsersImport(actor,data);
     if(data.mode==='profile')return bulkProfiles(actor,data);
