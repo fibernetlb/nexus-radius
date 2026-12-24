@@ -121,3 +121,14 @@ for(const pulse of [false,true])test('Pulse shows both identities and hides secu
   ordinary.element.querySelector('.rf-jump').click();
   assert.ok(ordinary.element.querySelectorAll('a').some(a=>a.href==='#ref/settings/two-factor-auth'));
 });
+
+for(const allowed of [true,false])test('Login as respects Subreseller Services permission '+allowed,t=>{
+  dom(t);
+  const permissions=['view_resellers',...(allowed?['manage_subreseller_services']:[])];
+  const shell=createReferenceShell({actor:{...actor,navigation_permissions:permissions},route:'/resellers/list'});
+  t.after(()=>shell.destroy());
+  const tabs=shell.element.querySelector('.pl-section-tabs');
+  assert.equal(tabs.textContent.includes('Subreseller Services'),allowed);
+  shell.element.querySelector('.rf-jump').click();
+  assert.equal(shell.element.querySelectorAll('a').some(a=>a.href==='#ref/resellers/subservices'),allowed);
+});

@@ -449,7 +449,7 @@ export function resellerViewBanner(actor,onReturnToAdmin){
 function resellerViewSections(sections){
   return sections.filter(section=>section.label!=='SYSTEM').map(section=>({
     ...section,items:section.items.filter(item=>item.path!=='/nases').map(item=>
-      item.label==='Resellers'?{...item,children:item.children.filter(child=>child.path==='/resellers/list')}:item)
+      item.label==='Resellers'?{...item,children:item.children.filter(child=>['/resellers/list','/resellers/subservices'].includes(child.path))}:item)
   }));
 }
 
