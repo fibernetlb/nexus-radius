@@ -75,6 +75,7 @@ test('active account reviews one future debit, its credit use and customer invoi
 test('an existing approval can be cancelled with no renewal request',async t=>{
   const {body,calls}=await ui(t,{enabled:true,approved_amount_cents:1300,approved_currency:'USD',next_at:'Expiry',terms_changed:true});
   assert.ok(!body.button('Schedule Renew'));
+ assert.match(body.textContent,/New projected expiry2027-01-05T10:00:00/);
   assert.match(body.textContent,/Expiry/);
   assert.match(body.textContent,/approved terms have changed/);
   await body.button('Cancel scheduled renewal').events.click();
@@ -123,7 +124,11 @@ test('new schedule previews the selected expiry before submitting the count',asy
 });
 test('partial cancellation submits count',async t=>{
  const a=await ui(t,{enabled:true,remaining:3,scheduled_dates:['A','B','C'],approved_amount_cents:1300,approved_currency:'USD'});
- a.body.querySelectorAll('input')[0].value='2';
+ const count=a.body.querySelectorAll('input')[0];
+ assert.match(a.body.textContent,/New projected expiryB/);
+ count.value='2';count.events.input();
+ assert.match(a.body.textContent,/New projected expiryA/);
+ assert.equal(a.calls.length,1);
  await a.body.button('Cancel scheduled renewal').events.click();
  assert.equal(a.calls[1].body.cancel_months,2);
 });
@@ -145,6 +150,14 @@ test('switching to cancel removes only selected months',async t=>{
  const a=await ui(t,{enabled:true,can_extend:true,remaining:3,scheduled_dates:['A','B','C'],approved_amount_cents:1300,approved_currency:'USD'});
  const op=a.body.querySelectorAll('select')[0];
  op.value='cancel';op.events.change();
+ const count=a.body.querySelectorAll('input')[0];
+ assert.match(a.body.textContent,/New projected expiryB/);
+ count.value='3';count.events.input();
+ assert.match(a.body.textContent,/New projected expiry2027-01-05T10:00:00/);
+ count.value='4';count.events.input();
+ assert.doesNotMatch(a.body.textContent,/New projected expiry/);
+ count.value='1';count.events.input();
+ assert.equal(a.calls.length,1);
  await a.body.button('Cancel scheduled renewal').events.click();
  assert.equal(a.calls[1].body.cancel_months,1);
  assert.equal(a.calls[1].body.enabled,false);

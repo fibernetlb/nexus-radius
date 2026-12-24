@@ -60,8 +60,10 @@ export async function openRecharge({base,user,request,confirmPurchase,details,me
       return;
     }
     const left=max-n;
-    summary.textContent=state.enabled?(left?left+' remaining · Projected expiry '+date(state.scheduled_dates[left-1]):'Cancel the entire schedule. Current paid expiry stays unchanged.'):
-      n+' × '+money(state.amount_cents,state.currency)+' = '+money(n*state.amount_cents,state.currency)+' across '+n+' renewals.';
+    const end=left?state.scheduled_dates?.[left-1]:state.valid_until;
+    summary.textContent=left?max+' − '+n+' = '+left+' scheduled renewal'+(left===1?'':'s')+' remaining.':
+      'All scheduled renewals will be cancelled. Your paid expiry stays unchanged.';
+    summary.append(el('strong',{class:'rf-extension-expiry'},'New projected expiry',el('span',{},date(end))));
   }
   count.addEventListener('input',preview);
   async function change(enabled) {
@@ -133,9 +135,9 @@ export async function openRecharge({base,user,request,confirmPurchase,details,me
   }else if(!state.enabled&&monthly){
     preview();
     content.append(el('div',{class:'rf-renew-extension'},el('label',{class:'rf-field'},'Months to schedule',count),summary));
-  }else if(max>1){
+  }else if(state.enabled){
     preview();
-    content.append(el('label',{class:'rf-field'},state.enabled?'Months to cancel':'Months to schedule',count),summary);
+    content.append(el('div',{class:'rf-renew-extension'},max>1?el('label',{class:'rf-field'},'Months to cancel',count):null,summary));
   }
   content.append(error);
   d = dialog('Renew '+user.username,content,{actions,onClose:()=>d.remove()});
