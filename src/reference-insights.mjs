@@ -113,7 +113,7 @@ export function createReferenceInsights({get,all,run,tx,check,audit,service,fail
       if(expiry&&Date.parse(u.valid_until)<=now)expiry.expired++;
     }
     let disk=null;try{if(dbPath!==':memory:'){const stat=statfsSync(dirname(dbPath));disk=100*(1-stat.bavail/stat.blocks);}}catch{}
-    return {...overview,metrics:{...overview.metrics,new_this_month:users.filter(u=>u.new_this_month&&!archived.has(u.id)).length},updated_at:overview.generated_at,currency:overview.metrics.income_currency,
+    return {...overview,metrics:{...overview.metrics,offline:users.filter(u=>u.active&&!u.online&&!archived.has(u.id)).length,new_this_month:users.filter(u=>u.new_this_month&&!archived.has(u.id)).length},updated_at:overview.generated_at,currency:overview.metrics.income_currency,
       growth:[...byMonth.values()],growth_basis:'Current subscriber creation and current expiry dates; earlier renewal expiry dates are not retained.',
       top_services:[...assigned.values()].sort((a,b)=>b.users-a.users||a.name.localeCompare(b.name)),
       fup:{users:overview.metrics.fup,active:overview.metrics.active,by_service:[...groups.values()].map(g=>({name:g.name,users:g.fup}))},

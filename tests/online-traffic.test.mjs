@@ -363,7 +363,7 @@ test('live owner display matches exact sessions and never creates accounting or 
  assert.equal(online(partner).length,1);
  assert.equal(f.ref('/overview').metrics.online,1);
  assert.equal(f.ref('/overview').metrics.verified_owner_online,1);
- assert.equal(f.ref('/users/directory',f.admin,{status:'offline'}).total,1);
+ assert.equal(f.ref('/users/directory',f.admin,{status:'offline'}).total,0);
  const ui=await import('../public/online-traffic.js');
  const poll=ui.validateOnlineTrafficSnapshot(f.ref());
  assert.equal(poll.items[0].presence_source,'verified_owner');

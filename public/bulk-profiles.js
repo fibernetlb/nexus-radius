@@ -96,7 +96,7 @@ export function profileDraft(records,{admin=false}={}){
         if(text.length>maxLength(field)||invalid.test(text))throw Error(row.username+' · Check '+columns[field]+'.');
         if(field==='name'&&!text)throw Error(row.username+' · Enter a customer name.');
         if(field==='username'){
-          if(!/^[A-Za-z0-9._@:-]{1,64}$/.test(text))throw Error(row.username+' · Use 1–64 letters, numbers or . _ @ : - for the login.');
+          if(!/^[A-Za-z0-9._@!:-]{1,64}$/.test(text))throw Error(row.username+' · Use 1–64 letters, numbers or . _ @ ! : - for the login.');
           if(names.has(text)||seen.has(text))throw Error(row.username+' · That username is already in use.');
           seen.add(text);
         }

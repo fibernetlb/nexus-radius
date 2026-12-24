@@ -72,7 +72,7 @@ export function createAccountingRecovery({db,get,all,run,iso,randomId,activeNasS
     if (status==='Start' && !sub.secret.startsWith('unprovisioned:') &&
         (elapsed??0)<=5 && Math.abs(received-event)<=30000) {
       const reply=get(`SELECT id,event_at,reply_code FROM reference_auth_reply_events
-        WHERE subscriber_id=? AND nas_id=? AND username=? AND nas_ip=?
+        WHERE subscriber_id=? AND nas_id=? AND username=? COLLATE NOCASE AND nas_ip=?
         ORDER BY event_at DESC,seq DESC LIMIT 1`,sub.id,nas.id,sub.username,nas.ip);
       const when=Date.parse(reply?.event_at),start=event-(elapsed??0)*1000;
       if(reply?.reply_code==='Access-Accept' && when<=received && when>=received-30000 &&

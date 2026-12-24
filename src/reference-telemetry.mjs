@@ -132,18 +132,19 @@ export function createReferenceTelemetry(ctx){
   if(candidates.length>100000)fail(413,'The active session scope exceeds the supported traffic read bound');
   const proof=directory&&projected?ctx.presence?.read(snapshot,at):null;
   const rows=candidates.filter(row=>Date.parse(row.last_seen)>at-TRAFFIC_FRESH_SECONDS*1000&&Date.parse(row.last_seen)<=at&&
-    !(proof&&row.nas_ip===snapshot.host&&proof.excluded.has(JSON.stringify([row.username,row.acct_session_id,row.framed_ip]))));
+    !(proof&&row.nas_ip===snapshot.host&&proof.excluded.has(JSON.stringify([row.username.toLowerCase(),row.acct_session_id,row.framed_ip]))));
   const groups=new Map();for(const row of rows){if(!groups.has(row.id))groups.set(row.id,[]);groups.get(row.id).push(row);}
   if(proof?.positive.length&&subscriberId===null){
    // Accounting rows take precedence. Only resolve missing usernames.
-   const covered=new Set(rows.map(r=>r.username));
-   const missing=proof.positive.filter(r=>!covered.has(r.username));
+   const covered=new Set(rows.map(r=>r.username.toLowerCase()));
+   const missing=proof.positive.filter(r=>!covered.has(r.username.toLowerCase()));
    // Limit the join to the configured NAS and the viewer's authorized subscriber scope.
    const matches=all(`WITH live AS (SELECT value->>0 username,value->>1 sid,value->>2 ip,value->>3 stamp FROM json_each(?))
      SELECT s.id,s.username,n.ip nas_ip,live.sid acct_session_id,live.ip framed_ip,live.stamp verified_at,
        t.last_seen,t.session_time,t.started_at,p.archived_at IS NOT NULL archived,
        coalesce(json_extract(p.settings_json,'$.line_type'),'none') line_type
-     FROM live JOIN subscribers s ON s.username=live.username COLLATE BINARY
+     FROM live JOIN subscribers s ON s.username=live.username COLLATE NOCASE
+       AND NOT EXISTS(SELECT 1 FROM subscribers other WHERE other.username=live.username COLLATE NOCASE AND other.id<>s.id)
      JOIN nas n ON n.ip=? AND n.deleted_at IS NULL
      LEFT JOIN reference_subscriber_profiles p ON p.subscriber_id=s.id
      LEFT JOIN sessions t ON t.nas_id=n.id AND t.acct_session_id=live.sid AND t.subscriber_id=s.id
@@ -168,10 +169,15 @@ export function createReferenceTelemetry(ctx){
    const rates=live&&sessions.some(row=>row.nas_ip===snapshot.host)?summarizeNasTraffic(sessions,snapshot,at,{allowed:show,index}):summarizeAccountingIntervals(sessions,at,{allowed:show});
    if(allowed&&!show)rates.traffic.status='unavailable';
    const timing=uptimeSnapshot(first,at);
-   if(first.verified_at&&!timing.uptime_valid_for_ms&&first.last_seen&&Date.parse(first.last_seen)<=at&&
-      Number.isSafeInteger(first.session_time)&&first.session_time>0){
-    timing.uptime_seconds=first.session_time+Math.floor((at-Date.parse(first.last_seen))/1000);
-    timing.uptime_valid_for_ms=4000-(at-Date.parse(first.verified_at));
+   if(first.verified_at&&first.last_seen&&Date.parse(first.last_seen)<=at){
+    const remaining=4000-(at-Date.parse(first.verified_at));
+    const seen=Date.parse(first.last_seen),start=Date.parse(first.started_at);
+    const reported=Number.isSafeInteger(first.session_time)&&first.session_time>0&&first.session_time<=315360000;
+    // Only the exact open NAS/session/subscriber/IP join can supply an earlier start.
+    if(reported||(Number.isFinite(start)&&start<=seen&&at-start<=315360000000)){
+     timing.uptime_seconds=reported?first.session_time+Math.floor((at-seen)/1000):Math.floor((at-start)/1000);
+     timing.uptime_valid_for_ms=Math.max(timing.uptime_valid_for_ms,remaining);
+    }
    }
    const presence=first.verified_at?{presence_source:'verified_owner',presence_observed_at:first.verified_at,
      accounting_fresh:false,last_accounting_at:first.last_seen??null}:{};

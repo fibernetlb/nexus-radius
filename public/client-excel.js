@@ -120,7 +120,7 @@ function validate(k,v){
     return compact.toUpperCase().match(/../g).join(':');
   }
   if(k==='name'&&!v)throw Error('Enter the customer name.');
-  if(k==='username'&&!/^[A-Za-z0-9._@:-]{1,64}$/.test(v))throw Error('Use a valid PPP username.');
+  if(k==='username'&&!/^[A-Za-z0-9._@!:-]{1,64}$/.test(v))throw Error('Use a valid PPP username.');
   if(k==='latitude'||k==='longitude'){
     if(!v)return null;
     if(!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(v)||Math.abs(Number(v))>(k==='latitude'?90:180))throw Error('Check '+fields[k]+'.');

@@ -29,7 +29,7 @@ export function createReferenceLiveTraffic(ctx){
   const {sub,rows}=scopedAccounting(actor,subscriberId,at,torch);
   const snapshot=client?.snapshot(),index=indexLiveTraffic(snapshot,at);
   const counts=new Map();for(const row of rows){const key=JSON.stringify([row.nas_ip,row.acct_session_id]);counts.set(key,(counts.get(key)||0)+1);}
-  for(const row of rows){const measurement=index.get(JSON.stringify([row.acct_session_id,sub.username]));if(row.nas_ip===snapshot?.host&&counts.get(JSON.stringify([row.nas_ip,row.acct_session_id]))===1&&measurement)return{sub,session:row,snapshot,observedIp:measurement.ip,identity:{instance:measurement.instance,sid:row.acct_session_id,username:sub.username}};}
+  for(const row of rows){const measurement=index.get(JSON.stringify([row.acct_session_id,sub.username.toLowerCase()]));if(row.nas_ip===snapshot?.host&&counts.get(JSON.stringify([row.nas_ip,row.acct_session_id]))===1&&measurement)return{sub,session:row,snapshot,observedIp:measurement.ip,identity:{instance:measurement.instance,sid:row.acct_session_id,username:measurement.username}};}
   if(allowPending&&snapshot?.configured&&rows.some(row=>row.nas_ip===snapshot.host))return null;
   fail(409,'This user has no verified live NAS session. Check the API connection and traffic reader.');
  }
@@ -51,7 +51,7 @@ export function createReferenceLiveTraffic(ctx){
   let found=null;
   for(const item of snapshot?.items??[]){
    if(item.sid!==session.acct_session_id)continue;
-   if(found||item.username!==sub.username||(item.ip!=null&&item.ip!==session.framed_ip)||
+   if(found||item.username?.toLowerCase()!==sub.username.toLowerCase()||(item.ip!=null&&item.ip!==session.framed_ip)||
       !Number.isInteger(item.instance)||item.instance<1||item.instance>38||
       (torchBindings.has(session.id)&&torchBindings.get(session.id)!==bindingOf({session,sub},item)))
     fail(409,'The Torch session identity is ambiguous or has changed');
@@ -144,14 +144,14 @@ export function createReferenceLiveTraffic(ctx){
    const result=await client.diagnostic(action,chosen.identity);
    if(live)await client.currentSnapshot?.();
    const current=authorize(),owner=get('SELECT reseller_id,username FROM subscribers WHERE id=?',subscriberId);
-   if(!owner||owner.username!==chosen.identity.username||current.role!=='admin'&&owner.reseller_id!==current.reseller_id)fail(404,'User not found');
+   if(!owner||owner.username!==chosen.sub.username||current.role!=='admin'&&owner.reseller_id!==current.reseller_id)fail(404,'User not found');
    let latest;
    if(live){
     latest=scopedSession(current,subscriberId,now(),false,torch);
     verifyLive(latest,chosen.session.id);
     if(livePing)verifyPingRoute();
     if(latest.session.framed_ip!==chosen.session.framed_ip||latest.session.nas_id!==chosen.session.nas_id||
-       latest.identity.sid!==chosen.identity.sid||latest.identity.instance!==chosen.identity.instance)
+       latest.identity.username!==chosen.identity.username||latest.identity.sid!==chosen.identity.sid||latest.identity.instance!==chosen.identity.instance)
      fail(409,'The subscriber session changed during the diagnostic');
    }else{
     const fresh=get('SELECT ended_at,last_seen,acct_session_id FROM sessions WHERE id=?',chosen.session.id);

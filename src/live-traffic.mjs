@@ -1,5 +1,5 @@
 const FRESH_MS=4000;
-const key=(sid,username)=>JSON.stringify([sid,username]);
+const key=(sid,username)=>JSON.stringify([sid,username?.toLowerCase()]);
 export function indexLiveTraffic(snapshot,at=Date.now()){
  const byIdentity=new Map();
  if(!snapshot?.configured||!snapshot.radius_enabled||snapshot.nas_enabled!==true||!snapshot.nas_reachable||snapshot.status!=='live'||!Array.isArray(snapshot.items))return byIdentity;

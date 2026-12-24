@@ -338,8 +338,9 @@ export function createTrafficCellBindings(element,{clock=Date.now}={}){
 }
 
 /** One bounded list request per refresh. The full directory reloads only when online membership changes. */
-export function createOnlineUsersPoller({watch,initialRows=[],loadTraffic,reloadRows,onRows=()=>{},onState=()=>{},isActive=()=>true,eligible=()=>true,onlineOnly=false,requireCompleteMembership=onlineOnly,documentRef=globalThis.document,schedule=setTimeout,cancel=clearTimeout,intervalMs=10000,startImmediately=false,clock=Date.now}={}){
+export function createOnlineUsersPoller({watch,backgroundDirectory=false,initialRows=[],loadTraffic,reloadRows,onRows=()=>{},onState=()=>{},isActive=()=>true,eligible=()=>true,onlineOnly=false,requireCompleteMembership=onlineOnly,documentRef=globalThis.document,schedule=setTimeout,cancel=clearTimeout,intervalMs=10000,startImmediately=false,clock=Date.now}={}){
  if(typeof loadTraffic!=='function'||typeof reloadRows!=='function'||!Number.isFinite(intervalMs)||intervalMs<1000)throw new TypeError('Invalid online traffic poller');
+ let loadingDirectory=false,readyDirectory=null;
  initialRows=initialRows.map(localOnlineRow).filter(row=>!onlineOnly||row.online);
  let rows=initialRows,stopped=false,busy=false,timer=null,presenceTimer=null,controller=null,epoch=0,resumeRequested=false,cadenceMs=intervalMs,lastDirectoryAttempt=-Infinity,readerStatus,source=initialRows.length&&initialRows.every(row=>row.traffic?.source==='nas_interface_counters')?'nas_interface_counters':'radius_accounting_interval';
  let membership=new Set(rows.filter(row=>row.online).map(row=>row.id));
@@ -394,9 +395,17 @@ export function createOnlineUsersPoller({watch,initialRows=[],loadTraffic,reload
    }
    const sources=new Set(items.filter(row=>!watch||watch.has(row.id)).map(row=>row.traffic.source));
    cadenceMs=fastPolling?(watch?.seconds??1)*1000:10000;readerStatus=snapshot.reader_status;source=sources.size>1?'mixed':sources.size===1?[...sources][0]:'none';
-   const next=new Set(items.map(row=>row.id)),known=new Set(rows.map(row=>row.id)),unknown=items.some(row=>!known.has(row.id));let directory=rows,pending=false;
-   if(fastPolling?unknown:next.size!==membership.size||[...next].some(id=>!membership.has(id))){
-    if(fastPolling&&clock()-lastDirectoryAttempt<10000)pending=true;
+   const next=new Set(items.map(row=>row.id)),known=new Set(rows.map(row=>row.id)),unknown=items.some(row=>!known.has(row.id));let directory=readyDirectory??rows,pending=false;
+   const refreshed=!!readyDirectory;readyDirectory=null;
+   if(fastPolling?unknown&&!refreshed:next.size!==membership.size||[...next].some(id=>!membership.has(id))){
+    if(fastPolling&&(loadingDirectory||clock()-lastDirectoryAttempt<10000))pending=true;
+    else if(fastPolling&&backgroundDirectory){
+     // A slow membership lookup must never stall the next counters or uptime poll.
+     lastDirectoryAttempt=clock();pending=true;loadingDirectory=true;
+     Promise.resolve(reloadRows({signal:controller.signal})).then(fresh=>{
+      if(active()&&!hidden()&&Array.isArray(fresh))readyDirectory=fresh;
+     }).catch(()=>{}).finally(()=>{loadingDirectory=false;});
+    }
     else{
     lastDirectoryAttempt=clock();
     if(fastPolling&&!watch){rows=mergeOnlineTraffic(rows,items,{onlineOnly,now:clock()});onRows(rows,snapshot);queuePresenceExpiry();state('list_pending');}

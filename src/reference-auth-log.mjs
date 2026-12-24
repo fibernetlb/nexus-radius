@@ -52,10 +52,10 @@ export function createReferenceAuthLog(ctx){
    const dedupKey=data.event_id===undefined?null:fingerprint('nexus-reference-auth-reply-id-v1',[nas.id,data.event_id]);
    const payloadHmac=fingerprint('nexus-reference-auth-reply-payload-v1',[nas.id,nasIp,data.username,data.reply_code]);
    if(dedupKey){const previous=get('SELECT id,subscriber_id,reply_code,event_at,payload_hmac FROM reference_auth_reply_events WHERE dedup_key=?',dedupKey);if(previous&&previous.event_at>=cutoff){if(previous.payload_hmac!==payloadHmac)fail(409,'This authentication reply event ID was already used for a different event');return{recorded:false,deduplicated:true,id:previous.id,subscriber_id:previous.subscriber_id,reply_code:previous.reply_code,event_at:previous.event_at};}if(previous)run('DELETE FROM reference_auth_reply_events WHERE id=?',previous.id);}
-   // A known username is copied from the authoritative subscriber row. An
+   // Keep the NAS spelling for CoA only after a unique account match. An
    // unrecognised name is never persisted in plaintext or as an unkeyed hash.
-   const sub=get('SELECT id,username FROM subscribers WHERE username=?',data.username),id=ctx.randomId();
-   run('INSERT INTO reference_auth_reply_events(id,subscriber_id,nas_id,nas_ip,username,username_fingerprint,reply_code,event_at,dedup_key,payload_hmac) VALUES(?,?,?,?,?,?,?,?,?,?)',id,sub?.id??null,nas.id,nasIp,sub?.username??null,sub?null:fingerprint('nexus-reference-auth-reply-unknown-user-v1',data.username),data.reply_code,eventAt,dedupKey,payloadHmac);
+   const sub=get('SELECT id,username FROM subscribers WHERE id=(SELECT min(id) FROM subscribers WHERE username=? COLLATE NOCASE HAVING count(*)=1)',data.username),id=ctx.randomId();
+   run('INSERT INTO reference_auth_reply_events(id,subscriber_id,nas_id,nas_ip,username,username_fingerprint,reply_code,event_at,dedup_key,payload_hmac) VALUES(?,?,?,?,?,?,?,?,?,?)',id,sub?.id??null,nas.id,nasIp,sub?data.username:null,sub?null:fingerprint('nexus-reference-auth-reply-unknown-user-v1',data.username),data.reply_code,eventAt,dedupKey,payloadHmac);
    if(sub)run('DELETE FROM reference_auth_reply_events WHERE seq IN(SELECT seq FROM reference_auth_reply_events WHERE subscriber_id=? AND event_at<? ORDER BY event_at,seq LIMIT 1000)',sub.id,cutoff);
    else run('DELETE FROM reference_auth_reply_events WHERE seq IN(SELECT seq FROM reference_auth_reply_events WHERE subscriber_id IS NULL AND event_at<? ORDER BY event_at,seq LIMIT 1000)',cutoff);
    if(sub)run('DELETE FROM reference_auth_reply_events WHERE subscriber_id=? AND seq NOT IN(SELECT seq FROM reference_auth_reply_events WHERE subscriber_id=? ORDER BY seq DESC LIMIT ?)',sub.id,sub.id,LIMIT);

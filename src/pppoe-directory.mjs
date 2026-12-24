@@ -55,7 +55,7 @@ export function sessionSource(row,source,addresses,admitted=false,match='',host=
  return {source:'unverified',target};
 }
 
-const sessionKey=row=>JSON.stringify([row.sid,row.username]);
+const sessionKey=row=>JSON.stringify([row.sid,row.username.toLowerCase()]);
 function sessionMatches(db,host,items,at){
  const candidates=new Map(),instances=new Map(),matches=new Map();
  for(const item of items){

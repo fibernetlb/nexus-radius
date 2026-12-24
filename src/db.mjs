@@ -351,6 +351,7 @@ export function openDatabase(path, { timezone = 'UTC' } = {}) {
     CREATE TRIGGER IF NOT EXISTS clear_subreseller_markup AFTER UPDATE OF parent_reseller_id,deleted_at ON reference_reseller_profiles
     WHEN NEW.parent_reseller_id IS NOT OLD.parent_reseller_id OR NEW.deleted_at IS NOT NULL
     BEGIN DELETE FROM subreseller_markups WHERE reseller_id=NEW.reseller_id; END;`);
+  db.exec('CREATE INDEX IF NOT EXISTS subscriber_ppp_login ON subscribers(username COLLATE NOCASE)');
   if (path !== ':memory:') { try { chmodSync(path, 0o600); } catch {} }
   return db;
 }

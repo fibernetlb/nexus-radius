@@ -39,7 +39,7 @@ export function sourceTime(value) {
 
 const sourceId=value=>typeof value==='string' && /^[1-9]\d{0,19}$/.test(value);
 const localId=(kind,key)=>tokenHash('proradius:5.25:'+kind+':'+key).slice(0,32);
-const validLogin=value=>typeof value==='string' && /^[A-Za-z0-9._@:-]{1,64}$/.test(value);
+const validLogin=value=>typeof value==='string' && /^[A-Za-z0-9._@!:-]{1,64}$/.test(value);
 const clean=(value,max=160)=>(value??'').replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,max);
 const count=rows=>({total:rows.length,add:0,existing:0,conflicts:0,ignored:0});
 const repeated=(rows,key)=>{

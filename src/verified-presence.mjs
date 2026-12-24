@@ -45,7 +45,7 @@ export function readPresence(cached,snapshot,at){
    const local=info?.local?.get(row.sid);
    if(local||!route||route.username!==row.username||route.ip!==row.ip)continue;
    if(cached.local.has(route.owner))positive.push(row);
-   else if(cached.local.size)excluded.add(JSON.stringify([row.username,row.sid,row.ip]));
+   else if(cached.local.size)excluded.add(JSON.stringify([row.username.toLowerCase(),row.sid,row.ip]));
   }
   return {positive,excluded};
 }

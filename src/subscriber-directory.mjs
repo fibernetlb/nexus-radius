@@ -87,6 +87,7 @@ export function createSubscriberDirectory(ctx,{actorCheck,keys,defaults,full}){
    const live=online.get(s.id),rates=live??off;
    const until=Date.parse(s.valid_until),active=s.status==='active'&&until>at&&(!s.reseller_id||s.reseller_status==='active');
    const expired=!s.valid_until||until<=at,expiring_soon=active&&until<=at+7*86400000;
+   if(status==='offline'&&!active)continue;
    if(status!=='all'&&status!=='online'&&status!=='offline'){
     if(status==='active'&&!active||status==='inactive'&&active||status==='stopped'&&s.status!=='suspended'||
        status==='expired'&&!expired||status==='expiring_soon'&&!expiring_soon||

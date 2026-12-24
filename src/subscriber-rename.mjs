@@ -8,19 +8,19 @@ export function createRenameGuard(ctx,get,fail) {
   let live;
   return (actor,sub,value)=>{
     if(actor.read_only||actor.role!=='admin'&&(!ctx.hasGrant?.(actor,'rename_users')||actor.reseller_id!==sub.reseller_id))fail(403,'Rename Users permission is required');
-    if(typeof value!=='string'||value.length>64||/[\u0000-\u001f\u007f]/.test(value)||!/^[A-Za-z0-9._@:-]+$/.test(value.trim()))
-      fail(400,'Use 1–64 letters, digits, dot, underscore, @, colon or dash for PPP usernames');
+    if(typeof value!=='string'||value.length>64||/[\u0000-\u001f\u007f]/.test(value)||!/^[A-Za-z0-9._@!:-]+$/.test(value.trim()))
+      fail(400,'Use 1–64 letters, digits, dot, underscore, @, !, colon or dash for PPP usernames');
     const username=value.trim();
     if(username===sub.username)return null;
-    if(targets.has(username)||get('SELECT 1 FROM subscribers WHERE username=?',username))
+    if(targets.has(username.toLowerCase())||get('SELECT 1 FROM subscribers WHERE username=? COLLATE NOCASE AND id<>?',username,sub.id))
       fail(409,'This PPP username is already in use');
-    targets.add(username);
+    targets.add(username.toLowerCase());
     // RADIUS accounting can lag behind an observed PPPoE session. Consult the
     // local telemetry cache for both names without sending anything to the NAS.
     const now=ctx.now?.()??Date.now();
     live??=new Set([...indexLiveTraffic(ctx.liveTrafficClient?.snapshot?.(),now).keys()]
       .map(key=>JSON.parse(key)[1]));
-    if(live.has(sub.username)||live.has(username)||get(`SELECT 1 FROM sessions
+    if(live.has(sub.username.toLowerCase())||live.has(username.toLowerCase())||get(`SELECT 1 FROM sessions
         WHERE subscriber_id=? AND ended_at IS NULL AND last_seen>=?
         AND ${ctx.activeNasSession?.('sessions')??'1=1'} LIMIT 1`,sub.id,new Date(now-180000).toISOString()))
       fail(409,'Wait until the subscriber is offline to change the PPP username');

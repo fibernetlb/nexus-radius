@@ -381,3 +381,17 @@ test('a failed poll keeps only unexpired local owner evidence and withholds rate
  assert.equal(held.presence_observed_at,row.presence_observed_at);
  assert.equal(expireNasPresence([held],{now:now+4000})[0].online,false);
 });
+
+test('a slow directory refresh does not block traffic and uptime for existing users',async()=>{
+ let resolve;
+ const pending=new Promise(r=>{resolve=r});
+ let seconds=50;
+ const p=poll({backgroundDirectory:true,onlineOnly:true,clock:()=>now,loadTraffic:async()=>({...snapshot([row('one',{uptime_seconds:seconds++,uptime_valid_for_ms:120000}),row('two')]),poll_min_interval_seconds:1}),reloadRows:()=>pending});
+ await p.controller.refresh();
+ await p.controller.refresh();
+ assert.equal(currentUptime(p.updates.at(-1).rows[0]),51);
+ assert.equal(p.updates.at(-1).rows[0].download_bps,12e6);
+ resolve([row(),row('two')]);await settle();await p.controller.refresh();
+ assert.equal(p.updates.at(-1).rows.length,2);
+ p.controller.stop();
+});

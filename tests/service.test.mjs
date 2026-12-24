@@ -381,3 +381,35 @@ test('expired plan changes preserve paid invoice snapshots and reprice only the 
   assert.equal(unchanged.status, 'paid'); assert.equal(unchanged.plan_id, plan.id); assert.equal(unchanged.plan_name, plan.name); assert.equal(unchanged.amount_cents, plan.price_cents); assert.equal(unchanged.currency, plan.currency); assert.equal(unchanged.cycle_days, plan.cycle_days);
   assert.equal(repriced.status, 'pending'); assert.equal(repriced.plan_id, replacement.id); assert.equal(repriced.amount_cents, replacement.price_cents);
 });
+
+test('PPP usernames ignore ASCII case across authentication, accounting and disconnect but preserve punctuation and secret case',t=>{
+ const {s,actor,sub,pay,nas,acct}=fixture(t);
+ const user=sub({username:'Demo5471@!',password:'MixedSecret!23'});
+ pay(user);
+ const login=username=>s.authorize(attrs({'User-Name':username,'NAS-IP-Address':nas.ip}));
+ assert.deepEqual(login('dEMo5471@!')['control:Cleartext-Password'].value,['MixedSecret!23']);
+ assert.throws(()=>login('demo5471'),{status:404});
+ assert.throws(()=>login('demo5471@'),{status:404});
+ assert.throws(()=>sub({username:'DEMO5471@!'}),{status:409});
+ const wire='DEMO5471@!';
+ const reply=s.recordRadiusPostAuth({nas_ip:nas.ip,username_hex:Buffer.from(wire).toString('hex'),reply_code:'Access-Accept'});
+ assert.equal(reply.subscriber_id,user.id);
+ acct(user,'case-check',{'User-Name':wire,'Event-Timestamp':ago(0)});
+ assert.equal(s.db.prepare('SELECT count(*) n FROM accounting_admissions').get().n,1);
+ assert.equal(s.listSubscribers(actor)[0].online,true);
+ s.updateSubscriber(actor,user.id,{status:'suspended'});
+ const [action]=s.pendingActions();
+ assert.equal(action.disconnect,true);
+ assert.equal(action.username,wire);
+ assert.throws(()=>login(wire),{status:403});
+});
+
+test('Offline lists only active disconnected users and agrees with overview',t=>{
+ const {s,actor,sub,pay}=fixture(t),a=sub(),b=sub(),c=sub(),d=sub();
+ pay(a);pay(b);pay(c);
+ s.updateSubscriber(actor,b.id,{status:'suspended'});
+ s.db.prepare('UPDATE subscribers SET valid_until=? WHERE id=?').run(ago(5000),c.id);
+ const ref=(path,query={})=>s.referenceRequest({actor,path,query,method:'GET',body:{}}).data;
+ for(const path of ['/users/directory','/users'])assert.deepEqual(ref(path,{status:'offline'}).items.map(x=>x.id),[a.id]);
+ assert.equal(ref('/overview').metrics.offline,1);
+});

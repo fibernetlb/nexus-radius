@@ -361,7 +361,7 @@ export function createReferencePages(ctx) {
     if(!archived)watch=createTrafficWatch({element:el,actorId:actor.id});
     const masked=row=>watch?watch.mask(row):row;
     const fullAdmin=!archived&&actor.role==='admin'&&!actor.read_only;
-    const matchesStatus=u=>status==='online'?u.online:status==='offline'?!u.online:true;
+    const matchesStatus=u=>status==='online'?u.online:status==='offline'?!u.inactive&&!u.online:true;
     // Older responses may still include admin-only PPPoE matches.
     const directoryRows=data=>items(data).filter(u=>fullAdmin||u.presence_source!=='pppoe_only')
       .map(u=>({...localOnlineRow(u),abuse:u.abuse===true})).filter(matchesStatus);
@@ -483,9 +483,9 @@ export function createReferencePages(ctx) {
       // a new filtered list just because a different subscriber came online.
       const scopedIds=status==='online'||status==='all'?null:new Set(rows.map(u=>u.id));
       const eligible=u=>!u.archived&&(line==='all'||u.line_type===line)&&(!scopedIds||scopedIds.has(u.id));
-      live=createOnlineUsersPoller({watch,initialRows:rows,startImmediately:true,
-        loadTraffic:({query})=>request('/users/online-traffic'+(ratesVisible?query:'?watch='),{timeoutMs:3000}),
-        reloadRows:async()=>directoryRows(await request(endpoint,{timeoutMs:3000})),onRows:next=>{
+      live=createOnlineUsersPoller({watch,backgroundDirectory:true,initialRows:rows,startImmediately:true,
+        loadTraffic:({query})=>request('/users/online-traffic'+(ratesVisible?query:'?watch='),{timeoutMs:6500}),
+        reloadRows:async()=>directoryRows(await request(endpoint,{timeoutMs:8000})),onRows:next=>{
         next=next.filter(matchesStatus);
         const stable=sameTrafficDirectory(rows,next)&&rows.every((row,i)=>row.username===next[i].username&&
           row.valid_until===next[i].valid_until&&row.status===next[i].status&&row.inactive===next[i].inactive&&row.abuse===next[i].abuse&&
