@@ -20,6 +20,17 @@ async function freePort(udp=false){
  const value=socket.address().port;await new Promise(done=>socket.close(done));return value;
 }
 
+function startupFailureCode(stderr){
+ for(const code of['EADDRINUSE','EACCES','EPERM','ENOENT','ERR_MODULE_NOT_FOUND','ERR_SYSTEM_ERROR','ERR_SQLITE_ERROR','ERR_SOCKET_BAD_PORT','SQLITE_BUSY','SQLITE_CONSTRAINT','ENETUNREACH','EHOSTUNREACH'])if(new RegExp('\\b'+code+'\\b').test(stderr))return code;
+ if(/Set independent ENCRYPTION_KEY/.test(stderr))return'CONFIG_KEYS_INVALID';
+ if(/Set ADMIN_USERNAME/.test(stderr))return'CONFIG_ADMIN_INVALID';
+ if(/External HTTP requires/.test(stderr))return'CONFIG_TLS_REQUIRED';
+ if(/Internal RADIUS HTTP must/.test(stderr))return'CONFIG_BIND_INVALID';
+ if(/package\.json must contain/.test(stderr))return'PACKAGE_VERSION_INVALID';
+ if(/Invalid flow collector port/.test(stderr))return'COLLECTOR_PORT_INVALID';
+ return stderr?'UNCLASSIFIED_STARTUP_FAILURE':'NO_STARTUP_DIAGNOSTIC';
+}
+
 async function isolated(t){
  const checkedRoot=realpathSync(tmpdir());
  const directory=mkdtempSync(join(checkedRoot,'reference-auth-log-http-')),dbPath=join(directory,'application.sqlite');
@@ -53,17 +64,24 @@ async function isolated(t){
  }finally{await seed.close();}
  const used=new Set();
  async function distinctPort(udp=false){let value;do{value=await freePort(udp);}while(used.has(value));used.add(value);return value;}
+ let base,internalBase;
+ for(let attempt=0;attempt<3;attempt++){
  const external=await distinctPort(),internal=await distinctPort(),flow=await distinctPort(true);
- const base=`http://127.0.0.1:${external}`,internalBase=`http://127.0.0.1:${internal}`;
+ base=`http://127.0.0.1:${external}`,internalBase=`http://127.0.0.1:${internal}`;
  child=spawn(process.execPath,['src/server.mjs'],{cwd:root,windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,NODE_ENV:'test',DEMO:'0',BIND_ADDRESS:'127.0.0.1',PORT:String(external),INTERNAL_BIND_ADDRESS:'127.0.0.1',INTERNAL_PORT:String(internal),NETFLOW_BIND_ADDRESS:'127.0.0.1',NETFLOW_PORT:String(flow),DATABASE_PATH:dbPath,ENCRYPTION_KEY:encryptionKey,RADIUS_API_TOKEN:radiusToken,ADMIN_USERNAME:adminLogin,ADMIN_EMAIL:'',ADMIN_PASSWORD:adminPassword,TIMEZONE:'UTC',TLS_CERT_PATH:'',TLS_KEY_PATH:'',PUBLIC_ORIGIN:base,NEXUS_UPDATE_SOCKET:join(directory,'no-privileged-broker.sock')}});
  exited=new Promise(done=>{child.once('exit',done);child.once('error',done);});
- child.stdout.on('data',()=>{});child.stderr.on('data',()=>{});
+ child.stdout.on('data',()=>{});let diagnostic='';child.stderr.on('data',chunk=>{diagnostic=(diagnostic+chunk.toString('utf8')).slice(-8192);});
  let ready=false;
- for(let n=0;n<120&&child.exitCode===null;n++){
+ for(let n=0;n<240&&child.exitCode===null&&child.signalCode===null;n++){
   try{if((await fetch(base+'/healthz',{signal:AbortSignal.timeout(250)})).ok){ready=true;break;}}catch{}
   await pause(50);
  }
- assert.equal(ready,true,'The isolated loopback application must become ready');
+ if(ready)break;
+ const code=startupFailureCode(diagnostic);
+ // A released ephemeral port may be claimed before the child binds it.
+ if(code==='EADDRINUSE'&&child.exitCode!==null&&attempt<2)continue;
+ assert.fail('Isolated loopback startup failed ('+code+', exit='+child.exitCode+', signal='+child.signalCode+')');
+ }
  inspection=new DatabaseSync(dbPath,{readOnly:true});
  async function request(origin,path,{method='GET',body,raw,cookie,bearer,headers={}}={}){
   const encoded=raw??(body===undefined?undefined:JSON.stringify(body));
