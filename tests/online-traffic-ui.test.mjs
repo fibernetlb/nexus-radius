@@ -395,3 +395,26 @@ test('a slow directory refresh does not block traffic and uptime for existing us
  assert.equal(p.updates.at(-1).rows.length,2);
  p.controller.stop();
 });
+
+test('time spent waiting before measurement does not falsely expire new rates',async()=>{
+ let clock=now;
+ const p=poll({watch:watchingOne(1),clock:()=>clock,loadTraffic:async()=>{
+  clock+=5000;
+  return {...snapshot([counterRow()]),poll_min_interval_seconds:1,reader_status:'live',before_sample_ms:4800};
+ }});
+ await p.controller.refresh();
+ const r=p.updates.at(-1).rows[0];
+ assert.equal(trafficRateView(r,'download',{now:clock}).available,true);
+ assert.equal(trafficRateView(r,'download',{now:clock+2800}).available,false);
+ p.controller.stop();
+});
+test('incomplete ownership indicates checking without asserting online or recycling uptime',async()=>{
+ const user=presenceRow({presence_source:'verified_owner',uptime_seconds:99});
+ let pending=true;
+ const p=poll({watch:watchingOne(1),initialRows:[user],clock:()=>now,loadTraffic:async()=>({...snapshot([]),reader_status:'live',ownership_pending:pending,poll_min_interval_seconds:1})});
+ await p.controller.refresh();
+ const lost=p.updates.at(-1).rows[0];
+ assert.equal(lost.checking,true);assert.equal(lost.online,false);assert.equal(currentUptime(lost),null);
+ pending=false;await p.controller.refresh();
+ assert.equal(p.updates.at(-1).rows[0].checking,false);p.controller.stop();
+});

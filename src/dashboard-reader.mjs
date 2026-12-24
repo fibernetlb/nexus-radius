@@ -32,7 +32,7 @@ export function startDashboardReader(dbPath,timezone,{live=false}={}){
    return new Promise((resolve,reject)=>{
     const timeout=setTimeout(()=>{pending.delete(id);resolve(null);},5000);
     pending.set(id,result=>{clearTimeout(timeout);resolve(result);});
-    try{worker.postMessage({id,path,token,actorId,query,compress,evidence});}
+    try{worker.postMessage({queuedAt:performance.now(),id,path,token,actorId,query,compress,evidence});}
     catch(error){clearTimeout(timeout);pending.delete(id);reject(error);}
    });
   },
@@ -43,16 +43,16 @@ export function startDashboardReader(dbPath,timezone,{live=false}={}){
 if(!isMainThread&&workerData?.dashboard){
  // The existing local collector owns credentials and NAS sampling.
  // Only read its normalized counters and owner inventory during dashboard demand.
- let evidence,sample={configured:false,items:[]},reading,until=0,timer;
+ let lastRead=-Infinity,evidence,sample={configured:false,items:[]},reading,until=0,timer;
  const client={
   snapshot:()=>evidence?.snapshot??sample,
   readPresence:(snapshot,at)=>evidence?readPresence(evidence.owners,snapshot,at):presence.read(snapshot,at),
   demand(){},
   async currentSnapshot(){
    const age=Date.now()-Date.parse(sample.observed_at);
-   if(sample.status==='live'&&age>=0&&age<750)return sample;
+   if(sample.status==='live'&&age>=0&&age<3000&&performance.now()-lastRead<650)return sample;
    reading??=requestLiveTraffic('/snapshot').then(normalizeLiveTrafficSnapshot)
-    .then(value=>sample=value).catch(()=>sample={configured:false,items:[]}).finally(()=>{reading=null;});
+    .then(value=>{lastRead=performance.now();return sample=value;}).catch(()=>sample={configured:false,items:[]}).finally(()=>{reading=null;});
    return reading;
   },
   async sources(){return normalizeTrafficSources(await requestLiveTraffic('/sources',{timeoutMs:3500}));}
@@ -65,6 +65,12 @@ if(!isMainThread&&workerData?.dashboard){
  async function demand(){
   until=Date.now()+10000;
   timer??=setInterval(refresh,1000).unref();
+  // A warm reader polls independently. Do not queue every web request behind a source lookup.
+  const age=Date.now()-Date.parse(sample.observed_at);
+  if(sample.status==='live'&&age>=0&&age<2000){
+   if(performance.now()-lastRead>=750)void refresh();
+   return;
+  }
   await refresh();
  }
  // No production encryption key, migration or direct NAS connection.
@@ -72,15 +78,17 @@ if(!isMainThread&&workerData?.dashboard){
   encryptionKey:randomBytes(32).toString('hex'),liveTrafficClient:client});
  const db=service.db;
  protectConnection(db);
- function render({path,token,actorId,query,compress}){
+ function render({path,token,actorId,query,compress,queuedAt}){
   if(!paths.has(path))return null;
   db.exec('BEGIN DEFERRED');
   let result;
   try{
    const actor=service.authenticate(token);
    if(!actor||actor.id!==actorId)return {status:401,error:'Sign in to continue.'};
+   const waited=Math.max(0,Math.floor(performance.now()-queuedAt));
    result=service.referenceRequest({actor,method:'GET',path,query,body:{}});
    if(!result||typeof result.then==='function'||result.download)return null;
+   if(path==='/users/online-traffic'&&result.data)result.data.before_sample_ms=waited;
   }finally{db.exec('ROLLBACK');}
   const json=JSON.stringify({data:result.data});
   const gzip=compress&&json.length>=4096;

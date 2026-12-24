@@ -361,11 +361,11 @@ export function createReferencePages(ctx) {
     if(!archived)watch=createTrafficWatch({element:el,actorId:actor.id});
     const masked=row=>watch?watch.mask(row):row;
     const fullAdmin=!archived&&actor.role==='admin'&&!actor.read_only;
-    const matchesStatus=u=>status==='online'?u.online:status==='offline'?!u.inactive&&!u.online:true;
+    const matchesStatus=u=>status==='online'?u.online:status==='offline'?!u.inactive&&!u.online&&!u.checking:true;
     // Older responses may still include admin-only PPPoE matches.
     const directoryRows=data=>items(data).filter(u=>fullAdmin||u.presence_source!=='pppoe_only')
       .map(u=>({...localOnlineRow(u),abuse:u.abuse===true})).filter(matchesStatus);
-    const onlineLabel=u=>u.online?'Online':'Offline';
+    const onlineLabel=u=>u.online?'Online':u.checking?'Checking':'Offline';
     const resellerLabel=u=>resellerCaption(u.reseller_username,u.reseller_name);
     const onlineColumn={key:'online',label:'Online',filter:true,liveKey:onlineLabel,
       searchValue:onlineLabel,

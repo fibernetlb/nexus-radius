@@ -26,7 +26,9 @@ test('dashboard reads committed records during a write, verifies sessions and re
   assert.deepEqual(data.items.map(x=>x.name),before.items.map(x=>x.name));
   assert.equal((await read('/overview')).metrics.subscribers,before.total);
   assert.ok((await read('/resellers')).items.length);
-  assert.ok((await read('/users/online-traffic')).items.length);
+  const feed=await read('/users/online-traffic');
+  assert.ok(feed.items.length);
+  assert.ok(Number.isSafeInteger(feed.before_sample_ms)&&feed.before_sample_ms>=0);
   assert.ok(await read('/users/quota-usage'));
  }finally{s.db.exec('ROLLBACK');}
  const observed_at=new Date().toISOString();

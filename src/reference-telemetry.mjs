@@ -108,9 +108,9 @@ export function createReferenceTelemetry(ctx){
   if(selected.size!==ids.length)fail(400,'Select each user only once');
   return selected;
  }
- // Only accepted logins with current local accounting belong to Online.
- // PPPoE samples supply rates. Their four-second lifetime cannot add or
- // remove users from this list, even when the NAS reports matching names.
+ // Directory reads may also use verified live local ownership.
+ // Counter samples alone cannot establish local ownership or
+ // authorize policy changes.
  function currentTraffic(actor,value=now(),subscriberId=null,{watch=null,directory=false,membershipOnly=false}={}){
   // Internal directory/dashboard callers already have their own view gate.
   // Reproject stored identity only; the polling route adds its view_users gate.
@@ -131,13 +131,21 @@ export function createReferenceTelemetry(ctx){
   const candidates=all(`SELECT t.subscriber_id id,t.framed_ip,t.id session_id,t.nas_id,n.ip nas_ip,t.acct_session_id,t.last_seen,t.session_time,t.started_at,s.username,${measurements},COALESCE(CASE WHEN json_extract(p.settings_json,'$.line_type') IN ('none','fiber','dsl') THEN json_extract(p.settings_json,'$.line_type') END,'none') line_type,p.archived_at IS NOT NULL archived FROM sessions t JOIN subscribers s ON s.id=t.subscriber_id JOIN nas n ON n.id=t.nas_id LEFT JOIN reference_subscriber_profiles p ON p.subscriber_id=s.id ${samples} WHERE t.ended_at IS NULL AND n.deleted_at IS NULL AND ${localAdmission()} AND t.last_seen>? AND t.last_seen<=?${global?'':' AND s.reseller_id=?'}${subscriberId===null?'':' AND s.id=?'} ORDER BY t.last_seen DESC,t.id DESC LIMIT 100001`,...sampleArgs,new Date(at-TRAFFIC_FRESH_SECONDS*1000).toISOString(),new Date(at).toISOString(),...(global?[]:[current.reseller_id]),...(subscriberId===null?[]:[subscriberId]));
   if(candidates.length>100000)fail(413,'The active session scope exceeds the supported traffic read bound');
   const proof=directory&&projected?ctx.presence?.read(snapshot,at):null;
-  const rows=candidates.filter(row=>Date.parse(row.last_seen)>at-TRAFFIC_FRESH_SECONDS*1000&&Date.parse(row.last_seen)<=at&&
+  // A complete NAS inventory and positive local evidence can supersede a lingering
+  // accounting row for a previous connection. Never change accounting itself.
+  const confirmed=new Set(proof?.positive.map(r=>r.username.toLowerCase()));
+  const identity=(name,sid,ip)=>JSON.stringify([name.toLowerCase(),sid,ip]);
+  const inventory=confirmed.size&&snapshot.instances_ok===38
+   ?new Set(snapshot.items.filter(r=>r.ip&&at>=Date.parse(r.observed_at)&&at-Date.parse(r.observed_at)<4000).map(r=>identity(r.username,r.sid,r.ip))):null;
+  const rows=candidates.filter(row=>
+    !(inventory&&row.nas_ip===snapshot.host&&confirmed.has(row.username.toLowerCase())&&
+      !inventory.has(identity(row.username,row.acct_session_id,row.framed_ip)))&&Date.parse(row.last_seen)>at-TRAFFIC_FRESH_SECONDS*1000&&Date.parse(row.last_seen)<=at&&
     !(proof&&row.nas_ip===snapshot.host&&proof.excluded.has(JSON.stringify([row.username.toLowerCase(),row.acct_session_id,row.framed_ip]))));
   const groups=new Map();for(const row of rows){if(!groups.has(row.id))groups.set(row.id,[]);groups.get(row.id).push(row);}
   if(proof?.positive.length&&subscriberId===null){
-   // Accounting rows take precedence. Only resolve missing usernames.
-   const covered=new Set(rows.map(r=>r.username.toLowerCase()));
-   const missing=proof.positive.filter(r=>!covered.has(r.username.toLowerCase()));
+   // Resolve each NAS session independently, including simultaneous sessions.
+   const covered=new Set(rows.filter(r=>r.nas_ip===snapshot.host).map(r=>identity(r.username,r.acct_session_id,r.framed_ip)));
+   const missing=proof.positive.filter(r=>!covered.has(identity(r.username,r.sid,r.ip)));
    // Limit the join to the configured NAS and the viewer's authorized subscriber scope.
    const matches=all(`WITH live AS (SELECT value->>0 username,value->>1 sid,value->>2 ip,value->>3 stamp FROM json_each(?))
      SELECT s.id,s.username,n.ip nas_ip,live.sid acct_session_id,live.ip framed_ip,live.stamp verified_at,
@@ -155,7 +163,7 @@ export function createReferenceTelemetry(ctx){
     if(!['fiber','dsl'].includes(row.line_type))row.line_type='none';
     const existing=groups.get(row.id);
     if(!existing)groups.set(row.id,[row]);
-    else if(existing[0].verified_at)existing.push(row);
+    else existing.push(row);
    }
   }
   const index=readRates&&live?indexLiveTraffic(snapshot,at):new Map();
@@ -165,7 +173,7 @@ export function createReferenceTelemetry(ctx){
     bySubscriber.set(id,sessions[0].verified_at?{presence_source:'verified_owner'}:{});
     continue;
    }
-   const first=sessions[0],show=allowed&&(watch===null||watch.has(id));
+   const first=sessions.find(r=>r.nas_ip===snapshot?.host&&index.get(JSON.stringify([r.acct_session_id,r.username.toLowerCase()]))?.ip===r.framed_ip)??sessions[0],show=allowed&&(watch===null||watch.has(id));
    const rates=live&&sessions.some(row=>row.nas_ip===snapshot.host)?summarizeNasTraffic(sessions,snapshot,at,{allowed:show,index}):summarizeAccountingIntervals(sessions,at,{allowed:show});
    if(allowed&&!show)rates.traffic.status='unavailable';
    const timing=uptimeSnapshot(first,at);
@@ -184,7 +192,7 @@ export function createReferenceTelemetry(ctx){
    bySubscriber.set(id,{id,online:true,line_type:first.line_type,archived:Boolean(first.archived),framed_ip:first.framed_ip,
      ...(timing.uptime_valid_for_ms?timing:{}),...presence,...rates});
   }
-  return{bySubscriber,allowed,observed_at:new Date(at).toISOString(),poll_min_interval_seconds:live?1:10,...(allowed?{reader_status:live?(READER_STATES.has(snapshot.status)?snapshot.status:'protocol_error'):'not_configured'}:{})};
+  return{bySubscriber,allowed,ownership_pending:Boolean(live&&directory&&(!proof||snapshot.instances_ok!==38)),observed_at:new Date(at).toISOString(),poll_min_interval_seconds:live?1:10,...(allowed?{reader_status:live?(READER_STATES.has(snapshot.status)?snapshot.status:'protocol_error'):'not_configured'}:{})};
  }
  function recordAccounting(session){
   requireTransaction();if(!session||typeof session!=='object')fail(400,'An accepted persisted accounting session is required');const stored=get('SELECT id,subscriber_id,last_event,CAST(input_bytes AS TEXT) input_bytes,CAST(output_bytes AS TEXT) output_bytes,CAST(session_time AS TEXT) session_time FROM sessions WHERE id=?',id(session.id));if(!stored)fail(404,'Accounting session not found');id(stored.subscriber_id);const at=timestamp(stored.last_event),observed=new Date(at).toISOString(),input=storedInteger(stored.input_bytes,'Accounting input bytes'),output=storedInteger(stored.output_bytes,'Accounting output bytes'),uptime=storedInteger(stored.session_time,'Accounting session time');
@@ -360,7 +368,7 @@ export function createReferenceTelemetry(ctx){
    // Watch controls measurements independently of subscriber membership.
    if(result.allowed)ctx.liveTrafficClient?.demand?.();
    const items=[...result.bySubscriber.values()].map(({framed_ip,...row})=>row);
-   return{data:{items,total:items.length,observed_at:result.observed_at,complete:true,truncated:false,membership:'fresh_active_sessions',poll_min_interval_seconds:result.poll_min_interval_seconds,...(result.reader_status===undefined?{}:{reader_status:result.reader_status}),basis:'Online uses verified local PPPoE ownership or a matching local Access-Accept, Start and fresh accounting within 180 seconds. All PPPoE clients includes other connections.'}};
+   return{data:{items,total:items.length,observed_at:result.observed_at,complete:true,truncated:false,membership:'fresh_active_sessions',...(result.ownership_pending?{ownership_pending:true}:{}),poll_min_interval_seconds:result.poll_min_interval_seconds,...(result.reader_status===undefined?{}:{reader_status:result.reader_status}),basis:'Online uses verified local PPPoE ownership or a matching local Access-Accept, Start and fresh accounting within 180 seconds. All PPPoE clients includes other connections.'}};
   }
   const user=path.match(/^\/users\/([A-Za-z0-9][A-Za-z0-9_-]{0,127})\/(live-graph|speed-history|quota\/hourly)$/),report=['/reports/active-users','/reports/online-users-per-service'].includes(path);if(!user&&!report)return undefined;if(method!=='GET')fail(405,'Use GET for retained telemetry');const current=currentActor(actor,path,user?(user[2]==='live-graph'||user[2]==='speed-history'?'view_user_graph':null):'view_dashboard_active');if(user&&user[2]==='live-graph'){object(query,[]);return{data:live(current,user[1])};}if(user&&user[2]==='speed-history')return{data:speedHistory(current,user[1],query)};if(user)return{data:hourly(current,user[1],query)};return{data:historical(current,path,query)};}
  return{recordAccounting,recordFlow,createFlowWrites,currentTraffic,tick,handle,limits};

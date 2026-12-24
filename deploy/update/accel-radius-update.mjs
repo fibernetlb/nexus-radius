@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { backup as sqliteBackup, DatabaseSync } from 'node:sqlite';
-import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, statSync, lstatSync, existsSync, readdirSync, renameSync, rmSync, cpSync, chmodSync, chownSync, realpathSync } from 'node:fs';
+import { constants, readFileSync, writeFileSync, mkdirSync, mkdtempSync, statSync, lstatSync, existsSync, readdirSync, renameSync, rmSync, cpSync, chmodSync, chownSync, realpathSync } from 'node:fs';
 import { resolve, join, dirname, basename } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseEnv } from 'node:util';
@@ -249,7 +249,7 @@ function pruneAfterSuccess(config){
 }
 async function snapshotDatabase(path, destination) {
   const db = new DatabaseSync(path, { readOnly: true });
-  try { await sqliteBackup(db, destination); chmodSync(destination, 0o600); } finally { db.close(); }
+  try { await sqliteBackup(db, destination, {rate:2048}); chmodSync(destination, 0o600); } finally { db.close(); }
 }
 function makeReadableCopy(path) {
   const info = lstatSync(path); if (info.isSymbolicLink()) return;
@@ -262,7 +262,7 @@ function candidateProbation(staged, backupDirectory, env) {
   const seed = mkdtempSync(join(seedBase, 'seed-'));
   const stateName = `nexus-radius-probe-${process.pid}-${Date.now()}`, alias = `/var/lib/${stateName}`;
   try {
-    cpSync(join(backupDirectory, 'nexus.sqlite'), join(seed, 'nexus.sqlite'));
+    cpSync(join(backupDirectory, 'nexus.sqlite'), join(seed, 'nexus.sqlite'), {mode:constants.COPYFILE_FICLONE});
     copyRadiusTree(join(backupDirectory, 'freeradius'), join(seed, 'freeradius'));
     cpSync(ENVIRONMENT, join(seed, 'environment'));
     if (!env.TLS_CERT_PATH || !env.TLS_KEY_PATH) throw new Error('HTTPS credentials are required for isolated candidate probation.');

@@ -99,7 +99,7 @@ export function createSubscriberDirectory(ctx,{actorCheck,keys,defaults,full}){
     valid_until:s.valid_until,created_at:s.created_at,used_bytes:s.used_bytes,quota_bytes:s.quota_bytes,revision:s.revision??0,
     ...display?.(s.plan_id),
     archived_at:s.archived_at,archived:!!s.archived_at,price_cents:price,monthly_recorded_bytes:commonMonth?s.month_usage??0:monthly.get(s.id,months.get(s.plan_id))?.chargeable_bytes??0,
-    framed_ip:s.leased_ip??s.static_ip??live?.framed_ip??null,last_activity:s.last_seen??null,uptime_seconds:live?.uptime_seconds??0,
+    framed_ip:s.leased_ip??s.static_ip??live?.framed_ip??null,last_activity:s.last_seen??null,uptime_seconds:live?.uptime_seconds??(live?.presence_source==='verified_owner'?null:0),
     mobile:profile.mobile??'',address:profile.address??'',building:profile.building??'',switch_name:profile.switch_name??defaults.switch_name,
     device:profile.device??'',line_type:line,line_id:profile.line_id??'',note:profile.note??'',mac_address:profile.mac_address??'',
     online:!!live,download_bps:rates.download_bps,upload_bps:rates.upload_bps,traffic:rates.traffic,

@@ -1,7 +1,7 @@
 import {referenceElement as el} from './reference-layout.js';
 
 const week=7*86400000;
-const labels={online:'Online',offline:'Offline',expired:'Expired',inactive:'Inactive',expiring:'Expiring soon',abuse:'Abuse'};
+const labels={checking:'Checking',online:'Online',offline:'Offline',expired:'Expired',inactive:'Inactive',expiring:'Expiring soon',abuse:'Abuse'};
 
 // Presence and validity are independent. Use at most two labels, with the
 // second reserved for an active abuse flag when the directory supplies it.
@@ -11,7 +11,7 @@ export function usernameStatus(row,now){
   const inactive=row.inactive??(row.status!=null&&row.status!=='active');
   const soon=row.expiring_soon||until<=now+week;
   const validity=expired?'expired':inactive?'inactive':soon?'expiring':null;
-  const states=[row.online?'online':validity||'offline'];
+  const states=[row.online?'online':row.checking?'checking':validity||'offline'];
   if(row.abuse===true)states.push('abuse');
   else if(row.online&&validity)states.push(validity);
   const next=expired||!Number.isFinite(until)?Infinity:inactive||soon?until:until-week;

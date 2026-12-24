@@ -409,3 +409,26 @@ test('a warm dashboard can read during a slow owner refresh but expired proof ca
  await reader.prepare();
  assert.ok(reader.read(snapshot(),now));
 });
+
+test('complete live ownership supersedes an old open session only for display',async t=>{
+ const source={local:new Map(),radius:new Map()};
+ const frame={configured:true,radius_enabled:true,nas_enabled:true,nas_reachable:true,status:'live',host:'127.0.0.2',instances_ok:38,items:[]};
+ const client={snapshot:()=>frame,currentSnapshot:async()=>frame,demand(){},sources:async()=>[source]};
+ const f=fixture(t,client),user=f.user();
+ f.measured(user,'previous');
+ const observed_at=frame.observed_at=new Date(f.now()).toISOString();
+ const live={instance:1,username:user.username,ip:'100.64.31.3',sid:'replacement',observed_at,download_bps:777,upload_bps:22,interval_seconds:1};
+ frame.items.push(live);
+ source.radius.set(live.sid,{ip:live.ip,username:user.username,owner:'192.0.2.18'});
+ const before=contents(f.db);
+ await f.s.preparePresence();
+ const item=f.ref().items[0];
+ assert.equal(item.download_bps,777);assert.equal(item.upload_bps,22);
+ assert.equal(item.presence_source,'verified_owner');
+ assert.equal(item.uptime_seconds,undefined,'never inherit the previous session clock');
+ frame.instances_ok=37;
+ assert.equal(f.ref().items[0].download_bps,null,'partial inventory cannot discard an open session');
+ frame.instances_ok=38;live.ip='100.64.31.4';
+ assert.equal(f.ref().items[0].download_bps,null);
+ assert.deepEqual(contents(f.db),before);
+});

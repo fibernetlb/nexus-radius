@@ -270,7 +270,7 @@ export function trafficRateView(row,direction,{now=Date.now()}={}){
 // so retaining the existing table row cannot preserve an earlier live badge.
 function withdrawPresence(row,now){
  if(row.presence_source==='pppoe_only')return {...withheldRate(row,false),presence_source:undefined,presence_observed_at:null,last_accounting_at:null,accounting_fresh:false};
- return {...withheldRate(row,Boolean(row.online)&&freshAccounting(row,now)),presence_observed_at:null};
+ return {...withheldRate(row,Boolean(row.online)&&freshAccounting(row,now)),checking:row.presence_source==='verified_owner',presence_observed_at:null};
 }
 export function unavailableOnlineTraffic(rows,{now=Date.now()}={}){return rows.map(row=>row.presence_source==='verified_owner'&&freshNasPresence(row,now)?withheldRate(row,row.online):fromNas(row)?withdrawPresence(row,now):withheldRate(row,row.online));}
 export function expireNasPresence(rows,{now=Date.now()}={}){return rows.map(row=>fromNas(row)&&!freshNasPresence(row,now)?withdrawPresence(row,now):row);}
@@ -316,15 +316,16 @@ export function mergeOnlineTraffic(rows,items,{onlineOnly=false,now=Date.now()}=
  const byId=new Map(items.map(row=>[row.id,row]));
  return rows.filter(row=>!onlineOnly||byId.has(row.id)).map(row=>{
   const current=byId.get(row.id);
-  if(current){const merged={...row,online:true,download_bps:current.download_bps,upload_bps:current.upload_bps,traffic:current.traffic,...Object.fromEntries(PRESENCE_FIELDS.map(key=>[key,current[key]]))};
+  if(current){const merged={...row,checking:false,online:true,download_bps:current.download_bps,upload_bps:current.upload_bps,traffic:current.traffic,...Object.fromEntries(PRESENCE_FIELDS.map(key=>[key,current[key]]))};
    if(current[uptimeSample])merged[uptimeSample]=current[uptimeSample];
+   else if(current.presence_source==='verified_owner'){merged[uptimeSample]=undefined;merged.uptime_seconds=null;}
    return expireNasPresence([merged],{now})[0];}
-  return{...row,presence_source:undefined,presence_observed_at:undefined,last_accounting_at:undefined,accounting_fresh:undefined,online:false,download_bps:null,upload_bps:null,traffic:{source:'radius_accounting_interval',status:'offline',complete:false,observed_at:null,active_sessions:0,measured_sessions:0,interval_seconds_min:null,interval_seconds_max:null,freshness_seconds:180}};
+  return{...row,checking:false,[uptimeSample]:undefined,uptime_seconds:null,presence_source:undefined,presence_observed_at:undefined,last_accounting_at:undefined,accounting_fresh:undefined,online:false,download_bps:null,upload_bps:null,traffic:{source:'radius_accounting_interval',status:'offline',complete:false,observed_at:null,active_sessions:0,measured_sessions:0,interval_seconds_min:null,interval_seconds_max:null,freshness_seconds:180}};
  });
 }
 
 export function retainTrafficRows(previous,next){const byId=new Map(previous.map(row=>[row.id,row]));return next.map(row=>{const old=byId.get(row.id);return old?Object.assign(old,row):row;});}
-export function sameTrafficDirectory(previous,next){return previous.length===next.length&&previous.every((row,index)=>row.id===next[index]?.id&&row.online===next[index].online);}
+export function sameTrafficDirectory(previous,next){return previous.length===next.length&&previous.every((row,index)=>row.id===next[index]?.id&&row.online===next[index].online&&!!row.checking===!!next[index].checking);}
 export function createTrafficCellBindings(element,{clock=Date.now}={}){
  const bindings=new Map();
  const paint=(node,row,direction)=>{
@@ -390,7 +391,7 @@ export function createOnlineUsersPoller({watch,backgroundDirectory=false,initial
    const fastPolling=snapshot.poll_min_interval_seconds===1,items=snapshot.items.filter(eligible);
    if(watch){
     const permitted=new Set(items.filter(row=>row.traffic.status!=='restricted').map(row=>row.id));
-    if(!fastPolling||snapshot.reader_status==='live')watch.prune(permitted);
+    if(!fastPolling||snapshot.reader_status==='live'&&!snapshot.ownership_pending)watch.prune(permitted);
     snapshot.items=snapshot.items.map(watch.mask);
    }
    const sources=new Set(items.filter(row=>!watch||watch.has(row.id)).map(row=>row.traffic.source));
@@ -421,8 +422,15 @@ export function createOnlineUsersPoller({watch,backgroundDirectory=false,initial
     if(!Array.isArray(fresh))throw Error('Invalid user directory response');directory=fresh;
     }
    }
-   const rates=watch&&fastPolling&&readerStatus==='live'?stableNasRates(rows,items,Date.parse(snapshot.observed_at),startedAt,clock()):items;
+   // Queueing before the server sampled the counters cannot age those counters.
+   const waited=Number.isSafeInteger(snapshot.before_sample_ms)&&snapshot.before_sample_ms>0
+    ?Math.min(snapshot.before_sample_ms,Math.max(0,clock()-startedAt)):0;
+   const rates=watch&&fastPolling&&readerStatus==='live'?stableNasRates(rows,items,Date.parse(snapshot.observed_at),startedAt+waited,clock()):items;
    const merged=mergeOnlineTraffic(directory,rates,{onlineOnly,now:clock()}),resolved=new Set(merged.map(row=>row.id));
+   if(snapshot.ownership_pending&&!onlineOnly){
+    const uncertain=new Set(rows.filter(r=>r.checking||r.presence_source==='verified_owner').map(r=>r.id));
+    for(const r of merged)if(!r.online&&uncertain.has(r.id))r.checking=true;
+   }
    if(requireCompleteMembership&&items.some(row=>!resolved.has(row.id))){if(fastPolling)pending=true;else throw Error('Online membership changed during refresh');}
    rows=watch?merged.map(watch.mask):merged;membership=next;onRows(rows,snapshot);queuePresenceExpiry();state(pending?'list_pending':'live');
   }catch{
