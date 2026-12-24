@@ -241,14 +241,23 @@ export function createServiceCommerce({ hasGrant, db, check, audit, subscriber, 
       const partners=children(),id=selected??partners[0]?.id;
       if(id===undefined)return {partners,services:[]};
       if(!partners.some(r=>r.id===id))fail(403,'Choose a direct subreseller');
-      const services=all(`SELECT p.id,p.name,m.basis_points custom_bps,COALESCE(a.price_cents,p.price_cents) cost,
+      const catalogue=all(`WITH active AS (
+          SELECT s.plan_id,count(*) AS users FROM subscribers s JOIN resellers r ON r.id=s.reseller_id
+          WHERE s.reseller_id=? AND s.status='active' AND r.status='active' AND julianday(s.valid_until)>julianday(?)
+          GROUP BY s.plan_id
+        ) SELECT p.id,p.name,COALESCE(active.users,0) active_users,
+        CASE WHEN a.id IS NULL OR (a.enabled=1 AND a.deleted_at IS NULL) THEN 1 ELSE 0 END available,m.basis_points custom_bps,COALESCE(a.price_cents,p.price_cents) cost,
         COALESCE(b.price_cents,p.price_cents) price_cents,b.limit_mode,b.limit_value,
         CASE WHEN b.id IS NULL THEN 'Inherited' WHEN b.enabled=1 AND b.deleted_at IS NULL THEN 'Assigned' ELSE 'Blocked' END state
         FROM plans p LEFT JOIN reseller_services a ON a.plan_id=p.id AND a.reseller_id=?
         LEFT JOIN reseller_services b ON b.plan_id=p.id AND b.reseller_id=?
         LEFT JOIN subreseller_service_markups m ON m.plan_id=p.id AND m.reseller_id=?
-        WHERE a.id IS NULL OR (a.enabled=1 AND a.deleted_at IS NULL) ORDER BY p.name`,actor.reseller_id,id,id);
-      return {partners,services,currency:billingCurrency(),selected:id,markup_bps:get('SELECT basis_points FROM subreseller_markups WHERE reseller_id=? AND parent_id=?',id,actor.reseller_id)?.basis_points??null};
+        LEFT JOIN active ON active.plan_id=p.id
+        WHERE a.id IS NULL OR (a.enabled=1 AND a.deleted_at IS NULL) OR active.users>0
+        ORDER BY p.name`,id,iso(),actor.reseller_id,id,id);
+      const services=catalogue.filter(p=>p.available);
+      const unavailable=catalogue.filter(p=>!p.available).map(({name,active_users,cost,price_cents})=>({name,active_users,cost,price_cents}));
+      return {partners,services,unavailable,currency:billingCurrency(),selected:id,markup_bps:get('SELECT basis_points FROM subreseller_markups WHERE reseller_id=? AND parent_id=?',id,actor.reseller_id)?.basis_points??null};
     },
     listResellerServices(actor) {
       check(actor); return all(`SELECT a.*,r.name reseller_name,p.name plan_name,p.price_cents cost_cents,p.currency cost_currency FROM reseller_services a JOIN resellers r ON r.id=a.reseller_id JOIN plans p ON p.id=a.plan_id WHERE 1=1${(actor.role === 'admin'||hasGrant?.(actor,'manage_reseller_services')) ? '' : ' AND a.reseller_id=?'} ORDER BY r.name,p.name`, ...((actor.role === 'admin'||hasGrant?.(actor,'manage_reseller_services')) ? [] : [actor.reseller_id])).map(resellerRuleRow);

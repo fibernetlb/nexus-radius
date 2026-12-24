@@ -229,3 +229,16 @@ test('combined reseller labels round trip without reassigning a subscriber',asyn
   assert.equal(row[headers.indexOf('Reseller')],'partner01 \u00b7 Partner A');
   assert.equal((await readClients(sheets,ctx,'profile')).unchanged,1);
 });
+
+test('ListUsers matches exact usernames only, preserves blanks and excludes financial and authentication fields',async()=>{
+ const {listUsersRows}=await import('../public/client-excel.js');
+ const f=fixture(),headers=['Username','Name','Mobile','Password','Expiry','Service','Reseller','Blocked','Balance','Price'];
+ const rows=[headers,['line0001','Edit','','excluded','47000.5','Home 40','Partner A','1','9999','9999'],['newaccount','New','00123','excluded','','Home 20','Partner B','0'],[],['bad','Bad','','','','Not found','','0']];
+ const {entries,missing,skipped}=listUsersRows({rows},f,false);
+ assert.equal(entries.length,1);assert.equal(missing.length,1);assert.equal(skipped.length,1);
+ assert.deepEqual(entries[0].data.patch,{name:'Edit',plan_id:'p2',status:'suspended',expiry_serial:47000.5});
+ assert.equal(JSON.stringify({entries,missing,skipped}).includes('excluded'),false);
+ assert.equal(listUsersRows({rows},f,true).entries[0].data.username,'newaccount');
+ assert.throws(()=>listUsersRows({rows:[...rows,rows[1]]},f,false),/Duplicate/);
+ assert.throws(()=>listUsersRows({rows},fixture(1,'reseller'),false),/Administrator/);
+});

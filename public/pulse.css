@@ -718,3 +718,16 @@ html[data-pulse] .pl-services .pl-name{white-space:normal;overflow-wrap:anywhere
  .ss-batch td:last-child{grid-column:2;grid-row:2}
  .ss-batch .ss-amount{display:inline-block;padding-top:7px}
 }
+
+.ss-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:10px 12px;background:#f5f7fa;border:1px solid #e5e7eb;border-radius:8px;margin-bottom:10px;color:#475569}
+.ss-summary strong{font-size:16px;margin-left:6px;font-variant-numeric:tabular-nums;color:#162336}
+.ss-batch :is(.ss-monthly,.ss-total)[data-sign=positive]{color:#087649}
+.ss-batch :is(.ss-monthly,.ss-total)[data-sign=negative]{color:#b42318}
+.ss-batch .ss-monthly{white-space:nowrap}
+@media(min-width:761px){.ss-batch td input[type=number]{width:94px}.ss-batch td,.ss-batch th{padding:7px}}
+
+.ex-listusers .rf-panel{margin-top:10px}
+.ex-listusers .rf-table-scroll table{min-width:660px}
+.ex-listusers .rf-table-scroll td{vertical-align:top}
+.ex-listusers .rf-table-scroll td:nth-child(n+3){min-width:118px}
+.ex-listusers .rf-table-scroll td:nth-child(n+4){min-width:155px}

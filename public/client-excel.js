@@ -193,3 +193,67 @@ export async function readClients(sheets,{actor,users,plans=[],resellers=[]},mod
   }
   return {entries,unchanged};
 }
+
+// Vendor ListUsers rows have no Nexus IDs. Only use an exact username inside the current directory.
+export function listUsersRows(sheet,{actor,users,plans,resellers},adding){
+  if(actor.role!=='admin'||actor.read_only)throw Error('Administrator access required.');
+  const [headers,...rows]=sheet.rows;
+  const labels=headers.map(string);
+  if(!['Username','Name','Service','Reseller','Expiry','Blocked'].every(h=>labels.includes(h))||
+      new Set(labels).size!==labels.length||rows.length>10000)throw Error('Choose an original ListUsers workbook with unique headers.');
+  const directory=new Map(users.map(u=>[u.username,u])),entries=[],skipped=[],missing=[],seen=new Set();
+  const columns={Name:'name',Address:'address',Mobile:'mobile',Note:'note',Switch:'switch_name',Region:'region',Building:'building',
+    Nationality:'nationality','Mac Address':'mac_address',Collector:'collector_name','Cable tag':'cable_tag','Tenant name':'tenant_name','Tenant phone':'tenant_phone'};
+  let unchanged=0;
+  for(const [i,cells] of rows.entries()){
+    if(!cells.some(v=>string(v)))continue;
+    const read=h=>string(cells[labels.indexOf(h)]);
+    const username=read('Username'),row=i+2;
+    if(username&&seen.has(username))throw Error('Duplicate username at row '+row+'. Resolve duplicate rows before uploading.');
+    seen.add(username);
+    const old=directory.get(username);
+    try{
+      if(!username||username!==String(cells[labels.indexOf('Username')]))throw Error('Missing username or extra spaces.');
+      if(adding&&old){unchanged++;continue}
+      const patch={};
+      for(const [label,key] of Object.entries(columns)){
+        const v=read(label);
+        if(!v||old&&value(old,key)===v)continue;
+        if(key==='mac_address'&&old?.mac_binding_active)continue;
+        patch[key]=validate(key,v);
+      }
+      const plan=read('Service'),owner=read('Reseller');
+      if(plan){
+        const id=match(plan,plans,'service');
+        if(id!==old?.plan_id)patch.plan_id=id;
+      }
+      if(owner){
+        const found=resellers.filter(r=>[r.name,r.email,r.login,r.username,ownerText(r)].includes(owner));
+        if(found.length!==1)throw Error('Unknown or ambiguous reseller. Check the name or login.');
+        if(found[0].id!==old?.reseller_id)patch.reseller_id=found[0].id;
+      }
+      if(!old){
+        if(!patch.name||!patch.plan_id)throw Error('New users require a name and service.');
+        const data={username:validate('username',username),reseller_id:null,...patch};
+        missing.push({row,create:data,user:username,name:patch.name,service:plan,reseller:owner||'Direct',
+          details:Object.entries(patch).filter(([k])=>!['name','plan_id','reseller_id'].includes(k)).map(([k,v])=>fieldTitle(k)+' '+v).join(' · ')});
+        if(adding)entries.push({row,data});
+        continue;
+      }
+      const blocked=read('Blocked'),expiry=read('Expiry');
+      if(blocked){
+        if(!['0','1'].includes(blocked))throw Error('Blocked must be 0 or 1.');
+        const status=blocked==='1'?'suspended':'active';
+        if(status!==old.status)patch.status=status;
+      }
+      if(expiry){
+        if(!Number.isFinite(Number(expiry)))throw Error('Use an Excel date and time for expiry.');
+        patch.expiry_serial=Number(expiry);
+      }
+      if(!Object.keys(patch).length){unchanged++;continue}
+      const {plan_id,reseller_id,valid_until,status}=old;
+      entries.push({row,data:{id:old.id,revision:old.revision,original_username:username,expected:{plan_id,reseller_id,valid_until,status},patch}});
+    }catch(e){skipped.push({row,user:username,reason:e.message})}
+  }
+  return {entries,unchanged,missing,skipped};
+}

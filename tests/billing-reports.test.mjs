@@ -310,3 +310,39 @@ test('custom service percentages track cost independently, including zero and re
  assert.equal(first().custom_bps,null);
  assert.equal(first().price_cents,1260);
 });
+
+test('service profit counts unexpired active users for only the selected direct reseller',t=>{
+ const f=fixture(t),a=f.reseller('parent'),b=f.reseller('child'),c=f.reseller('split');
+ const group=f.write('/permissions/groups',{name:'Branch margins',permissions:['manage_subreseller_services']});
+ const patch=(r,fields)=>f.write('/resellers/'+r.id,{revision:0,...fields},'PATCH');
+ patch(a,{dashboard_group_id:group.id});
+ for(const r of [b,c])patch(r,{parent_reseller_id:a.id});
+ const list=r=>f.get('/resellers/subservices',{reseller_id:r.id},a.actor);
+ const id=()=>f.pending(b.id).subscriber_id;
+ const records=[id(),id(),id(),id()];
+ const set=(status,expiry,id)=>f.s.db.prepare('UPDATE subscribers SET status=?,valid_until=? WHERE id=?').run(status,expiry,id);
+ const later=new Date(Date.now()+86400000).toISOString();
+ set('active',later,records[0]);set('active',later,records[1]);
+ set('suspended',later,records[2]);set('active',new Date().toISOString(),records[3]);
+ assert.equal(list(b).services[0].active_users,2);
+ assert.equal(list(c).services[0].active_users,0);
+ f.s.createResellerService(f.actor,{reseller_id:a.id,plan_id:f.plan.id,enabled:false});
+ assert.equal(list(b).services.length,0);
+ assert.equal(list(b).unavailable[0].active_users,2);
+});
+
+test('ListUsers dry run and commit preserve identity, validate ownership and reject stale state',t=>{
+ const f=fixture(t),a=f.reseller('alpha'),b=f.reseller('bravo'),id=f.pending(a.id).subscriber_id;
+ const read=()=>f.s.listSubscribers(f.actor).find(u=>u.id===id);
+ const {username,plan_id,reseller_id,valid_until,status}=read();
+ const row={id,revision:0,original_username:username,expected:{plan_id,reseller_id,valid_until,status},patch:{name:'Updated',expiry_serial:47000.5,reseller_id:b.id,status:'suspended'}};
+ const post=(dry_run,actor=f.actor,record=row)=>f.s.referenceRequest({actor,method:'POST',path:'/users/bulk',query:{},body:{mode:'listusers',rows:[record],dry_run,...(dry_run?{}:{request_id:randomUUID()})}}).data;
+ assert.throws(()=>post(true,a.actor),{status:403});
+ const preview=post(true);
+ assert.equal(preview.items[0].changes.find(c=>c.field==='valid_until').after,'2028-09-04T09:00:00.000Z');
+ assert.equal(read().reseller_id,a.id);assert.notEqual(read().name,'Updated');
+ assert.throws(()=>post(false,f.actor,{...row,patch:{password:'excluded'}}),{status:400});
+ post(false);
+ assert.equal(read().reseller_id,b.id);assert.equal(read().username,username);assert.equal(read().status,'suspended');
+ assert.throws(()=>post(false),{status:409});
+});

@@ -559,7 +559,7 @@ export function createReferencePages(ctx) {
     // Let column choices expand below the row without widening its scroll area.
     tools.append(choices);
     const clients=status==='online'&&(actor.role==='admin'||actor.navigation_permissions?.includes('view_pppoe_clients'))&&!actor.read_only?el('a',{class:'rf-button rf-button--secondary',href:'#ref/pppoe-clients'},'All PPPoE clients'):null;
-    replace(main,heading(title,[quotaState,liveState,clients,downloadAll,groupAllows(actor,'/users/add')?button('Add User',()=>navigate('/users/add'),{variant:'primary'}):null]),archiveTabs,tools,panel('',host));renderRows();
+    replace(main,heading(title,[quotaState,liveState,clients,downloadAll,actor.role==='admin'&&!actor.read_only?button('Add and edit bulk users',()=>navigate('/users/update-bulk?format=listusers'),{icon:'grid'}):null,groupAllows(actor,'/users/add')?button('Add User',()=>navigate('/users/add'),{variant:'primary'}):null]),archiveTabs,tools,panel('',host));renderRows();
   }
   function customerLedger(rows, onRecorded, summary=[]) {
     const actions=r=>{
@@ -969,6 +969,12 @@ export function createReferencePages(ctx) {
     const csv=adding||updating&&query.get('format')==='csv';
     const title=adding?'Add Bulk':updating?'Update Bulk':'Change Bulk';
     if(actor.read_only){replace(main,heading(title),panel('Read-only access','You need edit access to change subscriber information.'));return;}
+    if(updating&&query.get('format')==='listusers'&&actor.role==='admin'){
+      const sheet=excelTab({actor,api,request,mode:'profile',listImport:true,reviewPending,active:()=>token===generation&&main.isConnected,
+        dirty:()=>false,onSaved:()=>{},lock:()=>{}});
+      replace(main,heading('Add and edit bulk users',[button('Back to users',()=>navigate('/users'))]),sheet);
+      return;
+    }
     const selectedRows=updating?drafts.get('bulkSelection')??[]:[];
     const ids=selectedRows.map(row=>row.id);
     drafts.delete('bulkSelection');
@@ -1364,17 +1370,18 @@ export function createReferencePages(ctx) {
   }
   async function subservices(main,path,query){
     const id=query.get('reseller_id'),data=await request(path+(id?'?reseller_id='+encodeURIComponent(id):''));
-    const {partners,services,currency,selected}=data;
+    const {partners,services,currency,selected,unavailable=[]}=data;
     const title=heading('Subreseller Services');
     if(!partners.length)return replace(main,title,message('No direct subresellers.'));
     const option=(value,label,selected=false)=>el('option',{value,selected},label);
     const owner=el('select',{'aria-label':'Subreseller'},partners.map(p=>option(p.id,[p.login,p.name].filter(Boolean).join(' · '),p.id===selected)));
     const feedback=el('span',{role:'status'}),save=button('Save all changes',submit,'primary');
-    const labels=['Service','Your cost','Custom profit (%)','Price ('+currency+')','Profit ('+currency+')','Limit type','User limit','Sales & renewals'];
+    const labels=['Service','Your cost','Custom profit (%)','Price ('+currency+')','Profit ('+currency+')','Active users','Monthly profit','Limit type','User limit','Sales & renewals'];
     const rows=services.map(p=>{
       const input=(label,attrs)=>el('input',{'aria-label':label+' · '+p.name,...attrs});
       const custom=input('Custom profit (%)',{type:'number',min:0,max:10000000,step:'0.01',inputmode:'decimal',
         placeholder:'Default',value:p.custom_bps==null?'':p.custom_bps/100,title:'Leave blank to use the default profit on cost. Enter 0 to sell at cost.'});
+      const monthly=el('strong',{class:'ss-monthly'});
       const amount=el('span',{class:'ss-amount',title:'Selling price minus your cost per service'});
       const price=input('Reseller price',{type:'number',min:0,step:'0.01',required:true,value:(p.price_cents/100).toFixed(2)});
       const mode=el('select',{'aria-label':'Limit type · '+p.name},option('none','No limit'),option('fixed','Fixed count'),option('percentage','Percentage'));
@@ -1391,11 +1398,28 @@ export function createReferencePages(ctx) {
         price.min=enabled.checked?p.cost/100:0;
       };
       update();
-      const tr=el('tr',{},[el('div',{},el('strong',{},p.name),state),money(p.cost,currency),custom,price,amount,mode,limit,enabled]
+      const tr=el('tr',{},[el('div',{},el('strong',{},p.name),state),money(p.cost,currency),custom,price,amount,p.active_users.toLocaleString(),monthly,mode,limit,enabled]
         .map((v,i)=>el('td',{'data-label':labels[i]},v)));
-      const row={tr,values,initial:JSON.stringify(values()),price,limit,state,update,enabled,custom,amount,cost:p.cost};
+      const row={tr,values,initial:JSON.stringify(values()),price,limit,state,update,enabled,custom,amount,cost:p.cost,active:p.active_users,monthly};
       tr.oninput=tr.onchange=e=>{update();if(e.target===custom)preview();else sync()};
       return row;
+    });
+    const activeTotal=[...services,...unavailable].reduce((n,p)=>n+p.active_users,0);
+    const total=el('strong',{class:'ss-total'});
+    const summary=el('div',{class:'ss-summary'},
+      el('span',{},'Active users ',el('strong',{},activeTotal.toLocaleString())),
+      el('span',{},'Estimated monthly profit ',total));
+    function showProfit(node,cents){
+      node.textContent=Number.isSafeInteger(cents)?money(cents,currency):'—';
+      node.dataset.sign=cents>0?'positive':cents<0?'negative':'neutral';
+    }
+    let fixed=0;
+    const readonly=unavailable.map(p=>{
+      const gain=p.price_cents-p.cost,monthly=gain*p.active_users;
+      fixed+=monthly;
+      return el('tr',{},[el('div',{},p.name,el('small',{},'Read-only')),money(p.cost,currency),'—',
+        money(p.price_cents,currency),money(gain,currency),p.active_users.toLocaleString(),money(monthly,currency),'—','—','Unavailable']
+        .map((v,i)=>el('td',{'data-label':labels[i]},v)));
     });
     const toggles=[];
     function allSales(mobile){
@@ -1416,15 +1440,20 @@ export function createReferencePages(ctx) {
         control.checked=count>0&&count===rows.length;
         control.indeterminate=count>0&&count<rows.length;
       }
+      let estimate=fixed;
       const changed=rows.filter(r=>{
         const current=r.values(),gain=current.price_cents-r.cost;
         const valid=Number.isSafeInteger(gain)&&!r.price.validity.stepMismatch;
         r.amount.textContent=valid?money(gain,currency):'—';
         r.amount.dataset.sign=valid&&gain!==0?(gain>0?'positive':'negative'):'neutral';
+        const monthly=r.active===0?0:valid?gain*r.active:NaN;
+        showProfit(r.monthly,monthly);
+        estimate+=monthly;
         const dirty=r.initial!==JSON.stringify(current);
         r.tr.classList.toggle('pending',dirty);
         return dirty;
       });
+      showProfit(total,estimate);
       save.disabled=!changed.length&&!ruleChanged();
       feedback.textContent=changed.length?changed.length+' changed':ruleChanged()?'Pricing changed':rows.length+' services';
       return changed;
@@ -1473,7 +1502,7 @@ export function createReferencePages(ctx) {
     profit.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();apply.click()}};
     const pricing=el('div',{class:'ss-profit'},el('label',{},'Default profit on cost (%)',profit),apply,el('label',{},auto,'Auto-update prices'));
     const grid=el('fieldset',{},allSales(true),el('table',{'aria-label':'Subreseller service prices and limits'},
-      el('thead',{},el('tr',{},labels.map((label,i)=>el('th',{scope:'col'},i===labels.length-1?allSales(false):label)))),el('tbody',{},rows.map(r=>r.tr))));
+      el('thead',{},el('tr',{},labels.map((label,i)=>el('th',{scope:'col'},i===labels.length-1?allSales(false):label)))),el('tbody',{},rows.map(r=>r.tr),readonly)));
     async function submit(){
       if(auto.checked&&(!profit.reportValidity()||rows.some(r=>!r.custom.reportValidity())||!calculate()))return;
       const changed=sync();
@@ -1497,7 +1526,7 @@ export function createReferencePages(ctx) {
     }
     preview();
     const toolbar=el('div',{class:'ss-toolbar'},el('label',{},'Subreseller ',owner),pricing,feedback,save);
-    replace(main,title,panel({className:'ss-batch'},toolbar,rows.length?grid:message('No services available for assignment.')));
+    replace(main,title,panel({className:'ss-batch'},toolbar,summary,rows.length||readonly.length?grid:message('No services available for assignment.')));
   }
   async function resellerPage(main,path) {
     const editing=path.startsWith('/resellers/edit/');

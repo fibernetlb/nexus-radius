@@ -1,6 +1,6 @@
 import {resellerCaption} from './reseller-caption.js';
 import {referenceElement as el,referenceButton as button,referencePanel as panel,referenceTable as table,referenceIcon as icon} from './reference-layout.js';
-import {clientSheets,readClients,groupRows,fieldTitle} from './client-excel.js';
+import {clientSheets,readClients,groupRows,fieldTitle,listUsersRows} from './client-excel.js';
 import {selectedDirectory} from './user-selection.js';
 import {writeXlsx,readXlsx} from './subscriber-xlsx.js';
 
@@ -9,8 +9,8 @@ const count=n=>n.toLocaleString()+' client'+(n===1?'':'s');
 const tableColumns=labels=>Object.entries(labels).map(([key,label])=>({key,label,filter:false}));
 const workbookMime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-export function excelTab({actor,api,request,mode,active,dirty,onSaved,reviewPending,lock,selectedRows=[]}){
-  const adding=mode==='create';
+export function excelTab({actor,api,request,mode,listImport=false,active,dirty,onSaved,reviewPending,lock,selectedRows=[]}){
+  let adding=mode==='create',vendor=false;
   const status=el('p',{class:'ex-status',role:'status','aria-live':'polite'});
   const host=el('div',{class:'ex-review'});
   const download=button('Download clients',()=>run(exportList),{icon:'download',variant:'primary'});
@@ -19,23 +19,25 @@ export function excelTab({actor,api,request,mode,active,dirty,onSaved,reviewPend
   const upload=button('Upload Excel',()=>{input.value='';input.click();});
   const actions=el('div',{class:'ex-buttons'},download,adding?blank:null,upload,input);
   const note=el('div',{class:'ex-how'},el('span',{class:'ex-mark'},icon('grid')),
-    el('div',{},el('h3',{},adding?'Add clients from Excel':'Edit clients in Excel'),
+    el('div',{},el('h3',{},listImport?'Import ListUsers.xlsx':adding?'Add clients from Excel':'Edit clients in Excel'),
       selectedRows.length?el('p',{},selectedRows.length.toLocaleString()+' selected users only.'):null,
-      el('p',{},adding?'Append new rows with a username, customer name and service. Leave the three gray columns empty.':
+      el('p',{},listImport?'Upload your export to compare usernames and review changes before saving.':adding?'Append new rows with a username, customer name and service. Leave the three gray columns empty.':
         'Edit the blue columns on the Clients sheet. Keep the gray columns unchanged. Removing rows never deletes clients.')));
   const info=el('details',{class:'ex-guide'},el('summary',{},'Workbook details'),
     el('p',{},(selectedRows.length?'Only the selected clients are included.':'The full list includes all non-archived clients you can access, regardless of filters.')+' Login parameters, service, billing, network and usage sheets are for reference. Passwords are excluded.'),
     el('p',{},adding?'Check service and reseller names against the reference sheets. Review charges for each group of up to 100. After adding clients, administrators can use the PPP passwords tab.':
       'Clearing an optional field clears its saved value. Only administrators can rename offline clients. Services and resellers can only be assigned to new clients here.'),
     el('p',{},'Save as .xlsx without formulas, links or extra columns. Keep the file private. Download a fresh copy after saving.'));
-  const view=el('div',{class:'ex-work'},panel({label:'Excel workbook'},el('div',{class:'ex-tools'},note,actions),info,status),host);
+  const extras=el('div',{class:'ex-review ex-listusers'});
+  const guide=actor.role==='admin'?el('p',{class:'ex-caption'},'ListUsers.xlsx · '+(adding?'Add missing usernames only. Existing users are skipped.':'Match exact usernames. Preview replacements and new users separately.')+' Empty cells preserve saved values. Passwords, balances and prices are excluded.'):null;
+  const view=el('div',{class:'ex-work'},panel({label:'Excel workbook'},el('div',{class:'ex-tools'},note,actions),guide,info,status),extras,host);
   let busy=false,confirmed=0;
   function say(text,error=false){
     status.textContent=text;status.classList.toggle('error',error);
   }
   async function run(action){
     if(busy||!active())return;
-    busy=true;actions.inert=true;host.inert=true;lock(true);view.setAttribute('aria-busy','true');
+    busy=true;actions.inert=true;extras.inert=true;host.inert=true;lock(true);view.setAttribute('aria-busy','true');
     try{await action();}
     catch(error){
       if(active()){
@@ -43,7 +45,7 @@ export function excelTab({actor,api,request,mode,active,dirty,onSaved,reviewPend
         say(prefix+error.message,true);
         if(error.pendingIntent)reviewPending?.(error.pendingIntent);
       }
-    }finally{busy=false;actions.inert=false;host.inert=false;lock(false);view.removeAttribute('aria-busy');}
+    }finally{busy=false;actions.inert=false;extras.inert=false;host.inert=false;lock(false);view.removeAttribute('aria-busy');}
   }
   async function context(empty=false){
     const [data,plans,partners]=await Promise.all([
@@ -73,7 +75,7 @@ export function excelTab({actor,api,request,mode,active,dirty,onSaved,reviewPend
     if(!file)return;
     input.value='';
     run(async()=>{
-      host.replaceChildren();confirmed=0;
+      host.replaceChildren();extras.replaceChildren();confirmed=0;adding=mode==='create';vendor=false;
       if(dirty())throw Error('Save or discard your table edits before uploading a workbook.');
       if(!/\.xlsx$/i.test(file.name)||file.size>24*1024*1024)throw Error('Choose a .xlsx workbook up to 24 MB.');
       say('Reading the workbook in this browser…');
@@ -81,6 +83,11 @@ export function excelTab({actor,api,request,mode,active,dirty,onSaved,reviewPend
       if(!active())return;
       say('Comparing with current clients…');
       const data=await context();
+      if(sheets.length===1&&sheets[0].name!=='Clients'&&sheets[0].rows[0]?.includes('Blocked')){
+        if(selectedRows.length)throw Error('Open Add and edit bulk users from List Users to match the full directory.');
+        vendor=true;
+        return reviewListUsers(listUsersRows(sheets[0],data,adding),data);
+      }
       const {entries,unchanged}=await readClients(sheets,data,mode);
       if(!active())return;
       if(!entries.length){say((adding?'No new rows. ':'No changes. ')+count(unchanged)+' unchanged.');return;}
@@ -88,11 +95,64 @@ export function excelTab({actor,api,request,mode,active,dirty,onSaved,reviewPend
     });
   });
 
-  async function submit(batch,dry,quote){
-    const body={mode,dry_run:dry,rows:batch.map(e=>e.data)};
+  async function reviewListUsers({entries,missing,skipped,unchanged},data){
+    const report=(title,records,labels)=>panel(title+' · '+records.length,table({rows:records,columns:tableColumns(labels),pageSize:15,search:'Search '+title.toLowerCase(),caption:title}));
+    const owners=new Map(data.resellers.map(r=>[r.id,resellerCaption(r.login||r.username||r.email,r.name)]));
+    const edits=[],ready=[];
+    const local=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Beirut',dateStyle:'medium',timeStyle:'medium'});
+    const display=(key,v)=>key==='valid_until'&&v?local.format(new Date(v)):v??'—';
+    const groups=groupRows(entries);
+    if(!adding)for(const [index,batch] of groups.entries()){
+      if(!active())return;
+      say('Checking matching usernames · '+(index+1)+' / '+groups.length);
+      const result=await submit(batch,true);
+      for(const [i,item] of result.items.entries()){
+        const entry=batch[i],row=entry.row,user=entry.data.original_username;
+        if(item.conflict){skipped.push({row,user,reason:item.conflict});continue}
+        if(!item.changes.length){unchanged++;continue}
+        ready.push(entry);
+        for(const c of item.changes)edits.push({row,user,field:({plan_id:'Service',reseller_id:'Reseller',valid_until:'Expiry (Beirut)',status:'Account status'})[c.field]||fieldTitle(c.field),before:display(c.field,c.before),after:display(c.field,c.after)});
+      }
+    }
+    if(!active())return;
+    const notes=el('p',{class:'ex-caption'},'Review before saving. Excel expiry uses Asia/Beirut. Service changes can disconnect users, cancel scheduled renewals and reprice pending invoices. Blocking or changing expiry may end access. Changes save in batches of up to 100.');
+    const summary=el('strong',{},ready.length+' to edit · '+missing.length+' new · '+unchanged+' unchanged or existing · '+skipped.length+' conflict'+(skipped.length===1?'':'s'));
+    const actions=el('div',{class:'ex-buttons'});
+    extras.replaceChildren(panel('Import review',summary,notes,actions));
+    if(skipped.length)extras.append(report('Skipped rows',skipped,{row:'Row',user:'Username',reason:'Reason'}));
+    if(edits.length){
+      extras.append(report('Changes to matching users',edits,{row:'Row',user:'Username',field:'Field',before:'Current',after:'New'}));
+      const save=button('Confirm edits for '+ready.length+' user'+(ready.length===1?'':'s'),()=>run(async()=>{
+        save.disabled=true;
+        let updated=0;
+        for(const batch of groupRows(ready)){
+          if(!active())return;
+          await submit(batch,false,null,false);updated+=batch.length;onSaved();save.textContent=updated+' edits saved';say(updated+' users updated.');
+        }
+        save.textContent='Edits saved';
+      }),'primary');
+      actions.append(save);
+    }
+    if(missing.length){
+      extras.append(report('New users for Add Bulk',missing,{row:'Row',user:'Username',name:'Customer',service:'Service',reseller:'Reseller',details:'Other details'}));
+      extras.append(el('p',{class:'ex-caption'},'New users use normal Add Bulk billing and activation dates. Source expiry and blocked status apply only to matches. New accounts need PPP setup.'));
+      if(adding)await preview(groups,unchanged,entries.length,owners);
+      else {
+        const add=button('Review Add Bulk charges',()=>run(async()=>{
+          adding=true;confirmed=0;add.disabled=true;
+          const candidates=missing.map(item=>({row:item.row,data:item.create}));
+          try{await preview(groupRows(candidates),unchanged,candidates.length,owners);host.scrollIntoView({block:'start'});}catch(e){add.disabled=false;throw e;}
+        }));
+        actions.append(add);
+      }
+    }
+    if(!adding||!missing.length)say('Preview ready. No changes saved.');
+  }
+  async function submit(batch,dry,quote,isAdd=adding){
+    const body={mode:vendor?(isAdd?'create':'listusers'):mode,dry_run:dry,rows:batch.map(e=>e.data)};
     if(!dry){
       body.request_id=crypto.randomUUID();
-      if(adding)body.batch_quote_token=quote;
+      if(isAdd)body.batch_quote_token=quote;
     }
     let result;
     try{result=await request('/users/bulk',{method:'POST',body});}
@@ -103,7 +163,7 @@ export function excelTab({actor,api,request,mode,active,dirty,onSaved,reviewPend
       throw error;
     }
     if(!result?.atomic||result.total!==batch.length||result.items?.length!==batch.length||
-       result.items.some((u,i)=>adding?u.username!==batch[i].data.username:u.id!==batch[i].data.id))
+       result.items.some((u,i)=>isAdd?u.username!==batch[i].data.username:u.id!==batch[i].data.id))
       throw Error('Could not verify the result. Download a fresh client list before continuing.');
     return result;
   }

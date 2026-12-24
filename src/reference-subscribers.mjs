@@ -1,3 +1,4 @@
+import {localToInstant} from './billing-term.mjs';
 import {creditShares} from './company-shares.mjs';
 import { creditLimit } from './reseller-credit.mjs';
 import {localAdmission} from './accounting-recovery.mjs';
@@ -338,8 +339,74 @@ export function createReferenceSubscribers(ctx) {
   api.decideLineRequest=(actor,requestId,decision,data)=>tx(()=>{keys(data,['revision']);const request=get('SELECT * FROM reference_line_requests WHERE id=?',id(requestId));if(!request)fail(404,'Line request not found');const sub=scopedSub(actor,request.subscriber_id);revision(data,request.revision);if(request.status!=='pending')fail(409,'This line request has already been decided');choice(decision,['approve','reject','withdraw'],'line request decision');if(decision!=='withdraw')actorCheck(actor,!ctx.hasGrant?.(actor,'manage_line_requests'));const status={approve:'approved',reject:'rejected',withdraw:'withdrawn'}[decision];run('UPDATE reference_line_requests SET status=?,revision=revision+1,decided_by=?,decided_at=? WHERE id=?',status,actor.id,iso(),request.id);if(decision==='approve'){const p=profile(sub.id);saveProfile(sub,p,{...p.settings,line_cancelled:true});service.updateSubscriber(actor,sub.id,{status:'suspended'});}event(actor,sub,'line_request',`Line request ${status}`);return get('SELECT * FROM reference_line_requests WHERE id=?',request.id);});
   api.listLineRequests=(actor,query={})=>{actorCheck(actor);const q=queryObject(query),status=choice(q.status??'all',['all','pending','approved','rejected','withdrawn'],'line request status');let rows=all(`SELECT r.*,s.username,s.name,s.reseller_id,p.name reseller_name FROM reference_line_requests r JOIN subscribers s ON s.id=r.subscriber_id LEFT JOIN resellers p ON p.id=s.reseller_id${actor.role==='admin'?'':' WHERE s.reseller_id=?'} ORDER BY requested_at DESC,r.id`,...(actor.role==='admin'?[]:[actor.reseller_id]));rows=rows.filter(row=>(status==='all'||row.status===status)&&inScopeFilter(actor,row.reseller_id,q)&&(!q.search||`${row.username} ${row.name}`.toLowerCase().includes(q.search.toLowerCase())));return paginate(rows,q);};
   const bulkProfiles=createBulkProfiles({ctx,get,run,operation,profile,saveProfile,revision,event,keys,text,email,normalizedUser,fail});
+  function listUsersImport(actor,data){
+    if(actor.role!=='admin'||actor.read_only)fail(403,'Full administrator access required');
+    const fields=['name','address','mobile','note','switch_name','region','building','nationality','collector_name','cable_tag','tenant_name','tenant_phone','mac_address','plan_id','reseller_id','status','expiry_serial'];
+    const label=(key,v)=>key==='plan_id'?get('SELECT name FROM plans WHERE id=?',v)?.name:
+      key==='reseller_id'?(v?get('SELECT name FROM resellers WHERE id=?',v)?.name:'Direct'):v;
+    function process(row){
+      keys(row,['id','original_username','revision','expected','patch']);
+      keys(row.expected,['plan_id','reseller_id','valid_until','status']);
+      keys(row.patch,fields);
+      const sub=scopedSub(actor,row.id),p=profile(row.id);
+      if(row.original_username!==sub.username||['plan_id','reseller_id','valid_until','status'].some(k=>row.expected[k]!==sub[k]))
+        fail(409,'Account changed since upload. Check the workbook again.');
+      revision(row,p.revision);
+      if(p.archived_at||p.settings.line_cancelled)fail(409,'Archived or cancelled account');
+      const patch={revision:row.revision,original_username:sub.username},changes=[];
+      const expected={expected_plan_id:sub.plan_id,expected_reseller_id:sub.reseller_id,expected_valid_until:sub.valid_until};
+      for(const [field,input] of Object.entries(row.patch)){
+        if(input==null||String(input).trim()==='')continue;
+        let key=field,v=input;
+        if(field==='expiry_serial'){
+          if(!Number.isFinite(v)||v<61||v>=2958466)fail(400,'Invalid Excel expiry');
+          const d=new Date(Math.round((v-25569)*86400000));
+          key='valid_until';
+          v=new Date(localToInstant({year:d.getUTCFullYear(),month:d.getUTCMonth()+1,day:d.getUTCDate(),hour:d.getUTCHours(),minute:d.getUTCMinutes(),second:d.getUTCSeconds(),millisecond:d.getUTCMilliseconds()},'Asia/Beirut')).toISOString();
+        }
+        const before=['name','plan_id','reseller_id','valid_until','status'].includes(key)?sub[key]:p.settings[key];
+        if(before===v)continue;
+        if(key==='reseller_id'||key==='valid_until'){
+          patch.admin_correction??={...expected};patch.admin_correction[key]=v;
+        }else{
+          patch[key]=v;
+          if(key==='plan_id')patch.profile_plan=expected;
+        }
+        changes.push({field:key,before:label(key,before),after:label(key,v)});
+      }
+      if(changes.length){
+        const pending=()=>get("SELECT amount_cents,currency FROM invoices WHERE subscriber_id=? AND status='pending' AND kind='service'",sub.id);
+        const oldInvoice=pending();
+        const recharge=patch.plan_id&&get('SELECT 1 FROM auto_recharge WHERE subscriber_id=? AND enabled=1',sub.id);
+        api.updateUser(actor,sub.id,patch,{summaryOnly:true});
+        const newInvoice=pending();
+        const amount=i=>i?i.currency+' '+(i.amount_cents/100).toFixed(2):'—';
+        if(amount(oldInvoice)!==amount(newInvoice))changes.push({field:'Pending invoice',before:amount(oldInvoice),after:amount(newInvoice)});
+        if(recharge)changes.push({field:'Scheduled renewal',before:'Enabled',after:'Cancelled'});
+      }
+      return data.dry_run?{id:sub.id,changes}:{id:sub.id};
+    }
+    function work(){
+      const seen=new Set();
+      const items=data.rows.map((row,index)=>{
+        if(seen.has(row.id))fail(400,'Duplicate subscriber');
+        seen.add(row.id);
+        try{return tx(()=>process(row))}
+        catch(error){
+          if(data.dry_run&&[400,403,404,409].includes(error.status))return {id:row.id,conflict:error.message};
+          error.row_index=index;throw error;
+        }
+      });
+      return {items,total:items.length,atomic:true,dry_run:data.dry_run,mode:data.mode};
+    }
+    if(!data.dry_run)return operation(actor,data.request_id,'listusers-import',data,work);
+    const rollback=Symbol('preview');let result;
+    try{tx(()=>{result=work();throw rollback})}catch(error){if(error!==rollback)throw error}
+    return result;
+  }
   api.bulkUsers=(actor,data)=>{
-    actorCheck(actor);keys(data,['mode','dry_run','request_id','rows',...(ctx.purchaseBulkUsers?['batch_quote_token']:[])]);choice(data.mode,['create','update','profile'],'bulk mode');boolean(data.dry_run,'Dry run');if(!Array.isArray(data.rows)||data.rows.length<1||data.rows.length>100||Buffer.byteLength(JSON.stringify(data))>1024*1024)fail(400,'Supply1–100 bounded bulk rows');
+    actorCheck(actor);keys(data,['mode','dry_run','request_id','rows',...(ctx.purchaseBulkUsers?['batch_quote_token']:[])]);choice(data.mode,['create','update','profile','listusers'],'bulk mode');boolean(data.dry_run,'Dry run');if(!Array.isArray(data.rows)||data.rows.length<1||data.rows.length>100||Buffer.byteLength(JSON.stringify(data))>1024*1024)fail(400,'Supply1–100 bounded bulk rows');
+    if(data.mode==='listusers')return listUsersImport(actor,data);
     if(data.mode==='profile')return bulkProfiles(actor,data);
     const seen=new Set();for(const row of data.rows){object(row,'Bulk row');const identity=data.mode==='create'?row.username:row.id;if(typeof identity!=='string'||seen.has(identity))fail(400,'Every bulk row must identify a distinct user');seen.add(identity);}
     const apply=()=>{const items=[];for(let index=0;index<data.rows.length;index++){try{const row=data.rows[index];if(data.mode==='create'){keys(row,[...CORE_CREATE,...USER_FIELDS]);items.push(api.createUser(actor,row).user);}else{keys(row,['id',...CORE_UPDATE.filter(key=>key!=='password'),...USER_FIELDS,'email','revision']);const {id:subscriberId,...patch}=row;items.push(api.updateUser(actor,subscriberId,patch).user);}}catch(error){error.row_index=index;throw error;}}return{items,total:items.length,mode:data.mode,dry_run:data.dry_run,atomic:true};};

@@ -13,7 +13,7 @@ function partsAt(time, timezone) {
   return {year:fields.year,month:fields.month,day:fields.day,hour:fields.hour,minute:fields.minute,second:fields.second,millisecond:((time%1000)+1000)%1000};
 }
 const wall = p => Date.UTC(p.year,p.month-1,p.day,p.hour,p.minute,p.second,p.millisecond);
-function localToInstant(target, timezone) {
+export function localToInstant(target, timezone) {
   const desired=wall(target), offsets=new Set();
   for(let hours=-48;hours<=48;hours+=6){const time=desired+hours*3600000;offsets.add(wall(partsAt(time,timezone))-time);}
   const options=[...offsets].map(offset=>desired-offset);

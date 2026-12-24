@@ -389,6 +389,7 @@ async function bookSheets(files){
     requireValue(/^_xlnm\.(?:_FilterDatabase|Print_Area|Print_Titles)$/.test(node.getAttribute('name'))&&
       !/[\[\]()=|]/.test(node.textContent),unsupported);
   }
+  requireValue(!['1','true'].includes(direct(book,'workbookPr')?.getAttribute('date1904')),unsupported);
   const names=new Set(),paths=new Set(),entries=[];
   for(const sheet of sheets.children){
     const name=sheet.getAttribute('name'),path=targets.get(sheet.getAttributeNS(rel,'id'));
