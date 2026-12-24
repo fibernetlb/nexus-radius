@@ -90,7 +90,7 @@ test('one subscriber save applies expiry, owner and ordinary edits together with
   ui.save();
   assert.deepEqual(f.writes,[{path:'/reference/users/line',method:'PATCH',body:{
     revision:4,mobile:'00123',admin_correction:{expected_reseller_id:null,expected_plan_id:'basic',
-      expected_valid_until:null,reseller_id:'branch',valid_until:new Date(date).toISOString()}
+      expected_valid_until:null,reseller_id:'branch',valid_until:'2031-01-05T10:00:00.000Z'}
   }}]);
   const result={user:{id:'line'},revision:5};
   f.pending[0].resolve(result);

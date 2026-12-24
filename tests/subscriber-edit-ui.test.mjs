@@ -144,7 +144,7 @@ test('the correction controls require both a full admin and backend support',()=
   const patch=actor=>subscriberPatch({user,actor,allowCorrections:true,revision:2,values});
   assert.deepEqual(patch(reseller),{revision:2});
   assert.deepEqual(patch(admin),{revision:2,admin_correction:{expected_valid_until:null,expected_plan_id:'basic',
-    expected_reseller_id:'one',reseller_id:'two',valid_until:new Date(values.valid_until).toISOString(),restore_line:true}});
+    expected_reseller_id:'one',reseller_id:'two',valid_until:'2030-01-15T13:42:04.000Z',restore_line:true}});
   assert.deepEqual(subscriberPatch({user,actor:admin,allowCorrections:true,revision:2,
     values:{...values,plan_id:'plus',mobile:'0021'}}),{...patch(admin),plan_id:'plus',mobile:'0021',
       profile_plan:{expected_valid_until:null,expected_plan_id:'basic',expected_reseller_id:'one'}});
@@ -159,7 +159,12 @@ test('ordinary edits preserve the exact stored expiry and password status',()=>{
     const password=fields.find(f=>f.name==='password');
     assert.equal(password.savedPassword,undefined);assert.equal(password.placeholder,'••••••••');
     assert.equal(password.value,'');
-    assert.equal(new Date(value).getTime(),Date.parse(stamp));
+    // The input is Beirut wall time, regardless of the validation host's timezone.
+    assert.equal(value,{
+      '2035-05-01T12:30:35.570Z':'2035-05-01T15:30:35.57',
+      '2035-05-01T12:30:00+02:00':'2035-05-01T13:30',
+      '2035-05-01T12:30:05.000Z':'2035-05-01T15:30:05'
+    }[stamp]);
     const patch=valid_until=>subscriberPatch({...props,values:{valid_until,mobile:'123'}});
     assert.deepEqual(patch(value),{revision:8,mobile:'123'});
     assert.equal(patch('').admin_correction.valid_until,null);
