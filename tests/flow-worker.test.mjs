@@ -71,7 +71,8 @@ async function fixture(t,{registered=true,onEvent,onReconcile}={}) {
     }
     assert.deepEqual(failures,[]);
   });
-  service=createService({dbPath,timezone,encryptionKey:randomBytes(32).toString('hex'),adminEmail:'flow-worker',adminPassword});
+  const writerSignal=new Int32Array(new SharedArrayBuffer(4));
+  service=createService({writerSignal,dbPath,timezone,encryptionKey:randomBytes(32).toString('hex'),adminEmail:'flow-worker',adminPassword});
   const actor=service.login('flow-worker',adminPassword).actor;
   const plan=service.createPlan(actor,{name:'Worker',price_cents:500,currency:'USD',cycle_days:30,
     daily_quota_bytes:1000000,down_kbps:5000,up_kbps:2000,fup_down_kbps:500,fup_up_kbps:200});
@@ -88,7 +89,7 @@ async function fixture(t,{registered=true,onEvent,onReconcile}={}) {
   }
   const id=registered?setup():null;
   const collector={packets:0,decode_errors:0,ingest_errors:0,last_packet:null,last_error:null};
-  const options={dbPath,timezone,host,port:0,collector,onEvent,onFailure:error=>failures.push(error),
+  const options={writerSignal,dbPath,timezone,host,port:0,collector,onEvent,onFailure:error=>failures.push(error),
     onReconcile(ids){reconciled.push(...ids);if(onReconcile)onReconcile(ids);else service.reconcile(ids);}};
   worker=await startFlowWorker(options);
   assert.equal(worker.address.address,host);
@@ -344,4 +345,21 @@ test('UDP reception continues during a SQLite writer stall and drains exact coun
   const [usage]=f.usage();
   assert.equal(usage.chargeable_bytes,70*total);
   assert.equal(usage.bypass_bytes,31*total);
+});
+
+test('foreground transactions signal the writer and release it after rollback or commit',async t=>{
+  const f=await fixture(t);
+  const signal=f.options.writerSignal;
+  const seen=[];
+  f.service.db.function('test_foreground',()=>{seen.push(Atomics.load(signal,0));return 1;});
+  f.service.db.exec(`CREATE TEMP TRIGGER fail_foreground BEFORE INSERT ON plans
+    BEGIN SELECT test_foreground(); SELECT RAISE(ABORT,'forced rollback'); END;`);
+  const plan={name:'Writer coordination',price_cents:500,currency:'USD',cycle_days:30,
+    daily_quota_bytes:1000000,down_kbps:5000,up_kbps:2000,fup_down_kbps:500,fup_up_kbps:200};
+  assert.throws(()=>f.service.createPlan(f.actor,plan),/forced rollback/);
+  assert.deepEqual(seen,[1]);
+  assert.equal(Atomics.load(signal,0),0);
+  f.service.db.exec('DROP TRIGGER fail_foreground');
+  f.service.createPlan(f.actor,plan);
+  assert.equal(Atomics.load(signal,0),0);
 });

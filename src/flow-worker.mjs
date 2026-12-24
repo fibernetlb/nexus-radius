@@ -13,11 +13,11 @@ import { NetflowDecoder } from './netflow.mjs';
 // committed subscriber IDs, bounded operational events and counters cross
 // threads. The application remains the sole policy and CoA dispatcher.
 export function startFlowWorker({ dbPath, timezone, host, port, collector = {},
-    onReconcile, onEvent, onFailure }) {
+    onReconcile, onEvent, onFailure, writerSignal }) {
   return new Promise((resolve,reject)=>{
     const worker=new Worker(new URL(import.meta.url), {
       name:'netflow', env:{}, execArgv:[],
-      workerData:{kind:'flow',dbPath,timezone,host,port}
+      workerData:{kind:'flow',dbPath,timezone,host,port,writerSignal}
     });
     let running=false,closing=false,drained=false,failure;
     let finish;
@@ -69,7 +69,7 @@ export function startFlowWorker({ dbPath, timezone, host, port, collector = {},
   });
 }
 
-function collect({dbPath,timezone,host,port}){
+function collect({dbPath,timezone,host,port,writerSignal}){
   // Migrations and initial configuration belong to the main service.
   if(!dbPath||dbPath===':memory:'||!statSync(dbPath).isFile())throw Error('NetFlow needs an initialized database');
   const db=new DatabaseSync(dbPath,{allowExtension:false,enableDoubleQuotedStringLiterals:false});
@@ -113,7 +113,13 @@ function collect({dbPath,timezone,host,port}){
   }
   const writer=createFlowWriter({db,timezone,reconcile});
   const queue=createFlowQueue({
-    ingest:batches=>writer.ingest(batches),
+    ingest:batches=>{
+      // Yield only between batches, never with a SQLite transaction open.
+      // The separate UDP receiver continues buffering. SQLite still owns
+      // locking and retries if a request outlives this bounded handoff.
+      if(writerSignal&&Atomics.load(writerSignal,0))Atomics.wait(writerSignal,0,1,110);
+      return writer.ingest(batches);
+    },
     onError:(error,packet)=>rejected(error,packet.exporter_ip,true)
   });
   function processPacket(packet,rinfo){

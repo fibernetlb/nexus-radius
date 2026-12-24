@@ -48,7 +48,8 @@ const liveTrafficClient=demo?null:createLiveTrafficClient();
 const databasePath=env.DATABASE_PATH||resolve('data/nexus.sqlite');
 if(!demo)mkdirSync(dirname(databasePath),{recursive:true,mode:0o700});
 const logWorker=demo?null:await startRadiusLogWorker({path:resolve(dirname(databasePath),'radius-events.sqlite'),key});
-const service = createService({backgroundReplayCleanup:!demo,dbPath:databasePath, encryptionKey:key,
+const writerSignal=new Int32Array(new SharedArrayBuffer(4));
+const service = createService({writerSignal,backgroundReplayCleanup:!demo,dbPath:databasePath, encryptionKey:key,
   timezone:env.TIMEZONE || 'Asia/Beirut', adminEmail:adminLogin, adminPassword:env.ADMIN_PASSWORD, demo,version,flowCollectorPort:flowPort,radiusLogging:true,logWorker,liveTrafficClient});
 liveTrafficClient?.start(host=>service.liveTrafficConnection(host));
 // Share one refresh across dashboards during short bursts of navigation.
@@ -409,7 +410,7 @@ const internal=http.createServer(async(req,res)=>{
 const web=tls?https.createServer({cert:readFileSync(env.TLS_CERT_PATH),key:readFileSync(env.TLS_KEY_PATH),minVersion:'TLSv1.2'},webHandler):http.createServer(webHandler);
 for(const server of [web,internal]){server.requestTimeout=server===web?120000:15000;server.headersTimeout=10000;server.maxHeadersCount=64;server.on('error',err=>{service.logRadiusOperationalEvent('LISTENER_FAILED',{source:'node_service'});console.error('Listener failed:',err.message);process.exitCode=1;shutdown();});}
 // Do not expose a ready server until the single NetFlow receiver has bound.
-const flowOptions={
+const flowOptions={writerSignal,
   dbPath:env.DATABASE_PATH||resolve('data/nexus.sqlite'),timezone:env.TIMEZONE||'Asia/Beirut',
   host:env.NETFLOW_BIND_ADDRESS||'0.0.0.0',port:flowPort,collector,
   onReconcile:ids=>service.reconcile(ids),

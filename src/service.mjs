@@ -120,7 +120,7 @@ function serviceEditSummary(before,after) {
 
 // Keep the service and worker on the same quota calendar, ownership and plan
 // lookup code. Each connection owns its statements and transaction state.
-function databaseAccess(db,timezone){
+function databaseAccess(db,timezone,writerSignal){
   const dayFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
   const dayOf = time => dayFormatter.format(new Date(time));
   const inCurrentMonth = (value, now) => {
@@ -164,10 +164,16 @@ function databaseAccess(db,timezone){
   const quotaBytesPerMb = () => billingSettings().quota_bytes_per_mb;
   const dailyResetTimezone = () => billingSettings().daily_reset_timezone;
   const tx = fn => {
+    // Signal before BEGIN, so a continuous series of flow transactions cannot
+    // reacquire the SQLite writer during each busy-handler sleep.
+    const announce=writerSignal&&!db.isTransaction;
+    if(announce)Atomics.store(writerSignal,0,1);
     try { return transaction(db, fn); }
     catch (error) {
       if (/UNIQUE constraint/.test(error.message)) fail(409, 'A record with this username, address, email, reference or network already exists');
       throw error;
+    } finally {
+      if(announce){Atomics.store(writerSignal,0,0);Atomics.notify(writerSignal,0);}
     }
   };
   function plan(id) { const row = get('SELECT * FROM plans WHERE id=?', id); if (!row) fail(404, 'Plan not found'); return planRow(row); }
@@ -211,7 +217,7 @@ export function createFlowWriter({db,timezone,reconcile}){
     createReferenceTelemetry(context),{reconcile});
 }
 
-export function createService({ dbPath = ':memory:', encryptionKey, timezone = 'Asia/Beirut', adminEmail, adminPassword, demo = false, version='development', flowCollectorPort=2055, radiusLogging=false, radiusLogPath, logWorker=null, liveTrafficClient=null, presenceAddresses, dashboardReader=false, backgroundReplayCleanup=false } = {}) {
+export function createService({ dbPath = ':memory:', encryptionKey, timezone = 'Asia/Beirut', adminEmail, adminPassword, demo = false, version='development', flowCollectorPort=2055, radiusLogging=false, radiusLogPath, logWorker=null, liveTrafficClient=null, presenceAddresses, dashboardReader=false, writerSignal, backgroundReplayCleanup=false } = {}) {
   const db = dashboardReader?new DatabaseSync(dbPath,{readOnly:true,allowExtension:false,enableDoubleQuotedStringLiterals:false}):openDatabase(dbPath, { timezone }), box = secretBox(encryptionKey);
   if(dashboardReader)db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA cache_size=-65536; PRAGMA busy_timeout=250');
   let resellerViews;
@@ -220,7 +226,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   let commerce, policies, referenceSubscribers, referenceAuth, referenceAccess, referenceUserControls,referencePolicyObserver,referencePunishment,referenceTelemetry,referenceNases;
   const {dayOf,planDay,inCurrentMonth,get,all,run,activeNasSession,billingSettings,
     billingCurrency,quotaBytesPerMb,dailyResetTimezone,tx,plan,batchPlanLookup,
-    nasReuseCutoff,ingestWith,withPolicyQueries}=databaseAccess(db,timezone);
+    nasReuseCutoff,ingestWith,withPolicyQueries}=databaseAccess(db,timezone,writerSignal);
   // Validate tentative policy changes within their existing mutation commit.
   // Callers keep their own post-commit reconciliation and uncertainty handling.
   const profileTx=fn=>tx(()=>{const result=fn();referencePunishment?.validateActive();return result;});
