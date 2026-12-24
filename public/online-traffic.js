@@ -272,7 +272,7 @@ function withdrawPresence(row,now){
  if(row.presence_source==='pppoe_only')return {...withheldRate(row,false),presence_source:undefined,presence_observed_at:null,last_accounting_at:null,accounting_fresh:false};
  return {...withheldRate(row,Boolean(row.online)&&freshAccounting(row,now)),presence_observed_at:null};
 }
-export function unavailableOnlineTraffic(rows,{now=Date.now()}={}){return rows.map(row=>fromNas(row)?withdrawPresence(row,now):withheldRate(row,row.online));}
+export function unavailableOnlineTraffic(rows,{now=Date.now()}={}){return rows.map(row=>row.presence_source==='verified_owner'&&freshNasPresence(row,now)?withheldRate(row,row.online):fromNas(row)?withdrawPresence(row,now):withheldRate(row,row.online));}
 export function expireNasPresence(rows,{now=Date.now()}={}){return rows.map(row=>fromNas(row)&&!freshNasPresence(row,now)?withdrawPresence(row,now):row);}
 
 // Keep the display clock out of subscriber searches, edits and downloads.
@@ -400,6 +400,14 @@ export function createOnlineUsersPoller({watch,initialRows=[],loadTraffic,reload
     else{
     lastDirectoryAttempt=clock();
     if(fastPolling&&!watch){rows=mergeOnlineTraffic(rows,items,{onlineOnly,now:clock()});onRows(rows,snapshot);queuePresenceExpiry();state('list_pending');}
+    else if(fastPolling&&watch){
+     // Update the expiry timer before awaiting a potentially slow directory.
+     const stamps=new Map(items.filter(r=>r.presence_source==='verified_owner').map(r=>[r.id,r.presence_observed_at]));
+     if(stamps.size){
+      rows=rows.map(row=>row.presence_source==='verified_owner'&&stamps.has(row.id)?{...row,presence_observed_at:stamps.get(row.id)}:row);
+      queuePresenceExpiry();
+     }
+    }
     const fresh=await reloadRows({signal:controller.signal});if(!current())return;
     if(!Array.isArray(fresh))throw Error('Invalid user directory response');directory=fresh;
     }

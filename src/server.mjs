@@ -19,6 +19,7 @@ import {requestRadiusLogs,RadiusLogClientError} from './radius-log-client.mjs';
 import {createLiveTrafficClient} from './live-traffic-client.mjs';
 import {createSecurityAlerts} from './security-alerts.mjs';
 import {hostSecurity} from './host-security.mjs';
+import {startDashboardReader} from './dashboard-reader.mjs';
 import {configureWriter,startCheckpoints} from './wal-maintenance.mjs';
 import {protectConnection} from './sql-policy.mjs';
 import {createProradiusImport} from './proradius-import.mjs';
@@ -62,6 +63,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)),'../public');
 const alerts=createSecurityAlerts(service.db);
 if(!demo)configureWriter(service.db);
 const sqlControls=protectConnection(service.db);
+const dashboard=demo?null:startDashboardReader(databasePath,env.TIMEZONE||'Asia/Beirut',{live:true});
 const importBackup=createProradiusImport({dbPath:env.DATABASE_PATH||resolve('data/nexus.sqlite')});
 const collector = {packets:0,decode_errors:0,ingest_errors:0,last_packet:null,last_error:null};
 let closing=false;
@@ -187,7 +189,8 @@ const webHandler=async(req,res)=>{
         method:req.method,path,query:url.search,read:()=>body(req,2048),answer:data=>json(res,200,{data})},async actor=>{
       actor=service.authorizeApi(actor,req.method,path);
       const admin=grant=>{if(actor.role!=='admin'&&(!grant||actor.read_only||!actor.navigation_permissions?.includes(grant)))throw fail(403,'Administrator access is required.');};
-      if(req.method==='GET'&&['/api/overview','/api/reference/overview','/api/reference/users/directory','/api/reference/users/online-traffic'].includes(path))
+      const independent=dashboard&&path.startsWith('/api/reference/')&&req.method==='GET'&&!req.headers['x-nexus-view']&&principal.id===actor.id;
+      if(!independent&&req.method==='GET'&&['/api/overview','/api/reference/overview','/api/reference/users/directory','/api/reference/users/online-traffic'].includes(path))
       {
         presenceUntil=Date.now()+10000;
         if(!presenceTimer&&liveTrafficClient)presenceTimer=setTimeout(refreshPresence,2050).unref();
@@ -247,6 +250,20 @@ const webHandler=async(req,res)=>{
           return json(res,200,{data:result.data});
         }
         if(['/api/reference/radius-logs','/api/reference/radius-logs/export','/api/reference/settings/live-traffic','/api/reference/users/online-traffic','/api/reference/users/quota-usage'].includes(path)&&['GET','HEAD'].includes(req.method)&&(req.headers['transfer-encoding']||req.headers['content-length']&&req.headers['content-length']!=='0'))throw fail(400,'This read does not accept a request body.');
+        if(independent&&
+           ['/api/reference/overview','/api/reference/users/directory','/api/reference/users/online-traffic','/api/reference/users/quota-usage','/api/reference/resellers'].includes(path)){
+          const response=await dashboard.get({path:path.slice('/api/reference'.length),token,actorId:actor.id,
+            query:Object.fromEntries(url.searchParams),compress:acceptsGzip(req)});
+          if(response){
+            if(response.error)throw fail(response.status,response.error);
+            if(res.destroyed)return;
+            headers(res);res.setHeader('Vary','Accept-Encoding');
+            if(response.gzip)res.setHeader('Content-Encoding','gzip');
+            res.writeHead(response.status,{'Content-Type':'application/json; charset=utf-8','Content-Length':response.body.byteLength});
+            return res.end(response.body);
+          }
+          if(['/api/reference/overview','/api/reference/users/directory','/api/reference/users/online-traffic'].includes(path))await service.preparePresence();
+        }
         const documentUpload=/^\/api\/reference\/users\/[A-Za-z0-9_-]+\/documents\/(?:upload|[A-Za-z0-9_-]+\/content)$/.test(path);
         const limit=path==='/api/reference/settings/backups/validate-upload'?12582912:path==='/api/reference/users/bulk'||documentUpload?2097152:path==='/api/reference/nases'||path.startsWith('/api/reference/nases/')?16384:262144;
         const result=await service.referenceRequest({actor,method:req.method,path:path.slice('/api/reference'.length),body:['GET','HEAD'].includes(req.method)?{}:await body(req,limit),query:Object.fromEntries(url.searchParams)});
@@ -438,6 +455,7 @@ function shutdown(){
     try{await (await starting).close();}
     catch{console.error('NetFlow collector did not drain cleanly');process.exitCode=1;}
     while(dispatcher.busy)await new Promise(resolve=>setTimeout(resolve,50));
+    await dashboard?.close();
     await checkpoints?.close();
     await service.close();
     clearTimeout(watchdog);

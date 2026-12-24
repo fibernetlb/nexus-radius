@@ -372,3 +372,12 @@ test('watched rates survive one missing sample across clock skew without extendi
  assert.equal(get({...fresh,download_bps:0}).download_bps,0);
  for(const status of ['restricted','offline','disabled','partial'])assert.equal(get({...gap,traffic:{...gap.traffic,status}}).download_bps,null);
 });
+
+test('a failed poll keeps only unexpired local owner evidence and withholds rates',()=>{
+ const row={online:true,presence_source:'verified_owner',presence_observed_at:new Date(now).toISOString(),accounting_fresh:false,download_bps:900,upload_bps:200};
+ const [held]=unavailableOnlineTraffic([row],{now:now+2000});
+ assert.equal(held.online,true);
+ assert.equal(held.download_bps,null);
+ assert.equal(held.presence_observed_at,row.presence_observed_at);
+ assert.equal(expireNasPresence([held],{now:now+4000})[0].online,false);
+});

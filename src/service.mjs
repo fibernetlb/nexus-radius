@@ -1,3 +1,4 @@
+import {DatabaseSync} from 'node:sqlite';
 import { openDatabase, transaction } from './db.mjs';
 import { addDirections, directionColumns } from './flow-directions.mjs';
 import { createFlowIngest } from './flow-ingest.mjs';
@@ -210,8 +211,9 @@ export function createFlowWriter({db,timezone,reconcile}){
     createReferenceTelemetry(context),{reconcile});
 }
 
-export function createService({ dbPath = ':memory:', encryptionKey, timezone = 'Asia/Beirut', adminEmail, adminPassword, demo = false, version='development', flowCollectorPort=2055, radiusLogging=false, radiusLogPath, logWorker=null, liveTrafficClient=null, presenceAddresses } = {}) {
-  const db = openDatabase(dbPath, { timezone }), box = secretBox(encryptionKey);
+export function createService({ dbPath = ':memory:', encryptionKey, timezone = 'Asia/Beirut', adminEmail, adminPassword, demo = false, version='development', flowCollectorPort=2055, radiusLogging=false, radiusLogPath, logWorker=null, liveTrafficClient=null, presenceAddresses, dashboardReader=false } = {}) {
+  const db = dashboardReader?new DatabaseSync(dbPath,{readOnly:true,allowExtension:false,enableDoubleQuotedStringLiterals:false}):openDatabase(dbPath, { timezone }), box = secretBox(encryptionKey);
+  if(dashboardReader)db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA cache_size=-65536; PRAGMA busy_timeout=250');
   let resellerViews;
   const radiusEvents=logWorker??createRadiusEvents({enabled:radiusLogging,path:radiusLogPath??(dbPath===':memory:'?':memory:':resolve(dirname(dbPath),'radius-events.sqlite')),key:encryptionKey});
   const sentActions = new Map();
@@ -1139,6 +1141,7 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
   const allUsersDirectory=actor=>hasGrant(actor,'view_users')&&hasGrant(actor,'view_all_users');
   const presence=createPresenceReader(liveTrafficClient,{addresses:presenceAddresses});
   service.preparePresence=presence.prepare;
+  if(dashboardReader)presence.read=liveTrafficClient.readPresence;
   const referenceContext={presence,hasGrant,allUsersDirectory,db,get,all,run,tx,check,audit,service,box,iso,randomId,fail,dbPath,timezone,activeNasSession,liveTrafficClient,nasApiChanged:()=>liveTrafficClient?.invalidate(),projectActor:actor=>referenceAccess.projectActor(actor),trafficActor:actor=>referenceAccess.projectActor(actor),operationKey:encryptionKey,version,flowCollectorPort,telemetryEnabled:true,timerInstalled:()=>systemMaintenanceTimer!==null,purchaseServiceInvoice:args=>referencePurchases.purchaseServiceInvoice(args),purchaseBulkUsers:args=>referencePurchases.bulkUsers(args)};
   referenceContext.disconnectSessions=recovery.disconnect;
   referenceContext.subresellerServices=commerce.subresellerServices;
@@ -1316,13 +1319,13 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
     }
     return result;
   }
-  if (!get('SELECT id FROM operators WHERE role=\'admin\' LIMIT 1')) {
+  if (!dashboardReader&&!get('SELECT id FROM operators WHERE role=\'admin\' LIMIT 1')) {
     const mail = normalizeOperatorLogin(adminEmail), hash = hashPassword(password(adminPassword, 'Administrator password', 8));
     run('INSERT INTO operators VALUES(?,?,?,?,?,?,?,?)', randomId(), 'admin', null, mail, 'Administrator', hash, 'active', iso());
   }
   // A normal editable group. Keep edits, renames and soft deletions across restarts.
   const adminResellerGroup = 'a6a2a83c-293e-4a20-baa4-1b8737c3d203';
-  run(`INSERT INTO reference_resources(id,kind,reseller_id,payload_json,revision,created_by,created_at,updated_at)
+  if(!dashboardReader)run(`INSERT INTO reference_resources(id,kind,reseller_id,payload_json,revision,created_by,created_at,updated_at)
        SELECT ?, 'permission_group', NULL, ?, 1, id, ?, ? FROM operators
        WHERE role='admin' AND reseller_id IS NULL AND NOT EXISTS (
          SELECT 1 FROM reference_resources WHERE id=? OR

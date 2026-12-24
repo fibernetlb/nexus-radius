@@ -11,7 +11,7 @@ export function createPresenceReader(client,{clock=Date.now,addresses=localAddre
   if(!client?.sources||!client.currentSnapshot)return;
   const current=client.snapshot(),now=clock();
   // Refresh in the background only while both ownership and counters are fresh.
-  const warm=cached&&ready(current,now)&&current.host===cached.host&&now>=cached.at&&now-cached.at<3000;
+  const warm=cached&&ready(current,now)&&current.host===cached.host&&now>=cached.at&&now-cached.at<4000;
   if(pending)return warm?undefined:pending;
   pending=(async()=>{
    client.demand();
@@ -20,10 +20,18 @@ export function createPresenceReader(client,{clock=Date.now,addresses=localAddre
    if(cached?.host===snap.host&&at>=cached.at&&at-cached.at<2000)return;
    const [owners,local]=await Promise.all([client.sources(),addresses(snap.host)]);
    if(clock()-at<4000&&client.snapshot().host===snap.host)cached={host:snap.host,at,owners,local};
-  })().catch(()=>{cached=null;}).finally(()=>{pending=null;});
+  })().catch(()=>{
+   // A busy source cannot extend the original evidence lifetime.
+   if(!warm)cached=null;
+  }).finally(()=>{pending=null;});
   if(!warm)return pending;
  }
  function read(snapshot,at){
+  return readPresence(cached,snapshot,at);
+ }
+ return {prepare,read};
+}
+export function readPresence(cached,snapshot,at){
   if(!cached||!ready(snapshot,at)||snapshot.host!==cached.host||at<cached.at||at-cached.at>=4000)return null;
   const slots=new Set(),duplicates=new Set(),positive=[],excluded=new Set();
   for(const row of snapshot.items){
@@ -40,6 +48,4 @@ export function createPresenceReader(client,{clock=Date.now,addresses=localAddre
    else if(cached.local.size)excluded.add(JSON.stringify([row.username,row.sid,row.ip]));
   }
   return {positive,excluded};
- }
- return {prepare,read};
 }
