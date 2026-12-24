@@ -756,3 +756,21 @@ html[data-pulse] .rf-cell-tip{
   border-radius:7px;padding:9px 12px;max-width:min(54ch,calc(100vw - 20px));
   font:13px/1.5 system-ui,sans-serif;white-space:pre-line;overflow-wrap:anywhere;
 }
+html[data-pulse] .pl-shell .rf-header .rf-header-wallet:not([hidden]){
+ display:flex;align-items:center;gap:6px;padding:5px 9px;border:1px solid var(--rf-line);
+ border-radius:8px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;
+}
+html[data-pulse] .pl-shell .rf-header .rf-header-wallet .rf-icon{color:#f97316}
+@media(max-width:680px){
+ html[data-pulse] .pl-shell .rf-header:has(.rf-header-wallet:not([hidden])) .rf-header-location{flex:1 1 60px;min-width:0}
+ html[data-pulse] .pl-shell .rf-header:has(.rf-header-wallet:not([hidden])) .rf-clock{display:none}
+ html[data-pulse] .pl-shell .rf-header .rf-header-wallet:not([hidden]){padding:4px 6px;font-size:12px;max-width:none}
+}
+@media(max-width:680px){
+ html[data-pulse] .pl-shell .rf-header:has(.rf-header-wallet:not([hidden])){flex-wrap:wrap;height:auto}
+ html[data-pulse] .pl-shell .rf-header:has(.rf-header-wallet:not([hidden])) .rf-header-location{min-width:80px}
+ html[data-pulse] .pl-shell .rf-header:has(.rf-header-wallet:not([hidden])) .rf-header-tools{margin-left:auto;max-width:100%}
+}
+@media(max-width:360px){
+ html[data-pulse] .pl-shell .rf-header:has(.rf-header-wallet:not([hidden])) .rf-header-location .environment.demo{display:none}
+}

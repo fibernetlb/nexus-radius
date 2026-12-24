@@ -526,3 +526,14 @@ test('direct child requests follow directory and action grants without moving pa
  assert.equal(preview('withdrawal').balance_cents,1010);
  assert.equal(f.wallet().balance_cents,0);
 });
+
+test('reseller header reads only its own billing wallet without ledger data',t=>{
+ const f=fixture(t);
+ const read=who=>f.get('/money/my-balance',{},who);
+ assert.deepEqual(read(f.a.actor),{currency:'USD',balance_cents:0});
+ f.transfer({payment_status:'paid'});
+ assert.deepEqual(read(f.a.actor),{currency:'USD',balance_cents:1310});
+ assert.equal(read(f.b.actor).balance_cents,0);
+ assert.throws(()=>f.get('/money/my-balance',{reseller_id:f.a.id},f.b.actor));
+ assert.throws(()=>read(f.admin));
+});

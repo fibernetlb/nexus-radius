@@ -68,7 +68,12 @@ async function renderReferenceWorkspace({focusMain,current,runtimeReady}) {
     document.documentElement.dataset.dashboardStyle='reference';
     document.documentElement.dataset.referenceTheme=theme;
     document.documentElement.dataset.pulse='true';
-    referenceShell=createReferenceShell({onReturnToAdmin:returnToAdmin,actor:state.actor,version:state.settings.version,route,theme,
+    referenceShell=createReferenceShell({
+      readWallet:state.actor.role==='reseller'&&!state.actor.read_only?async()=>{
+        const value=await api('/reference/money/my-balance',{timeoutMs:8000});
+        if(!Number.isSafeInteger(value.balance_cents))throw Error('Balance unavailable');
+        return money(value.balance_cents,value.currency);
+      }:null,onReturnToAdmin:returnToAdmin,actor:state.actor,version:state.settings.version,route,theme,
       onNavigate:path=>{const hash='#ref'+(path==='/'?'/overview':path);if(location.hash===hash)loadPage();else location.hash=hash;},
       onThemeChange:value=>pulseColorMode(state.actor,value),onAccountAction:action=>{
       if(action==='fullscreen'){if(document.fullscreenElement)document.exitFullscreen();else document.documentElement.requestFullscreen().catch(e=>toast(e.message,true));}
@@ -327,6 +332,8 @@ async function api(path, { method = 'GET', body, timeoutMs = 30000 } = {}) {
     const message = payload.error === 'Source DNS must be IPv4' ? 'DNS must be IPv4' : payload.error;
     throw Object.assign(new Error(message || `Request failed (${response.status}). Try again.`), { status: response.status, ...(typeof payload.code==='string'?{code:payload.code}:{}), ...(typeof payload.plan_id === 'string' ? { plan_id: payload.plan_id } : {}), ...(typeof payload.field === 'string' ? { field: payload.field } : {}) });
   }
+  if(method!=='GET'&&actor&&actor===state.actor&&actor===shellActor&&path.startsWith('/reference/'))
+    referenceShell?.refreshWallet?.();
   if(actor && actor===state.actor && method!=='GET' && (path==='/billing-settings'||path==='/reference/settings/preferences/currency'))runtimeActor=null;
   return payload.data;
 }

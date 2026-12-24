@@ -966,6 +966,14 @@ export function createReferenceSubscribers(ctx) {
     if(path==='/resellers/admin-list')return only(['GET'],()=>respond(api.listReferenceResellers(actor,{...query,permission_group:'admin_reseller'})));
     if(path==='/resellers')return only(['GET','POST'],()=>respond(method==='GET'?api.listReferenceResellers(actor,query):api.createReferenceReseller(actor,body),method==='POST'?201:200));
     match=path.match(/^\/resellers\/([^/]+)$/);if(match)return only(['GET','PATCH','DELETE'],()=>respond(method==='GET'?api.getReferenceReseller(actor,decodeURIComponent(match[1])):method==='PATCH'?api.updateReferenceReseller(actor,decodeURIComponent(match[1]),body):api.deleteReferenceReseller(actor,decodeURIComponent(match[1]),body)));
+    if(path==='/money/my-balance')return only(['GET'],()=>{
+      actorCheck(actor);keys(query,[]);
+      const current=ctx.projectActor?.(actor);
+      if(current?.role!=='reseller'||current.read_only||!current.reseller_id||current.reseller_id!==actor.reseller_id)
+        fail(403,'A reseller wallet is required');
+      const code=currency();
+      return respond({currency:code,balance_cents:balance(accountFor({kind:'reseller',id:current.reseller_id},code))});
+    });
     if(path==='/money/wallet')return only(['GET','POST'],()=>respond(method==='GET'?api.getWallet(actor,query):api.adjustWallet(actor,body)));
     if(path==='/money/wallet/pay-invoice')return only(['POST'],()=>respond(api.payInvoiceFromWallet(actor,body)));
     if(path==='/money/preview')return only(['GET'],()=>{

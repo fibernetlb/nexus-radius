@@ -588,7 +588,7 @@ function watchDashboardTables(actor,route){
   return ()=>observer.disconnect();
 }
 
-export function createReferenceShell({ actor = {}, version = '', route = '/', theme, wallet, onNavigate, onThemeChange, onAccountAction, onSignOut, onReturnToAdmin } = {}) {
+export function createReferenceShell({ actor = {}, version = '', route = '/', theme, wallet, readWallet, onNavigate, onThemeChange, onAccountAction, onSignOut, onReturnToAdmin } = {}) {
   const banner=resellerViewBanner(actor,onReturnToAdmin);
   const administrator=!banner&&actor.role==='admin'&&!actor.read_only;
   const navigation=groupNavigation(actor),home=groupHome(actor);
@@ -634,7 +634,23 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   const clock = el('time', { class: 'rf-clock' });
   const walletValue = el('span', { class: 'rf-wallet-value' }, wallet == null ? '—' : String(wallet));
   const walletBlock = el('div', { class: 'rf-header-wallet', title: 'Account balance' }, referenceIcon('wallet'), walletValue);
-  walletBlock.hidden = wallet == null;
+  walletBlock.hidden = wallet == null&&!readWallet;
+  let walletRequest=0;
+  async function refreshWallet(){
+    if(!readWallet||destroyed||document.hidden)return;
+    const token=++walletRequest;
+    try{
+      const value=await readWallet();
+      if(!destroyed&&token===walletRequest)walletValue.textContent=value;
+    }catch{
+      if(!destroyed&&token===walletRequest)walletValue.textContent='Unavailable';
+    }
+  }
+  if(readWallet){
+    walletValue.setAttribute('aria-label','Wallet balance');
+    listen(document,'visibilitychange',refreshWallet);
+    refreshWallet();
+  }
   const themeButton = referenceButton('Dark mode', () => { currentTheme = currentTheme === 'dark' ? 'light' : 'dark'; setTheme(currentTheme); onThemeChange?.(currentTheme); }, { icon: 'moon', className: 'rf-icon-button', 'aria-label': 'Dark mode' });
   const identity = actor.display_name || actor.name || actor.username || 'Account';
   const avatar = el('span', { class: 'rf-avatar', 'aria-hidden': 'true' }, String(identity).slice(0, 1).toUpperCase());
@@ -719,7 +735,7 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
   });
   const changeViewport = () => { closeDrawer(); sidebar.inert = mobile.matches && !drawerOpen; };
   listen(mobile, 'change', changeViewport);
-  const tick = () => { const now = new Date(); clock.dateTime = now.toISOString(); clock.textContent = now.toLocaleString(undefined, { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }); }; tick(); const timer = setInterval(tick, 30000);
+  const tick = () => { const now = new Date(); clock.dateTime = now.toISOString(); clock.textContent = now.toLocaleString(undefined, { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }); }; tick(); const timer = setInterval(()=>{tick();refreshWallet();}, 30000);
   setRoute(currentRoute); setTheme(currentTheme); changeViewport();
   function changePage(route){
     // Async responses for the previous page must only be able to paint a detached root.
@@ -727,7 +743,7 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
     main=newPage();content.replaceChildren(main);content.scrollTop=0;
     setRoute(route);
   }
-  return { element, get main(){return main;}, changePage, setRoute, setTheme, setWallet(value) { walletBlock.hidden = value == null; walletValue.textContent = value == null ? '—' : String(value); }, destroy() { destroyed = true; clearInterval(timer); handlers.forEach(fn => fn()); closeDrawer(); jumpDialog?.close(); jumpDialog?.remove(); element.remove(); } };
+  return { element, get main(){return main;}, changePage, setRoute, setTheme, refreshWallet, setWallet(value) { walletBlock.hidden = value == null; walletValue.textContent = value == null ? '—' : String(value); }, destroy() { destroyed = true; clearInterval(timer); handlers.forEach(fn => fn()); closeDrawer(); jumpDialog?.close(); jumpDialog?.remove(); element.remove(); } };
 }
 
 export function referenceTabs(items, onChange, options = {}) {
