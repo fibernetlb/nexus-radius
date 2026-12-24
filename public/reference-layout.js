@@ -12,7 +12,7 @@ const GROUP = (label, icon, entries) => ({ label, icon, children: entries.map(([
 export const REFERENCE_NAVIGATION = [
   { label: '', items: [NAV('Dashboard', '/', 'grid')] },
   { label: 'SUBSCRIBERS', items: [
-    GROUP('Users', 'users', [['List Users', '/users'], ['Users Locations', '/users/locations'], ['Add User', '/users/add'], ['Archived Users', '/users/archived'], ['Cancel Line Requests', '/users/cancel-line'], ['Add and edit bulk users', '/users/bulk'], ['FUP Log', '/users/fup-log'], ['Counter FUP Log', '/users/counter-fup-log'], ['Counter Statistics', '/users/counter-statistics']]),
+    GROUP('Users', 'users', [['List Users', '/users'], ['Add User', '/users/add'], ['Users Locations', '/users/locations'], ['Archived Users', '/users/archived'], ['Cancel Line Requests', '/users/cancel-line'], ['Add and edit bulk users', '/users/bulk'], ['FUP Log', '/users/fup-log'], ['Counter FUP Log', '/users/counter-fup-log'], ['Counter Statistics', '/users/counter-statistics']]),
     GROUP('Addons', 'package', [['List Addons', '/addons'], ['Addon Users', '/addons/users']]), NAV('Customers', '/customers', 'contact')
   ] },
   { label: 'SALES & MONEY', items: [
@@ -282,7 +282,7 @@ export function groupNavigation(actor){
     if(!item.children)return groupAllows(actor,item.path)?[{...item,adminOnly:false}]:[];
     const children=item.children.filter(c=>groupAllows(actor,c.path)&&(actor.role!=='reseller'||c.path!=='/settings/two-factor-auth')).map(c=>({...c,adminOnly:false}));
     if(item.label==='Resellers'&&actor.role==='reseller'&&groupAllows(actor,'/resellers/subservices'))children.push(NAV('Subreseller Services','/resellers/subservices','layers'));
-    if(item.label==='Users'&&groupAllows(actor,'/users/subresellers'))children.splice(1,0,NAV('Subreseller Users','/users/subresellers','users'));
+    if(item.label==='Users'&&groupAllows(actor,'/users/subresellers'))children.splice(children[1]?.path==='/users/add'?2:1,0,NAV('Subreseller Users','/users/subresellers','users'));
     if(item.label==='Services'&&groupAllows(actor,'/services/table'))children.push(NAV('Table editor','/services/table'));
     return children.length?[{...item,adminOnly:false,children}]:[];
   })})).filter(section=>section.items.length);

@@ -209,6 +209,7 @@ test('Users keeps the pinned navigation on all subscriber pages and releases it 
   const {view}=shell(t);
   const bar=activeTabs(view),links=bar.querySelectorAll('a');
   assert.equal(links.length,9);
+  assert.deepEqual(links.slice(0,2).map(a=>a.href),['#ref/users','#ref/users/add']);
   for(const link of links){
     view.setRoute(link.href);
     assert.equal(activeTabs(view),bar);
