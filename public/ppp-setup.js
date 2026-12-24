@@ -23,10 +23,10 @@ export function pppSetupTab({actor,api,active,dirty,lock,onSaved,selectedRows=[]
   const help=el('div',{class:'ex-how'},el('span',{class:'ex-mark'},icon('lock')),
     el('div',{},el('h3',{},'Import PPP passwords'),
       selectedRows.length?el('p',{},selectedRows.length.toLocaleString()+' selected users only.'):null,
-      el('p',{},'Download the Nexus template and fill only New PPP password. Blank cells keep the current password.')));
+      el('p',{},'Upload ListUsers.xlsx or an Excel sheet with Username and Password columns. Only exact matches are eligible. Blank passwords keep the current password.')));
   const hint=el('details',{class:'ex-guide'},el('summary',{},'How to prepare the workbook'),
     el('p',{},(selectedRows.length?'Select only eligible subscribers.':'The template lists eligible subscribers across all pages.')+' Keep each username, client ID and revision together. Archived and cancelled lines are excluded.'),
-    el('p',{},'Use text cells to preserve leading zeros. Enter 1–256 printable characters. Formulas and numeric cells are rejected.'),
+    el('p',{},'The Nexus PPP template also works. Use text cells for usernames and passwords to preserve leading zeros. Enter 1–256 printable characters. Formulas and numeric cells are rejected.'),
     el('p',{},'The filled workbook contains readable passwords. Keep it private and remove it after use. Nexus never exports saved passwords.'));
   const node=el('div',{class:'ex-work ppp-setup'},panel({label:'PPP password setup'},
     el('div',{class:'ex-tools'},help,controls),hint,status),review);
@@ -77,7 +77,7 @@ export function pppSetupTab({actor,api,active,dirty,lock,onSaved,selectedRows=[]
     say('Template prepared for '+count(subscribers.length)+' subscribers. No saved passwords are included.');
   }
   function showReview(){
-    const {approval,rows,pending,skipped}=draft;
+    const {approval,rows,pending,skipped,unmatched}=draft;
     const check=el('input',{type:'checkbox',checked:false,autocomplete:'off'});
     const confirm=el('label',{class:'ppp-replace'},check,'Replace '+count(approval.replace_count)+' existing PPP passwords');
     const admin=el('input',{type:'password',required:true,autocomplete:'current-password',maxlength:256});
@@ -112,7 +112,7 @@ export function pppSetupTab({actor,api,active,dirty,lock,onSaved,selectedRows=[]
     update();
     review.replaceChildren(panel('Review PPP passwords',summary,approval.replace_count?confirm:null,
       el('p',{},'Changes take effect at the next login. A router using a different password will fail to reconnect.'),
-      form,preview));
+      form,preview,unmatched));
     window.addEventListener('pagehide',reset);
     timer=setTimeout(()=>{reset();say('Preview expired. Upload the workbook to review it again.');},10*60*1000);
   }
@@ -157,7 +157,7 @@ export function pppSetupTab({actor,api,active,dirty,lock,onSaved,selectedRows=[]
     const bytes=new Uint8Array(await file.arrayBuffer());
     let sheets,parsed;
     try{
-      sheets=await readXlsx(bytes,{textOnly:true});
+      sheets=await readXlsx(bytes,{textOnly:'ppp'});
       if(!active())return;
       const subscribers=await directory();
       if(!active())return;
@@ -169,20 +169,23 @@ export function pppSetupTab({actor,api,active,dirty,lock,onSaved,selectedRows=[]
           columns:columns({row:'Excel row',message:'Issue'}),rowKey:item=>item.row,rows:parsed.issues})));
         return;
       }
-      if(!parsed.rows.length){say('No new passwords entered. Nothing was saved.');return;}
+      const unmatched=parsed.unmatched?.length?el('details',{class:'ex-guide'},
+        el('summary',{},count(parsed.unmatched.length)+' unmatched usernames · skipped'),
+        table({rows:parsed.unmatched,columns:columns({row:'Excel row',username:'Username'}),search:true,caption:'No eligible match'})):null;
+      if(!parsed.rows.length){if(unmatched)review.append(unmatched);say('No eligible passwords entered. Nothing was saved.');return;}
       const pending=new Set(subscribers.filter(s=>s.provisioning_required).map(s=>s.id));
       const approval=await api(endpoint,{method:'POST',body:{phase:'preview',rows:parsed.rows.map(identity)}});
       if(!active()){hideValues(parsed.rows);return;}
       const initial=parsed.rows.filter(row=>pending.has(row.id)).length;
       if(!approval?.preview_token||approval.new_count!==initial||approval.replace_count!==parsed.rows.length-initial)
         throw Object.assign(Error(),{status:409});
-      draft={approval,pending,rows:parsed.rows,skipped:parsed.skipped};
+      draft={approval,pending,unmatched,rows:parsed.rows,skipped:parsed.skipped};
       showReview();say('Check the usernames and actions below. Approval expires in 10 minutes.');
     }catch(error){
       if(parsed)hideValues(parsed.rows);
       reset();
       if(active())say(error?.status===409?'A subscriber changed. Download a new template.':
-        'Cannot verify this workbook. Use the original Nexus PPP sheet and text cells without formulas.',true);
+        'Cannot verify this workbook. Use Username and Password text columns or the Nexus PPP template. Remove formulas.',true);
     }finally{
       bytes.fill(0);
       for(const sheet of sheets??[])for(const row of sheet.rows)row.fill('');

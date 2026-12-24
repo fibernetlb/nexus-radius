@@ -345,7 +345,9 @@ async function worksheet(entry,strings,budget,textOnly){
       requireValue(col>=record.length);
       requireValue(col<maxCols,tooBig);
       while(record.length<col)record.push('');
-      const value=cellValue(cell,strings,textOnly);
+      const strict=textOnly==='ppp'?index===1||!rows[0].includes('Username')||!rows[0].includes('Password')||
+        ['Username','Password'].includes(rows[0][col]):textOnly;
+      const value=cellValue(cell,strings,strict);
       requireValue((budget.chars-=value.length)>=0,tooBig);
       record.push(value);
     }

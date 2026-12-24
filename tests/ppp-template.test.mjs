@@ -123,3 +123,17 @@ test('one template supports the directory limit, with a hard ceiling on incoming
   assert.throws(()=>parsePppTemplate(sheets,people),/10,000/);
   assert.throws(()=>pppTemplate(demo(10001)),/10,000/);
 });
+
+test('Excel pairs exact PPP usernames with unchanged text regardless of row and column order',()=>{
+ const users=demo(),input=[{name:'Sheet1',rows:[['Password','Expiry','Username'],
+   [' 00aB#ع ','47000',users[2].username],['00123','',users[0].username],
+   ['unmatched','',users[1].username.toUpperCase()],['','',users[1].username],[]]}];
+ const result=parsePppTemplate(input,users);
+ assert.deepEqual(result.rows.map(r=>[r.id,r.password]),[[users[2].id,' 00aB#ع '],[users[0].id,'00123']]);
+ assert.equal(result.skipped,2);
+ assert.equal(result.issues.length,0);
+ assert.deepEqual(result.unmatched,[{row:4,username:users[1].username.toUpperCase()}]);
+ input[0].rows.push(['another','',users[2].username]);
+ assert.equal(parsePppTemplate(input,users).issues.length,2);
+ assert.throws(()=>parsePppTemplate([{name:'Sheet1',rows:[['Username','Password','Password']]}],users));
+});

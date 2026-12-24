@@ -207,3 +207,16 @@ test('a single administrative PPP review handles 3,000 synthetic accounts', t =>
   assert.equal(f.business(),before);
   assert.equal(f.list().filter(row=>!row.provisioning_required && row.revision===1).length,size);
 });
+
+test('ListUsers maps reversed account order into the existing approved PPP import',async t=>{
+ const {parsePppTemplate}=await import('../public/ppp-template.js');
+ const f=fixture(t),a=f.add('test-first'),b=f.add('test-second',randomUUID());
+ const before=f.business();
+ const {rows}=parsePppTemplate([{name:'Sheet1',rows:[['Username','Password'],[b.username,' 00Ab! '],[a.username,'00123']]}],f.list());
+ const review=f.preview(rows.map(({password,...item})=>item));
+ const result=f.post(f.commit(review,rows,1));
+ assert.equal(result.updated,2);
+ assert.equal(result.replaced,1);
+ assert.equal(f.business(),before);
+ assert.ok(!JSON.stringify(f.history()).includes(' 00Ab! '));
+});

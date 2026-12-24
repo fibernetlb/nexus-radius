@@ -34,6 +34,26 @@ export function pppTemplate(subscribers){
 export function parsePppTemplate(sheets,subscribers){
   const sheet=Array.isArray(sheets)&&sheets.length===1?sheets[0]:null;
   const data=sheet?.rows,head=data?.[0];
+  if(Array.isArray(head)&&head.includes('Username')&&head.includes('Password')){
+    if(data.length>limit+1)throw Error(tooMany);
+    if(new Set(head).size!==head.length||head.some(h=>headers.includes(h)))throw Error(formatError);
+    const u=head.indexOf('Username'),p=head.indexOf('Password');
+    const accounts=new Map([...directory(subscribers).values()].map(a=>[a.username,a]));
+    const unmatched=[],mapped=[headers];
+    for(let i=1;i<data.length;i++){
+      const name=data[i]?.[u]??'',secret=data[i]?.[p]??'';
+      if(!name&&!secret){mapped.push(['','','','']);continue;}
+      const account=accounts.get(name);
+      if(!account&&printable(name)&&name.length<=128){
+        unmatched.push({row:i+1,username:name});
+        mapped.push(['','','','']);continue;
+      }
+      mapped.push([name,secret,account?.id??'',String(account?.revision??'')]);
+    }
+    const result=parsePppTemplate([{name:sheetName,rows:mapped}],subscribers);
+    result.skipped-=data.slice(1).filter(r=>!r?.[u]&&!r?.[p]).length;
+    return {...result,unmatched};
+  }
   if(sheet?.name!==sheetName||!Array.isArray(data)||!Array.isArray(head)||
     head.length!==headers.length||headers.some((label,i)=>head[i]!==label))throw Error(formatError);
   if(data.length>limit+1)throw Error(tooMany);
