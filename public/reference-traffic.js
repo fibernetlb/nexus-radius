@@ -44,10 +44,10 @@ export function speedHistoryChart(items,period,range) {
     const hover=node('g',{visibility:'hidden','pointer-events':'none','aria-hidden':'true'});
     const guide=node('line',{y1:top,y2:y(0),stroke:'#475569','stroke-dasharray':'3 2'});
     const tip=node('g',{'font-size':12,'font-weight':600});
-    const date=node('text',{x:9,y:14,fill:'#fff'}),hour=node('text',{x:9,y:29,fill:'#fff'});
-    const down=node('text',{x:9,y:46,fill:'#86efac'});
-    const up=node('text',{x:9,y:62,fill:'#93c5fd'});
-    tip.append(node('rect',{width:195,height:70,rx:5,fill:'#101827',opacity:.96}),date,hour,down,up);
+    const date=node('text',{x:9,y:14,fill:'#fff'});
+    const down=node('text',{x:9,y:31,fill:'#86efac'});
+    const up=node('text',{x:9,y:47,fill:'#93c5fd'});
+    tip.append(node('rect',{width:195,height:55,rx:5,fill:'#101827',opacity:.96}),date,down,up);
     hover.append(guide,tip);
     svg.append(hit,hover);
     const stamp={format:beirutStamp};
@@ -63,7 +63,7 @@ export function speedHistoryChart(items,period,range) {
       const px=x(times[i]);
       guide.setAttribute('x1',px);guide.setAttribute('x2',px);
       tip.setAttribute('transform','translate('+Math.max(2,px+205<width?px+8:px-203)+' '+(top+5)+')');
-      [date.textContent,hour.textContent]=stamp.format(times[i]).split('\n');
+      date.textContent=stamp.format(times[i]);
       down.textContent='Download  '+speed(values[i].download_bps);
       up.textContent='Upload  '+speed(values[i].upload_bps);
       hover.setAttribute('visibility','visible');

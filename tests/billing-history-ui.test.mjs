@@ -194,7 +194,7 @@ test('switching report categories preserves native invoices and excludes all his
     assert.equal(main.button('Download').hidden,true);
     assert.equal(f.controls.get('search').disabled,false);
     if(key==='invoices')assert.match(main.textContent,/EUR · Amount -4.290/);
-    if(key==='transactions')assert.match(main.textContent,/10\/01\/2030\n14:22/);
+    if(key==='transactions')assert.match(main.textContent,/10\/01\/2030\u00a014:22/);
     if(key==='receipts')assert.match(main.textContent,/Unknown currency/);
   }
   f.setValues({status:'legacy',search:'old'});

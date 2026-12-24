@@ -18,10 +18,10 @@ test('speed hover uses the selected interval and clears gaps on both chart sizes
     const items=[0,2].map(n=>({bucket_start:iso(n),bucket_seconds:seconds,download_bps:12000000,upload_bps:n?null:3000000}));
     for(const chart of speedHistoryChart(items,period,{from:iso(0),to:iso(3)}).children){
       const [hit,hover]=chart.children.slice(-2);
-      const [,date,time,down,up]=hover.children[1].children;
+      const [,date,down,up]=hover.children[1].children;
       hit.events.pointermove({clientX:30});
       assert.equal(hover.attrs.visibility,'visible');
-      assert.equal(date.textContent,'19/12/2026');assert.equal(time.textContent,'02:00');
+      assert.equal(date.textContent,'19/12/2026\u00a002:00');
       assert.match(down.textContent,/Download +12 Mbps/);
       assert.match(up.textContent,/Upload +3 Mbps/);
       hit.events.pointermove({clientX:160});

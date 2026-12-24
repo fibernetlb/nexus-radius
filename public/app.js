@@ -135,7 +135,7 @@ function e(tag, props = {}, ...children) {
     else node.setAttribute(key, String(value));
   }
   for (const child of children.flat(Infinity)) if (child !== undefined && child !== null && child !== false) {
-    if(typeof child==='string' && /\d\d\/\d\d\/\d{4}\n\d\d:\d\d/.test(child) && !['option','textarea'].includes(tag)) node.classList.add('rf-beirut-text');
+    if(typeof child==='string' && /\d\d\/\d\d\/\d{4}\u00a0\d\d:\d\d/.test(child) && !['option','textarea'].includes(tag)) node.classList.add('rf-beirut-text');
     node.append(child instanceof Node ? child : document.createTextNode(String(child)));
   }
   return node;
@@ -245,7 +245,7 @@ function currencyAmounts(values, total, currency) {
 }
 function date(v) { return beirutStamp(v); }
 function dailyResetTimezone() { return state.settings.daily_reset_timezone || state.settings.timezone; }
-function dailyDate(value) { return beirutStamp(value).split('\n')[0]; }
+function dailyDate(value) { return beirutStamp(value).split('\u00a0')[0]; }
 function syncDailyResetContext() { const label = $('.sidebar-context .caption-5'); if (label) label.textContent = dailyResetTimezone(); }
 function rate(value) { return num(value) === 0 ? 'Unlimited' : `${(num(value) / 1000).toLocaleString()} Mbps`; }
 function speed(down, up) { return `${rate(down)} down / ${rate(up)} up`; }

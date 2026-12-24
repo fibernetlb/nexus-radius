@@ -265,7 +265,7 @@ test('a delayed request cannot extend a watched NAS rate past four seconds on an
 test('NAS presence metadata survives scoped snapshots and merge, including graph-restricted unknown rates',()=>{
  const current=accountedPresence(),validated=validateOnlineTrafficSnapshot({...snapshot([current]),poll_min_interval_seconds:1}).items[0];
  for(const key of['presence_source','presence_observed_at','last_accounting_at','accounting_fresh'])assert.equal(validated[key],current[key]);
- const merged=mergeOnlineTraffic([row()],[validated],{now})[0];assert.equal(merged.online,true);assert.equal(merged.accounting_fresh,true);assert.match(trafficRateView(merged,'download',{now}).title,/Presence verified by NAS API.*Last accounting: 16\/12\/2026\n13:59.*fresh/);
+ const merged=mergeOnlineTraffic([row()],[validated],{now})[0];assert.equal(merged.online,true);assert.equal(merged.accounting_fresh,true);assert.match(trafficRateView(merged,'download',{now}).title,/Presence verified by NAS API.*Last accounting: 16\/12\/2026\u00a013:59.*fresh/);
  const restricted=accountedPresence({download_bps:null,upload_bps:null,traffic:{...counterRow().traffic,status:'restricted',complete:false,observed_at:null,measured_sessions:null,interval_seconds_min:null,interval_seconds_max:null}});
  assert.equal(mergeOnlineTraffic([row()],[restricted],{now})[0].online,true);assert.match(trafficRateView(restricted,'download',{now}).title,/permission.*Presence verified by NAS API/);
  for(const extra of[{presence_source:'other'},{presence_observed_at:undefined},{last_accounting_at:'invalid'},{accounting_fresh:'true'}])assert.throws(()=>validateOnlineTrafficSnapshot(snapshot([presenceRow(extra)])));

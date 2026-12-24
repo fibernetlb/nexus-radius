@@ -70,13 +70,13 @@ export function referenceElement(tag, props = {}, ...children) {
   for (const child of children.flat(Infinity)) if (child !== undefined && child !== null && child !== false) {
     if(child instanceof Node){node.append(child);continue;}
     const text=String(child);
-    if(text.includes('\n')&&/\d\d\/\d\d\/\d{4}\n\d\d:\d\d/.test(text)&&!['option','textarea','script','style'].includes(tag)){
-      for(const part of text.split(/(\d\d\/\d\d\/\d{4}\n\d\d:\d\d)/)){
+    if(text.includes('\u00a0')&&/\d\d\/\d\d\/\d{4}\u00a0\d\d:\d\d/.test(text)&&!['option','textarea','script','style'].includes(tag)){
+      for(const part of text.split(/(\d\d\/\d\d\/\d{4}\u00a0\d\d:\d\d)/)){
         if(!part)continue;
-        if(/^\d\d\/\d\d\/\d{4}\n\d\d:\d\d$/.test(part)){
+        if(/^\d\d\/\d\d\/\d{4}\u00a0\d\d:\d\d$/.test(part)){
           const stamp=document.createElement('span');
           stamp.className='rf-beirut-stamp';stamp.textContent=part;
-          stamp.title=part.replace('\n',' ')+' · Asia/Beirut';
+          stamp.title=part.replace('\u00a0',' ')+' · Asia/Beirut';
           node.append(stamp);
         }else node.append(document.createTextNode(part));
       }
@@ -1185,7 +1185,7 @@ export function referenceTable({ footer, columns = [], rows = [], initialSort = 
           if (Object.is(previous.values[index],values[index])) return;
           const td = previous.tr.children[index+Number(selectable)];
           const updated=displayCell(column,column.render ? column.render(row,value(row,column)) : String(values[index] ?? '—'));
-          td.replaceChildren(typeof updated==='string'&&updated.includes('\n')?el('span',{},updated):updated);
+          td.replaceChildren(typeof updated==='string'&&updated.includes('\u00a0')?el('span',{},updated):updated);
           wrapLongText(td);
         });
         const label = row.username || row.name || key;

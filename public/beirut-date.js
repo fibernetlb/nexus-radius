@@ -10,16 +10,16 @@ export function beirutStamp(value){
  const key=Math.floor(n/60000);
  if(cache.has(key))return cache.get(key);
  const p=Object.fromEntries(fmt.formatToParts(n).map(x=>[x.type,x.value]));
- const label=p.day+'/'+p.month+'/'+p.year+'\n'+p.hour+':'+p.minute;
+ const label=p.day+'/'+p.month+'/'+p.year+'\u00a0'+p.hour+':'+p.minute;
  if(cache.size>=4096)cache.clear();
  cache.set(key,label);
  return label;
 }
-export function beirutTime(value){return beirutStamp(value).split('\n')[1]??'—';}
+export function beirutTime(value){return beirutStamp(value).split('\u00a0')[1]??'—';}
 export function beirutInput(value){
  const d=new Date(value);
  if(!Number.isFinite(d.getTime()))return '';
- const [date,time]=beirutStamp(d).split('\n');
+ const [date,time]=beirutStamp(d).split('\u00a0');
  return date.split('/').reverse().join('-')+'T'+time+d.toISOString().slice(16,-1);
 }
 export function beirutInstant(value){
