@@ -764,6 +764,7 @@ test('the compact subscriber toolbar keeps filters, row selection, downloads and
   const choices=main.querySelector('.rf-column-options-list');
   assert.ok(main.all('th').some(cell=>cell.textContent.includes('Actions')));
   assert.ok(main.all('button').some(b=>b['aria-label']==='Actions for synthetic-user'));
+  assert.ok(main.all('button').some(b=>b['aria-label']==='Renew synthetic-user'));
   assert.equal(columns['aria-controls'],choices.id);
   assert.equal(choices.hidden,true);
   columns.click();

@@ -412,7 +412,8 @@ export function createReferencePages(ctx) {
     definitions.push({key:'actions',label:'Actions',sortable:false,filter:false,
       liveKey:u=>JSON.stringify([u.id,u.username,canShowOnlineTorch(actor,u)]),
       render:u=>el('div',{class:'rf-row-actions'},
-        button('Actions',event=>{event?.stopPropagation?.();selection&&selected.length>1&&selected.includes(u.id)?selection.show():userActions(u);},{variant:'quiet','aria-label':'Actions for '+u.username}))});
+        button('Actions',event=>{event?.stopPropagation?.();selection&&selected.length>1&&selected.includes(u.id)?selection.show():userActions(u);},{variant:'quiet','aria-label':'Actions for '+u.username}),
+        actor.read_only?null:button('Renew',event=>{event?.stopPropagation?.();return userActions(u,'renew');},{variant:'primary','aria-label':'Renew '+u.username}))});
     const defaults=['username','name','mobile','plan_name','reseller_username','online','valid_until','status','used_bytes','ip_mac','actions'];
     if(status==='online'&&groupAllows(actor,'/graph'))defaults.push('download_bps','upload_bps');
     const layout=createUserColumns({actor,archived,online:status==='online',definitions,defaults,
@@ -798,11 +799,13 @@ export function createReferencePages(ctx) {
     }catch(error){if(current===turn)replace(host,message(error.message,'error'));}};
     const node=panel('Logs',tabs([{label:'Activity',value:'activity'},{label:'RADIUS replies',value:'radius'}],show,{label:'Log type'}),host);show('activity');return node;
   }
-  async function userActions(row) {
+  async function userActions(row,shortcut) {
     const pageGeneration=generation;
     try {
       const data=await request('/users/'+encodeURIComponent(row.id)),user=data.user,base='/users/'+encodeURIComponent(user.id),entries=[];let d;
       if(pageGeneration!==generation)return;
+      const renew=()=>openRecharge({base,user,request,confirmPurchase,details,message,money,date,toast,refresh,navigate});
+      if(shortcut==='renew'&&!actor.read_only)return await renew();
       const add=(label,fn,{disabled=false,reason=''}={})=>entries.push(userActionButton(label,()=>{d.close();Promise.resolve().then(fn).catch(error=>toast(error.message,true));},{variant:'quiet',disabled,title:reason||undefined}));
       const tab=name=>navigate('/users/edit/'+encodeURIComponent(user.id)+'?tab='+name);
       const addDiagnostics=()=>{
@@ -818,7 +821,7 @@ export function createReferencePages(ctx) {
       if(groupDetailTab(actor,'Wallet'))add('Wallet',()=>tab('wallet'));
       add('Copy Details',async()=>{await navigator.clipboard.writeText(`${user.username}\n${user.name}\n${user.plan_name}\n${user.framed_ip||''}`);toast('User details copied');});
       if(!actor.read_only){
-        add('Renew',()=>openRecharge({base,user,request,confirmPurchase,details,message,money,date,toast,refresh,navigate}));
+        add('Renew',renew);
         add('Bind MAC',()=>modalEditor('Bind MAC',[text('mac_address','MAC address',{required:true,value:user.mac_address||'',help:'The NAS must include Calling-Station-Id in RADIUS requests. A changed binding reconnects active sessions.'})],{save:values=>request(base+'/actions/bind-mac',{method:'POST',body:{...values,request_id:crypto.randomUUID()}})}));
         add('Reset Mac',()=>execute('actions/reset-mac'));
         add('In/active',async()=>{await request(base,{method:'PATCH',body:{revision:data.revision,status:user.status==='active'?'suspended':'active'}});refresh();});
