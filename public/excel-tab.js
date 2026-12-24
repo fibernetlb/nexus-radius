@@ -29,7 +29,7 @@ export function excelTab({actor,api,request,mode,listImport=false,active,dirty,o
       'Clearing an optional field clears its saved value. Only administrators can rename offline clients. Services and resellers can only be assigned to new clients here.'),
     el('p',{},'Save as .xlsx without formulas, links or extra columns. Keep the file private. Download a fresh copy after saving.'));
   const extras=el('div',{class:'ex-review ex-listusers'});
-  const guide=actor.role==='admin'?el('p',{class:'ex-caption'},'ListUsers.xlsx · '+(adding?'Add missing usernames only. Existing users are skipped.':'Match exact usernames. Preview replacements and new users separately.')+' Empty cells and N/A in the MAC column preserve saved values. Passwords, balances and prices are excluded.'):null;
+  const guide=actor.role==='admin'?el('p',{class:'ex-caption'},'ListUsers.xlsx · '+(adding?'Add missing usernames only. Existing users are skipped.':'Match exact usernames. Preview replacements and new users separately.')+' Blank cells preserve saved values. Invalid MAC addresses and N/A are ignored. Passwords, balances and prices are excluded.'):null;
   const view=el('div',{class:'ex-work'},panel({label:'Excel workbook'},el('div',{class:'ex-tools'},note,actions),guide,info,status),extras,host);
   let busy=false,confirmed=0;
   function say(text,error=false){
@@ -88,14 +88,21 @@ export function excelTab({actor,api,request,mode,listImport=false,active,dirty,o
         vendor=true;
         return reviewListUsers(listUsersRows(sheets[0],data,adding),data);
       }
-      const {entries,unchanged}=await readClients(sheets,data,mode);
+      const {entries,unchanged,ignored}=await readClients(sheets,data,mode);
       if(!active())return;
+      showIgnored(ignored);
       if(!entries.length){say((adding?'No new rows. ':'No changes. ')+count(unchanged)+' unchanged.');return;}
       await preview(groupRows(entries),unchanged,entries.length,new Map(data.resellers.map(r=>[r.id,resellerCaption(r.login||r.username||r.email,r.name)])));
     });
   });
 
-  async function reviewListUsers({entries,missing,skipped,unchanged},data){
+  function showIgnored(ignored){
+    if(!ignored.length)return;
+    extras.append(el('details',{class:'ex-guide'},el('summary',{},'Invalid MAC addresses ignored · '+ignored.length),
+      el('p',{},'Only the MAC field was ignored. Existing addresses are preserved. New users have no MAC address.'),
+      table({rows:ignored,columns:tableColumns({row:'Row',user:'Username'}),search:'Search usernames',caption:'Ignored MAC fields'})));
+  }
+  async function reviewListUsers({entries,missing,skipped,unchanged,ignored},data){
     const report=(title,records,labels)=>panel(title+' · '+records.length,table({rows:records,columns:tableColumns(labels),pageSize:15,search:'Search '+title.toLowerCase(),caption:title}));
     const owners=new Map(data.resellers.map(r=>[r.id,resellerCaption(r.login||r.username||r.email,r.name)]));
     const edits=[],ready=[];
@@ -118,6 +125,7 @@ export function excelTab({actor,api,request,mode,listImport=false,active,dirty,o
     const notes=el('p',{class:'ex-caption'},'Review before saving. Excel expiry uses Asia/Beirut. Service changes can disconnect users, cancel scheduled renewals and reprice pending invoices. Blocking or changing expiry may end access. Changes save in batches of up to 100.');
     const summary=el('strong',{},ready.length+' to edit · '+missing.length+' new · '+unchanged+' unchanged or existing · '+skipped.length+' conflict'+(skipped.length===1?'':'s'));
     extras.replaceChildren(panel('Import review',summary,notes));
+    showIgnored(ignored);
     if(skipped.length)extras.append(report('Skipped rows',skipped,{row:'Row',user:'Username',reason:'Reason'}));
     function choose(title,records,columns,action,verb){
       const tally=el('strong',{'aria-live':'polite'});

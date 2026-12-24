@@ -254,10 +254,27 @@ test('ListUsers ignores missing MAC placeholders and reports malformed addresses
    ['valid','Good','','Home 20','','','aa-bb-cc-dd-ee-ff']];
  const result=listUsersRows({rows},f,false);
  assert.deepEqual(result.entries.map(e=>e.data.patch),[{name:'Updated'},{name:'Bound'}]);
- assert.equal(result.missing.length,2);
+ assert.equal(result.missing.length,3);
  assert.equal(Object.hasOwn(result.missing[0].create,'mac_address'),false);
- assert.equal(result.missing[1].create.mac_address,'AA:BB:CC:DD:EE:FF');
- assert.equal(result.skipped[0].row,5);
- assert.match(result.skipped[0].reason,/Invalid MAC/);
- assert.equal(listUsersRows({rows},f,true).entries.length,2);
+ assert.equal(result.missing[2].create.mac_address,'AA:BB:CC:DD:EE:FF');
+ assert.equal(result.skipped.length,0);
+ assert.deepEqual(result.ignored,[{row:5,user:'broken'}]);
+ assert.equal(result.missing[1].create.name,'Bad');
+ assert.equal('mac_address' in result.missing[1].create,false);
+ assert.equal(listUsersRows({rows},f,true).entries.length,3);
+});
+
+test('invalid MACs do not stop Nexus profile changes or new clients',async()=>{
+ const ctx=fixture(1);
+ ctx.users[0].mac_address='00:11:22:33:44:55';
+ const w=await workbook(ctx);
+ w.edit(w.rows[1],{'MAC address':'broken',Mobile:'1234'});
+ const result=await w.parse();
+ assert.deepEqual(result.entries[0].data,{...identity(ctx.users[0]),mobile:'1234'});
+ assert.equal(result.ignored.length,1);
+ const fresh=await workbook(fixture(0));
+ fresh.add({...newClient,'MAC address':'AA'});
+ const created=await fresh.parse('create');
+ assert.equal(created.entries[0].data.username,newClient.Username);
+ assert.equal('mac_address' in created.entries[0].data,false);
 });

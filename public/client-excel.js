@@ -106,6 +106,13 @@ function match(input,list,label){
   return found[0].id;
 }
 const unavailableMac=v=>/^n\/a$/i.test(v);
+function ignoreMac(v,row,user,ignored){
+  if(!v)return false;
+  if(unavailableMac(v))return true;
+  if(/^[a-f0-9]{12}$/i.test(v.replace(/[:-]/g,'')))return false;
+  ignored.push({row,user});
+  return true;
+}
 function validate(k,v){
   if(k==='mac_address'&&v){
     const compact=v.replace(/[:-]/g,'');
@@ -148,7 +155,7 @@ export async function readClients(sheets,{actor,users,plans=[],resellers=[]},mod
     throw Error('Keep the original Clients headers. Extra fields and passwords are not accepted.');
   if(rows.length>10000)throw Error('Upload up to 10,000 client rows.');
   const map=Object.entries(all).map(([k,title])=>[k,headers.indexOf(title)]);
-  const source=new Map(labelledUsers(users,resellers).map(u=>[u.id,u])),used=new Set(),entries=[];
+  const source=new Map(labelledUsers(users,resellers).map(u=>[u.id,u])),used=new Set(),entries=[],ignored=[];
   const names=new Set(users.map(u=>u.username));
   let unchanged=0;
   for(let i=0;i<rows.length;i++){
@@ -158,7 +165,7 @@ export async function readClients(sheets,{actor,users,plans=[],resellers=[]},mod
       if(cells.length>headers.length)throw Error('Remove extra columns.');
       const item=Object.fromEntries(map.map(([k,j])=>[k,string(cells[j])]));
       const old=source.get(item.id);
-      if(unavailableMac(item.mac_address))item.mac_address=old?value(old,'mac_address'):'';
+      if(ignoreMac(item.mac_address,row,item.username,ignored))item.mac_address=old?value(old,'mac_address'):'';
       let data;
       if(item.id){
         if(used.has(item.id))throw Error('Duplicate Client ID.');
@@ -198,7 +205,7 @@ export async function readClients(sheets,{actor,users,plans=[],resellers=[]},mod
       entries.push({row,data});
     }catch(error){throw Error('Clients row '+row+' · '+error.message);}
   }
-  return {entries,unchanged};
+  return {entries,unchanged,ignored};
 }
 
 // Vendor ListUsers rows have no Nexus IDs. Only use an exact username inside the current directory.
@@ -208,7 +215,7 @@ export function listUsersRows(sheet,{actor,users,plans,resellers},adding){
   const labels=headers.map(string);
   if(!['Username','Name','Service','Reseller','Expiry','Blocked'].every(h=>labels.includes(h))||
       new Set(labels).size!==labels.length||rows.length>10000)throw Error('Choose an original ListUsers workbook with unique headers.');
-  const directory=new Map(users.map(u=>[u.username,u])),entries=[],skipped=[],missing=[],seen=new Set();
+  const directory=new Map(users.map(u=>[u.username,u])),entries=[],skipped=[],missing=[],ignored=[],seen=new Set();
   const columns={Name:'name',Address:'address',Mobile:'mobile',Note:'note',Switch:'switch_name',Region:'region',Building:'building',
     Nationality:'nationality','Mac Address':'mac_address',Collector:'collector_name','Cable tag':'cable_tag','Tenant name':'tenant_name','Tenant phone':'tenant_phone'};
   let unchanged=0;
@@ -226,7 +233,7 @@ export function listUsersRows(sheet,{actor,users,plans,resellers},adding){
       for(const [label,key] of Object.entries(columns)){
         const v=read(label);
         if(!v||old&&value(old,key)===v)continue;
-        if(key==='mac_address'&&(old?.mac_binding_active||unavailableMac(v)))continue;
+        if(key==='mac_address'&&(old?.mac_binding_active||ignoreMac(v,row,username,ignored)))continue;
         patch[key]=validate(key,v);
       }
       const plan=read('Service'),owner=read('Reseller');
@@ -262,5 +269,5 @@ export function listUsersRows(sheet,{actor,users,plans,resellers},adding){
       entries.push({row,data:{id:old.id,revision:old.revision,original_username:username,expected:{plan_id,reseller_id,valid_until,status},patch}});
     }catch(e){skipped.push({row,user:username,reason:e.message})}
   }
-  return {entries,unchanged,missing,skipped};
+  return {entries,unchanged,missing,skipped,ignored};
 }
