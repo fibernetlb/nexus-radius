@@ -1,0 +1,36 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {mkdtempSync,rmSync,statSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {configureWriter,startCheckpoints} from '../src/wal-maintenance.mjs';
+
+test('background WAL maintenance respects open readers, preserves FULL durability and drains',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'nexus-wal-')),path=join(dir,'test.sqlite');
+  const db=new DatabaseSync(path);
+  db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE totals(n INTEGER); INSERT INTO totals VALUES(1)');
+  configureWriter(db);
+  assert.equal(db.prepare('PRAGMA synchronous').get().synchronous,2);
+  assert.equal(db.prepare('PRAGMA wal_autocheckpoint').get().wal_autocheckpoint,16384);
+  const reader=new DatabaseSync(path,{readOnly:true});
+  const worker=startCheckpoints(path);
+  t.after(async()=>{await worker.close();reader.close();db.close();rmSync(dir,{recursive:true,force:true});});
+  reader.exec('BEGIN');
+  const total=reader.prepare('SELECT n FROM totals');
+  assert.equal(total.get().n,1);
+  for(let i=0;i<24;i++)db.exec('UPDATE totals SET n=n+1');
+  await delay(950);
+  assert.equal(total.get().n,1);
+  reader.exec('COMMIT');
+  assert.equal(total.get().n,25);
+  for(let i=0;i<40&&!worker.progress;i++)await delay(150);
+  assert.ok(worker.progress>0);
+  const size=statSync(path+'-wal').size;
+  db.exec('UPDATE totals SET n=n+1');
+  assert.equal(statSync(path+'-wal').size,size);
+  assert.equal(total.get().n,26);
+  await worker.close();
+  assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+});

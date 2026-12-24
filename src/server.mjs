@@ -19,6 +19,7 @@ import {requestRadiusLogs,RadiusLogClientError} from './radius-log-client.mjs';
 import {createLiveTrafficClient} from './live-traffic-client.mjs';
 import {createSecurityAlerts} from './security-alerts.mjs';
 import {hostSecurity} from './host-security.mjs';
+import {configureWriter,startCheckpoints} from './wal-maintenance.mjs';
 import {protectConnection} from './sql-policy.mjs';
 import {createProradiusImport} from './proradius-import.mjs';
 import {tokenHash} from './security.mjs';
@@ -49,9 +50,17 @@ const logWorker=demo?null:await startRadiusLogWorker({path:resolve(dirname(datab
 const service = createService({dbPath:databasePath, encryptionKey:key,
   timezone:env.TIMEZONE || 'Asia/Beirut', adminEmail:adminLogin, adminPassword:env.ADMIN_PASSWORD, demo,version,flowCollectorPort:flowPort,radiusLogging:true,logWorker,liveTrafficClient});
 liveTrafficClient?.start(host=>service.liveTrafficConnection(host));
+// Share one refresh across dashboards during short bursts of navigation.
+let presenceUntil=0,presenceTimer;
+async function refreshPresence(){
+  if(Date.now()>=presenceUntil){presenceTimer=null;return;}
+  await service.preparePresence();
+  if(presenceUntil)presenceTimer=setTimeout(refreshPresence,2050).unref();
+}
 const secureBackups=startSecureBackups({dbPath:env.DATABASE_PATH || resolve('data/nexus.sqlite'),key,enabled:!demo});
 const root = resolve(dirname(fileURLToPath(import.meta.url)),'../public');
 const alerts=createSecurityAlerts(service.db);
+if(!demo)configureWriter(service.db);
 const sqlControls=protectConnection(service.db);
 const importBackup=createProradiusImport({dbPath:env.DATABASE_PATH||resolve('data/nexus.sqlite')});
 const collector = {packets:0,decode_errors:0,ingest_errors:0,last_packet:null,last_error:null};
@@ -179,7 +188,11 @@ const webHandler=async(req,res)=>{
       actor=service.authorizeApi(actor,req.method,path);
       const admin=grant=>{if(actor.role!=='admin'&&(!grant||actor.read_only||!actor.navigation_permissions?.includes(grant)))throw fail(403,'Administrator access is required.');};
       if(req.method==='GET'&&['/api/overview','/api/reference/overview','/api/reference/users/directory','/api/reference/users/online-traffic'].includes(path))
+      {
+        presenceUntil=Date.now()+10000;
+        if(!presenceTimer&&liveTrafficClient)presenceTimer=setTimeout(refreshPresence,2050).unref();
         await service.preparePresence();
+      }
       if(path.startsWith('/api/security/')){
         admin(path==='/api/security/host'?'manage_host_security':path.startsWith('/api/security/proradius/')?'manage_backup_import':'manage_security_alerts');
         if(url.search)throw fail(400,'No query settings allowed.');
@@ -405,6 +418,7 @@ catch(error){
   service.logRadiusOperationalEvent('FLOW_SOCKET_FAILED',{source:'netflow_collector'});
   throw error;
 }
+const checkpoints=demo?null:startCheckpoints(databasePath);
 const dispatcher=createPolicyDispatcher(service,{stopped:()=>closing||demo});
 const tick=()=>dispatcher.tick().catch(error=>{
   if(!closing)service.logRadiusOperationalEvent('POLICY_RECONCILE_FAILED',{source:'node_service'});
@@ -414,6 +428,7 @@ const timer=setInterval(tick,DISPATCH_INTERVAL_MS);timer.unref();
 function shutdown(){
   if(closing)return;closing=true;service.logRadiusOperationalEvent('SERVICE_STOPPING',{source:'node_service'});clearInterval(timer);service.stopReferenceMaintenance();
   secureBackups.stop();
+  presenceUntil=0;clearTimeout(presenceTimer);
   liveTrafficClient?.close();
   clearTimeout(retryTimer);
   web.close();internal.close();
@@ -423,6 +438,7 @@ function shutdown(){
     try{await (await starting).close();}
     catch{console.error('NetFlow collector did not drain cleanly');process.exitCode=1;}
     while(dispatcher.busy)await new Promise(resolve=>setTimeout(resolve,50));
+    await checkpoints?.close();
     await service.close();
     clearTimeout(watchdog);
     process.exit(process.exitCode||0);

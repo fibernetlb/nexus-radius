@@ -1,3 +1,4 @@
+import {configureWriter} from './wal-maintenance.mjs';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { DatabaseSync } from 'node:sqlite';
 import { statSync } from 'node:fs';
@@ -74,6 +75,7 @@ function collect({dbPath,timezone,host,port}){
   const db=new DatabaseSync(dbPath,{allowExtension:false,enableDoubleQuotedStringLiterals:false});
   db.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL');
   if(db.prepare('PRAGMA journal_mode').get().journal_mode!=='wal')throw Error('NetFlow requires WAL mode');
+  configureWriter(db);
   protectConnection(db);
   const stats={packets:0,decode_errors:0,ingest_errors:0,last_packet:null,last_error:null};
   const reader=new Worker(new URL('./flow-receiver.mjs',import.meta.url),{
