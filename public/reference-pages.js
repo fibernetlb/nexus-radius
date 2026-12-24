@@ -403,9 +403,9 @@ export function createReferencePages(ctx) {
           :el('span',{class:'rf-user-address'},...values);
       }};
     const definitions=[usernames.column,{key:'name',label:'Customer',filter:true},{key:'mobile',label:'Mobile',filter:true},{key:'plan_name',label:'Service',filter:true},{key:'reseller_username',label:'Reseller',filter:true,value:resellerLabel},onlineColumn,{key:'valid_until',label:'Expiry date',filter:true,liveKey:u=>[u.valid_until,u.scheduled_until,u.scheduled_count,u.waiting_funds].join('|'),
-      render:u=>!u.scheduled_count?date(u.valid_until):el('div',{class:'rf-expiry-stack'},
+      render:u=>el('div',{class:'rf-expiry-stack'},
         el('span',{},date(u.valid_until)),
-        el('span',{class:'rf-scheduled-date',title:'Projected expiry · '+u.scheduled_count+' renewals remaining'},
+        !u.scheduled_count?null:el('span',{class:'rf-scheduled-date',title:'Projected expiry · '+u.scheduled_count+' renewals remaining'},
           u.scheduled_until?date(u.scheduled_until):'Scheduled',el('b',{},'×'+u.scheduled_count),
           u.waiting_funds?el('small',{},'Awaiting funds'):null))},'status',usageColumn,'monthly_recorded_bytes','price_cents',addressColumn,'last_activity',
       {key:'uptime_seconds',label:'Uptime',filter:true,liveRate:true,value:u=>currentUptime(u),
