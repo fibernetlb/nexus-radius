@@ -45,6 +45,7 @@ function ui(t,actor={role:'admin'}) {
     if(path==='/plans'||path==='/resellers')return [];
     if(path.startsWith('/reference/transactions'))return {items:[]};
     if(path.startsWith('/reference/report?'))return {items:[],columns:['commission_cents']};
+    if(path.startsWith('/reference/money/targets?'))return {items:[{id:'self',login:'parent',name:'Parent'},{id:'child',login:'branch',name:'Branch'}]};
     if(path==='/reference/resellers')return {items:[{id:'r1',name:'Company'}]};
     if(path==='/reference/money/transfers/topup/payments'){
       if(options.method==='POST'){
@@ -144,4 +145,11 @@ test('transaction type Transfers reuses collection actions with the report dates
   category.value='transfers';category.emit('change');form.emit('submit');await setImmediate();
   assert.equal(calls.at(-1).path,'/reference/money/transfers?from=2031-02-01&reseller_id=r1&kind=transfer&status=approved');
   assert.ok(main.button('Pay'));
+});
+
+for(const action of ['transfer','withdraw'])test('reseller chooses a named account for '+action,async t=>{
+ const {main,render}=ui(t,{role:'reseller',reseller_id:'self',navigation_permissions:['add_money','withdraw_money']});
+ await render('/money/'+action);
+ const selector=main.all('select').find(s=>s.name==='reseller_id');
+ assert.deepEqual(selector.options.map(o=>o.textContent),['Choose reseller','branch · Branch','parent · Parent (my account)']);
 });

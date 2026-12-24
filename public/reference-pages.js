@@ -1586,7 +1586,8 @@ export function createReferencePages(ctx) {
     ]),panel('',grid?.bar,recordTable(grid?accounts:visible,columns,{initialSort:'login',search:'Search resellers',onRowClick:grid?.onRowClick})));
   }
   const transferMethods=['cash','western_union','whish','cheque','discount','maintenance'].map(v=>option(v,v==='western_union'?'WU':human(v)));
-  const transferParties=row=>`${row.from_reseller||row.from_reseller_id||'Admin'} → ${row.to_reseller||row.to_reseller_id||'Admin'}`;
+  const transferParty=(row,key)=>row[key]||row[key+'_login']?resellerCaption(row[key+'_login'],row[key]):row[key+'_id']||'Admin';
+  const transferParties=row=>transferParty(row,'from_reseller')+' → '+transferParty(row,'to_reseller');
   const transferMethod={key:'method',label:'Method',filter:true,value:r=>transferMethods.find(m=>m.value===r.method)?.label||human(r.method)};
   const transferPath=row=>'/money/transfers/'+encodeURIComponent(row.id);
   async function transferHistory(row) {
@@ -1620,10 +1621,11 @@ export function createReferencePages(ctx) {
     const fields=[text('from','Start date',{type:'date'}),text('to','End date',{type:'date'})];
     if(!pending&&actor.role==='admin'&&!reportRows){
       const resellers=items(await collection('/resellers'));
-      fields.push(select('reseller_id','Reseller',[emptyOption('All resellers'),...resellers.map(r=>option(r.id,r.name))]));
+      fields.push(select('reseller_id','Reseller',[emptyOption('All resellers'),...resellers.map(r=>option(r.id,resellerCaption(r.login,r.name)))]));
     }
     let rows=[],visible=[],selected=states.find(s=>s.value===query.get(statusKey))?.value||'all',filters=Object.fromEntries(fields.filter(f=>query.has(f.name)).map(f=>[f.name,query.get(f.name)]));
     function actions(r) {
+      if(r.request_only)return 'Request only';
       const controls=[];
       if(admin&&pending&&r.status==='pending')for(const action of ['approve','reject']){
         controls.push(button(human(action),e=>withBusy(e.currentTarget,async()=>{
@@ -1664,8 +1666,13 @@ export function createReferencePages(ctx) {
   }
   async function moneyPage(main,path) {
     if(path==='/money/pending')return transferPage(main,true);
-    const withdraw=path.endsWith('/withdraw'),resellers=actor.role==='admin'?items(await collection('/resellers')):[],fields=[...(actor.role==='admin'?[select('reseller_id','Reseller',[emptyOption('Choose reseller'),...resellers.map(r=>option(r.id,r.name))],{required:true})]:[]),number('amount_cents',`Amount (${settings.billing_currency} cents)`,{min:1,required:true}),number('confirm_amount_cents','Confirm amount (cents)',{min:1,required:true}),text('comment','Comment',{type:'textarea',wide:true}),...(!withdraw?[select('method','Money Transfer Method',transferMethods),select('payment_status','Payment',[{value:'paid',label:'Paid',disabled:actor.role!=='admin'},option('not_paid','Not paid yet')])]:[])];
-    replace(main,heading('Money Management'),message(withdraw?'Take money out of a reseller’s local balance.':'With funding on approval enabled, the full transfer reaches the reseller wallet on approval. Record later installments under Admin Transfers. No external payment is sent.'),editor(withdraw?'Withdraw Money':'Transfer Money',fields,{values:{payment_status:actor.role==='admin'?'paid':'not_paid'},submitLabel:withdraw?'Withdraw money':'Add money',save:values=>{if(values.amount_cents!==values.confirm_amount_cents)throw Error('The amount and confirmation must match');const owner=values.reseller_id||actor.reseller_id;delete values.reseller_id;return request(withdraw?'/money/withdrawals':'/money/transfers',{method:'POST',body:{...values,[withdraw?'from_reseller_id':'to_reseller_id']:owner,currency:settings.billing_currency,request_id:crypto.randomUUID()}});},afterSave:()=>navigate('/money/pending')}));
+    const withdraw=path.endsWith('/withdraw'),
+      resellers=items(await collection(actor.role==='admin'?'/resellers':'/money/targets?kind='+(withdraw?'withdrawal':'transfer'))),
+      choices=resellers.map(r=>option(r.id,resellerCaption(r.login,r.name)+(r.id===actor.reseller_id?' (my account)':'')))
+        .sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true,sensitivity:'base'})),
+      caption=el('span',{'aria-live':'polite',style:'overflow-wrap:anywhere'}),
+      fields=[select('reseller_id','Reseller',[emptyOption('Choose reseller'),...choices],{required:true,help:caption,onChange:value=>{caption.textContent=choices.find(c=>c.value===value)?.label||'';}}),number('amount_cents',`Amount (${settings.billing_currency} cents)`,{min:1,required:true}),number('confirm_amount_cents','Confirm amount (cents)',{min:1,required:true}),text('comment','Comment',{type:'textarea',wide:true}),...(!withdraw?[select('method','Money Transfer Method',transferMethods),select('payment_status','Payment',[{value:'paid',label:'Paid',disabled:actor.role!=='admin'},option('not_paid','Not paid yet')])]:[])];
+    replace(main,heading('Money Management'),message(actor.role==='reseller'?'Subreseller requests require approval. Only the selected wallet is affected.':withdraw?'Take money out of a reseller’s local balance.':'With funding on approval enabled, the full transfer reaches the reseller wallet on approval. Record later installments under Admin Transfers. No external payment is sent.'),editor(withdraw?'Withdraw Money':'Transfer Money',fields,{values:{payment_status:actor.role==='admin'?'paid':'not_paid'},submitLabel:actor.role==='reseller'?(withdraw?'Request withdrawal':'Request top-up'):withdraw?'Withdraw money':'Add money',save:values=>{if(values.amount_cents!==values.confirm_amount_cents)throw Error('The amount and confirmation must match');const owner=values.reseller_id;if(!resellers.some(r=>r.id===owner))throw Error('Choose a reseller');delete values.reseller_id;return request(withdraw?'/money/withdrawals':'/money/transfers',{method:'POST',body:{...values,[withdraw?'from_reseller_id':'to_reseller_id']:owner,currency:settings.billing_currency,request_id:crypto.randomUUID()}});},afterSave:()=>groupAllows(actor,'/money/pending')?navigate('/money/pending'):refresh()}));
   }
   async function cancellationPage(main) {
     const [data,users]=await Promise.all([request('/users/cancel-line'),request('/users?page_size=500')]);

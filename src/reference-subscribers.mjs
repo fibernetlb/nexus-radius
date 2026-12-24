@@ -668,7 +668,20 @@ export function createReferenceSubscribers(ctx) {
   api.payAssignedResellerInvoice=(actor,data)=>{keys(data,['subscriber_id','invoice_id']);if(!db.isTransaction)throw new Error('Assigned reseller purchases require an enclosing transaction');actorCheck(actor);const stored=get('SELECT role,reseller_id FROM operators WHERE id=?',actor.id);if(stored.role!==actor.role||stored.reseller_id!==actor.reseller_id||actor.read_only===true||get('SELECT operator_id FROM reference_operator_access WHERE operator_id=?',actor.id))fail(403,'This operator cannot purchase prepaid service');const sub=scopedSub(actor,data.subscriber_id);if(!sub.reseller_id)fail(409,'This user has no assigned reseller wallet');const invoice=get('SELECT id FROM invoices WHERE id=? AND subscriber_id=? AND kind=\'service\'',id(data.invoice_id),sub.id);if(!invoice)fail(404,'Service invoice not found');return api.payInvoiceFromWallet(actor,{owner_kind:'reseller',owner_id:sub.reseller_id,invoice_id:invoice.id,request_id:'auto-charge-'+invoice.id},assignedResellerPurchase);};
   const settlements=createTransferSettlements({db,get,all,run,iso,randomId,fail,keys,text,choice,integer,revision,
     hasGrant:ctx.hasGrant,methods:TRANSFER_METHODS,actorCheck,operation,requireOpenReseller,audit});
-  api.transferPayments=settlements.history;
+  function labelTransfers(rows){
+    const logins=new Map();
+    for(const row of rows)for(const side of ['from','to']){
+      const key=side+'_reseller',rid=row[key+'_id'];
+      if(!rid)continue;
+      if(!logins.has(rid))logins.set(rid,primaryResellerOperator(rid)?.email??null);
+      row[key+'_login']=logins.get(rid);
+    }
+  }
+  api.transferPayments=(actor,transferId)=>{
+    const data=settlements.history(actor,transferId);
+    labelTransfers([data.transfer]);
+    return data;
+  };
   api.recordTransferPayment=settlements.pay;
   function postTransfer(actor,row){
     if(row.posted_at||row.status!=='approved'||(row.funding_mode!=='on_approval'&&row.payment_status!=='paid'))return row;
@@ -680,20 +693,43 @@ export function createReferenceSubscribers(ctx) {
     creditShares(db,row.id);
     return settlements.read(actor,row.id);
   }
+  function moneyTargets(actor,kind){
+    actorCheck(actor);
+    choice(kind,['transfer','withdrawal'],'money request kind');
+    if(!ctx.hasGrant?.(actor,kind==='transfer'?'add_money':'withdraw_money'))
+      fail(403,'Missing money request permission');
+    const directory=ctx.hasGrant(actor,'view_resellers');
+    return all(`SELECT r.id,r.name FROM resellers r
+      LEFT JOIN reference_reseller_profiles p ON p.reseller_id=r.id
+      WHERE r.status='active' AND p.deleted_at IS NULL AND (r.id=? OR (? AND p.parent_reseller_id=?))`,
+      actor.reseller_id,Number(directory),actor.reseller_id).map(r=>({...r,login:primaryResellerOperator(r.id)?.email??null}));
+  }
   api.createTransfer=(actor,data,kind='transfer')=>{actorCheck(actor);keys(data,['from_reseller_id','to_reseller_id','reseller_id','amount_cents','confirm_amount_cents','currency','method','payment_status','comment','request_id']);const amount=integer(data.amount_cents,'Amount in cents',1,MAX_MONEY);if(data.confirm_amount_cents!==amount)fail(400,'Confirmation amount must match exactly');const code=currencyValue(data.currency),method=choice(data.method??'cash',TRANSFER_METHODS,'transfer method'),payment=choice(data.payment_status??(actor.role==='admin'?'paid':'not_paid'),['paid','not_paid'],'payment status'),comment=text(data.comment??'','Comment',1000,true);let from=kind==='withdrawal'?(data.reseller_id??data.from_reseller_id??actor.reseller_id):data.from_reseller_id??null,to=kind==='withdrawal'?null:data.to_reseller_id??data.reseller_id??actor.reseller_id;
     choice(kind,['transfer','withdrawal'],'money request kind');if(kind==='withdrawal'&&data.to_reseller_id)fail(400,'A withdrawal has no credit recipient');if(data.reseller_id!==undefined&&(kind==='withdrawal'&&data.from_reseller_id!==undefined&&data.reseller_id!==data.from_reseller_id||kind==='transfer'&&data.to_reseller_id!==undefined&&data.reseller_id!==data.to_reseller_id))fail(400,'Money request party fields disagree');
-    if(!from&&!to||from&&to&&from===to)fail(400,'Choose distinct valid transfer parties');if(from)scopedReseller(actor,from);if(to)scopedReseller(actor,to);if(actor.role!=='admin'&&!ctx.hasGrant?.(actor,'manage_transfers')&&(payment!=='not_paid'||kind==='transfer'&&from!==null||kind==='withdrawal'&&from!==actor.reseller_id||kind==='transfer'&&to!==actor.reseller_id))fail(403,'A reseller may request only their own unpaid top-up or withdrawal');
+    if(!from&&!to||from&&to&&from===to)fail(400,'Choose distinct valid transfer parties');
+    const target=kind==='withdrawal'?from:to;
+    const delegated=actor.role==='reseller'&&target&&target!==actor.reseller_id;
+    if(delegated){
+      if(payment!=='not_paid'||(kind==='transfer'&&from!==null))fail(403,'Only unpaid requests are allowed for direct subresellers');
+    }else{
+      if(from)scopedReseller(actor,from);
+      if(to)scopedReseller(actor,to);
+    }
+    if(!delegated&&actor.role!=='admin'&&!ctx.hasGrant?.(actor,'manage_transfers')&&(payment!=='not_paid'||kind==='transfer'&&from!==null||kind==='withdrawal'&&from!==actor.reseller_id||kind==='transfer'&&to!==actor.reseller_id))fail(403,'A reseller may request only their own unpaid top-up or withdrawal');
     return operation(actor,data.request_id,kind,data,()=>{
+      if(delegated&&!moneyTargets(actor,kind).some(r=>r.id===target))fail(404,'Reseller not found');
       requireOpenReseller(from);requireOpenReseller(to);
       const terms=settlements.policy(kind,actor,from,to);
       if(terms&&!to)fail(400,'Choose a recipient for a transfer');
       const transferId=randomId(),now=iso();
-      const approved=(actor.role==='admin'||!!ctx.hasGrant?.(actor,'manage_transfers'))&&(terms?!terms.audit:payment==='paid');
+      const approved=!delegated&&(actor.role==='admin'||!!ctx.hasGrant?.(actor,'manage_transfers'))&&(terms?!terms.audit:payment==='paid');
       const status=approved?'approved':'pending';
       run('INSERT INTO reference_money_transfers VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',transferId,from,to,kind,amount,code,
         method,payment,status,comment,actor.id,now,approved?actor.id:null,approved?now:null,null,0);
       settlements.snapshot(actor,get('SELECT * FROM reference_money_transfers WHERE id=?',transferId),terms,data.request_id);
-      const result=postTransfer(actor,settlements.read(actor,transferId));
+      const result=delegated
+        ?{...get(`SELECT * FROM (${TRANSFER_BALANCES_SQL}) WHERE id=?`,transferId),request_only:true}
+        :postTransfer(actor,settlements.read(actor,transferId));
       audit(actor,'Local money request recorded',`${kind}, ${amount} ${code} cents, ${status}`,to??from);
       return result;
     });
@@ -734,7 +770,18 @@ export function createReferenceSubscribers(ctx) {
     const clauses=[`((requested_at>=? AND requested_at<?)${includeOlder?' OR ('+open+' AND requested_at<?)':''})`];
     const args=[range.start,range.end,...(includeOlder?[range.start]:[])];
     const party=actor.role==='admin'?q.reseller_id:id(actor.reseller_id);
-    if(party){clauses.push('(from_reseller_id=? OR to_reseller_id=?)');args.push(party,party);}
+    if(party){
+      const scope=['from_reseller_id=?','to_reseller_id=?'];
+      args.push(party,party);
+      if(!q.reseller_id&&ctx.hasGrant?.(actor,'view_resellers')){
+        scope.push(`(requested_by=? AND EXISTS (SELECT 1 FROM reference_reseller_profiles p
+          WHERE p.parent_reseller_id=? AND p.deleted_at IS NULL AND
+          ((? AND kind='transfer' AND from_reseller_id IS NULL AND p.reseller_id=to_reseller_id)
+          OR (? AND kind='withdrawal' AND p.reseller_id=from_reseller_id))))`);
+        args.push(actor.id,party,Number(ctx.hasGrant(actor,'add_money')),Number(ctx.hasGrant(actor,'withdraw_money')));
+      }
+      clauses.push('('+scope.join(' OR ')+')');
+    }
     for(const field of ['from_reseller_id','to_reseller_id'])if(q[field]){clauses.push(field+'=?');args.push(q[field]);}
     if(status==='open')clauses.push(open);
     else if(status!=='all'){clauses.push('status=?');args.push(status);}
@@ -743,8 +790,12 @@ export function createReferenceSubscribers(ctx) {
     if(payment!=='all'){clauses.push('payment_status=?');args.push(payment==='unpaid'?'not_paid':payment);}
     if(q.kind){clauses.push('kind=?');args.push(choice(q.kind,['transfer','withdrawal'],'transfer kind'));}
     const rows=all(`SELECT * FROM (${TRANSFER_BALANCES_SQL}) WHERE ${clauses.join(' AND ')} ORDER BY requested_at DESC,id`,...args)
-      .filter(row=>!search||row.comment.toLowerCase().includes(search)).map(row=>settlements.decorate(actor,row));
-    return {...paginate(rows,q),range,includes_older_open:includeOlder,local_only:true,external_delivery:false};
+      .filter(row=>!search||row.comment.toLowerCase().includes(search)).map(row=>
+        actor.role==='reseller'&&row.from_reseller_id!==party&&row.to_reseller_id!==party
+          ?{...row,request_only:true,can_record_payment:false}:settlements.decorate(actor,row));
+    const page=paginate(rows,q);
+    labelTransfers(page.items);
+    return {...page,range,includes_older_open:includeOlder,local_only:true,external_delivery:false};
   };
   api.getUser=(actor,subscriberId)=>{
     const sub=scopedSub(actor,subscriberId),now=Date.now(),core=(service.displaySubscribers?service.displaySubscribers(actor,now,sub.id):service.listSubscribers(actor,now,sub.id))[0];if(!core)fail(404,'User not found');const user=userRow(actor,core);
@@ -909,6 +960,7 @@ export function createReferenceSubscribers(ctx) {
     match=path.match(/^\/resellers\/([^/]+)$/);if(match)return only(['GET','PATCH','DELETE'],()=>respond(method==='GET'?api.getReferenceReseller(actor,decodeURIComponent(match[1])):method==='PATCH'?api.updateReferenceReseller(actor,decodeURIComponent(match[1]),body):api.deleteReferenceReseller(actor,decodeURIComponent(match[1]),body)));
     if(path==='/money/wallet')return only(['GET','POST'],()=>respond(method==='GET'?api.getWallet(actor,query):api.adjustWallet(actor,body)));
     if(path==='/money/wallet/pay-invoice')return only(['POST'],()=>respond(api.payInvoiceFromWallet(actor,body)));
+    if(path==='/money/targets')return only(['GET'],()=>respond({items:moneyTargets(actor,queryObject(query,['kind']).kind)}));
     if(['/money/transfers','/money/transfer'].includes(path))return only(['GET','POST'],()=>respond(method==='GET'?api.listTransfers(actor,query):api.createTransfer(actor,body),method==='POST'?201:200));
     if(['/money/withdrawals','/money/withdraw'].includes(path))return only(['POST'],()=>respond(api.createTransfer(actor,body,'withdrawal'),201));
     if(path==='/money/pending')return only(['GET'],()=>respond(api.listTransfers(actor,{status:'open',...query})));
