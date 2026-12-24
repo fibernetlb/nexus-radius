@@ -926,8 +926,52 @@ export function referenceTable({ footer, columns = [], rows = [], initialSort = 
     });
   }
   function wrapLongText(cell){
-    cell.classList.toggle('rf-long-text',(cell.textContent||'').length>50);
+    const long=(cell.textContent||'').length>50;
+    cell.classList.toggle('rf-long-text',long&&!cell.querySelector?.('input,select,textarea,button,canvas,svg,[role="tooltip"]'));
   }
+  let tip,owner,hold,suppress;
+  function closeTip(){
+    clearTimeout(hold);
+    if(!tip)return;
+    tip.remove();tip=owner=null;
+    document.removeEventListener('scroll',closeTip,true);
+    document.removeEventListener('keydown',closeTip);
+    document.removeEventListener('pointerdown',closeTip,true);
+  }
+  function showTip(cell){
+    closeTip();
+    if(!cell.isConnected||cell.querySelector('input,select,textarea,canvas,[role="tooltip"]'))return;
+    if(cell.scrollWidth<=cell.clientWidth&&![...cell.children].some(c=>c.scrollWidth>c.clientWidth))return;
+    const text=cell.innerText.trim();
+    if(!text)return;
+    tip=el('div',{class:'rf-cell-tip',role:'tooltip',dir:'auto'},text);
+    owner=cell;
+    (cell.closest('dialog')||document.body).append(tip);
+    const r=cell.getBoundingClientRect();
+    tip.style.left=Math.max(10,Math.min(r.left,window.innerWidth-tip.offsetWidth-10))+'px';
+    tip.style.top=Math.max(8,r.bottom+tip.offsetHeight+14<window.innerHeight?r.bottom+6:r.top-tip.offsetHeight-6)+'px';
+    document.addEventListener('scroll',closeTip,true);
+    document.addEventListener('keydown',closeTip);
+    document.addEventListener('pointerdown',closeTip,true);
+  }
+  table.addEventListener('pointerover',e=>{
+    if(e.pointerType==='touch')return;
+    const cell=e.target.closest('td,th');
+    if(cell&&cell!==owner&&!e.target.closest('[title],button,input,select,textarea'))showTip(cell);
+  });
+  table.addEventListener('pointerout',e=>{
+    if(e.pointerType!=='touch'&&owner&&!owner.contains(e.relatedTarget))closeTip();
+  });
+  table.addEventListener('pointerdown',e=>{
+    if(e.pointerType!=='touch'||e.target.closest('a,button,input,select,textarea,[role="button"]'))return;
+    const cell=e.target.closest('td,th');
+    if(cell)hold=setTimeout(()=>{showTip(cell);if(owner===cell)suppress={cell,until:Date.now()+1200};},450);
+  });
+  for(const event of ['pointercancel','pointerup','pointermove'])table.addEventListener(event,()=>clearTimeout(hold));
+  table.addEventListener('click',e=>{
+    if(suppress&&suppress.until>Date.now()&&suppress.cell.contains(e.target)){e.preventDefault();e.stopImmediatePropagation();}
+    suppress=null;
+  },true);
   for(const th of headerRow.children)wrapLongText(th);
   const emptyRow = el('tr', {}, el('td', { colspan: columns.length + Number(selectable), class: 'rf-empty' },el('span',{class:'rf-empty-text'},emptyText)));
   function render(patch = false) {
