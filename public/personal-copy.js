@@ -85,7 +85,7 @@ function reveal(host,opened,forget){
   box.showModal();
   close.focus();
 }
-export function personalCopy(input,{actor,api,kind,id}){
+export function personalCopy(input,{actor,api,kind,id,viewOnly=false}){
   if(!writable(actor)||!input||!globalThis.crypto?.subtle)return;
   try{if(!globalThis.indexedDB)return;}catch{return;}
   const host=input.closest('.rf-field,.field');
@@ -101,7 +101,11 @@ export function personalCopy(input,{actor,api,kind,id}){
   }
   const view=el('button',{type:'button',class:'profile-password-change pc-view',hidden:true,
     'aria-label':'Show my saved copy',title:'Show my saved copy'},referenceIcon('eye'),'My saved copy');
-  host.append(view,opt,notice);
+  if(viewOnly){
+    const label=host.querySelector('label');
+    if(label)label.after(view);else host.append(view);
+    host.append(notice);
+  }else host.append(view,opt,notice);
   if(id){
     const address=copyAddress(actor,kind,id);
     stored(address,'exists').then(count=>{view.hidden=!count;}).catch(()=>warn('Browser storage unavailable.'));
@@ -117,6 +121,7 @@ export function personalCopy(input,{actor,api,kind,id}){
       finally{view.disabled=false;}
     };
   }
+  if(viewOnly)return;
   input.addEventListener('input',()=>{
     opt.hidden=input.disabled||!input.value;
     if(opt.hidden){keep.checked=false;notice.hidden=true;}

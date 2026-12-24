@@ -12,7 +12,7 @@ const GROUP = (label, icon, entries) => ({ label, icon, children: entries.map(([
 export const REFERENCE_NAVIGATION = [
   { label: '', items: [NAV('Dashboard', '/', 'grid')] },
   { label: 'SUBSCRIBERS', items: [
-    GROUP('Users', 'users', [['List Users', '/users'], ['Users Locations', '/users/locations'], ['Add User', '/users/add'], ['Archived Users', '/users/archived'], ['Cancel Line Requests', '/users/cancel-line'], ['Add Bulk', '/users/add-bulk'], ['Update Bulk', '/users/update-bulk'], ['FUP Log', '/users/fup-log'], ['Counter FUP Log', '/users/counter-fup-log'], ['Counter Statistics', '/users/counter-statistics']]),
+    GROUP('Users', 'users', [['List Users', '/users'], ['Users Locations', '/users/locations'], ['Add User', '/users/add'], ['Archived Users', '/users/archived'], ['Cancel Line Requests', '/users/cancel-line'], ['Add and edit bulk users', '/users/bulk'], ['FUP Log', '/users/fup-log'], ['Counter FUP Log', '/users/counter-fup-log'], ['Counter Statistics', '/users/counter-statistics']]),
     GROUP('Addons', 'package', [['List Addons', '/addons'], ['Addon Users', '/addons/users']]), NAV('Customers', '/customers', 'contact')
   ] },
   { label: 'SALES & MONEY', items: [
@@ -259,6 +259,7 @@ export function groupAllows(actor,route){
   if(['/account','/account/password','/settings/two-factor-auth'].includes(path))return true;
   const permissions=navigationGrants(actor);
   if(!Array.isArray(permissions))return false;
+  if(path==='/users/bulk')return !actor.read_only&&(permissions.includes('admin_add_bulk')||permissions.includes('change_bulk_users'));
   if(path==='/users/subresellers')return permissions.includes('view_users')&&permissions.includes('view_resellers');
   const alternative={'/resellers/list':'login_as_reseller_accounts','/money/pending':'manage_transfer_settlements','/users/archived':'manage_billing_history'}[path];
   if(!actor.read_only&&alternative&&permissions.includes(alternative))return true;
@@ -301,7 +302,7 @@ function pulseSectionTabs(sections,administrator,listen,go){
   const userIcons={
     '/users':'users','/users?status=online':'activity','/users/locations':'pin',
     '/users/add':'addUser','/users/archived':'archive','/users/cancel-line':'cancelLine',
-    '/users/add-bulk':'layers','/users/update-bulk':'refresh','/users/fup-log':'clock',
+    '/users/bulk':'layers','/users/fup-log':'clock',
     '/users/counter-fup-log':'receipt','/users/counter-statistics':'chart'
   };
   const owners=new Map();
@@ -543,6 +544,7 @@ export function createReferenceShell({ actor = {}, version = '', route = '/', th
     const online=activePath==='/users'&&['1','online'].includes(new URLSearchParams(currentRoute.split('?')[1]).get('status'));
     if(online)active=allRoutes.find(item=>item.path==='/users?status=online');
     if(activePath==='/services/table'&&administrator)active={label:'Table editor',parent:'Services',path:activePath};
+    if(['/users/add-bulk','/users/update-bulk'].includes(activePath))active=allRoutes.find(item=>item.path==='/users/bulk');
     if(activePath.startsWith('/resellers/edit/'))active=allRoutes.find(item=>item.path==='/resellers/list');
     if(activePath.startsWith('/money/transfers/'))active=allRoutes.find(item=>item.path==='/money/pending');
     const sidebarPath=sectionTabs.setActive(active?.path);

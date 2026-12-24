@@ -208,12 +208,12 @@ const selected=root=>root.querySelectorAll('a').filter(a=>a['aria-current']==='p
 test('Users keeps the pinned navigation on all subscriber pages and releases it on other routes',t=>{
   const {view}=shell(t);
   const bar=activeTabs(view),links=bar.querySelectorAll('a');
-  assert.equal(links.length,11);
+  assert.equal(links.length,10);
   for(const link of links){
     view.setRoute(link.href);
     assert.equal(activeTabs(view),bar);
     assert.ok(bar.classList.contains('pl-users-tabs'));
-    assert.equal(bar.querySelectorAll('a').filter(a=>a.querySelector('svg')).length,11);
+    assert.equal(bar.querySelectorAll('a').filter(a=>a.querySelector('svg')).length,10);
     assert.deepEqual(selected(bar),[link.href]);
   }
   view.setRoute('/users/edit/example');

@@ -132,3 +132,24 @@ for(const allowed of [true,false])test('Login as respects Subreseller Services p
   shell.element.querySelector('.rf-jump').click();
   assert.equal(shell.element.querySelectorAll('a').some(a=>a.href==='#ref/resellers/subservices'),allowed);
 });
+
+test('one bulk tab keeps old editor links active and honours independent grants',async t=>{
+  dom(t);
+  const {groupAllows,groupNavigation}=await import('../public/reference-layout.js');
+  for(const permissions of [[],['admin_add_bulk'],['change_bulk_users'],['admin_add_bulk','change_bulk_users']]){
+    const reseller={role:'reseller',navigation_permissions:['view_users',...permissions]};
+    const links=groupNavigation(reseller).flatMap(s=>s.items).find(i=>i.label==='Users').children;
+    assert.equal(links.filter(i=>i.label==='Add and edit bulk users').length,Number(permissions.length>0));
+    assert.equal(groupAllows(reseller,'/users/add-bulk'),permissions.includes('admin_add_bulk'));
+    assert.equal(groupAllows(reseller,'/users/update-bulk'),permissions.includes('change_bulk_users'));
+    assert.equal(groupAllows({...reseller,read_only:true,permissions},'/users/bulk'),false);
+  }
+  const shell=createReferenceShell({actor:{role:'admin'},route:'/users/bulk'});
+  t.after(()=>shell.destroy());
+  for(const path of ['/users/bulk','/users/add-bulk','/users/update-bulk?format=listusers']){
+    shell.setRoute(path);
+    const links=shell.element.querySelector('.pl-section-tabs').querySelectorAll('a');
+    assert.deepEqual(links.filter(a=>a['aria-current']==='page').map(a=>a.href),['#ref/users/bulk']);
+    assert.ok(!links.some(a=>['Add Bulk','Update Bulk'].includes(a.textContent)));
+  }
+});

@@ -147,7 +147,8 @@ test('visibility is opt-in for newly typed account passwords and excluded from d
   assert.match(classicFields[0], /Optional\. PPP login stays off/);
   assert.match(classic, /if \(!data\.password\) delete data\.password/);
   assert.doesNotMatch(classicFields[0], /8 characters/);
-  assert.equal(referenceFields.length, 3);
+  assert.equal(referenceFields.length, 4);
+  assert.equal(referenceFields.filter(line=>line.includes('New dashboard password')).length,1);
   const portal=referenceFields.filter(line=>/portal password/i.test(line));
   assert.equal(portal.length,2);
   for(const line of portal)assert.match(line,/revealPassword:true,autocomplete:'new-password'/);
@@ -156,13 +157,13 @@ test('visibility is opt-in for newly typed account passwords and excluded from d
   assert.ok(subscriber);
   assert.equal(enabled(reseller).length,1);
   for(const view of [classic,reference])assert.match(view,/resellerEditor\(\{/);
-  assert.equal(enabled(shared).length,1);
+  assert.equal(enabled(shared).length,0);
   for(const source of [reference,classic])assert.match(source,/await subscriberEditor\(\{/);
-  assert.match(shared,/PPP password.*value:'',revealPassword:true,props:\{minlength:1\}/);
-  assert.match(shared,/savedPassword:!u.provisioning_required/);
+  assert.match(shared,/personalCopy\(control\('username'\).*viewOnly:true/);
+  assert.doesNotMatch(shared,/savedPassword|PPP password/);
   assert.match(subscriber, /minlength:1\},help:'Optional\. PPP login stays off/);
   assert.match(reference, /if\(!body\.password\)delete body\.password/);
-  assert.match(shared,/if\(v\.password\)patch\.password=v\.password/);
+  assert.doesNotMatch(shared,/if\(v\.password\)patch\.password=v\.password/);
   assert.doesNotMatch(reseller, /revealPassword:true,props:\{minlength:1\}/);
   assert.match(reference, /drafts\.set\(key,.*filter\(\(\[k\]\)=>!newPasswords\.has\(k\)\)/);
 });

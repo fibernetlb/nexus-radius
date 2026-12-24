@@ -1,42 +1,27 @@
-import {referenceElement as el,referenceButton as button,referencePanel as panel,referenceTable as table,referenceIcon as icon} from './reference-layout.js';
-import {readXlsx,writeXlsx} from './subscriber-xlsx.js';
-import {pppTemplate,parsePppTemplate} from './ppp-template.js';
+import {referenceElement as el,referenceButton as button,referencePanel as panel,referenceTable as table} from './reference-layout.js';
+import {readXlsx} from './subscriber-xlsx.js';
+import {parsePppTemplate} from './ppp-template.js';
 import {selectedDirectory} from './user-selection.js';
 
 const endpoint='/reference/users/ppp-setup';
-const mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const count=n=>n.toLocaleString();
 const identity=({id,expected_username,revision})=>({id,expected_username,revision});
 const hideValues=rows=>{for(const row of rows)row.password='';};
 const columns=labels=>Object.entries(labels).map(([key,label])=>({key,label,filter:false}));
 
-// This tab has no draft storage or automatic retries. Only subscriber metadata
+// This review has no draft storage or automatic retries. Only subscriber metadata
 // reaches preview. Exclude skipped passwords entirely from the apply request.
-export function pppSetupTab({actor,api,active,dirty,lock,onSaved,inline=false,selectedRows=[]}){
+export function pppReview({actor,api,active,dirty,lock,onSaved,onCancel,selectedRows=[]}){
   if((actor.role!=='admin'&&!actor.navigation_permissions?.includes('manage_ppp_setup'))||actor.read_only)return null;
   const status=el('p',{class:'ex-status',role:'status','aria-live':'polite'});
   const review=el('div',{class:'ex-review'});
-  const pick=el('input',{type:'file',accept:'.xlsx',hidden:true,'aria-label':'Choose PPP workbook'});
-  const download=button('Download template',()=>run(exportTemplate),{icon:'download'});
-  const upload=button('Upload Excel',()=>{pick.value='';pick.click();},{variant:'primary'});
-  const controls=el('div',{class:'ex-buttons'},download,upload,pick);
-  const help=el('div',{class:'ex-how'},el('span',{class:'ex-mark'},icon('lock')),
-    el('div',{},el('h3',{},'Import PPP passwords'),
-      selectedRows.length?el('p',{},selectedRows.length.toLocaleString()+' selected users only.'):null,
-      el('p',{},'Upload ListUsers.xlsx or an Excel sheet with Username and Password columns. Only exact matches are eligible. Blank passwords keep the current password.')));
-  const hint=el('details',{class:'ex-guide'},el('summary',{},'How to prepare the workbook'),
-    el('p',{},(selectedRows.length?'Select only eligible subscribers.':'The template lists eligible subscribers across all pages.')+' Keep each username, client ID and revision together. Archived and cancelled lines are excluded.'),
-    el('p',{},'The Nexus PPP template also works. Use text cells for usernames and passwords to preserve leading zeros. Enter 1–256 printable characters. Formulas and numeric cells are rejected.'),
-    el('p',{},'The filled workbook contains readable passwords. Keep it private and remove it after use. Nexus never exports saved passwords.'));
-  const node=el('div',{class:'ex-work ppp-setup'},panel({label:'PPP password setup'},
-    inline?null:el('div',{class:'ex-tools'},help,controls),inline?null:hint,status),review);
+  const node=el('div',{class:'ex-work ppp-setup'},status,review);
   let busy=false,draft=null,timer,credentials=[];
   function say(message,error=false){
     status.textContent=message;status.classList.toggle('error',error);
   }
   function reset(){
     clearTimeout(timer);
-    pick.value='';
     if(draft)hideValues(draft.rows);
     draft=null;
     for(const field of credentials)field.value='';
@@ -48,33 +33,20 @@ export function pppSetupTab({actor,api,active,dirty,lock,onSaved,inline=false,se
     if(!active()||busy)return;
     if(!window.isSecureContext){say('Open the dashboard over HTTPS before using PPP setup.',true);return;}
     if(dirty()){say('Save or discard your other edits before using PPP setup.',true);return;}
-    busy=true;controls.inert=true;review.inert=true;lock(true);node.setAttribute('aria-busy','true');
+    busy=true;review.inert=true;lock(true);node.setAttribute('aria-busy','true');
     try{await work();}
     catch(error){
       reset();
       if(active())say(error?.status===409?'Subscriber data changed. Download a fresh template.':
         'Could not prepare the workbook. Check your access and the Nexus PPP template.',true);
     }finally{
-      busy=false;controls.inert=false;review.inert=false;lock(false);node.removeAttribute('aria-busy');
+      busy=false;review.inert=false;lock(false);node.removeAttribute('aria-busy');
     }
   }
   async function directory(){
     const data=await api(endpoint);
     if(!Array.isArray(data?.items)||data.items.some(row=>typeof row?.provisioning_required!=='boolean'))throw Error();
     return selectedDirectory(data.items,selectedRows);
-  }
-  async function exportTemplate(){
-    reset();say('Preparing a blank password column…');
-    const subscribers=await directory();
-    if(!active())return;
-    if(!subscribers.length){say('No eligible subscribers. Add subscribers before setting PPP passwords.');return;}
-    const bytes=await writeXlsx(pppTemplate(subscribers));
-    if(!active())return;
-    const url=URL.createObjectURL(new Blob([bytes],{type:mime}));
-    const link=el('a',{href:url,download:'Nexus-PPP-'+new Date().toISOString().slice(0,10)+'.xlsx'});
-    document.body.append(link);link.click();link.remove();
-    setTimeout(()=>URL.revokeObjectURL(url),30000);
-    say('Template prepared for '+count(subscribers.length)+' subscribers. No saved passwords are included.');
   }
   function showReview(){
     const {approval,rows,pending,skipped,unmatched}=draft;
@@ -84,7 +56,7 @@ export function pppSetupTab({actor,api,active,dirty,lock,onSaved,inline=false,se
     const code=el('input',{type:'password',autocomplete:'one-time-code',inputmode:'numeric',maxlength:6,required:true});
     credentials=[admin,code];
     const save=button('Import passwords',null,{variant:'primary',type:'submit'});
-    const cancel=button('Cancel',reset);
+    const cancel=button('Cancel',()=>{reset();onCancel();say('Password review cancelled. Upload again to restart.');});
     const preview=table({caption:'PPP password preview',search:true,
       columns:columns({username:'PPP username',action:'Action'}),
       rows:[]});
@@ -114,7 +86,7 @@ export function pppSetupTab({actor,api,active,dirty,lock,onSaved,inline=false,se
       el('p',{},'Changes take effect at the next login. A router using a different password will fail to reconnect.'),
       form,preview,unmatched));
     window.addEventListener('pagehide',reset);
-    timer=setTimeout(()=>{reset();say('Preview expired. Start a new review.');},10*60*1000);
+    timer=setTimeout(()=>{reset();onCancel();say('Preview expired. Start a new review.');},10*60*1000);
   }
   async function apply(replace,admin,code){
     const {approval,rows,pending}=draft;
@@ -191,9 +163,5 @@ export function pppSetupTab({actor,api,active,dirty,lock,onSaved,inline=false,se
       for(const sheet of sheets??[])for(const row of sheet.rows)row.fill('');
     }
   }
-  pick.addEventListener('change',()=>{
-    const file=pick.files?.[0];pick.value='';
-    if(file)return run(()=>read(file));
-  });
   return {node,reset,reviewFile:file=>run(()=>read(file))};
 }

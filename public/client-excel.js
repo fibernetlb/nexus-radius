@@ -48,7 +48,7 @@ const guide=[
   ['Billing','For an administrator, a blank Reseller means a direct invoice. Reseller purchases debit the assigned wallet.'],
   ['Line details','Use none, dsl or fiber for Line type. Set both coordinates or leave both blank. Bound MAC addresses are protected.'],
   ['File format','Save as .xlsx. Use plain text without formulas or extra columns. Keep this file private.'],
-  ['Sign-in','After adding clients, set passwords individually or use the admin PPP passwords tab. Login is disabled until setup.'],
+  ['Sign-in','After adding clients, set passwords individually or use Add and edit bulk users. Login is disabled until setup.'],
   ['Review','Upload one workbook and review the changes before saving. Download a fresh copy after changes.']
 ];
 const keys=Object.keys(fields),all={...fields,...ids};
