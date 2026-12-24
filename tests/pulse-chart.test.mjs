@@ -31,7 +31,7 @@ test('Pulse keeps actual totals separate for touch, keyboard and monthly growth'
   assert.equal(plot.attrs['aria-valuenow'],'7');
   assert.match(chart.textContent,/Chargeable600 GBBypass7 MB/);
   plot.events.pointerdown({clientX:200,pointerType:'touch'});
-  assert.match(plot.attrs['aria-valuetext'],/Dec 12, 2026, Chargeable 700,000,000,000 bytes, Bypass 2,000,000 bytes/);
+  assert.match(plot.attrs['aria-valuetext'],/12\/12\/2026, Chargeable 700,000,000,000 bytes, Bypass 2,000,000 bytes/);
   plot.events.pointerleave({pointerType:'touch'});
   assert.equal(plot.attrs['aria-valuenow'],'2');
   for(const [key,expected] of [['Home',1],['ArrowLeft',1],['ArrowRight',2],['End',7]]){
