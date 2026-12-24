@@ -117,36 +117,60 @@ export function excelTab({actor,api,request,mode,listImport=false,active,dirty,o
     if(!active())return;
     const notes=el('p',{class:'ex-caption'},'Review before saving. Excel expiry uses Asia/Beirut. Service changes can disconnect users, cancel scheduled renewals and reprice pending invoices. Blocking or changing expiry may end access. Changes save in batches of up to 100.');
     const summary=el('strong',{},ready.length+' to edit · '+missing.length+' new · '+unchanged+' unchanged or existing · '+skipped.length+' conflict'+(skipped.length===1?'':'s'));
-    const actions=el('div',{class:'ex-buttons'});
-    extras.replaceChildren(panel('Import review',summary,notes,actions));
+    extras.replaceChildren(panel('Import review',summary,notes));
     if(skipped.length)extras.append(report('Skipped rows',skipped,{row:'Row',user:'Username',reason:'Reason'}));
+    function choose(title,records,columns,action,verb){
+      const tally=el('strong',{'aria-live':'polite'});
+      function update(keys){
+        tally.textContent=keys.length+' of '+records.length+' selected';
+        action.disabled=!keys.length;
+        action.textContent=verb+' '+keys.length+' user'+(keys.length===1?'':'s');
+      }
+      const grid=table({rows:records,columns,rowKey:r=>r.row,selectable:true,
+        pageSize:15,search:'Search '+title.toLowerCase(),caption:title,onSelectionChange:update});
+      const controls=el('div',{class:'ex-buttons'},button('Select all '+records.length,()=>grid.setSelected(records.map(r=>r.row))),
+        button('Clear selection',()=>grid.clearSelection()),tally,action);
+      const area=el('div',{},controls,grid);
+      extras.append(panel(title,area));
+      update([]);
+      return {keys:()=>new Set(grid.getSelected()),lock:value=>{area.inert=value;}};
+    }
     if(edits.length){
-      extras.append(report('Changes to matching users',edits,{row:'Row',user:'Username',field:'Field',before:'Current',after:'New'}));
+      const byRow=new Map();
+      for(const e of edits){
+        if(!byRow.has(e.row))byRow.set(e.row,{row:e.row,username:e.user,changes:[]});
+        byRow.get(e.row).changes.push(e.field+' · '+e.before+' → '+e.after);
+      }
       const save=button('Confirm edits for '+ready.length+' user'+(ready.length===1?'':'s'),()=>run(async()=>{
-        save.disabled=true;
+        const keys=editList.keys(),selected=ready.filter(e=>keys.has(e.row));
+        if(!selected.length)return;
+        editList.lock(true);
         let updated=0;
-        for(const batch of groupRows(ready)){
+        for(const batch of groupRows(selected)){
           if(!active())return;
           await submit(batch,false,null,false);updated+=batch.length;onSaved();save.textContent=updated+' edits saved';say(updated+' users updated.');
         }
         save.textContent='Edits saved';
       }),'primary');
-      actions.append(save);
+      const editList=choose('Changes to matching users',[...byRow.values()],[
+        ...tableColumns({row:'Row',username:'Username'}),
+        {key:'changes',label:'Field · Current → New',filter:false,render:r=>el('div',{},...r.changes.map(text=>el('div',{},text)))}
+      ],save,'Confirm edits for');
     }
     if(missing.length){
-      extras.append(report('New users for Add Bulk',missing,{row:'Row',user:'Username',name:'Customer',service:'Service',reseller:'Reseller',details:'Other details'}));
       extras.append(el('p',{class:'ex-caption'},'New users use normal Add Bulk billing and activation dates. Source expiry and blocked status apply only to matches. New accounts need PPP setup.'));
-      if(adding)await preview(groups,unchanged,entries.length,owners);
-      else {
-        const add=button('Review Add Bulk charges',()=>run(async()=>{
-          adding=true;confirmed=0;add.disabled=true;
-          const candidates=missing.map(item=>({row:item.row,data:item.create}));
-          try{await preview(groupRows(candidates),unchanged,candidates.length,owners);host.scrollIntoView({block:'start'});}catch(e){add.disabled=false;throw e;}
-        }));
-        actions.append(add);
-      }
+      const add=button('Review Add Bulk charges',()=>run(async()=>{
+        const keys=addList.keys();
+        const candidates=missing.filter(item=>keys.has(item.row)).map(item=>({row:item.row,data:item.create}));
+        if(!candidates.length)return;
+        adding=true;confirmed=0;addList.lock(true);
+        try{await preview(groupRows(candidates),unchanged,candidates.length,owners,()=>addList.lock(false));host.scrollIntoView({block:'start'});}
+        catch(e){addList.lock(false);throw e;}
+      }),{variant:'primary'});
+      const addList=choose('New users for Add Bulk',missing.map(r=>({...r,username:r.user})),
+        tableColumns({row:'Row',username:'Username',name:'Customer',service:'Service',reseller:'Reseller',details:'Other details'}),add,'Review Add Bulk charges for');
     }
-    if(!adding||!missing.length)say('Preview ready. No changes saved.');
+    say('Select users separately in each list. Select all includes every page, even hidden search results.');
   }
   async function submit(batch,dry,quote,isAdd=adding){
     const body={mode:vendor?(isAdd?'create':'listusers'):mode,dry_run:dry,rows:batch.map(e=>e.data)};
@@ -168,7 +192,7 @@ export function excelTab({actor,api,request,mode,listImport=false,active,dirty,o
     return result;
   }
 
-  async function preview(groups,unchanged,total,owners){
+  async function preview(groups,unchanged,total,owners,onCancel){
     const current=adding?groups.slice(0,1):groups;
     const rows=[],totals=new Map();
     let quote,expiry;
@@ -206,7 +230,7 @@ export function excelTab({actor,api,request,mode,listImport=false,active,dirty,o
       {row:'Row',user:'Username',field:'Field',before:'Current',after:'New'});
     const confirm=button(adding?'Confirm charges & add '+amount:'Save '+count(amount),()=>run(async()=>{
       if(adding&&(!Number.isFinite(expiry)||Date.now()>=expiry)){
-        host.replaceChildren();await preview(groups,unchanged,total,owners);return;
+        host.replaceChildren();await preview(groups,unchanged,total,owners,onCancel);return;
       }
       host.replaceChildren();
       for(const batch of current){
@@ -219,7 +243,7 @@ export function excelTab({actor,api,request,mode,listImport=false,active,dirty,o
       if(adding&&groups.length>1){await preview(groups.slice(1),unchanged,total,owners);return;}
       say(count(confirmed)+(adding?' added. Set PPP passwords before clients connect. Administrators can use the PPP passwords tab.':' updated. Download a fresh list before editing again.'));
     }),{variant:'primary',icon:'check'});
-    const cancel=button('Cancel',()=>{host.replaceChildren();say(confirmed?count(confirmed)+' saved. Remaining rows cancelled.':'Preview cancelled. No changes saved.');},'quiet');
+    const cancel=button('Cancel',()=>{host.replaceChildren();if(!confirmed)onCancel?.();say(confirmed?count(confirmed)+' saved. Remaining rows cancelled.':'Preview cancelled. No changes saved.');},'quiet');
     const hint=adding?'Review wallet debits and unpaid invoices. PPP login stays disabled until you set a password for each new client.':
       current.length>1?'Each group of up to 100 saves separately. If one fails, earlier groups remain saved.':'Only the changes below will be saved.';
     const report=table({rows,columns,rowKey:r=>r.row+'-'+(r.field||r.user),pageSize:15,search:'Search preview',caption:'Excel import preview'});
