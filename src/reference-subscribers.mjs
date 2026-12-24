@@ -960,6 +960,17 @@ export function createReferenceSubscribers(ctx) {
     match=path.match(/^\/resellers\/([^/]+)$/);if(match)return only(['GET','PATCH','DELETE'],()=>respond(method==='GET'?api.getReferenceReseller(actor,decodeURIComponent(match[1])):method==='PATCH'?api.updateReferenceReseller(actor,decodeURIComponent(match[1]),body):api.deleteReferenceReseller(actor,decodeURIComponent(match[1]),body)));
     if(path==='/money/wallet')return only(['GET','POST'],()=>respond(method==='GET'?api.getWallet(actor,query):api.adjustWallet(actor,body)));
     if(path==='/money/wallet/pay-invoice')return only(['POST'],()=>respond(api.payInvoiceFromWallet(actor,body)));
+    if(path==='/money/preview')return only(['GET'],()=>{
+      const q=queryObject(query,['kind']),rid=id(q.reseller_id),code=currency();
+      choice(q.kind,['transfer','withdrawal'],'money request kind');
+      if(actor.role==='admin')scopedReseller(actor,rid);
+      else if(!moneyTargets(actor,q.kind).some(r=>r.id===rid))fail(404,'Reseller not found');
+      requireOpenReseller(rid);
+      const profile=resellerProfile(rid).settings;
+      return respond({currency:code,balance_cents:balance(accountFor({kind:'reseller',id:rid},code)),
+        credit_limit_cents:profile.credit_limit_cents??0,credit_limit_currency:profile.credit_limit_currency||code,
+        credit_enabled:creditLimit(get,rid,code)>0});
+    });
     if(path==='/money/targets')return only(['GET'],()=>respond({items:moneyTargets(actor,queryObject(query,['kind']).kind)}));
     if(['/money/transfers','/money/transfer'].includes(path))return only(['GET','POST'],()=>respond(method==='GET'?api.listTransfers(actor,query):api.createTransfer(actor,body),method==='POST'?201:200));
     if(['/money/withdrawals','/money/withdraw'].includes(path))return only(['POST'],()=>respond(api.createTransfer(actor,body,'withdrawal'),201));

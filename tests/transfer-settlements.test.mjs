@@ -487,11 +487,15 @@ test('direct child requests follow directory and action grants without moving pa
  patch(f.a.id,{dashboard_group_id:group.id});
  patch(child,{parent_reseller_id:f.a.id});
  const targets=kind=>f.get('/money/targets',{kind},parent).items.map(r=>r.id);
+ const preview=(kind,rid=child,who=parent)=>f.get('/money/preview',{kind,reseller_id:rid},who);
+ assert.equal(preview('transfer').balance_cents,0);
+ assert.throws(()=>preview('withdrawal'));
  assert.ok(targets('transfer').includes(child));
  assert.throws(()=>targets('withdrawal'));
  const withdrawal=()=>f.post('/money/withdrawals',{from_reseller_id:child,amount_cents:300,confirm_amount_cents:300,request_id:randomUUID()},parent);
  assert.throws(withdrawal);
  const other=f.post('/resellers',{login:'other-branch',name:'Other',password:randomUUID()});
+ assert.throws(()=>preview('transfer',other.id));
  assert.throws(()=>f.transfer({to_reseller_id:other.id},parent));
  assert.throws(()=>f.transfer({to_reseller_id:child,payment_status:'paid'},parent));
  assert.throws(()=>f.transfer({to_reseller_id:child,from_reseller_id:f.a.id},parent));
@@ -514,8 +518,11 @@ test('direct child requests follow directory and action grants without moving pa
  change(['withdraw_money','view_resellers']);
  assert.throws(()=>f.transfer({to_reseller_id:child},parent));
  const out=withdrawal();
+ assert.equal(preview('withdrawal').balance_cents,1310);
+ assert.equal(preview('withdrawal',child,f.admin).balance_cents,1310);
  assert.equal(out.status,'pending');
  f.action(f.action(out,'approve'),'mark-paid');
  assert.equal(f.wallet(f.b).balance_cents,1010);
+ assert.equal(preview('withdrawal').balance_cents,1010);
  assert.equal(f.wallet().balance_cents,0);
 });

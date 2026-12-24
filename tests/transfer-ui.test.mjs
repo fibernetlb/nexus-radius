@@ -45,6 +45,7 @@ function ui(t,actor={role:'admin'}) {
     if(path==='/plans'||path==='/resellers')return [];
     if(path.startsWith('/reference/transactions'))return {items:[]};
     if(path.startsWith('/reference/report?'))return {items:[],columns:['commission_cents']};
+    if(path.startsWith('/reference/money/preview?'))return {currency:'USD',balance_cents:12550,credit_limit_currency:'USD',credit_limit_cents:50000,credit_enabled:true};
     if(path.startsWith('/reference/money/targets?'))return {items:[{id:'self',login:'parent',name:'Parent'},{id:'child',login:'branch',name:'Branch'}]};
     if(path==='/reference/resellers')return {items:[{id:'r1',name:'Company'}]};
     if(path==='/reference/money/transfers/topup/payments'){
@@ -152,4 +153,12 @@ for(const action of ['transfer','withdraw'])test('reseller chooses a named accou
  await render('/money/'+action);
  const selector=main.all('select').find(s=>s.name==='reseller_id');
  assert.deepEqual(selector.options.map(o=>o.textContent),['Choose reseller','branch · Branch','parent · Parent (my account)']);
+ selector.value='child';await selector.emit('change');
+ const amount=main.all('input').find(e=>e.name==='amount_cents');
+ amount.value='25.25';await amount.emit('input');
+ for(const text of ['125.50','500.00',action==='transfer'?'150.75':'100.25'])assert.ok(main.textContent.includes(text),text);
+ amount.value='200';await amount.emit('input');
+ assert.equal(main.textContent.includes('Insufficient wallet funds'),action==='withdraw');
+ selector.value='';await selector.emit('change');
+ assert.ok(!main.textContent.includes('125.50'));
 });

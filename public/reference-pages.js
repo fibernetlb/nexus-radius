@@ -1666,13 +1666,42 @@ export function createReferencePages(ctx) {
   }
   async function moneyPage(main,path) {
     if(path==='/money/pending')return transferPage(main,true);
+    const preview=el('span',{class:'wallet-preview','aria-live':'polite'});
+    let wallet=null,sequence=0,rawAmount='';
+    function draw(){
+      if(!wallet)return;
+      const {balance_cents:current,currency:code,credit_limit_cents:limit}=wallet;
+      const raw=Number(rawAmount)*100,cents=Math.round(raw);
+      const valid=cents>0&&Number.isSafeInteger(cents)&&Math.abs(raw-cents)<=0.00001;
+      const next=valid?current+(withdraw?-cents:cents):null;
+      const metric=(title,value,accent='')=>el('span',{class:'wallet-metric '+accent},el('small',{},title),el('strong',{},value));
+      replace(preview,metric('Current balance',money(current,code)),
+        metric('Credit limit',money(limit,wallet.credit_limit_currency)+(limit&&!wallet.credit_enabled?' (inactive)':'')),
+        metric('New balance after posting',money(next,code),next<0?'negative':'projected'),
+        withdraw&&next!==null&&next<0?el('small',{class:'wallet-warning'},'Insufficient wallet funds. Credit cannot cover a withdrawal.'):null);
+    }
+    async function loadWallet(value){
+      const token=++sequence;
+      wallet=null;
+      caption.textContent=choices.find(c=>c.value===value)?.label||'';
+      preview.textContent=value?'Loading wallet…':'Choose a reseller to preview the wallet.';
+      if(!value)return;
+      try{
+        const data=await request('/money/preview?kind='+(withdraw?'withdrawal':'transfer')+'&reseller_id='+encodeURIComponent(value));
+        if(token!==sequence)return;
+        if(data.currency!==settings.billing_currency)throw Error('Currency changed. Refresh this page.');
+        wallet=data;draw();
+      }catch(error){if(token===sequence)preview.textContent=error.message;}
+    }
     const withdraw=path.endsWith('/withdraw'),
       resellers=items(await collection(actor.role==='admin'?'/resellers':'/money/targets?kind='+(withdraw?'withdrawal':'transfer'))),
       choices=resellers.map(r=>option(r.id,resellerCaption(r.login,r.name)+(r.id===actor.reseller_id?' (my account)':'')))
         .sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true,sensitivity:'base'})),
       caption=el('span',{'aria-live':'polite',style:'overflow-wrap:anywhere'}),
-      fields=[select('reseller_id','Reseller',[emptyOption('Choose reseller'),...choices],{required:true,help:caption,onChange:value=>{caption.textContent=choices.find(c=>c.value===value)?.label||'';}}),number('amount_cents',`Amount (${settings.billing_currency} cents)`,{min:1,required:true}),number('confirm_amount_cents','Confirm amount (cents)',{min:1,required:true}),text('comment','Comment',{type:'textarea',wide:true}),...(!withdraw?[select('method','Money Transfer Method',transferMethods),select('payment_status','Payment',[{value:'paid',label:'Paid',disabled:actor.role!=='admin'},option('not_paid','Not paid yet')])]:[])];
+      fields=[select('reseller_id','Reseller',[emptyOption('Choose reseller'),...choices],{required:true,help:caption,onChange:loadWallet}),number('amount_cents',`Amount (${settings.billing_currency} cents)`,{min:1,required:true,props:{oninput:e=>{rawAmount=e.target.value;draw();}}}),section(preview),number('confirm_amount_cents','Confirm amount (cents)',{min:1,required:true}),text('comment','Comment',{type:'textarea',wide:true}),...(!withdraw?[select('method','Money Transfer Method',transferMethods),select('payment_status','Payment',[{value:'paid',label:'Paid',disabled:actor.role!=='admin'},option('not_paid','Not paid yet')])]:[])];
     replace(main,heading('Money Management'),message(actor.role==='reseller'?'Subreseller requests require approval. Only the selected wallet is affected.':withdraw?'Take money out of a reseller’s local balance.':'With funding on approval enabled, the full transfer reaches the reseller wallet on approval. Record later installments under Admin Transfers. No external payment is sent.'),editor(withdraw?'Withdraw Money':'Transfer Money',fields,{values:{payment_status:actor.role==='admin'?'paid':'not_paid'},submitLabel:actor.role==='reseller'?(withdraw?'Request withdrawal':'Request top-up'):withdraw?'Withdraw money':'Add money',save:values=>{if(values.amount_cents!==values.confirm_amount_cents)throw Error('The amount and confirmation must match');const owner=values.reseller_id;if(!resellers.some(r=>r.id===owner))throw Error('Choose a reseller');delete values.reseller_id;return request(withdraw?'/money/withdrawals':'/money/transfers',{method:'POST',body:{...values,[withdraw?'from_reseller_id':'to_reseller_id']:owner,currency:settings.billing_currency,request_id:crypto.randomUUID()}});},afterSave:()=>groupAllows(actor,'/money/pending')?navigate('/money/pending'):refresh()}));
+    rawAmount=main.querySelector('form')?.elements?.namedItem('amount_cents')?.value||'';
+    await loadWallet(main.querySelector('form')?.elements?.namedItem('reseller_id')?.value||'');
   }
   async function cancellationPage(main) {
     const [data,users]=await Promise.all([request('/users/cancel-line'),request('/users?page_size=500')]);
