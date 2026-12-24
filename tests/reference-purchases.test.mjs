@@ -134,3 +134,9 @@ test('actual createService reference dispatch wires purchase quotes, creation, r
  const rows=[f.row(),f.row()],preview=ref('POST','/users/bulk',{mode:'create',dry_run:true,rows});assert.equal(f.wallet(),6000);const batch=ref('POST','/users/bulk',{mode:'create',dry_run:false,request_id:randomUUID(),rows,batch_quote_token:preview.batch_quote_token});assert.equal(batch.items.length,2);assert.equal(f.wallet(),4000);
  const direct=ref('POST','/users',f.row(),f.admin);assert.equal(direct.purchase.invoice.status,'pending');assert.equal(direct.purchase.payment_mode,'unpaid_invoice');assert.equal(direct.user.valid_until,null);
 });
+test('bulk wallet refusal identifies the failing row and rolls back earlier rows',t=>{
+ const f=fixture(t);f.topup(1500);
+ const rows=[f.row(),f.row()],before=f.snapshot();
+ assert.throws(()=>f.api.bulkUsers(f.partners[0],{mode:'create',dry_run:true,rows}),/Row 2 — Insufficient/);
+ assert.deepEqual(f.snapshot(),before);
+});

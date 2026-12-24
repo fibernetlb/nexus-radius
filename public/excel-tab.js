@@ -47,8 +47,14 @@ export function excelTab({actor,api,request,mode,inlinePasswords=false,listImpor
   const guide=actor.role==='admin'?el('p',{class:'ex-caption'},'ListUsers.xlsx · '+(adding?'Add missing usernames only. Existing users are skipped.':'Match exact usernames. Preview replacements and new users separately.')+' Blank cells preserve saved values. Invalid MAC addresses and N/A are ignored. Profile edits exclude passwords, balances and prices.'):null;
   const view=el('div',{class:'ex-work'},panel({label:'Excel workbook'},el('div',{class:'ex-tools'},note,actions),guide,inline?el('p',{class:'ex-caption'},'Upload ListUsers.xlsx or a sheet with Username and Password text columns to review PPP passwords here.'):null,info,status),extras,host,passwordArea);
   view.clearPasswords=clearPasswords;
-  let busy=false,confirmed=0;
+  const addNames=new Map();
+  let busy=false,confirmed=0,addStatus,unlockAdd;
   function say(text,error=false){
+    if(addStatus&&adding){
+      addStatus.textContent=text;
+      addStatus.classList.toggle('error',error);
+      if(error){if(!confirmed)unlockAdd?.();addStatus.scrollIntoView({block:'center'});}
+    }
     status.textContent=text;status.classList.toggle('error',error);
   }
   async function run(action){
@@ -91,7 +97,7 @@ export function excelTab({actor,api,request,mode,inlinePasswords=false,listImpor
     if(!file)return;
     input.value='';
     run(async()=>{
-      clearPasswords();host.replaceChildren();extras.replaceChildren();confirmed=0;adding=mode==='create';vendor=false;
+      addNames.clear();addStatus=unlockAdd=null;clearPasswords();host.replaceChildren();extras.replaceChildren();confirmed=0;adding=mode==='create';vendor=false;
       if(dirty())throw Error('Save or discard your table edits before uploading a workbook.');
       if(!/\.xlsx$/i.test(file.name)||file.size>24*1024*1024)throw Error('Choose a .xlsx workbook up to 24 MB.');
       say('Reading the workbook in this browser…');
@@ -194,13 +200,19 @@ export function excelTab({actor,api,request,mode,inlinePasswords=false,listImpor
       ],save,'Confirm edits for');
     }
     if(missing.length){
+      for(const item of missing)addNames.set(item.row,item.reseller);
       extras.append(el('p',{class:'ex-caption'},'New users use normal Add Bulk billing and activation dates. Source expiry and blocked status apply only to matches. New accounts need PPP setup.'));
       const add=button('Review Add Bulk charges',()=>run(async()=>{
         const keys=addList.keys();
         const candidates=missing.filter(item=>keys.has(item.row)).map(item=>({row:item.row,data:item.create}));
         if(!candidates.length)return;
+        if(!addStatus){
+          addStatus=el('p',{class:'ex-status',role:'alert'});
+          add.parentElement.after(addStatus);
+          unlockAdd=()=>addList.lock(false);
+        }
         adding=true;confirmed=0;addList.lock(true);
-        try{await preview(groupRows(candidates),unchanged,candidates.length,owners,()=>addList.lock(false));host.scrollIntoView({block:'start'});}
+        try{await preview(groupRows(candidates),unchanged,candidates.length,owners,()=>addList.lock(false));host.style.scrollMarginTop='150px';host.scrollIntoView({block:'start'});}
         catch(e){addList.lock(false);throw e;}
       }),{variant:'primary'});
       const addList=choose('New users for Add Bulk',missing.map(r=>({...r,username:r.user})),
@@ -219,7 +231,12 @@ export function excelTab({actor,api,request,mode,inlinePasswords=false,listImpor
     try{result=await request('/users/bulk',{method:'POST',body});}
     catch(error){
       const match=/^Row (\d+) — (.*)$/.exec(error.message);
-      const row=batch[error.row_index??(Number(match?.[1])-1)]?.row;
+      const entry=batch[error.row_index??(Number(match?.[1])-1)],row=entry?.row;
+      if(isAdd&&row){
+        const label=addNames.get(row);
+        throw Error(['Excel row '+row,entry.data.username,label,match?.[2]||error.message,
+          dry?'No users added or charged in this batch. Correct the issue or deselect the affected rows and review again.':'Check the user list before retrying.'].filter(Boolean).join(' · '));
+      }
       if(row)throw Error('Clients row '+row+' · '+(match?.[2]||error.message));
       throw error;
     }
@@ -278,6 +295,7 @@ export function excelTab({actor,api,request,mode,inlinePasswords=false,listImpor
       }
       if(!active())return;
       if(adding&&groups.length>1){await preview(groups.slice(1),unchanged,total,owners);return;}
+      if(adding&&addStatus)addStatus.parentElement.replaceChildren(addStatus);
       if(passwordFile&&active())await inline.reviewFile(passwordFile);
       say(count(confirmed)+(adding?' added. Set PPP passwords before clients connect. Use password review for eligible accounts.':' updated. Download a fresh list before editing again.'));
     }),{variant:'primary',icon:'check'});
