@@ -814,7 +814,13 @@ export function createService({ dbPath = ':memory:', encryptionKey, timezone = '
         }
         run('INSERT INTO payments VALUES(?,?,?,?,?,?)', randomId(), id, amount, reference, actor.id, iso());
         run('UPDATE invoices SET status=\'paid\',paid_at=? WHERE id=?', iso(), id);
-        if (fresh.kind === 'service') run('UPDATE subscribers SET valid_until=? WHERE id=?', validUntil, sub.id);
+        if (fresh.kind === 'service') {
+          // Only a paid renewal crossing expiry needs a new authorization.
+          // Use the same fresh, locally admitted session guard as plan changes.
+          const expiry=Date.parse(sub.valid_until),paidAt=Date.now();
+          run('UPDATE subscribers SET valid_until=? WHERE id=?', validUntil, sub.id);
+          if(expiry<=paidAt&&Date.parse(validUntil)>paidAt)disconnectForPlanChange(sub.id);
+        }
         else if (fresh.kind === 'static_ip') commerce.completePayment(fresh, sub);
         else if (fresh.kind === 'refill') policies.completeRefill(fresh, sub);
         else fail(400, 'Unsupported invoice kind');

@@ -66,7 +66,7 @@ function fixture(t, imported) {
   return { s, actor, create, pay, expire, authorize, start, request };
 }
 
-test('renewal restores the paid static lease on next authorization without editing the rental or disconnecting an expired-pool session', t => {
+test('renewal restores the paid static lease on next authorization and reconnects the locally admitted expired session without editing the rental', t => {
   const { s, actor, create, pay, expire, authorize, start } = fixture(t);
   const sub = create({ framed_pool: 'regular' }); pay(sub);
   const tariff = s.createStaticPrice(actor, { months: 2, price_cents: 500, currency: 'USD' });
@@ -79,6 +79,7 @@ test('renewal restores the paid static lease on next authorization without editi
   const restricted = authorize(sub);
   assert.deepEqual(restricted['reply:Framed-Pool'].value, ['expired']);
   assert.equal(restricted['reply:Framed-IP-Address'], undefined);
+  s.recordRadiusPostAuth({nas_ip:'192.0.2.10',username_hex:Buffer.from(sub.username).toString('hex'),reply_code:'Access-Accept'});
   start(sub);
   const [initial] = s.pendingActions();
   assert.equal(initial.disconnect, false);
@@ -89,7 +90,8 @@ test('renewal restores the paid static lease on next authorization without editi
   assert.equal(renewed['reply:Framed-Pool'], undefined);
   assert.equal(s.listStaticIps(actor)[0].valid_until, lease.valid_until);
   assert.equal(s.listStaticIps(actor)[0].lease_id, lease.lease_id);
-  assert.ok(!s.pendingActions().some(action => action.disconnect));
+  assert.deepEqual(s.pendingActions().map(a=>a.disconnect),[true]);
+  assert.equal(s.pendingActions().length,1);
 });
 
 function changeToDailyFup(t, { expired = true, changeDns = false } = {}) {
@@ -158,4 +160,29 @@ test('missing or invalid expiration cannot authorize or retain access even on an
   s.db.prepare('UPDATE subscribers SET valid_until=? WHERE id=?').run('invalid-date', sub.id);
   assert.throws(() => authorize(sub), { status: 403 });
   assert.equal(s.pendingActions()[0]?.disconnect, true);
+});
+
+test('renewing an active subscriber preserves the live session',t=>{
+  const {s,actor,create,pay,start,authorize}=fixture(t);
+  const sub=create();pay(sub);authorize(sub);
+  s.recordRadiusPostAuth({nas_ip:'192.0.2.10',username_hex:Buffer.from(sub.username).toString('hex'),reply_code:'Access-Accept'});
+  start(sub,'100.65.98.11');
+  for(const action of s.pendingActions())s.completeAction(action.id,true,'Applied');
+  const before=s.listSubscribers(actor)[0].valid_until;
+  s.createInvoice(actor,{subscriber_id:sub.id});pay(sub);
+  assert.ok(s.listSubscribers(actor)[0].valid_until>before);
+  assert.ok(!s.pendingActions().some(a=>a.disconnect));
+  assert.equal(s.db.prepare('SELECT force_disconnect FROM sessions WHERE subscriber_id=?').get(sub.id).force_disconnect,0);
+});
+
+test('expired renewal skips foreign accounting and does not act at invoice creation',t=>{
+  const {s,actor,create,pay,start,expire}=fixture(t);
+  const sub=create();pay(sub);expire(sub);start(sub);
+  s.db.prepare('DELETE FROM accounting_admissions WHERE session_id IN (SELECT id FROM sessions WHERE subscriber_id=?)').run(sub.id);
+  const state=()=>s.db.prepare('SELECT force_disconnect FROM sessions WHERE subscriber_id=?').get(sub.id).force_disconnect;
+  s.createInvoice(actor,{subscriber_id:sub.id});
+  assert.equal(state(),0);
+  pay(sub);
+  assert.equal(state(),0);
+  assert.ok(!s.pendingActions().some(a=>a.disconnect));
 });
