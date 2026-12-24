@@ -1371,6 +1371,8 @@ export function createReferencePages(ctx) {
   async function subservices(main,path,query){
     const id=query.get('reseller_id'),data=await request(path+(id?'?reseller_id='+encodeURIComponent(id):''));
     const {partners,services,currency,selected,unavailable=[]}=data;
+    const alphabetical=new Intl.Collator('en',{numeric:true,sensitivity:'base'});
+    partners.sort((a,b)=>alphabetical.compare(a.login||a.name,b.login||b.name));
     const title=heading('Subreseller Services');
     if(!partners.length)return replace(main,title,message('No direct subresellers.'));
     const option=(value,label,selected=false)=>el('option',{value,selected},label);
@@ -1502,7 +1504,8 @@ export function createReferencePages(ctx) {
     profit.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();apply.click()}};
     const pricing=el('div',{class:'ss-profit'},el('label',{},'Default profit on cost (%)',profit),apply,el('label',{},auto,'Auto-update prices'));
     const grid=el('fieldset',{},allSales(true),el('table',{'aria-label':'Subreseller service prices and limits'},
-      el('thead',{},el('tr',{},labels.map((label,i)=>el('th',{scope:'col'},i===labels.length-1?allSales(false):label)))),el('tbody',{},rows.map(r=>r.tr),readonly)));
+      el('thead',{},el('tr',{},labels.map((label,i)=>el('th',{scope:'col'},i===labels.length-1?allSales(false):label)))),el('tbody',{},[...rows.map((r,i)=>({tr:r.tr,name:services[i].name})),...readonly.map((tr,i)=>({tr,name:unavailable[i].name}))]
+        .sort((a,b)=>alphabetical.compare(a.name,b.name)).map(r=>r.tr))));
     async function submit(){
       if(auto.checked&&(!profit.reportValidity()||rows.some(r=>!r.custom.reportValidity())||!calculate()))return;
       const changed=sync();
@@ -1570,6 +1573,14 @@ export function createReferencePages(ctx) {
     };
     const grid=resellerGrid({rows:accounts,allRows:rows,actor,request,toast,refresh,settings,openAccount,loginAs:ctx.loginAs});
     const columns=grid?.columns??['name','login',{key:'Parent',label:'Parent',filter:true},'total_users','active_users','online_users','status',{key:'balance',label:'Balance',render:r=>r.wallet?.length?r.wallet.map(w=>money(w.balance_cents,w.currency)).join(' · '):money(0,settings.billing_currency)},{key:'credit_limit_cents',label:'Credit limit',render:r=>money(r.credit_limit_currency===settings.billing_currency?r.credit_limit_cents:0,settings.billing_currency)},{key:'outstanding_by_currency',label:'Unpaid purchases',render:r=>r.outstanding_by_currency?.length?r.outstanding_by_currency.map(w=>money(w.amount_cents,w.currency)).join(' · '):'—'}];
+    if(actor.role==='reseller'&&!actor.read_only&&accounts.some(r=>Number.isInteger(r.password_revision))){
+      columns.splice(2,0,{key:'dashboardPassword',label:'Dashboard password',filter:false,sortable:false,
+        render:r=>!Number.isInteger(r.password_revision)?'—':button('Change password',()=>modalEditor('Change password · '+r.login,[
+          text('new_password','New dashboard password',{type:'password',required:true,revealPassword:true,
+            autocomplete:'new-password',props:{minlength:1,maxlength:1024},help:'This signs the subreseller out of the dashboard.'})
+        ],{key:'/resellers/subpassword/'+r.id,submitLabel:'Change password',success:'Dashboard password changed',
+          save:values=>request('/resellers/subpassword',{method:'POST',body:{reseller_id:r.id,login:r.login,revision:r.password_revision,new_password:values.new_password}})}))});
+    }
     replace(main,heading(adminOnly?'List Admin Resellers':'List Resellers',[
       button('Download',()=>exportCsv(visible,'resellers')),
       grid&&groupAllows(actor,'/resellers/add')?button('Add Reseller',()=>navigate('/resellers/add'),{variant:'primary'}):null

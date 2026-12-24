@@ -540,6 +540,13 @@ export function createReferenceSubscribers(ctx) {
           outstanding_by_currency:outstandingPurchases(child.id),directory_only:true});
       }
     }
+    if(ctx.hasGrant?.(actor,'change_subreseller_passwords')&&ctx.hasGrant(actor,'view_resellers')){
+      for(const child of rows){
+        if(child.parent_reseller_id!==actor.reseller_id||child.id===actor.reseller_id||!child.login)continue;
+        const profile=resellerProfile(child.id);
+        if(canManageGroup(actor,profile.settings.dashboard_group_id))child.password_revision=profile.revision;
+      }
+    }
     const visible=rows.filter(row=>(!q.permission_group||row.permission_group===q.permission_group)&&
       (!search||[row.name,row.login,row.phone,row.contact_email].join(' ').toLowerCase().includes(search)));
     if(!global)visible.sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
@@ -802,6 +809,26 @@ export function createReferenceSubscribers(ctx) {
     match=path.match(/^\/line-requests\/([^/]+)\/(approve|reject|withdraw)$/);if(match)return only(['POST'],()=>respond(api.decideLineRequest(actor,decodeURIComponent(match[1]),match[2],body)));
     if(path==='/customers')return only(['GET','POST'],()=>respond(method==='GET'?api.listCustomers(actor,query):api.createCustomer(actor,body),method==='POST'?201:200));
     match=path.match(/^\/customers\/([^/]+)$/);if(match)return only(['GET','PATCH','DELETE'],()=>respond(method==='GET'?api.getCustomer(actor,decodeURIComponent(match[1])):method==='PATCH'?api.updateCustomer(actor,decodeURIComponent(match[1]),body):api.deleteCustomer(actor,decodeURIComponent(match[1]),body)));
+    if(path==='/resellers/subpassword')return only(['POST'],()=>respond(tx(()=>{
+      actorCheck(actor);
+      keys(body,['reseller_id','revision','login','new_password']);
+      if(actor.role!=='reseller'||actor.read_only||!actor.reseller_id||
+        !ctx.hasGrant(actor,'view_resellers')||!ctx.hasGrant(actor,'change_subreseller_passwords'))
+        fail(403,'Subreseller password permission required');
+      const target=id(body.reseller_id),profile=resellerProfile(target);
+      if(target===actor.reseller_id||profile.deleted_at||profile.parent_reseller_id!==actor.reseller_id||
+        !canManageGroup(actor,profile.settings.dashboard_group_id))
+        fail(403,'Choose a direct subreseller within your permissions');
+      revision(body,profile.revision);
+      const op=primaryResellerOperator(target);
+      if(!op||op.email!==body.login)fail(409,'Dashboard login changed. Reload the reseller list.');
+      const hash=hashPassword(resellerPassword(body.new_password));
+      run('UPDATE operators SET password_hash=? WHERE id=?',hash,op.id);
+      run('DELETE FROM login_sessions WHERE operator_id=?',op.id);
+      run('UPDATE reference_reseller_profiles SET revision=revision+1,updated_at=? WHERE reseller_id=?',iso(),target);
+      audit(actor,'Subreseller dashboard password changed',op.email,target);
+      return {changed:true};
+    })));
     if(path==='/resellers/subservices')return only(['GET','POST'],()=>{
       actorCheck(actor);
       if(method==='POST'){

@@ -346,3 +346,29 @@ test('ListUsers dry run and commit preserve identity, validate ownership and rej
  assert.equal(read().reseller_id,b.id);assert.equal(read().username,username);assert.equal(read().status,'suspended');
  assert.throws(()=>post(false),{status:409});
 });
+
+test('group password reset is limited to current direct children within the parent grants',t=>{
+ const f=fixture(t),a=f.reseller('parent'),b=f.reseller('branch'),c=f.reseller('leaf'),d=f.reseller('outside');
+ const patch=(r,fields,revision=0)=>f.write('/resellers/'+r.id,{revision,...fields},'PATCH');
+ patch(b,{parent_reseller_id:a.id});patch(c,{parent_reseller_id:b.id});
+ const reset=(target,extra={})=>f.s.referenceRequest({actor:a.actor,path:'/resellers/subpassword',method:'POST',query:{},
+   body:{reseller_id:target.id,login:target.email,revision:1,new_password:'!',...extra}}).data;
+ assert.throws(()=>reset(b),{status:403});
+ const group=f.write('/permissions/groups',{name:'Parent account',permissions:['view_resellers','change_subreseller_passwords']});
+ patch(a,{dashboard_group_id:group.id});
+ for(const r of [a,c,d])assert.throws(()=>reset(r),{status:403});
+ assert.throws(()=>reset(b,{login:c.email}),{status:409});
+ assert.throws(()=>reset(b,{new_password:''}),{status:400});
+ assert.throws(()=>reset(b,{login_status:'active'}),{status:400});
+ assert.deepEqual(reset(b),{changed:true});
+ assert.throws(()=>reset(b),{status:409});
+ const session=f.s.login(b.email,'!');
+ reset(b,{revision:2,new_password:'?'});
+ assert.equal(f.s.authenticate(session.token),null);
+ assert.equal(f.s.login(b.email,'?').actor.reseller_id,b.id);
+ const privileged=f.write('/permissions/groups',{name:'Restricted',permissions:['manage_nas']});
+ patch(b,{dashboard_group_id:privileged.id},3);
+ assert.throws(()=>reset(b,{revision:4}),{status:403});
+ patch(b,{dashboard_group_id:'',parent_reseller_id:d.id},4);
+ assert.throws(()=>reset(b,{revision:5}),{status:403});
+});
