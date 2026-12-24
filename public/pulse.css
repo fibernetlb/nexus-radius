@@ -731,3 +731,26 @@ html[data-pulse] .pl-services .pl-name{white-space:normal;overflow-wrap:anywhere
 .ex-listusers .rf-table-scroll td{vertical-align:top}
 .ex-listusers .rf-table-scroll td:nth-child(n+3){min-width:118px}
 .ex-listusers .rf-table-scroll td:nth-child(n+4){min-width:155px}
+
+/* Keep wide dashboard text readable without stretching a whole column. */
+html[data-pulse] :is(.rf-main,dialog) table :is(th,td):not([colspan]) {
+  max-width:50ch;
+  overflow-wrap:anywhere;
+}
+html[data-pulse] :is(.rf-main,dialog) table :is(th,td).rf-long-text,
+html[data-pulse] :is(.rf-main,dialog) table .rf-long-text :is(span,bdi,strong,a,p,small) {
+  white-space:normal;
+  overflow-wrap:anywhere;
+}
+@media(max-width:540px){
+  html[data-pulse] :is(.rf-main,dialog) table :is(th,td).rf-long-text {max-width:min(50ch,75vw)}
+}
+html[data-pulse] :is(.rf-main,dialog) table.rf-table:has(.rf-long-text) {
+  width:max-content;
+  min-width:0;
+}
+html[data-pulse] :is(.rf-main,dialog) .rf-table .rf-long-text > :is(div,span,bdi,p,strong,a) {
+  max-width:min(50ch,75vw);
+  white-space:normal;
+  overflow-wrap:anywhere;
+}

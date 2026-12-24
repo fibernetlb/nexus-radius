@@ -925,6 +925,10 @@ export function referenceTable({ footer, columns = [], rows = [], initialSort = 
       if (!event.repeat) selectRow(key,!selected.has(key));
     });
   }
+  function wrapLongText(cell){
+    cell.classList.toggle('rf-long-text',(cell.textContent||'').length>50);
+  }
+  for(const th of headerRow.children)wrapLongText(th);
   const emptyRow = el('tr', {}, el('td', { colspan: columns.length + Number(selectable), class: 'rf-empty' },el('span',{class:'rf-empty-text'},emptyText)));
   function render(patch = false) {
     const filtered = filteredRows(), pages = Math.max(1, Math.ceil(filtered.length / pageSize)); page = Math.max(1, Math.min(page, pages));
@@ -949,6 +953,7 @@ export function referenceTable({ footer, columns = [], rows = [], initialSort = 
           if (Object.is(previous.values[index],values[index])) return;
           const td = previous.tr.children[index+Number(selectable)];
           td.replaceChildren(column.render ? column.render(row,value(row,column)) : String(values[index] ?? '—'));
+          wrapLongText(td);
         });
         const label = row.username || row.name || key;
         if (rowSelection && previous.label !== label) previous.checkbox.setAttribute('aria-label','Select '+String(label));
@@ -961,6 +966,7 @@ export function referenceTable({ footer, columns = [], rows = [], initialSort = 
         tr.append(el('td', {class:'rf-check-column'},checkbox));
       }
       columns.forEach(column => tr.append(el('td', { class: column.className || '', ...(column.align ? { style: { textAlign: column.align } } : {}) }, column.render ? column.render(row, value(row, column)) : value(row, column) ?? '—')));
+      for(const cell of tr.children)wrapLongText(cell);
       if (rowSelection) enableRowSelection(tr,key);
       else if (onRowClick) { tr.tabIndex = 0; tr.classList.add('rf-clickable-row'); const act = e => { if (e.target.closest('button,a,input,select,textarea,label')) return; onRowClick(row); }; tr.addEventListener('click', act); tr.addEventListener('keydown', e => { if (e.target === tr && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onRowClick(row); } }); }
       if (liveRows || rowSelection) next.set(key,{tr,checkbox,values,label:row.username || row.name || key});
