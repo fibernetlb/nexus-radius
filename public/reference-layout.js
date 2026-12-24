@@ -985,7 +985,7 @@ export function referenceTable({ footer, columns = [], rows = [], initialSort = 
   columns.forEach(column => {
     const th = el('th', { scope: 'col', ...(column.width ? { style: { width: column.width } } : {}), ...(column.sortable === false ? {} : { 'aria-sort': 'none' }) });
     if (column.sortable === false) th.append(column.label || ''); else { const button = el('button', { type: 'button', class: 'rf-sort-button', onclick: () => { ascending = sortKey === column.key ? !ascending : true; sortKey = column.key; page = 1; renderFromTop(); } }, column.label, referenceIcon('down')); th.append(button); sortHeaders.set(column.key, th); }
-    if(column.maxChars){
+    if(column.maxChars&&typeof table.style?.setProperty==='function'){
       widthKeys.set(column.key,'--rf-width-'+widthKeys.size);
       wrapper.setColumnWidth(column.key,column.maxChars);
       sizeCell(th,column);
@@ -1082,7 +1082,7 @@ export function referenceTable({ footer, columns = [], rows = [], initialSort = 
   }
   function wrapLongText(cell){
     const long=(cell.textContent||'').length>50;
-    cell.classList.toggle('rf-long-text',long&&!cell.querySelector?.('input,select,textarea,button,canvas,svg,[role="tooltip"]'));
+    cell.classList?.toggle?.('rf-long-text',long&&!cell.querySelector?.('input,select,textarea,button,canvas,svg,[role="tooltip"]'));
   }
   let tip,owner,hold,suppress;
   function closeTip(){
