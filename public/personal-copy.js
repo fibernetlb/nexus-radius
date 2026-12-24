@@ -1,4 +1,4 @@
-// Single-account, explicit opt-in. Only the value submitted by the operator
+// Explicit opt-in. Only the value submitted by the operator
 // can be saved. Account credentials are never requested back from the server.
 import {referenceElement as el,referenceIcon} from './reference-layout.js';
 
@@ -31,13 +31,40 @@ export async function openEntry(address,{key,iv,data},context){
 }
 
 // IndexedDB can clone non-extractable CryptoKeys. No plaintext fallback.
-async function stored(address,action,value){
+async function openStore(){
   const db=await new Promise((resolve,reject)=>{
     const request=indexedDB.open('nexus-personal-entries',1);
     request.onupgradeneeded=()=>request.result.createObjectStore('entries');
     request.onerror=()=>reject(request.error);
     request.onsuccess=()=>resolve(request.result);
   });
+  return db;
+}
+export async function saveImportedCopies(actor,rows,contexts){
+  if(actor?.role!=='admin'||actor.admin_view||actor.read_only||!actor.id)throw Error('Administrator required.');
+  const saved=rows.filter(row=>Object.hasOwn(row,'password'));
+  if(!saved.length||contexts&&contexts.length!==saved.length)throw Error('Invalid copy selection.');
+  const entries=[];
+  // Finish encryption before starting one atomic IndexedDB transaction.
+  for(let start=0;start<saved.length;start+=32){
+    entries.push(...await Promise.all(saved.slice(start,start+32).map(async(row,i)=>{
+      const address=copyAddress(actor,'subscriber',row.id);
+      return [address,contexts?await sealEntry(address,row.password,contexts[start+i]):null];
+    })));
+  }
+  const db=await openStore();
+  try{
+    await new Promise((resolve,reject)=>{
+      const tx=db.transaction('entries','readwrite'),store=tx.objectStore('entries');
+      tx.oncomplete=()=>resolve();
+      tx.onabort=()=>reject(tx.error);
+      try{for(const [key,value] of entries)value?store.put(value,key):store.delete(key);}
+      catch(error){tx.abort();reject(error);}
+    });
+  }finally{db.close();}
+}
+async function stored(address,action,value){
+  const db=await openStore();
   try{
     return await new Promise((resolve,reject)=>{
       const tx=db.transaction('entries',['get','exists'].includes(action)?'readonly':'readwrite');

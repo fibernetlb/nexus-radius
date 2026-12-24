@@ -1,4 +1,5 @@
 import {referenceElement as el,referenceButton as button,referencePanel as panel,referenceTable as table} from './reference-layout.js';
+import {saveImportedCopies} from './personal-copy.js';
 import {readXlsx} from './subscriber-xlsx.js';
 import {parsePppTemplate} from './ppp-template.js';
 import {selectedDirectory} from './user-selection.js';
@@ -51,6 +52,8 @@ export function pppReview({actor,api,active,dirty,lock,onSaved,onCancel,selected
   function showReview(){
     const {approval,rows,pending,skipped,unmatched}=draft;
     const check=el('input',{type:'checkbox',checked:false,autocomplete:'off'});
+    const keep=actor.role==='admin'&&!actor.admin_view&&globalThis.crypto?.subtle?
+      el('input',{type:'checkbox',autocomplete:'off'}):null;
     const confirm=el('label',{class:'ppp-replace'},check,'Replace '+count(approval.replace_count)+' existing PPP passwords');
     const admin=el('input',{type:'password',required:true,autocomplete:'current-password',maxlength:actor.role==='reseller'?1024:256});
     const code=el('input',{type:'password',autocomplete:'one-time-code',inputmode:'numeric',maxlength:6,required:true});
@@ -79,23 +82,25 @@ export function pppReview({actor,api,active,dirty,lock,onSaved,onCancel,selected
     form.addEventListener('submit',event=>{
       event.preventDefault();
       if(!draft||save.disabled||!admin.value||approval.requires_code&&!code.value)return;
-      return run(()=>apply(check.checked,admin,code));
+      return run(()=>apply(check.checked,admin,code,keep?.checked===true));
     });
     update();
     review.replaceChildren(panel('Review PPP passwords',summary,approval.replace_count?confirm:null,
       el('p',{},'Changes take effect at the next login. A router using a different password will fail to reconnect.'),
+      keep?el('label',{class:'ppp-replace'},keep,'Keep encrypted copies on this browser'):null,
+      keep?el('p',{class:'ex-caption'},'Anyone using your signed-in account here can reveal a saved copy in Edit User. Leave unchecked to remove older local copies for updated users.'):null,
       form,preview,unmatched));
     window.addEventListener('pagehide',reset);
     timer=setTimeout(()=>{reset();onCancel();say('Preview expired. Start a new review.');},10*60*1000);
   }
-  async function apply(replace,admin,code){
+  async function apply(replace,admin,code,retain){
     const {approval,rows,pending}=draft;
     const replacements=replace?approval.replace_count:0,total=approval.new_count+replacements;
     if(!total)return;
     if(replacements&&!window.confirm('Replace '+count(replacements)+' saved PPP passwords? Clients must use the matching passwords at their next login.')){
       admin.value='';code.value='';return;
     }
-    const body={phase:'apply',preview_token:approval.preview_token,confirmed_total:total,confirm_replacements:replacements,
+    const body={phase:'apply',...(retain?{personal_copy:true}:{}),preview_token:approval.preview_token,confirmed_total:total,confirm_replacements:replacements,
       proof:{current_password:admin.value,...(approval.requires_code?{code:code.value}:{})},
       rows:rows.map(row=>pending.has(row.id)||replace?{...row}:identity(row))};
     admin.value='';code.value='';
@@ -103,9 +108,17 @@ export function pppReview({actor,api,active,dirty,lock,onSaved,onCancel,selected
     try{
       const result=await api(endpoint,{method:'POST',body,timeoutMs:90000});
       if(result?.updated!==total||result?.replaced!==replacements||result?.skipped!==rows.length-total)throw Error();
+      let notice='';
+      if(actor.role==='admin'&&!actor.admin_view){
+        try{
+          if(retain&&!Array.isArray(result.copy_contexts))throw Error();
+          await saveImportedCopies(actor,body.rows,retain?result.copy_contexts:null);
+          if(retain)notice=' Encrypted copies saved on this browser.';
+        }catch{notice=' Import succeeded, but browser copies could not be updated. Older copies may be outdated.';}
+      }
       reset();
       onSaved();
-      if(active())say('Saved '+count(total)+' PPP passwords, including '+count(replacements)+' replacements. Active sessions are unchanged.');
+      if(active())say('Saved '+count(total)+' PPP passwords, including '+count(replacements)+' replacements. Active sessions are unchanged.'+notice);
     }catch(error){
       if(!active()){reset();return;}
       if(error?.status===403||error?.status===429){

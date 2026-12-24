@@ -57,7 +57,8 @@ export function createPppSetup({ctx,update,operationKey}){
       return {preview_token:expires+'.'+signature.toString('hex'),expires_at:new Date(expires).toISOString(),
         new_count:pending.size,replace_count:rows.length-pending.size,requires_code:Boolean(totp.get(actor.id)?.enabled)};
     }
-    if(body.phase!=='apply'||!only(body,['phase','rows','preview_token','confirmed_total','confirm_replacements','proof'])||
+    if(body.phase!=='apply'||!only(body,['phase','rows','preview_token','confirmed_total','confirm_replacements','proof','personal_copy'])||
+      (body.personal_copy!==undefined&&body.personal_copy!==true)||
       !only(body.proof,['current_password','code'])||!Number.isSafeInteger(body.confirmed_total)||body.confirmed_total<1||
       !Number.isSafeInteger(body.confirm_replacements)||body.confirm_replacements<0)invalid();
     const match=typeof body.preview_token==='string'&&/^(\d{13})\.([a-f0-9]{64})$/.exec(body.preview_token);
@@ -78,6 +79,7 @@ export function createPppSetup({ctx,update,operationKey}){
       }
       return selected;
     };
+    if(body.personal_copy&&(!isAdmin.get(actor.id)||actor.admin_view))fail(403,'Administrator access required.');
     check();
     // Verification has its own transaction so failed proofs stay rate-limited.
     ctx.verifyPppAdmin(actor,body.proof);
@@ -89,7 +91,13 @@ export function createPppSetup({ctx,update,operationKey}){
       }
       const replaced=body.confirm_replacements,updated=selected.length;
       ctx.audit(actor,'PPP setup applied',JSON.stringify({updated,replaced,skipped:rows.length-updated}));
-      return {updated,replaced,skipped:rows.length-updated};
+      const result={updated,replaced,skipped:rows.length-updated};
+      if(body.personal_copy){
+        // Only operator/profile bindings for rows committed by this request.
+        result.copy_contexts=selected.map(({id})=>createHmac('sha256',operationKey)
+          .update('nexus-personal-copy-v1\0').update(JSON.stringify([actor.id,'subscriber',id])).digest('hex'));
+      }
+      return result;
     });
   }
   return handle;

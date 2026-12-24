@@ -220,3 +220,12 @@ test('ListUsers maps reversed account order into the existing approved PPP impor
  assert.equal(f.business(),before);
  assert.ok(!JSON.stringify(f.history()).includes(' 00Ab! '));
 });
+
+test('personal copies bind only committed rows and never return passwords',t=>{
+  const f=fixture(t), a=f.add('copy-a'), b=f.add('copy-b',randomUUID());
+  const ids=[identity(a),identity(b)],approval=f.preview(ids),value=randomUUID();
+  const result=f.post({...f.commit(approval,[{...ids[0],password:value},ids[1]]),personal_copy:true});
+  assert.deepEqual(result.copy_contexts,[f.ref('/personal-copy/context',{kind:'subscriber',id:a.id}).context]);
+  assert.ok(!JSON.stringify(result).includes(value));
+  assert.ok(!JSON.stringify(f.history()).includes(result.copy_contexts[0]));
+});
