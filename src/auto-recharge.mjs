@@ -149,6 +149,18 @@ export function createAutoRecharge(ctx) {
     run('INSERT OR REPLACE INTO recharge_schedule(subscriber_id,dates,agreement,waiting) VALUES(?,?,?,?)',
       id,JSON.stringify(dates),signature,waiting);
   }
+  // Projections contain only calendar instants. Reuse identical monthly calendars.
+  const calendars=new Map();
+  function extensionDates(state){
+    if(!state.can_extend)return state;
+    const key=JSON.stringify([state.valid_until,state.billing_terms]);
+    if(!calendars.has(key)){
+      const dates=project(state.valid_until,state.billing_terms,120);
+      if(calendars.size>=64)calendars.delete(calendars.keys().next().value);
+      calendars.set(key,dates);
+    }
+    return {...state,extension_dates:calendars.get(key).slice(state.remaining)};
+  }
   function review(actor, sub) {
     const row = enrollment(sub.id), policy = policyEnabled();
     let reason = policy ? unavailable(sub) : 'Automatic recharge is disabled in User Policies.';
@@ -268,7 +280,7 @@ export function createAutoRecharge(ctx) {
     return tx(() => {
       const op = currentActor(actor);
       const sub = user(op, match[1]);
-      return { data: method === 'GET' ? review(op, sub) : setEnrollment(op, sub, body) };
+      return { data: method === 'GET' ? extensionDates(review(op, sub)) : setEnrollment(op, sub, body) };
     });
   }
 

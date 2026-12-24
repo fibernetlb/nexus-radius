@@ -52,7 +52,10 @@ export async function openRecharge({base,user,request,confirmPurchase,details,me
     const n=Number(count.value);
     if(!Number.isInteger(n)||n<1||n>max){summary.textContent='Choose 1 to '+max+'.';return;}
     if(adding()){
+      const end=state.extension_dates?.[n-1];
+      if(!end){summary.textContent='Reload the schedule to see the projected expiry.';return;}
       summary.textContent=state.remaining+' + '+n+' = '+(state.remaining+n)+' scheduled renewals · '+money(state.approved_amount_cents,state.approved_currency)+' per month. No charge today.';
+      summary.append(el('strong',{class:'rf-extension-expiry'},'New projected expiry',el('span',{},date(end))));
       return;
     }
     const left=max-n;
@@ -64,6 +67,7 @@ export async function openRecharge({base,user,request,confirmPurchase,details,me
     if (busy) return;
     const n=Number(count.value);
     if(!Number.isInteger(n)||n<1||n>max){preview();return;}
+    if(adding()&&!state.extension_dates?.[n-1]){preview();return;}
     busy = true;
     error.hidden = true;
     if(operation)operation.disabled=true;

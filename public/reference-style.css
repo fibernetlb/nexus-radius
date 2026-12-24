@@ -1009,3 +1009,6 @@ html[data-dashboard-style=reference] .rf-scheduled-date b{background:#fff1df;bor
 .rf-renew-extension .rf-field{display:grid;gap:5px;min-width:0;font-size:13px;font-weight:600}
 .rf-renew-extension :is(input,select){font:inherit;width:100%;min-width:0;box-sizing:border-box;border:1px solid #99a0aa88;border-radius:7px;background:transparent;color:inherit;padding:7px;height:38px}
 .rf-renew-extension p{grid-column:1/-1;margin:0;padding:10px;background:#ff810016;border-left:3px solid #ff8100;border-radius:6px;line-height:1.5;font-size:13px}
+
+.rf-renew-extension .rf-extension-expiry{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid #ff81004d}
+.rf-renew-extension .rf-extension-expiry>span{color:#dc5c00;font-size:14px;text-align:center;white-space:pre;line-height:1.25}

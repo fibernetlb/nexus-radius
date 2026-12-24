@@ -357,12 +357,16 @@ test('old approvals have a projected expiry without adding extra renewals',t=>{
 test('extend without replacing, double submitting or moving money',t=>{
  const f=fixture(t);
  const s=f.update({...f.schedule(),months:3});
+ const preview=f.state().extension_dates;
+ assert.equal(preview.length,117);
+ assert.equal(preview[1],'2027-06-05T09:00:00.000Z');
  const add={...f.schedule(s),add_months:2};
  for(const n of [0,-1,1.5,118])assert.throws(()=>f.update({...add,add_months:n}),{status:400});
  assert.throws(()=>f.update({...add,confirm_amount_cents:1}),{status:409});
  const before=f.history(),r=f.update(add);
  assert.deepEqual(f.history(),before);
  assert.equal(r.remaining,5);
+ assert.equal(r.scheduled_dates.at(-1),preview[1]);
  assert.deepEqual(r.scheduled_dates.slice(0,3),s.scheduled_dates);
  assert.equal(r.next_at,s.next_at);
  assert.throws(()=>f.update(add),{status:409});

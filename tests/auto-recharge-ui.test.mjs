@@ -124,9 +124,12 @@ test('partial cancellation submits count',async t=>{
 });
 
 test('existing monthly renewal opens add without cancellation',async t=>{
- const a=await ui(t,{enabled:true,can_extend:true,remaining:3,scheduled_dates:['A','B','C'],approved_amount_cents:1300,approved_currency:'USD'});
+ const a=await ui(t,{enabled:true,can_extend:true,extension_dates:['May expiry','June expiry'],remaining:3,scheduled_dates:['A','B','C'],approved_amount_cents:1300,approved_currency:'USD'});
  const count=a.body.querySelectorAll('input')[0];
+ assert.match(a.body.textContent,/May expiry/);
  count.value='2';count.events.input();
+ assert.match(a.body.textContent,/June expiry/);
+ assert.doesNotMatch(a.body.textContent,/May expiry/);
  assert.match(a.body.textContent,/5 scheduled renewals/);
  await a.body.button('Add months').events.click();
  assert.equal(a.calls[1].body.add_months,2);
